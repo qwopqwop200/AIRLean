@@ -1,41 +1,26 @@
 import AIRLean.Symb.PolyDefs
 
 /-!
-# Polynomials over bit vectors
-
-Soundness proofs (`eval_add`, `eval_neg`, `eval_mul`, `eval_norm`, etc.) for the bit-vector
-polynomial operations defined in `AIRLean.Symb.PolyDefs`.
+# Polynomials over bit vectors (`Symb/Poly.lean`)
 -/
 
 namespace AIRLean.Symb
-
-/-! ## The operations keep the value -/
 
 section
 variable {w : Nat} (x : Nat → BitVec w)
 
 theorem mul_left_comm' (a b c : BitVec w) : a * (b * c) = b * (a * c) := by grind
-
 theorem add_left_comm' (a b c : BitVec w) : a + (b + c) = b + (a + c) := by grind
-
-theorem ofNat_mod (c : Nat) : BitVec.ofNat w (c % 2 ^ w) = BitVec.ofNat w c :=
-  BitVec.eq_of_toNat_eq (by simp)
-
+theorem ofNat_mod (c : Nat) : BitVec.ofNat w (c % 2 ^ w) = BitVec.ofNat w c := BitVec.eq_of_toNat_eq (by simp)
 theorem Poly.eval_cons (m : Mono) (p : Poly) : Poly.eval x (m :: p) = m.eval x + Poly.eval x p := rfl
+theorem Poly.eval_const (c : Nat) : Poly.eval x (Poly.const w c) = BitVec.ofNat w c := by simp [Poly.eval, Poly.const, Mono.eval, ofNat_mod]
+theorem Poly.eval_atom (j : Nat) : Poly.eval x (Poly.atom j) = x j := by simp [Poly.eval, Poly.atom, Mono.eval]
+theorem ofNat_neg_mod (c : Nat) : BitVec.ofNat w (2 ^ w - c % 2 ^ w) = -BitVec.ofNat w c := BitVec.eq_of_toNat_eq (by simp [BitVec.toNat_neg])
 
 theorem Poly.eval_append (p q : Poly) : Poly.eval x (p ++ q) = Poly.eval x p + Poly.eval x q := by
   induction p with
   | nil => simp [Poly.eval]
   | cons m p ih => rw [List.cons_append, eval_cons, eval_cons, ih, BitVec.add_assoc]
-
-theorem Poly.eval_const (c : Nat) : Poly.eval x (Poly.const w c) = BitVec.ofNat w c := by
-  simp [Poly.eval, Poly.const, Mono.eval, ofNat_mod]
-
-theorem Poly.eval_atom (j : Nat) : Poly.eval x (Poly.atom j) = x j := by
-  simp [Poly.eval, Poly.atom, Mono.eval]
-
-theorem ofNat_neg_mod (c : Nat) : BitVec.ofNat w (2 ^ w - c % 2 ^ w) = -BitVec.ofNat w c :=
-  BitVec.eq_of_toNat_eq (by simp [BitVec.toNat_neg])
 
 theorem Poly.eval_neg (p : Poly) : Poly.eval x (Poly.neg w p) = -Poly.eval x p := by
   induction p with
@@ -48,44 +33,33 @@ theorem Poly.eval_neg (p : Poly) : Poly.eval x (Poly.neg w p) = -Poly.eval x p :
 theorem prod_append (a b : List Nat) :
     (a ++ b).foldr (fun j acc => x j * acc) 1#w =
       a.foldr (fun j acc => x j * acc) 1#w * b.foldr (fun j acc => x j * acc) 1#w := by
-  induction a with
-  | nil => simp
-  | cons j a ih => simp [ih, BitVec.mul_assoc]
+  induction a with | nil => simp | cons j a ih => simp [ih, BitVec.mul_assoc]
 
-theorem Mono.eval_mul (m n : Mono) :
-    Mono.eval x (m.1 * n.1, m.2 ++ n.2) = m.eval x * n.eval x := by
+theorem Mono.eval_mul (m n : Mono) : Mono.eval x (m.1 * n.1, m.2 ++ n.2) = m.eval x * n.eval x := by
   simp only [Mono.eval, BitVec.ofNat_mul, prod_append]
   rw [BitVec.mul_assoc, BitVec.mul_assoc, mul_left_comm' (m.2.foldr (fun j a => x j * a) 1#w)]
 
 theorem Poly.eval_map_mul (m : Mono) (q : Poly) :
     Poly.eval x (q.map fun n => (m.1 * n.1, m.2 ++ n.2)) = m.eval x * Poly.eval x q := by
-  induction q with
-  | nil => simp [Poly.eval]
-  | cons n q ih => simp only [List.map_cons, eval_cons, Mono.eval_mul, ih, BitVec.mul_add]
+  induction q with | nil => simp [Poly.eval] | cons n q ih => simp only [List.map_cons, eval_cons, Mono.eval_mul, ih, BitVec.mul_add]
 
 theorem Poly.eval_mul (p q : Poly) : Poly.eval x (Poly.mul p q) = Poly.eval x p * Poly.eval x q := by
   induction p with
   | nil => simp [Poly.mul, Poly.eval]
-  | cons m p ih =>
-    simp only [Poly.mul, List.flatMap_cons] at ih ⊢
-    rw [eval_append, ih, eval_cons, BitVec.add_mul, eval_map_mul]
+  | cons m p ih => simp only [Poly.mul, List.flatMap_cons] at ih ⊢; rw [eval_append, ih, eval_cons, BitVec.add_mul, eval_map_mul]
 
 theorem Poly.eval_combine (p : Poly) : Poly.eval x (Poly.combine w p) = Poly.eval x p := by
   induction p with
   | nil => rfl
   | cons m p ih =>
-    simp only [Poly.combine]
-    split
+    simp only [Poly.combine]; split
     · next n ns h =>
       rw [h] at ih; split
-      · next he =>
-        rw [eval_cons, eval_cons, ← ih, eval_cons, ← BitVec.add_assoc]
-        simp only [Mono.eval, ofNat_mod, BitVec.ofNat_add, BitVec.add_mul, he]
+      · next he => rw [eval_cons, eval_cons, ← ih, eval_cons, ← BitVec.add_assoc]; simp only [Mono.eval, ofNat_mod, BitVec.ofNat_add, BitVec.add_mul, he]
       · rw [eval_cons x m p, ← ih]; rfl
     · next h => rw [h] at ih; rw [eval_cons, eval_cons, ← ih]
 
-theorem Poly.eval_filter (p : Poly) :
-    Poly.eval x (p.filter fun m => m.1 % 2 ^ w != 0) = Poly.eval x p := by
+theorem Poly.eval_filter (p : Poly) : Poly.eval x (p.filter fun m => m.1 % 2 ^ w != 0) = Poly.eval x p := by
   induction p with
   | nil => rfl
   | cons m p ih =>
@@ -98,17 +72,13 @@ theorem Poly.eval_filter (p : Poly) :
 theorem Poly.eval_norm (p : Poly) : Poly.eval x (Poly.norm w p) = Poly.eval x p := by
   simp only [Poly.norm]
   rw [eval_filter, eval_combine, Poly.eval,
-    (List.mergeSort_perm _ _).foldr_eq' (f := fun m acc => Mono.eval x m + acc)
-      (fun _ _ _ _ _ => add_left_comm' _ _ _)]
+    (List.mergeSort_perm _ _).foldr_eq' (f := fun m acc => Mono.eval x m + acc) (fun _ _ _ _ _ => add_left_comm' _ _ _)]
   induction p with
   | nil => rfl
   | cons m p ih =>
-    simp only [List.map_cons, List.foldr_cons] at ih ⊢
-    rw [ih]; congr 1
+    simp only [List.map_cons, List.foldr_cons] at ih ⊢; rw [ih]; congr 1
     simp only [Mono.eval, ofNat_mod]
-    rw [(List.mergeSort_perm _ _).foldr_eq' (f := fun j a => x j * a)
-      (fun _ _ _ _ _ => mul_left_comm' _ _ _)]
+    rw [(List.mergeSort_perm _ _).foldr_eq' (f := fun j a => x j * a) (fun _ _ _ _ _ => mul_left_comm' _ _ _)]
 
 end
-
 end AIRLean.Symb

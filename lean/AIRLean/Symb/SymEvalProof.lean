@@ -2,8 +2,8 @@ import AIRLean.Symb.SymEvalAux
 import AIRLean.Symb.Simp
 import AIRLean.Symb.SolveProofs
 import AIRLean.Symb.ProofUtil
+import AIRLean.IR.CoreExec
 import AIRLean.IR.EvalDomain
-import AIRLean.IR.Lower
 import AIRLean.Sem.IntVProof
 
 /-!
@@ -11,10 +11,10 @@ import AIRLean.Sem.IntVProof
 
 A simulation: a symbolic thread `s` stands for the concrete threads `s.th regs st` whose registers
 (`RegsOK`), call stack (`StackOK`), and private memory (`PrivOK.rel`) agree with it under the
-values `V` of the formula's nodes. Vector/select lane lifting instantiates `IR.EvalDomain.RelEnv`
-(`MonoLaneM`, `laneRelEnv`) and reuses `liftVec1M_rel`, `liftVec2M_rel`, and `selectValIdxM_rel`;
-`sicmpWLane_ok` reuses `IR.Lower.canonICmp_intSpec_eq`; unary/binary pure instructions, overflow
-guards, private-offset pinning, and shared-memory OOB checks factor through shared combinators.
+values `V` of the formula's nodes. Integer binary ops, comparisons, casts, overflow checks, and
+66-bit OOB bounds checks reuse `IR.CoreExec` soundness theorems directly via `bBvOps_sound`;
+vector/select loops share `sVecLoop_ok`, and unary/binary pure ops share `pureUnStep_ok` /
+`pureBinStep_ok`.
 -/
 
 namespace AIRLean.Symb.SymEval
@@ -471,7 +471,7 @@ theorem fetch_conc {s : SThread} {o : Opnd} {u : Val} (h : sfetch s.regs o = .co
     {regs : Array Val} (hr : RegsOK V s.regs regs) : fetch regs o = u := by
   have := hr.fetch o; rw [h] at this; simpa [RegOK] using this
 
-/-! ## Lane-level simulation via `EvalDomain.RelEnv` (`MonoLaneM`, `liftVec*M_rel`, `selectValIdxM_rel`) -/
+/-! ## Lane-level simulation (`sVecLoop_ok`, `pureUnStep_ok`, `pureBinStep_ok`) -/
 
 /-- One lane operation `lo` from formula `b0` is matched by concrete result `cf : R Val`. -/
 def LaneOK (E : Env) (tgt : Target) (ins : PI) (V : Nat → PBV) (bF b0 : B) (cf : R Val) :
@@ -491,207 +491,6 @@ private theorem LaneOK.mono {E : Env} {tgt : Target} {ins : PI} {V : Nat → PBV
   cases lo with
   | stop _ => trivial
   | ok _ _ | fault _ _ | hit _ _ => exact ⟨h.1, h.2.1⟩
-
-/-- Polymorphic lane outcome for instantiating `EvalDomain.RelEnv`. -/
-private inductive LaneOutT (α : Type) where
-  | ok (b : B) (v : α)
-  | fault (b : B) (f : Fault)
-  | hit (b : B) (c : Arg)
-  | stop (why : String)
-
-private def LaneOut.toT : LaneOut → LaneOutT SV
-  | .ok b v => .ok b v
-  | .fault b f => .fault b f
-  | .hit b c => .hit b c
-  | .stop w => .stop w
-
-private def LaneMonoT {α : Type} (b0 : B) : LaneOutT α → Prop
-  | .ok b' _ | .fault b' _ | .hit b' _ => BStep b0 b'
-  | .stop _ => True
-
-/-- Monotone lane-evaluation monad carrying `BStep` preservation (cf. `EvalDomain.MonoStateT`). -/
-private structure MonoLaneM (α : Type) where
-  run : B → LaneOutT α
-  mono : ∀ b0, LaneMonoT b0 (run b0)
-
-@[instance_reducible] private def instMonadMonoLaneM : Monad MonoLaneM where
-  pure a := ⟨fun b => .ok b a, fun b => bStep_refl b⟩
-  bind m f :=
-    ⟨fun b => match m.run b with
-      | .ok b1 a => (f a).run b1
-      | .fault b1 fl => .fault b1 fl
-      | .hit b1 c => .hit b1 c
-      | .stop w => .stop w,
-     fun b => by
-      have hm := m.mono b
-      cases hr : m.run b with
-      | stop _ => simp only [LaneMonoT]
-      | fault _ _ | hit _ _ => rw [hr] at hm; simp only [LaneMonoT]; exact hm
-      | ok b1 a =>
-        rw [hr] at hm; have hf := (f a).mono b1
-        cases hfa : (f a).run b1 with
-        | stop _ => simp only [hfa, LaneMonoT]
-        | ok _ _ | fault _ _ | hit _ _ =>
-          rw [hfa] at hf; simp only [hfa, LaneMonoT]; exact bStep_trans hm hf⟩
-
-attribute [local instance] instMonadMonoLaneM
-
-private def LaneOKT {α β : Type} (E : Env) (tgt : Target) (ins : PI) (V : Nat → PBV) (bF b0 : B)
-    (P : α → β → Prop) (rc : R β) : LaneOutT α → Prop
-  | .ok b' a => BStep b0 b' ∧ (b'.le bF → ∃ c, rc = .ok c ∧ P a c)
-  | .fault b' f => BStep b0 b' ∧ (b'.le bF → rc = .error f)
-  | .hit b' c => BStep b0 b' ∧ (b'.le bF → holds V c → ∃ f, rc = .error f ∧ tgt.hit E (.fault f ins.line) = true)
-  | .stop _ => True
-
-private theorem laneOKT_of_laneOK {ins : PI} {b0 : B} {cf : R Val} {lo : LaneOut} :
-    LaneOKT E tgt ins V bF b0 (RegOK V) cf lo.toT ↔ LaneOK E tgt ins V bF b0 cf lo := by
-  cases lo <;> simp [LaneOKT, LaneOK, LaneOut.toT, BStep, and_assoc]
-
-/-- `EvalDomain.RelEnv` instantiation for `SymEval`'s lane monad `MonoLaneM`. -/
-private def laneRelEnv (E : Env) (tgt : Target) (ins : PI) (V : Nat → PBV) (bF : B) :
-    RelEnv MonoLaneM SV where
-  RVal := RegOK V
-  RM ma P rc := ∀ b0, LaneOKT E tgt ins V bF b0 P rc (ma.run b0)
-  rel_pure h b0 := ⟨bStep_refl b0, fun _ => ⟨_, rfl, h⟩⟩
-  rel_bind {α β γ δ} {ma : MonoLaneM α} {f : α → MonoLaneM β} {rc : R γ} {g : γ → R δ}
-      {R1 : α → γ → Prop} {R2 : β → δ → Prop} hma hf b0 := by
-    have h1 := hma b0
-    simp only [bind]
-    cases hm : ma.run b0 with
-    | stop _ => dsimp only; trivial
-    | fault b1 fl =>
-      dsimp only; rw [hm] at h1; refine ⟨h1.1, fun hle => ?_⟩; rw [h1.2 hle]; rfl
-    | hit b1 c' =>
-      dsimp only; rw [hm] at h1; refine ⟨h1.1, fun hle hc => ?_⟩
-      obtain ⟨flt, hrc, hhit⟩ := h1.2 hle hc; exact ⟨flt, by rw [hrc]; rfl, hhit⟩
-    | ok b1 a =>
-      dsimp only; rw [hm] at h1; have hmf := (f a).mono b1
-      cases hfa : (f a).run b1 with
-      | stop _ => trivial
-      | ok b2 x =>
-        rw [hfa] at hmf
-        refine ⟨bStep_trans h1.1 hmf, fun hle2 => ?_⟩
-        obtain ⟨cv, hrc, hac⟩ := h1.2 (B.le_trans hmf.1 hle2)
-        have h2 := hf a cv hac b1; rw [hfa] at h2
-        obtain ⟨d, hgd, hq⟩ := h2.2 hle2
-        exact ⟨d, by rw [hrc]; exact hgd, hq⟩
-      | fault b2 fl =>
-        rw [hfa] at hmf
-        refine ⟨bStep_trans h1.1 hmf, fun hle2 => ?_⟩
-        obtain ⟨cv, hrc, hac⟩ := h1.2 (B.le_trans hmf.1 hle2)
-        have h2 := hf a cv hac b1; rw [hfa] at h2
-        rw [hrc]; exact h2.2 hle2
-      | hit b2 c' =>
-        rw [hfa] at hmf
-        refine ⟨bStep_trans h1.1 hmf, fun hle2 hc' => ?_⟩
-        obtain ⟨cv, hrc, hac⟩ := h1.2 (B.le_trans hmf.1 hle2)
-        have h2 := hf a cv hac b1; rw [hfa] at h2
-        obtain ⟨flt, hgf, hhit⟩ := h2.2 hle2 hc'
-        exact ⟨flt, by rw [hrc]; exact hgf, hhit⟩
-  rel_weaken {α β} {ma : MonoLaneM α} {P Q : α → β → Prop} {rc : R β} hma hpq b0 := by
-    have h := hma b0
-    cases hm : ma.run b0 with
-    | stop _ => trivial
-    | fault _ _ | hit _ _ => rw [hm] at h; exact h
-    | ok _ _ => rw [hm] at h; exact ⟨h.1, fun hle => let ⟨cv, hc, hp⟩ := h.2 hle; ⟨cv, hc, hpq _ _ hp⟩⟩
-
-/-- `EvalDomain.VecDomain` for `SV` over `MonoLaneM`. -/
-private def svVecDomain : VecDomain SV MonoLaneM where
-  asVec? := SV.asVec
-  mkVec := SV.vec
-  fail msg := ⟨fun _ => .stop msg, fun _ => trivial⟩
-
-private theorem svVecDomainRel (ins : PI) :
-    VecDomainRel (laneRelEnv E tgt ins V bF) svVecDomain where
-  asVec_some hv ha := asVec_some ha hv
-  asVec_none {sv cv} hv ha := by cases hcv : cv with | vec vs => exact absurd hcv (asVec_none ha hv vs) | _ => rfl
-  mkVec_rel h := RegOK.mkVec h
-  fail_rel _ _ _ := trivial
-
-/-- Bridge `EvalDomain.mapRangeGo` on `Sem.R` to `Array.mapM`. -/
-private theorem mapRangeGo_eq_list_mapM {α β : Type} (xs : Array α) (f : α → R β) :
-    ∀ rem i (acc : Array β), rem = xs.size - i → i ≤ xs.size →
-      mapRangeGo xs.size (fun j hj => f xs[j]) i acc =
-        ((xs.toList.drop i).mapM f).map (fun rest => acc ++ rest.toArray) := by
-  intro rem; induction rem with
-  | zero =>
-    intro i acc hrem hi
-    have hge : ¬ i < xs.size := by omega
-    have hdrop : xs.toList.drop i = [] := List.drop_eq_nil_of_le (by simp; omega)
-    unfold mapRangeGo; simp only [hge, ↓reduceDIte, hdrop, List.mapM_nil,
-      pure, Except.pure, Except.map]; simp
-  | succ rem ih =>
-    intro i acc hrem hi
-    have hlt : i < xs.size := by omega
-    unfold mapRangeGo; simp only [hlt, ↓reduceDIte]
-    rw [List.drop_eq_getElem_cons (by simpa using hlt), List.mapM_cons]
-    simp only [Array.getElem_toList, bind, Except.bind]
-    cases hf : f xs[i] with
-    | error _ => rfl
-    | ok v =>
-      dsimp only
-      rw [ih (i + 1) (acc.push v) (by omega) (by omega)]
-      cases (xs.toList.drop (i + 1)).mapM f with
-      | error _ => rfl
-      | ok rest =>
-        simp only [Except.map, pure, Except.pure, Except.ok.injEq]
-        apply Array.ext (by simp)
-        intro j h1 h2; simp only [Array.getElem_append, Array.size_push]
-        by_cases hj : j < acc.size
-        · simp [hj, show j < acc.size + 1 by omega, Array.getElem_push_lt hj]
-        · by_cases hje : j = acc.size
-          · subst hje; simp [Array.getElem_push_eq]
-          · simp [hj, show ¬ j < acc.size + 1 by omega, show j - acc.size = (j - (acc.size + 1)) + 1 by omega]
-
-private theorem mapRangeM_eq_array_mapM {α β : Type} (xs : Array α) (f : α → R β) :
-    mapRangeM xs.size (fun j hj => f xs[j]) = xs.mapM f := by
-  unfold mapRangeM
-  rw [mapRangeGo_eq_list_mapM xs f xs.size 0 (Array.mkEmpty xs.size) (by omega) (Nat.zero_le _)]
-  simp only [List.drop_zero, Array.mapM_eq_mapM_toList]
-  cases xs.toList.mapM f with
-  | error _ => rfl
-  | ok l => simp [Functor.map, Except.map]
-
-private theorem mapRangeM_congr {β : Type} {n1 n2 : Nat} (hn : n1 = n2)
-    (f1 : (i : Nat) → i < n1 → R β) (f2 : (i : Nat) → i < n2 → R β)
-    (hf : ∀ i (h1 : i < n1) (h2 : i < n2), f1 i h1 = f2 i h2) :
-    mapRangeM n1 f1 = mapRangeM n2 f2 := by
-  subst hn; congr 1; funext i h; exact hf i h h
-
-/-- Bridge any concrete `LaneOut` loop (`sVecUn.go`, `sVecBin.go`, `sselect.go`) to `mapRangeGo` in `MonoLaneM`. -/
-private theorem laneLoop_eq_mapRangeGo (n : Nat) (stepS : (i : Nat) → i < n → MonoLaneM SV)
-    (go : Nat → B → Array SV → LaneOut)
-    (hbase : ∀ i b0 acc, ¬ i < n → go i b0 acc = .ok b0 (.vec acc))
-    (hstep : ∀ i (hi : i < n) b0 acc, (go i b0 acc).toT = match (stepS i hi).run b0 with
-      | .ok b1 v => (go (i + 1) b1 (acc.push v)).toT
-      | .fault b1 f => .fault b1 f
-      | .hit b1 c => .hit b1 c
-      | .stop w => .stop w) :
-    ∀ rem i b0 acc, rem = n - i →
-      (go i b0 acc).toT = ((mapRangeGo n stepS i acc >>= fun out => pure (.vec out))).run b0 := by
-  intro rem; induction rem with
-  | zero =>
-    intro i b0 acc hrem
-    have hge : ¬ i < n := by omega
-    rw [hbase i b0 acc hge]; unfold mapRangeGo
-    simp [hge, bind, pure, LaneOut.toT]
-  | succ rem ih =>
-    intro i b0 acc hrem
-    have hi : i < n := by omega
-    rw [hstep i hi b0 acc]
-    have hmap : ((mapRangeGo n stepS i acc >>= fun out => pure (SV.vec out))).run b0 =
-        match (stepS i hi).run b0 with
-        | .ok b1 v => ((mapRangeGo n stepS (i + 1) (acc.push v) >>= fun out => pure (SV.vec out))).run b1
-        | .fault b1 f => .fault b1 f
-        | .hit b1 c => .hit b1 c
-        | .stop w => .stop w := by
-      conv => lhs; unfold mapRangeGo
-      simp only [hi, ↓reduceDIte, bind, pure]
-      cases (stepS i hi).run b0 <;> rfl
-    rw [hmap]
-    cases (stepS i hi).run b0 with
-    | ok b1 v => exact ih (i + 1) b1 (acc.push v) (by omega)
-    | fault _ _ | hit _ _ | stop _ => rfl
 
 private theorem regOK_inhabited (V : Nat → PBV) : ∀ sv : SV, ∃ v : Val, RegOK V sv v
   | .conc u => ⟨u, RegOK.mkConc u⟩
@@ -748,33 +547,129 @@ private theorem finishLane_of_ok {hP : PrivOK ops E.layout} {s : SThread} {m : �
     StepOK ops p E tgt ans fa V bF hP s m b (finishLane E tgt (insAt p s.fn s.pc) s m res) :=
   finishLane_ok hmono.choose_spec.mono hlane
 
-/-- Unary vector lifting simulation via `EvalDomain.liftVec1M_rel`. -/
+/-- Direct inductive soundness for `sVecLoop.go` against `List.mapM` over `0 .. n - 1`. -/
+private theorem sVecLoop_go_ok {ins : PI} (n : Nat)
+    (sf : (i : Nat) → i < n → B → LaneOut) (cf : Nat → R Val)
+    (hf : ∀ i (hi : i < n) b0, LaneOK E tgt ins V bF b0 (cf i) (sf i hi b0)) :
+    ∀ rem i b0 (sacc : Array SV) (cacc : Array Val),
+      rem = n - i → i ≤ n → RegsOK V sacc cacc →
+      LaneOK E tgt ins V bF b0
+        (((List.range n).drop i).mapM cf >>= fun rest => pure (.vec (cacc ++ rest.toArray)))
+        (sVecLoop.go n sf i b0 sacc) := by
+  intro rem; induction rem with
+  | zero =>
+    intro i b0 sacc cacc hrem hi hacc
+    have hge : ¬ i < n := by omega
+    have hdrop : (List.range n).drop i = [] := List.drop_eq_nil_of_le (by simp; omega)
+    unfold sVecLoop.go; simp only [hge, ↓reduceDIte, hdrop, List.mapM_nil, bind, Except.bind,
+      pure, Except.pure]
+    exact ⟨B.le_refl _, rfl, fun _ => ⟨.vec cacc, by simp, RegOK.mkVec hacc⟩⟩
+  | succ rem ih =>
+    intro i b0 sacc cacc hrem hi hacc
+    have hlt : i < n := by omega
+    have hdrop : (List.range n).drop i = i :: (List.range n).drop (i + 1) := by
+      rw [List.drop_eq_getElem_cons (by simp; omega)]; simp
+    unfold sVecLoop.go; simp only [hlt, ↓reduceDIte, hdrop, List.mapM_cons, bind, Except.bind]
+    have hstep := hf i hlt b0
+    cases hsf : sf i hlt b0 with
+    | stop _ => dsimp only; trivial
+    | fault b1 f =>
+      dsimp only; rw [hsf] at hstep; obtain ⟨hl1, hv1, hcf⟩ := hstep
+      exact ⟨hl1, hv1, fun hle => by rw [hcf hle]⟩
+    | hit b1 c =>
+      dsimp only; rw [hsf] at hstep; obtain ⟨hl1, hv1, hcf⟩ := hstep
+      exact ⟨hl1, hv1, fun hle hc => let ⟨f, h1, h2⟩ := hcf hle hc; ⟨f, by rw [h1], h2⟩⟩
+    | ok b1 sv =>
+      dsimp only; rw [hsf] at hstep; obtain ⟨hl1, hv1, hcf⟩ := hstep
+      obtain ⟨cv0, hcv0⟩ := regOK_inhabited V sv
+      have hnext0 := ih (i + 1) b1 (sacc.push sv) (cacc.push cv0) (by omega) (by omega) (hacc.push hcv0)
+      cases hgo : sVecLoop.go n sf (i + 1) b1 (sacc.push sv) with
+      | stop _ => trivial
+      | ok b2 out =>
+        rw [hgo] at hnext0; obtain ⟨hl2, hv2, _⟩ := hnext0
+        refine ⟨B.le_trans hl1 hl2, hv2.trans hv1, fun hle2 => ?_⟩
+        obtain ⟨cv, hcv, hrsv⟩ := hcf (B.le_trans hl2 hle2)
+        have hnext := ih (i + 1) b1 (sacc.push sv) (cacc.push cv) (by omega) (by omega) (hacc.push hrsv)
+        rw [hgo] at hnext; obtain ⟨v, hv, hrv⟩ := hnext.2.2 hle2
+        refine ⟨v, ?_, hrv⟩; rw [hcv]; dsimp only
+        cases hr : ((List.range n).drop (i + 1)).mapM cf with
+        | error _ => rw [hr] at hv; cases hv
+        | ok rest =>
+          rw [hr] at hv; simp only [bind, Except.bind, pure, Except.pure, Except.ok.injEq] at hv ⊢
+          rw [← hv]; congr 1
+          apply Array.ext (by simp); intro j h1 h2
+          simp only [Array.getElem_append, Array.size_push]
+          by_cases hj : j < cacc.size
+          · simp [hj, show j < cacc.size + 1 by omega, Array.getElem_push_lt hj]
+          · by_cases hje : j = cacc.size
+            · subst hje; simp [Array.getElem_push_eq]
+            · simp [hj, show ¬ j < cacc.size + 1 by omega, show j - cacc.size = (j - (cacc.size + 1)) + 1 by omega]
+      | fault b2 f =>
+        rw [hgo] at hnext0; obtain ⟨hl2, hv2, _⟩ := hnext0
+        refine ⟨B.le_trans hl1 hl2, hv2.trans hv1, fun hle2 => ?_⟩
+        obtain ⟨cv, hcv, hrsv⟩ := hcf (B.le_trans hl2 hle2)
+        have hnext := ih (i + 1) b1 (sacc.push sv) (cacc.push cv) (by omega) (by omega) (hacc.push hrsv)
+        rw [hgo] at hnext; rw [hcv]; dsimp only
+        cases hr : ((List.range n).drop (i + 1)).mapM cf with
+        | error _ => rw [hr] at hnext; exact hnext.2.2 hle2
+        | ok _ => have := hnext.2.2 hle2; rw [hr] at this; simp [bind, Except.bind, pure, Except.pure] at this
+      | hit b2 c =>
+        rw [hgo] at hnext0; obtain ⟨hl2, hv2, _⟩ := hnext0
+        refine ⟨B.le_trans hl1 hl2, hv2.trans hv1, fun hle2 hc => ?_⟩
+        obtain ⟨cv, hcv, hrsv⟩ := hcf (B.le_trans hl2 hle2)
+        have hnext := ih (i + 1) b1 (sacc.push sv) (cacc.push cv) (by omega) (by omega) (hacc.push hrsv)
+        rw [hgo] at hnext; obtain ⟨f, hf1, hf2⟩ := hnext.2.2 hle2 hc
+        refine ⟨f, ?_, hf2⟩; rw [hcv]; dsimp only
+        cases hr : ((List.range n).drop (i + 1)).mapM cf with
+        | error _ => rw [hr] at hf1; exact hf1
+        | ok _ => rw [hr] at hf1; simp [bind, Except.bind, pure, Except.pure] at hf1
+
+private theorem sVecLoop_ok {ins : PI} (n : Nat)
+    (sf : (i : Nat) → i < n → B → LaneOut) (cf : Nat → R Val) (b0 : B)
+    (hf : ∀ i (hi : i < n) b, LaneOK E tgt ins V bF b (cf i) (sf i hi b)) :
+    LaneOK E tgt ins V bF b0
+      (Val.vec <$> (List.range n).toArray.mapM cf) (sVecLoop n sf b0) := by
+  have h := sVecLoop_go_ok n sf cf hf n 0 b0 #[] #[] (by omega) (Nat.zero_le _) ⟨rfl, fun _ hi => by cases hi⟩
+  have heq : (((List.range n).drop 0).mapM cf >>= fun rest => pure (Val.vec (#[] ++ rest.toArray))) =
+      (Val.vec <$> (List.range n).toArray.mapM cf) := by
+    rw [List.drop_zero, Array.mapM_eq_mapM_toList]
+    cases (List.range n).mapM cf <;> simp [bind, Except.bind, pure, Except.pure, Functor.map, Except.map]
+  rw [heq] at h; exact h
+
+private theorem array_mapM_eq_range {α β : Type} (xs : Array α) (f : α → R β) (g : Nat → R β)
+    (h : ∀ i (hi : i < xs.size), f xs[i] = g i) :
+    xs.mapM f = (List.range xs.size).toArray.mapM g := by
+  rw [Array.mapM_eq_mapM_toList, Array.mapM_eq_mapM_toList]
+  have go : ∀ (k : Nat) (l : List α) (hk : k ≤ xs.size) (hl : l.length = xs.size - k),
+      (∀ j (hj : j < l.length), l[j] = xs[k + j]'(by omega)) →
+      l.mapM f = ((List.range xs.size).drop k).mapM g := by
+    intro k l; induction l generalizing k with
+    | nil => intro hk hl _; rw [List.drop_eq_nil_of_le (by simp at hl ⊢; omega)]; rfl
+    | cons a l ih =>
+      intro hk hl hget
+      have hlt : k < xs.size := by simp at hl; omega
+      rw [List.drop_eq_getElem_cons (by simp; omega), List.getElem_range, List.mapM_cons, List.mapM_cons]
+      have h0 := hget 0 (by simp); simp at h0; rw [h0, h k hlt]
+      rw [ih (k + 1) (by omega) (by simp at hl; omega) (fun j hj => by
+        have := hget (j + 1) (by simpa using hj)
+        simpa [Nat.add_assoc, Nat.add_comm 1 j] using this)]
+  rw [show xs.toList.mapM f = (List.range xs.size).mapM g by
+    simpa using go 0 xs.toList (Nat.zero_le _) (by simp) (fun j hj => by simp)]
+
+/-- Unary vector lifting simulation via `sVecLoop_ok`. -/
 private theorem sVecUn_ok {ins : PI} (f : B → SV → LaneOut) (cf : Val → R Val)
     {b : B} {xs : Array SV} {cvs : Array Val} (hr : RegsOK V xs cvs)
     (hf : ∀ b i (h1 : i < xs.size) (h2 : i < cvs.size),
       LaneOK E tgt ins V bF b (cf cvs[i]) (f b xs[i])) :
     LaneOK E tgt ins V bF b (lift1 cf (.vec cvs)) (sVecUn f b xs) := by
-  let fM : (i : Nat) → i < xs.size → MonoLaneM SV := fun i hi =>
-    ⟨fun b0 => (f b0 xs[i]).toT, fun b0 => by
-      have h := (hf b0 i hi (hr.1 ▸ hi)).mono
-      cases hfx : f b0 xs[i] <;> rw [hfx] at h <;> exact h⟩
-  have hrel := mapRangeM_rel_eq (laneRelEnv E tgt ins V bF) hr.1
-    (f := fM) (g := fun i hi => cf cvs[i])
-    fun i h1 h2 b0 => laneOKT_of_laneOK.mpr (hf b0 i h1 h2)
-  have hbind := (laneRelEnv E tgt ins V bF).rel_bind hrel fun out cout hout =>
-    (laneRelEnv E tgt ins V bF).rel_pure (RegOK.mkVec hout)
-  have heq := laneLoop_eq_mapRangeGo xs.size fM (sVecUn.go f xs)
-    (fun i b0 acc h => by unfold sVecUn.go; simp [h])
-    (fun i hi b0 acc => by conv => lhs; unfold sVecUn.go
-                           simp only [hi, ↓reduceDIte, fM]; cases f b0 xs[i] <;> rfl)
-    xs.size 0 b #[] (by omega)
-  have hconc : (mapRangeM cvs.size (fun i hi => cf cvs[i]) >>= fun out => pure (Val.vec out)) =
-      lift1 cf (.vec cvs) := by
-    rw [mapRangeM_eq_array_mapM cvs cf]
-    cases h : cvs.mapM cf <;> simp [h, lift1, bind, Except.bind, pure, Except.pure, Functor.map, Except.map]
-  rw [← laneOKT_of_laneOK]; unfold sVecUn; rw [heq, ← hconc]; exact hbind b
+  have hmap : lift1 cf (.vec cvs) = Val.vec <$> (List.range xs.size).toArray.mapM (fun i => cf cvs[i]!) := by
+    simp only [lift1, hr.1]
+    rw [array_mapM_eq_range cvs cf (fun i => cf cvs[i]!) fun i hi => by simp [hi]]
+  rw [hmap]; unfold sVecUn
+  exact sVecLoop_ok xs.size _ _ b fun i hi b0 => by
+    simpa [hr.1 ▸ hi] using hf b0 i hi (hr.1 ▸ hi)
 
-/-- Binary vector lifting simulation via `EvalDomain.liftVec2M_rel` / `mapRangeM_rel_eq`. -/
+/-- Binary vector lifting simulation via `sVecLoop_ok`. -/
 private theorem sVecBin_ok {ins : PI} (f : B → SV → SV → LaneOut) (cf : Val → Val → R Val)
     {b : B} {xs ys : Array SV} {cvs dvs : Array Val}
     (hrx : RegsOK V xs cvs) (hry : RegsOK V ys dvs)
@@ -784,34 +679,19 @@ private theorem sVecBin_ok {ins : PI} (f : B → SV → SV → LaneOut) (cf : Va
   unfold sVecBin
   by_cases hsz : xs.size = ys.size
   · have hszc : cvs.size = dvs.size := hrx.1.symm.trans (hsz.trans hry.1)
-    simp only [show (xs.size != ys.size) = false by simp [hsz], Bool.false_eq_true, ↓reduceIte]
-    let fM : (i : Nat) → i < xs.size → MonoLaneM SV := fun i hi =>
-      ⟨fun b0 => (f b0 xs[i] (ys[i]'(hsz ▸ hi))).toT, fun b0 => by
-        have h := (hf b0 i hi (hsz ▸ hi) (hrx.1 ▸ hi) (hszc ▸ hrx.1 ▸ hi)).mono
-        cases hfx : f b0 xs[i] (ys[i]'(hsz ▸ hi)) <;> rw [hfx] at h <;> exact h⟩
-    have hrel := mapRangeM_rel_eq (laneRelEnv E tgt ins V bF) hrx.1
-      (f := fM) (g := fun i hi => cf cvs[i] (dvs[i]'(hszc ▸ hi)))
-      fun i h1 h2 b0 => laneOKT_of_laneOK.mpr (hf b0 i h1 (hsz ▸ h1) h2 (hszc ▸ h2))
-    have hbind := (laneRelEnv E tgt ins V bF).rel_bind hrel fun out cout hout =>
-      (laneRelEnv E tgt ins V bF).rel_pure (RegOK.mkVec hout)
-    have heq := laneLoop_eq_mapRangeGo xs.size fM (sVecBin.go f xs ys)
-      (fun i b0 acc h => by unfold sVecBin.go; simp [h])
-      (fun i hi b0 acc => by conv => lhs; unfold sVecBin.go
-                             simp only [hi, show i < ys.size by omega, ↓reduceDIte, fM]
-                             cases f b0 xs[i] (ys[i]'(by omega)) <;> rfl)
-      xs.size 0 b #[] (by omega)
-    have hconc : (mapRangeM cvs.size (fun i hi => cf cvs[i] (dvs[i]'(hszc ▸ hi))) >>= fun out => pure (Val.vec out)) =
-        lift2 cf (.vec cvs) (.vec dvs) := by
-      have hzip : (cvs.zip dvs).size = cvs.size := by simp [Array.size_zip, hszc]
-      have hmap : mapRangeM cvs.size (fun i hi => cf cvs[i] (dvs[i]'(hszc ▸ hi))) =
-          (cvs.zip dvs).mapM (fun ab => cf ab.1 ab.2) := by
-        rw [← mapRangeM_eq_array_mapM (cvs.zip dvs) (fun ab => cf ab.1 ab.2)]
-        exact mapRangeM_congr hzip.symm _ _ fun i _ _ => by rw [Array.getElem_zip]
-      simp only [lift2, hszc]; rw [hmap]
-      cases (cvs.zip dvs).mapM (fun ab => cf ab.1 ab.2) <;>
-        simp [bind, Except.bind, pure, Except.pure, Functor.map, Except.map]
-    rw [← laneOKT_of_laneOK, heq, ← hconc]; exact hbind b
-  · simp only [show (xs.size != ys.size) = true by simp [hsz], ↓reduceIte]; trivial
+    simp only [hsz, ↓reduceDIte]
+    have hzip : (cvs.zip dvs).size = xs.size := by simp [Array.size_zip, hszc, hrx.1]
+    have hmap : lift2 cf (.vec cvs) (.vec dvs) =
+        Val.vec <$> (List.range xs.size).toArray.mapM (fun i => cf cvs[i]! dvs[i]!) := by
+      simp only [lift2, hszc, beq_self_eq_true, ↓reduceIte]
+      rw [← hzip, array_mapM_eq_range (cvs.zip dvs) (fun ab => cf ab.1 ab.2) (fun i => cf cvs[i]! dvs[i]!)
+        fun i hi => by
+          have h1 : i < cvs.size := by rw [hzip, hrx.1] at hi; exact hi
+          simp [Array.getElem_zip, h1, hszc ▸ h1]]
+    rw [hmap]
+    exact sVecLoop_ok xs.size _ _ b fun i hi b0 => by
+      simpa [hrx.1 ▸ hi, hszc ▸ hrx.1 ▸ hi] using hf b0 i hi (hsz ▸ hi) (hrx.1 ▸ hi) (hszc ▸ hrx.1 ▸ hi)
+  · simp only [hsz, ↓reduceDIte]; trivial
 
 private theorem unset_false_of_hasUndef_false {sv : SV} (h : sv.hasUndef = false) :
     sv.unset = false := by
@@ -844,84 +724,7 @@ private theorem asVec_hasUndef_false {sv : SV} {es : Array SV}
     | _ => simp [SV.asVec] at hav
   | _ => simp [SV.asVec] at hav
 
-private theorem finishVecUn_ok {hP : PrivOK ops E.layout} {s : SThread} {m : σ} {b : B}
-    {a : Opnd} (sf : B → SV → LaneOut) (cf : Val → R Val)
-    (hstep : ∀ regs st cm, RegsOK V s.regs regs →
-      step ops p nh (s.th regs st) cm () =
-        cput s regs st (insAt p s.fn s.pc) cm (lift1 cf (fetch regs a)) 0)
-    (hvec : ∀ xs, (sfetch s.regs a).asVec = some xs →
-      ∀ b0 i (h1 : i < xs.size) {vx}, RegOK V xs[i] vx →
-        LaneOK E tgt (insAt p s.fn s.pc) V bF b0 (cf vx) (sf b0 xs[i]))
-    (hscal : ∀ {vx}, RegOK V (sfetch s.regs a) vx →
-      LaneOK E tgt (insAt p s.fn s.pc) V bF b (cf vx) (sf b (sfetch s.regs a))) :
-    StepOK ops p E tgt ans fa V bF hP s m b
-      (match (sfetch s.regs a).asVec with
-       | some xs => finishLane E tgt (insAt p s.fn s.pc) s m (sVecUn sf b xs)
-       | none => finishLane E tgt (insAt p s.fn s.pc) s m (sf b (sfetch s.regs a))) := by
-  cases hva : (sfetch s.regs a).asVec with
-  | some xs =>
-    have hok : ∀ {cvs}, RegsOK V xs cvs →
-        LaneOK E tgt (insAt p s.fn s.pc) V bF b (lift1 cf (.vec cvs)) (sVecUn sf b xs) :=
-      fun hrx => sVecUn_ok _ _ hrx fun b0 i h1 h1' => hvec xs hva b0 i h1 (hrx.2 i h1 h1')
-    refine finishLane_of_ok ?_ fun regs st cm hr _ _ => ?_
-    · obtain ⟨regs0, hr0⟩ := regsOK_inhabited V s.regs
-      obtain ⟨_, _, hrx⟩ := asVec_some hva (hr0.fetch a); exact ⟨_, hok hrx⟩
-    · obtain ⟨_, hfa, hrx⟩ := asVec_some hva (hr.fetch a)
-      exact ⟨_, by rw [hstep regs st cm hr, hfa], hok hrx⟩
-  | none =>
-    refine finishLane_of_ok ?_ fun regs st cm hr _ _ => ?_
-    · obtain ⟨_, hvx⟩ := regOK_inhabited V (sfetch s.regs a); exact ⟨_, hscal hvx⟩
-    · have hnv := asVec_none hva (hr.fetch a)
-      have hlift : lift1 cf (fetch regs a) = cf (fetch regs a) := by
-        cases h1 : fetch regs a <;> simp [lift1]; exact absurd h1 (hnv _)
-      exact ⟨_, by rw [hstep regs st cm hr, hlift], hscal (hr.fetch a)⟩
-
-private theorem finishVecBin_ok {hP : PrivOK ops E.layout} {s : SThread} {m : σ} {b : B}
-    {a c : Opnd} {msg : String} (sf : B → SV → SV → LaneOut) (cf : Val → Val → R Val)
-    (hstep : ∀ regs st cm, RegsOK V s.regs regs →
-      step ops p nh (s.th regs st) cm () =
-        cput s regs st (insAt p s.fn s.pc) cm (lift2 cf (fetch regs a) (fetch regs c)) 0)
-    (hvec : ∀ xs ys, (sfetch s.regs a).asVec = some xs → (sfetch s.regs c).asVec = some ys →
-      ∀ b0 i (h1 : i < xs.size) (h2 : i < ys.size) {vx vy},
-        RegOK V xs[i] vx → RegOK V ys[i] vy →
-        LaneOK E tgt (insAt p s.fn s.pc) V bF b0 (cf vx vy) (sf b0 xs[i] ys[i]))
-    (hscal : ∀ {vx vy}, RegOK V (sfetch s.regs a) vx → RegOK V (sfetch s.regs c) vy →
-      LaneOK E tgt (insAt p s.fn s.pc) V bF b (cf vx vy) (sf b (sfetch s.regs a) (sfetch s.regs c))) :
-    StepOK ops p E tgt ans fa V bF hP s m b
-      (match (sfetch s.regs a).asVec, (sfetch s.regs c).asVec with
-       | some xs, some ys => finishLane E tgt (insAt p s.fn s.pc) s m (sVecBin sf b xs ys)
-       | none, none => finishLane E tgt (insAt p s.fn s.pc) s m (sf b (sfetch s.regs a) (sfetch s.regs c))
-       | _, _ => .stop msg) := by
-  cases hva : (sfetch s.regs a).asVec with
-  | some xs =>
-    cases hvc : (sfetch s.regs c).asVec with
-    | none => trivial
-    | some ys =>
-      have hok : ∀ {cvs dvs}, RegsOK V xs cvs → RegsOK V ys dvs →
-          LaneOK E tgt (insAt p s.fn s.pc) V bF b (lift2 cf (.vec cvs) (.vec dvs)) (sVecBin sf b xs ys) :=
-        fun hrx hry => sVecBin_ok _ _ hrx hry fun b0 i h1 h2 h1' h2' =>
-          hvec xs ys hva hvc b0 i h1 h2 (hrx.2 i h1 h1') (hry.2 i h2 h2')
-      refine finishLane_of_ok ?_ fun regs st cm hr _ _ => ?_
-      · obtain ⟨regs0, hr0⟩ := regsOK_inhabited V s.regs
-        obtain ⟨_, _, hrx⟩ := asVec_some hva (hr0.fetch a)
-        obtain ⟨_, _, hry⟩ := asVec_some hvc (hr0.fetch c); exact ⟨_, hok hrx hry⟩
-      · obtain ⟨_, hfa, hrx⟩ := asVec_some hva (hr.fetch a)
-        obtain ⟨_, hfc, hry⟩ := asVec_some hvc (hr.fetch c)
-        exact ⟨_, by rw [hstep regs st cm hr, hfa, hfc], hok hrx hry⟩
-  | none =>
-    cases hvc : (sfetch s.regs c).asVec with
-    | some _ => trivial
-    | none =>
-      refine finishLane_of_ok ?_ fun regs st cm hr _ _ => ?_
-      · obtain ⟨_, hvx⟩ := regOK_inhabited V (sfetch s.regs a)
-        obtain ⟨_, hvy⟩ := regOK_inhabited V (sfetch s.regs c); exact ⟨_, hscal hvx hvy⟩
-      · have hnv1 := asVec_none hva (hr.fetch a); have hnv2 := asVec_none hvc (hr.fetch c)
-        have hlift : lift2 cf (fetch regs a) (fetch regs c) = cf (fetch regs a) (fetch regs c) := by
-          cases h1 : fetch regs a <;> cases h2 : fetch regs c <;> simp [lift2]
-          all_goals first | exact absurd h1 (hnv1 _) | exact absurd h2 (hnv2 _)
-        exact ⟨_, by rw [hstep regs st cm hr, hlift], hscal (hr.fetch a) (hr.fetch c)⟩
-
-/-- Shared step combinator for unary pure instructions (`fneg`, non-bitcast `cast`). -/
+/-- Shared step combinator for `sPureUn` (`fneg`, non-bitcast `cast`). -/
 private theorem pureUnStep_ok {hP : PrivOK ops E.layout} {s : SThread} {m : σ} {b : B}
     {a : Opnd} (sf : B → SV → LaneOut) (cf : Val → R Val)
     (hunset : ∀ regs st cm, RegsOK V s.regs regs → isUnset (fetch regs a) = true →
@@ -934,12 +737,8 @@ private theorem pureUnStep_ok {hP : PrivOK ops E.layout} {s : SThread} {m : σ} 
     (hlane : ∀ b0 sx vx, RegOK V sx vx → sx.hasUndef = false →
       LaneOK E tgt (insAt p s.fn s.pc) V bF b0 (cf vx) (sf b0 sx)) :
     StepOK ops p E tgt ans fa V bF hP s m b
-      (if (sfetch s.regs a).unset then
-         sfault E tgt (insAt p s.fn s.pc) b (.unsupported "use of a local before its definition")
-       else if (sfetch s.regs a).hasUndef then .stop "undef operand"
-       else match (sfetch s.regs a).asVec with
-       | some xs => finishLane E tgt (insAt p s.fn s.pc) s m (sVecUn sf b xs)
-       | none => finishLane E tgt (insAt p s.fn s.pc) s m (sf b (sfetch s.regs a))) := by
+      (sPureUn E tgt (insAt p s.fn s.pc) s m b sf (sfetch s.regs a)) := by
+  unfold sPureUn
   by_cases hu : (sfetch s.regs a).unset = true
   · simp only [hu, ↓reduceIte]
     exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ _ =>
@@ -949,57 +748,31 @@ private theorem pureUnStep_ok {hP : PrivOK ops E.layout} {s : SThread} {m : σ} 
     · simp only [hud, ↓reduceIte]; trivial
     · simp only [hud, Bool.false_eq_true, ↓reduceIte]
       have hux : (sfetch s.regs a).hasUndef = false := Bool.eq_false_iff.mpr hud
-      exact finishVecUn_ok sf cf
-        (fun regs st cm hr => hstep regs st cm hr
-          (by rw [← (hr.fetch a).unset]; exact unset_false_of_hasUndef_false hux)
-          ((hr.fetch a).hasUndef_false hux))
-        (fun _ hva b0 _ h1 _ hx => hlane b0 _ _ hx (asVec_hasUndef_false hva hux h1))
-        (fun hx => hlane b _ _ hx hux)
+      have hst : ∀ regs st cm, RegsOK V s.regs regs →
+          step ops p nh (s.th regs st) cm () =
+            cput s regs st (insAt p s.fn s.pc) cm (lift1 cf (fetch regs a)) 0 := fun regs st cm hr =>
+        hstep regs st cm hr (by rw [← (hr.fetch a).unset]; exact unset_false_of_hasUndef_false hux)
+          ((hr.fetch a).hasUndef_false hux)
+      cases hva : (sfetch s.regs a).asVec with
+      | some xs =>
+        have hok : ∀ {cvs}, RegsOK V xs cvs →
+            LaneOK E tgt (insAt p s.fn s.pc) V bF b (lift1 cf (.vec cvs)) (sVecUn sf b xs) :=
+          fun hrx => sVecUn_ok _ _ hrx fun b0 i h1 h1' =>
+            hlane b0 _ _ (hrx.2 i h1 h1') (asVec_hasUndef_false hva hux h1)
+        refine finishLane_of_ok ?_ fun regs st cm hr _ _ => ?_
+        · obtain ⟨regs0, hr0⟩ := regsOK_inhabited V s.regs
+          obtain ⟨_, _, hrx⟩ := asVec_some hva (hr0.fetch a); exact ⟨_, hok hrx⟩
+        · obtain ⟨_, hfa, hrx⟩ := asVec_some hva (hr.fetch a)
+          exact ⟨_, by rw [hst regs st cm hr, hfa], hok hrx⟩
+      | none =>
+        refine finishLane_of_ok ?_ fun regs st cm hr _ _ => ?_
+        · obtain ⟨_, hvx⟩ := regOK_inhabited V (sfetch s.regs a); exact ⟨_, hlane b _ _ hvx hux⟩
+        · have hnv := asVec_none hva (hr.fetch a)
+          have hlift : lift1 cf (fetch regs a) = cf (fetch regs a) := by
+            cases h1 : fetch regs a <;> simp [lift1]; exact absurd h1 (hnv _)
+          exact ⟨_, by rw [hst regs st cm hr, hlift], hlane b _ _ (hr.fetch a) hux⟩
 
-/-- Shared step combinator for binary pure instructions (`ibin`, `icmp`, `fbin`). -/
-private theorem pureBinStep_ok {hP : PrivOK ops E.layout} {s : SThread} {m : σ} {b : B}
-    {a c : Opnd} {msg : String} (sf : B → SV → SV → LaneOut) (cf : Val → Val → R Val)
-    (hunset : ∀ regs st cm, RegsOK V s.regs regs →
-      (isUnset (fetch regs a) || isUnset (fetch regs c)) = true →
-      step ops p nh (s.th regs st) cm () =
-        cfault s regs st (insAt p s.fn s.pc) cm (.unsupported "use of a local before its definition"))
-    (hstep : ∀ regs st cm, RegsOK V s.regs regs →
-      isUnset (fetch regs a) = false → isUnset (fetch regs c) = false →
-      Eval.hasUndef (fetch regs a) = false → Eval.hasUndef (fetch regs c) = false →
-      step ops p nh (s.th regs st) cm () =
-        cput s regs st (insAt p s.fn s.pc) cm (lift2 cf (fetch regs a) (fetch regs c)) 0)
-    (hlane : ∀ b0 sx sy vx vy, RegOK V sx vx → RegOK V sy vy →
-      sx.hasUndef = false → sy.hasUndef = false →
-      LaneOK E tgt (insAt p s.fn s.pc) V bF b0 (cf vx vy) (sf b0 sx sy)) :
-    StepOK ops p E tgt ans fa V bF hP s m b
-      (if (sfetch s.regs a).unset || (sfetch s.regs c).unset then
-         sfault E tgt (insAt p s.fn s.pc) b (.unsupported "use of a local before its definition")
-       else if (sfetch s.regs a).hasUndef || (sfetch s.regs c).hasUndef then .stop "undef operand"
-       else match (sfetch s.regs a).asVec, (sfetch s.regs c).asVec with
-       | some xs, some ys => finishLane E tgt (insAt p s.fn s.pc) s m (sVecBin sf b xs ys)
-       | none, none => finishLane E tgt (insAt p s.fn s.pc) s m (sf b (sfetch s.regs a) (sfetch s.regs c))
-       | _, _ => .stop msg) := by
-  by_cases hu : ((sfetch s.regs a).unset || (sfetch s.regs c).unset) = true
-  · simp only [hu, ↓reduceIte]
-    exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ _ =>
-      hunset regs st cm hr (by rw [← (hr.fetch a).unset, ← (hr.fetch c).unset]; exact hu)
-  · simp only [hu, Bool.false_eq_true, ↓reduceIte]
-    by_cases hud : ((sfetch s.regs a).hasUndef || (sfetch s.regs c).hasUndef) = true
-    · simp only [hud, ↓reduceIte]; trivial
-    · simp only [hud, Bool.false_eq_true, ↓reduceIte]
-      have ⟨hux, huy⟩ : (sfetch s.regs a).hasUndef = false ∧ (sfetch s.regs c).hasUndef = false :=
-        Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr hud)
-      exact finishVecBin_ok sf cf
-        (fun regs st cm hr => hstep regs st cm hr
-          (by rw [← (hr.fetch a).unset]; exact unset_false_of_hasUndef_false hux)
-          (by rw [← (hr.fetch c).unset]; exact unset_false_of_hasUndef_false huy)
-          ((hr.fetch a).hasUndef_false hux) ((hr.fetch c).hasUndef_false huy))
-        (fun _ _ hva hvc b0 _ h1 h2 _ _ hx hy =>
-          hlane b0 _ _ _ _ hx hy (asVec_hasUndef_false hva hux h1) (asVec_hasUndef_false hvc huy h2))
-        (fun hx hy => hlane b _ _ _ _ hx hy hux huy)
-
-/-- Shared binary pure-op step proof when `pv` matches the standard `isUnset`/`lift2` pattern
-(shared by `sibin_ok`, `sicmp_ok`, and `fbin`). -/
+/-- Shared step combinator for `sPureBin` (`ibin`, `icmp`, `fbin`). -/
 private theorem pureBinStep_pv {hP : PrivOK ops E.layout} {s : SThread} {m : σ} {b : B}
     {a c : Opnd} {msg : String} (sf : B → SV → SV → LaneOut) (cf : Val → Val → R Val)
     (hpo : pureOpnds (insAt p s.fn s.pc).op = some #[a, c])
@@ -1014,30 +787,58 @@ private theorem pureBinStep_pv {hP : PrivOK ops E.layout} {s : SThread} {m : σ}
       sx.hasUndef = false → sy.hasUndef = false →
       LaneOK E tgt (insAt p s.fn s.pc) V bF b0 (cf vx vy) (sf b0 sx sy)) :
     StepOK ops p E tgt ans fa V bF hP s m b
-      (if (sfetch s.regs a).unset || (sfetch s.regs c).unset then
-         sfault E tgt (insAt p s.fn s.pc) b (.unsupported "use of a local before its definition")
-       else if (sfetch s.regs a).hasUndef || (sfetch s.regs c).hasUndef then .stop "undef operand"
-       else match (sfetch s.regs a).asVec, (sfetch s.regs c).asVec with
-       | some xs, some ys => finishLane E tgt (insAt p s.fn s.pc) s m (sVecBin sf b xs ys)
-       | none, none => finishLane E tgt (insAt p s.fn s.pc) s m (sf b (sfetch s.regs a) (sfetch s.regs c))
-       | _, _ => .stop msg) :=
-  pureBinStep_ok sf cf
-    (fun regs st cm _ hu => by rw [step_pure ops p s regs st cm hpo, pvK_eq, hpv (fetch regs) hu]; rfl)
-    (fun regs st cm _ hu1 hu2 hd1 hd2 => by
-      rw [step_pure ops p s regs st cm hpo, pvK_eq, hpvOk (fetch regs) hu1 hu2 hd1 hd2]; rfl)
-    hlane
+      (sPureBin E tgt (insAt p s.fn s.pc) s m b sf (sfetch s.regs a) (sfetch s.regs c) msg) := by
+  unfold sPureBin
+  by_cases hu : ((sfetch s.regs a).unset || (sfetch s.regs c).unset) = true
+  · simp only [hu, ↓reduceIte]
+    exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ _ => by
+      rw [step_pure ops p s regs st cm hpo, pvK_eq,
+        hpv (fetch regs) (by rw [← (hr.fetch a).unset, ← (hr.fetch c).unset]; exact hu)]; rfl
+  · simp only [hu, Bool.false_eq_true, ↓reduceIte]
+    by_cases hud : ((sfetch s.regs a).hasUndef || (sfetch s.regs c).hasUndef) = true
+    · simp only [hud, ↓reduceIte]; trivial
+    · simp only [hud, Bool.false_eq_true, ↓reduceIte]
+      have ⟨hux, huy⟩ : (sfetch s.regs a).hasUndef = false ∧ (sfetch s.regs c).hasUndef = false :=
+        Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr hud)
+      have hst : ∀ regs st cm, RegsOK V s.regs regs →
+          step ops p nh (s.th regs st) cm () =
+            cput s regs st (insAt p s.fn s.pc) cm (lift2 cf (fetch regs a) (fetch regs c)) 0 := fun regs st cm hr => by
+        rw [step_pure ops p s regs st cm hpo, pvK_eq,
+          hpvOk (fetch regs)
+            (by rw [← (hr.fetch a).unset]; exact unset_false_of_hasUndef_false hux)
+            (by rw [← (hr.fetch c).unset]; exact unset_false_of_hasUndef_false huy)
+            ((hr.fetch a).hasUndef_false hux) ((hr.fetch c).hasUndef_false huy)]; rfl
+      cases hva : (sfetch s.regs a).asVec with
+      | some xs =>
+        cases hvc : (sfetch s.regs c).asVec with
+        | none => trivial
+        | some ys =>
+          have hok : ∀ {cvs dvs}, RegsOK V xs cvs → RegsOK V ys dvs →
+              LaneOK E tgt (insAt p s.fn s.pc) V bF b (lift2 cf (.vec cvs) (.vec dvs)) (sVecBin sf b xs ys) :=
+            fun hrx hry => sVecBin_ok _ _ hrx hry fun b0 i h1 h2 h1' h2' =>
+              hlane b0 _ _ _ _ (hrx.2 i h1 h1') (hry.2 i h2 h2')
+                (asVec_hasUndef_false hva hux h1) (asVec_hasUndef_false hvc huy h2)
+          refine finishLane_of_ok ?_ fun regs st cm hr _ _ => ?_
+          · obtain ⟨regs0, hr0⟩ := regsOK_inhabited V s.regs
+            obtain ⟨_, _, hrx⟩ := asVec_some hva (hr0.fetch a)
+            obtain ⟨_, _, hry⟩ := asVec_some hvc (hr0.fetch c); exact ⟨_, hok hrx hry⟩
+          · obtain ⟨_, hfa, hrx⟩ := asVec_some hva (hr.fetch a)
+            obtain ⟨_, hfc, hry⟩ := asVec_some hvc (hr.fetch c)
+            exact ⟨_, by rw [hst regs st cm hr, hfa, hfc], hok hrx hry⟩
+      | none =>
+        cases hvc : (sfetch s.regs c).asVec with
+        | some _ => trivial
+        | none =>
+          refine finishLane_of_ok ?_ fun regs st cm hr _ _ => ?_
+          · obtain ⟨_, hvx⟩ := regOK_inhabited V (sfetch s.regs a)
+            obtain ⟨_, hvy⟩ := regOK_inhabited V (sfetch s.regs c); exact ⟨_, hlane b _ _ _ _ hvx hvy hux huy⟩
+          · have hnv1 := asVec_none hva (hr.fetch a); have hnv2 := asVec_none hvc (hr.fetch c)
+            have hlift : lift2 cf (fetch regs a) (fetch regs c) = cf (fetch regs a) (fetch regs c) := by
+              cases h1 : fetch regs a <;> cases h2 : fetch regs c <;> simp [lift2]
+              all_goals first | exact absurd h1 (hnv1 _) | exact absurd h2 (hnv2 _)
+            exact ⟨_, by rw [hst regs st cm hr, hlift], hlane b _ _ _ _ (hr.fetch a) (hr.fetch c) hux huy⟩
 
-/-! ## Integer arithmetic, shifts, division (`sibin`) -/
-
-theorem intMinArg_val (get : Nat → PBV) (w : Nat) : (intMinArg w).val get w = BitVec.intMin w := by
-  apply BitVec.eq_of_toNat_eq; simp [intMinArg, Arg.val, BitVec.intMin, BitVec.toNat_twoPow]
-
-theorem onesArg_val (get : Nat → PBV) (w : Nat) : (onesArg w).val get w = BitVec.allOnes w := by
-  rw [allOnes_eq_ofNat]; rfl
-
-theorem smtSDiv_ne {w : Nat} (x y : BitVec w) (hy : y ≠ 0) : x.smtSDiv y = x.sdiv y := by
-  unfold BitVec.smtSDiv BitVec.sdiv BitVec.smtUDiv
-  cases x.msb <;> cases y.msb <;> simp <;> intro h <;> exact absurd h hy
+/-! ## Integer arithmetic, shifts, division (`sibin`, via `CoreExec.intBinCore_sound`) -/
 
 private theorem not_holds_false {env : Nat → Nat} (G : Good env V bF ans) {b : B} {a : Arg}
     (h : ((b.node { op := .not, w := 1, a }).1.assume (b.node { op := .not, w := 1, a }).2).le bF) :
@@ -1062,500 +863,114 @@ private theorem assume_eq_imm {env : Nat → Nat} (G : Good env V bF ans) {b b1 
   · simp [hbb, BitVec.ofBool] at ha
   · exact beq_iff_eq.mp hbb
 
-private theorem roundtripNe_ok {env : Nat → Nat} (G : Good env V bF ans) (b0 : B)
-    (o : Symb.Op) (w : Nat) (r xa ya : Arg) (fv : BitVec w)
-    (hfv : b0.le bF → ∀ k, ({ op := o, w, a := r, b := ya } : Node).sem k env V = fv) :
-    let mk := fun b0 : B =>
-      let (b0, bk) := b0.node { op := o, w, a := r, b := ya }
-      let (b0, eq) := b0.node { op := .eq, w := 1, aw := w, a := bk, b := xa }
-      b0.node { op := .not, w := 1, a := eq }
-    b0.le (mk b0).1 ∧ (mk b0).1.vars = b0.vars ∧
-      ((mk b0).1.le bF → ((mk b0).2.val V 1).getLsbD 0 = (fv != xa.val V w)) := by
-  dsimp only
-  refine ⟨B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _) (B.le_node _ _)), rfl, fun hle => ?_⟩
-  have hle2 := B.le_of_node hle; have hle1 := B.le_of_node hle2
-  rw [G.val_at hle 1]
-  simp only [Node.sem, G.val_at hle2 1, BitVec.setWidth_eq, ProofUtil.bv_not_ofBool_lsb]
-  rw [G.val_at hle1 w, hfv (B.le_of_node hle1)]; simp only [BitVec.setWidth_eq]; rfl
+/-- State-free lane relation lifting `CoreExec.IntBinPolicy.Sound` to `LaneOK`. -/
+private def laneResOK (E : Env) (tgt : Target) (ins : PI) (V : Nat → PBV) {w : Nat}
+    (cf : R (PoisonOr (BitVec w))) : LaneRes → Prop
+  | .ok sv => ∃ v, cf.map (ofW w) = .ok v ∧ RegOK V sv v
+  | .fault f => cf.map (ofW w) = .error f
+  | .hit c => holds V c → ∃ f, cf.map (ofW w) = .error f ∧ tgt.hit E (.fault f ins.line) = true
+  | .stop _ => True
 
-/-- Shared overflow/exact poison-guard combinator used by `add`/`sub`/`mul`, shifts, and exact `udiv`/`sdiv`. -/
-private theorem ovfGuard_ok {env : Nat → Nat} (G : Good env V bF ans) (ins : PI) (b b0 : B)
-    (hb0 : b.le b0) (hv0 : b0.vars = b.vars) (w : Nat) (opB : Bool)
-    (ov? : Option (B × Arg)) (cf : R Val) (res : BitVec w)
-    (mkOk : B → LaneOut)
-    (hov : match ov? with
-      | none => opB = false
-      | some bo => OvfSpec V bF b0 bo opB)
-    (hcf : b0.le bF → cf = .ok (if opB then .poison (.int w) else .int w (u64 res)))
-    (hmk : ∀ b', b0.le b' → b'.vars = b0.vars →
-      LaneOK E tgt ins V bF b' (.ok (.int w (u64 res))) (mkOk b')) :
-    LaneOK E tgt ins V bF b cf
-      ((fun
-        | none => mkOk b0
-        | some (b1, ov) =>
-          if b1.bit ov then .ok (b1.assume ov) (.conc (.poison (.int w)))
-          else let (b2, nov) := b1.node { op := .not, w := 1, a := ov }; mkOk (b2.assume nov)) ov?) := by
-  cases ov? with
-  | none =>
-    have hm := hmk b0 (B.le_refl _) rfl
-    cases hmo : mkOk b0 with
-    | stop _ => trivial
-    | ok b' sv =>
-      rw [hmo] at hm; obtain ⟨hlm, hvm, hrm⟩ := hm
-      refine ⟨B.le_trans hb0 hlm, hvm.trans hv0, fun hle => ?_⟩
-      obtain ⟨v, hv, hrv⟩ := hrm hle; cases hv
-      exact ⟨_, by rw [hcf (B.le_trans hlm hle), hov]; rfl, hrv⟩
-    | fault _ _ | hit _ _ =>
-      rw [hmo] at hm; obtain ⟨hlm, hvm, hrm⟩ := hm
-      refine ⟨B.le_trans hb0 hlm, hvm.trans hv0, ?_⟩
-      first
-      | exact fun hle => by have := hrm hle; cases this
-      | exact fun hle hc => by obtain ⟨_, hf, _⟩ := hrm hle hc; cases hf
-  | some bo =>
-    obtain ⟨b1, ov⟩ := bo; dsimp only [OvfSpec] at hov; obtain ⟨hle1, hv1, hovVal⟩ := hov
-    by_cases hbit : b1.bit ov = true
-    · simp only [hbit, ↓reduceIte]
-      refine ⟨B.le_trans hb0 (B.le_trans hle1 (B.le_assume _ _)), by simpa [hv1] using hv0, fun hle => ?_⟩
-      have h1 := G.assumed hle; simp only [holds, hovVal (B.le_of_assume hle)] at h1
-      exact ⟨.poison (.int w), by rw [hcf (B.le_trans hle1 (B.le_of_assume hle)), h1]; rfl, RegOK.mkConc _⟩
-    · simp only [hbit, Bool.false_eq_true, ↓reduceIte]
-      let b2 := (b1.node { op := .not, w := 1, a := ov }).1.assume (b1.node { op := .not, w := 1, a := ov }).2
-      have hle2 : b1.le b2 := B.le_trans (B.le_node _ _) (B.le_assume _ _)
-      have hm := hmk b2 (B.le_trans hle1 hle2) (by simp [b2, hv1])
-      cases hmo : mkOk b2 with
-      | stop _ => trivial
-      | ok b' sv =>
-        rw [hmo] at hm; obtain ⟨hlm, hvm, hrm⟩ := hm
-        refine ⟨B.le_trans hb0 (B.le_trans hle1 (B.le_trans hle2 hlm)),
-          by rw [hvm]; simp [b2, hv1, hv0], fun hle => ?_⟩
-        have hle2F := B.le_trans hlm hle
-        have hle1F := B.le_of_node (B.le_of_assume hle2F)
-        have h0 := not_holds_false G hle2F; rw [hovVal hle1F] at h0
-        obtain ⟨v, hv, hrv⟩ := hrm hle; cases hv
-        exact ⟨_, by rw [hcf (B.le_trans hle1 hle1F), h0]; rfl, hrv⟩
-      | fault _ _ | hit _ _ =>
-        rw [hmo] at hm; obtain ⟨hlm, hvm, hrm⟩ := hm
-        refine ⟨B.le_trans hb0 (B.le_trans hle1 (B.le_trans hle2 hlm)),
-          by rw [hvm]; simp [b2, hv1, hv0], ?_⟩
-        first
-        | exact fun hle => by have := hrm hle; cases this
-        | exact fun hle hc => by obtain ⟨_, hf, _⟩ := hrm hle hc; cases hf
+private theorem bBvLogic_run {α : Type} {m : StateM B α} {P : α → Prop}
+    (h : (bBvLogic bF).Wp m P) (b : B) {a : α} {b' : B} (hrun : m.run b = (a, b')) :
+    BStep b b' ∧ (b'.le bF → P a) := by
+  have h0 := h b; rwa [hrun] at h0
 
-private theorem exactShift_ovf_ok {env : Nat → Nat} (G : Good env V bF ans) (b2 : B)
-    (exact : Bool) (w : Nat) (xa ya : Arg) :
-    match (if exact then
-        let (b0, ls) := b2.node { op := .lshr, w, a := xa, b := ya }
-        let (b0, bk) := b0.node { op := .shl, w, a := ls, b := ya }
-        let (b0, eq) := b0.node { op := .eq, w := 1, aw := w, a := bk, b := xa }
-        some (b0.node { op := .not, w := 1, a := eq })
-      else none) with
-    | none => (exact && (((xa.val V w >>> ya.val V w) <<< ya.val V w) != xa.val V w)) = false
-    | some bo => OvfSpec V bF b2 bo
-          (exact && (((xa.val V w >>> ya.val V w) <<< ya.val V w) != xa.val V w)) := by
-  cases exact
-  · rfl
-  · simp only [↓reduceIte]
-    cases h1 : b2.node { op := .lshr, w, a := xa, b := ya } with | mk bn1 ls =>
-    obtain ⟨hl1, hv1'⟩ := B.le_node_eq h1
-    obtain ⟨hlr, hvr, hvalr⟩ := roundtripNe_ok G bn1 .shl w ls xa ya ((xa.val V w >>> ya.val V w) <<< ya.val V w)
-      fun hle _ => by simp [Node.sem, G.val_node h1 hle w]
-    exact ⟨B.le_trans hl1 hlr, by rw [hvr, hv1'], hvalr⟩
+private theorem laneOK_of_runLane {ins : PI} {b : B} {w : Nat} {cf : R (PoisonOr (BitVec w))}
+    {m : StateM B LaneRes} (h : (bBvLogic bF).Wp m (laneResOK E tgt ins V cf)) :
+    LaneOK E tgt ins V bF b (cf.map (ofW w)) (runLane b m) := by
+  unfold runLane
+  cases hm : m.run b with | mk r b' =>
+  have ⟨hs, hp⟩ := bBvLogic_run h b hm
+  cases r with
+  | stop _ => trivial
+  | ok _ | fault _ | hit _ => exact ⟨hs.1, hs.2, hp⟩
 
-private theorem sibinShift_ok {env : Nat → Nat} (G : Good env V bF ans) (ins : PI) (b : B)
-    (op : BinOp) (fl : Flags) {w : Nat} (xa ya : Arg)
-    (hop : op = .shl ∨ op = .lshr ∨ op = .ashr) :
-    LaneOK E tgt ins V bF b
-      ((binSpec op (Concrete.intFlags fl) (.value (xa.val V w)) (.value (ya.val V w))).map (ofW w))
-      (let f := Concrete.intFlags fl
-       let (b, c) := b.node { op := .ult, w := 1, aw := w, a := ya, b := .imm w }
-       if !b.bit c then
-         let (b, nc) := b.node { op := .not, w := 1, a := c }
-         .ok (b.assume nc) (.conc (.poison (.int w)))
-       else
-       let b := b.assume c
-       let (b, r) := b.node
-         { op := match op with | .shl => .shl | .lshr => .lshr | _ => .ashr, w, a := xa, b := ya }
-       let ov? : Option (B × Arg) := match op with
-         | .shl =>
-           b.flagOvf f.nsw f.nuw
-             (fun b =>
-               let (b, bk) := b.node { op := .ashr, w, a := r, b := ya }
-               let (b, eq) := b.node { op := .eq, w := 1, aw := w, a := bk, b := xa }
-               b.node { op := .not, w := 1, a := eq })
-             (fun b =>
-               let (b, bk) := b.node { op := .lshr, w, a := r, b := ya }
-               let (b, eq) := b.node { op := .eq, w := 1, aw := w, a := bk, b := xa }
-               b.node { op := .not, w := 1, a := eq })
-         | .lshr | .ashr =>
-           if f.exact then
-             let (b, ls) := b.node { op := .lshr, w, a := xa, b := ya }
-             let (b, bk) := b.node { op := .shl, w, a := ls, b := ya }
-             let (b, eq) := b.node { op := .eq, w := 1, aw := w, a := bk, b := xa }
-             some (b.node { op := .not, w := 1, a := eq })
-           else none
-         | _ => none
-       match ov? with
-       | none => .ok b (.int w r)
-       | some (b, ov) =>
-         if b.bit ov then .ok (b.assume ov) (.conc (.poison (.int w)))
-         else
-           let (b, nov) := b.node { op := .not, w := 1, a := ov }
-           .ok (b.assume nov) (.int w r)) := by
-  dsimp only; generalize Concrete.intFlags fl = f
-  cases hc : b.node { op := .ult, w := 1, aw := w, a := ya, b := .imm w } with | mk b1 c =>
-  obtain ⟨hle1, hv1⟩ := B.le_node_eq hc
-  have hcVal : ∀ (hle : b1.le bF), (c.val V 1).getLsbD 0 = decide ((ya.val V w).toNat < w) := fun hle => by
-    rw [G.val_node hc hle 1]
-    simp only [Node.sem, BitVec.setWidth_eq, Arg.val_imm, BitVec.ult, BitVec.toNat_ofNat,
-      Nat.mod_eq_of_lt Nat.lt_two_pow_self]
-    cases decide ((ya.val V w).toNat < w) <;> rfl
-  by_cases hbit : (!b1.bit c) = true
+private theorem symGuardSafe_wp {env : Nat → Nat} (G : Good env V bF ans) (ins : PI)
+    {w : Nat} {okB : Bool} {c : Arg} {k : StateM B LaneRes} {cf : R (PoisonOr (BitVec w))}
+    (hfail : okB = false → cf = .ok .poison)
+    (hk : (bBvLogic bF).Wp k fun r => okB = true → laneResOK E tgt ins V cf r) :
+    (bBvLogic bF).Wp (symGuardSafe w c k) fun r =>
+      (c.val V 1).getLsbD 0 = okB → laneResOK E tgt ins V cf r := by
+  intro b
+  dsimp only [symGuardSafe, bBvLogic, StateT.run, bind, StateT.bind, get, getThe, MonadStateOf.get,
+    StateT.get, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet, pure, StateT.pure,
+    Id.run, bBvOps, bNode]
+  by_cases hbit : b.bit c = true
   · simp only [hbit, ↓reduceIte]
-    refine ⟨B.le_trans hle1 (B.le_trans (B.le_node _ _) (B.le_assume _ _)), by simpa using hv1, fun hle => ?_⟩
-    have h0 := not_holds_false G hle; rw [hcVal (B.le_of_node (B.le_of_assume hle))] at h0
-    have hge : w ≤ (ya.val V w).toNat := by simp at h0; omega
-    rcases hop with rfl | rfl | rfl <;>
-      exact ⟨.poison (.int w), by simp [binSpec, IntSpec.lift2, IntSpec.shl, IntSpec.lshr, IntSpec.ashr, hge]; rfl, RegOK.mkConc _⟩
+    have ⟨hs, hp⟩ := hk (b.assume c)
+    exact ⟨bStep_trans ⟨B.le_assume b c, rfl⟩ hs, fun hle hc =>
+      hp hle (by rw [← hc]; exact G.assumed (B.le_trans hs.1 hle))⟩
   · simp only [hbit, Bool.false_eq_true, ↓reduceIte]
-    have hle2 : b1.le (b1.assume c) := B.le_assume _ _
-    cases hrn : (b1.assume c).node
-        { op := match op with | .shl => .shl | .lshr => .lshr | _ => .ashr, w, a := xa, b := ya } with | mk b2 r =>
-    obtain ⟨hle3, hv3'⟩ := B.le_node_eq hrn
-    have hv3 : b2.vars = b.vars := by simpa [B.assume, hv1] using hv3'
-    have hltOf : ∀ (hle : b2.le bF), ¬ w ≤ (ya.val V w).toNat := fun hle => by
-      have ha := G.assumed (B.le_trans hle3 hle)
-      simp only [holds, hcVal (B.le_trans (B.le_trans hle2 hle3) hle)] at ha; simp at ha; omega
-    have hrVal : ∀ (hle : b2.le bF), r.val V w =
-        match op with
-        | .shl => xa.val V w <<< ya.val V w
-        | .lshr => xa.val V w >>> ya.val V w
-        | _ => (xa.val V w).sshiftRight (ya.val V w).toNat := fun hle => by
-      rw [G.val_node hrn hle w]; rcases hop with rfl | rfl | rfl <;> simp [Node.sem, BitVec.sshiftRight']
-    have hmkOk : ∀ b', b2.le b' → b'.vars = b2.vars →
-        LaneOK E tgt ins V bF b'
-          (.ok (.int w (u64 (match op with
-            | .shl => xa.val V w <<< ya.val V w
-            | .lshr => xa.val V w >>> ya.val V w
-            | _ => (xa.val V w).sshiftRight (ya.val V w).toNat)))) (.ok b' (.int w r)) := fun b' hlb' _ =>
-      ⟨B.le_refl _, rfl, fun hle => ⟨_, rfl, by
-        simp only [RegOK, hrVal (B.le_trans hlb' hle)]; rcases hop with rfl | rfl | rfl <;> rfl⟩⟩
-    have hShr : ∀ (shOp : BinOp) (shRes : BitVec w),
-        (b2.le bF → (binSpec shOp f (.value (xa.val V w)) (.value (ya.val V w))).map (ofW w) =
-          .ok (if f.exact && (((xa.val V w >>> ya.val V w) <<< ya.val V w) != xa.val V w)
-               then .poison (.int w) else .int w (u64 shRes))) →
-        (∀ b', b2.le b' → b'.vars = b2.vars →
-          LaneOK E tgt ins V bF b' (.ok (.int w (u64 shRes))) (.ok b' (.int w r))) →
-        LaneOK E tgt ins V bF b
-          ((binSpec shOp f (.value (xa.val V w)) (.value (ya.val V w))).map (ofW w))
-          (match if f.exact then
-               let (b, ls) := b2.node { op := .lshr, w, a := xa, b := ya }
-               let (b, bk) := b.node { op := .shl, w, a := ls, b := ya }
-               let (b, eq) := b.node { op := .eq, w := 1, aw := w, a := bk, b := xa }
-               some (b.node { op := .not, w := 1, a := eq })
-             else none with
-           | none => .ok b2 (.int w r)
-           | some (b, ov) =>
-             if b.bit ov then .ok (b.assume ov) (.conc (.poison (.int w)))
-             else let (b, nov) := b.node { op := .not, w := 1, a := ov }; .ok (b.assume nov) (.int w r)) :=
-      fun _ shRes hcf hmk => ovfGuard_ok G ins b b2 (B.le_trans hle1 (B.le_trans hle2 hle3)) hv3 w _ _ _ shRes
-        (fun b' => .ok b' (.int w r)) (exactShift_ovf_ok G b2 f.exact w xa ya) hcf hmk
-    rcases hop with rfl | rfl | rfl
-    · have hfl := B.flagOvf_le_ok G b2 f.nsw f.nuw
-        (((xa.val V w <<< ya.val V w).sshiftRight (ya.val V w).toNat) != xa.val V w)
-        (((xa.val V w <<< ya.val V w) >>> ya.val V w) != xa.val V w) _ _
-        (fun b0 hb0 => roundtripNe_ok G b0 .ashr w r xa ya _ fun hle _ => by
-          simp [Node.sem, BitVec.sshiftRight', hrVal (B.le_trans hb0 hle)])
-        (fun b0 hb0 => roundtripNe_ok G b0 .lshr w r xa ya _ fun hle _ => by
-          simp [Node.sem, hrVal (B.le_trans hb0 hle)])
-      exact ovfGuard_ok G ins b b2 (B.le_trans hle1 (B.le_trans hle2 hle3)) hv3 w
-        (f.nsw && ((xa.val V w <<< ya.val V w).sshiftRight (ya.val V w).toNat != xa.val V w) ||
-         f.nuw && ((xa.val V w <<< ya.val V w) >>> ya.val V w != xa.val V w))
-        (b2.flagOvf f.nsw f.nuw
-          (fun b => let (b, bk) := b.node { op := .ashr, w, a := r, b := ya }
-                    let (b, eq) := b.node { op := .eq, w := 1, aw := w, a := bk, b := xa }
-                    b.node { op := .not, w := 1, a := eq })
-          (fun b => let (b, bk) := b.node { op := .lshr, w, a := r, b := ya }
-                    let (b, eq) := b.node { op := .eq, w := 1, aw := w, a := bk, b := xa }
-                    b.node { op := .not, w := 1, a := eq }))
-        ((binSpec .shl f (.value (xa.val V w)) (.value (ya.val V w))).map (ofW w))
-        (xa.val V w <<< ya.val V w)
-        (fun b' => .ok b' (.int w r))
-        (by cases hfo : b2.flagOvf f.nsw f.nuw _ _ with
-            | none => rw [hfo] at hfl; dsimp only at hfl; simp [hfl.1, hfl.2]
-            | some bo => rw [hfo] at hfl; exact hfl)
-        (fun hle => by
-          simp only [binSpec, IntSpec.lift2, IntSpec.shl, hltOf hle, ↓reduceIte,
-            bind, pure, Except.pure, Except.map]
-          cases (f.nsw && (xa.val V w <<< ya.val V w).sshiftRight (ya.val V w).toNat != xa.val V w ||
-                 f.nuw && xa.val V w <<< ya.val V w >>> ya.val V w != xa.val V w) <;> rfl) hmkOk
-    · exact hShr .lshr _ (fun hle => by
-        simp only [binSpec, IntSpec.lift2, IntSpec.lshr, hltOf hle, ↓reduceIte,
-          bind, pure, Except.pure, Except.map]
-        cases (f.exact && xa.val V w >>> ya.val V w <<< ya.val V w != xa.val V w) <;> rfl) hmkOk
-    · exact hShr .ashr _ (fun hle => by
-        simp only [binSpec, IntSpec.lift2, IntSpec.ashr, hltOf hle, ↓reduceIte,
-          bind, pure, Except.pure, Except.map]
-        cases (f.exact && xa.val V w >>> ya.val V w <<< ya.val V w != xa.val V w) <;> rfl) hmkOk
+    refine ⟨⟨B.le_trans (B.le_node _ _) (B.le_assume _ _), rfl⟩, fun hle hc => ?_⟩
+    have h0 : okB = false := hc ▸ not_holds_false G hle
+    exact ⟨.poison (.int w), by rw [hfail h0]; rfl, RegOK.mkConc _⟩
 
-private theorem sibinDiv_ok {env : Nat → Nat} (G : Good env V bF ans) (ins : PI) (b : B)
-    (op : BinOp) (fl : Flags) {w : Nat} (hw : 0 < w ∧ w ≤ 64) (xa ya : Arg)
-    (hop : op = .udiv ∨ op = .urem ∨ op = .sdiv ∨ op = .srem) :
-    LaneOK E tgt ins V bF b
-      ((binSpec op (Concrete.intFlags fl) (.value (xa.val V w)) (.value (ya.val V w))).map (ofW w))
-      (let f := Concrete.intFlags fl
-       let (b, z) := b.node { op := .eq, w := 1, aw := w, a := ya, b := .imm 0 }
-       let (b, c) := match op with
-         | .sdiv | .srem =>
-           let (b, x1) := b.node { op := .eq, w := 1, aw := w, a := xa, b := intMinArg w }
-           let (b, y1) := b.node { op := .eq, w := 1, aw := w, a := ya, b := onesArg w }
-           let (b, ov) := b.node { op := .and, w := 1, a := x1, b := y1 }
-           b.node { op := .or, w := 1, a := z, b := ov }
-         | _ => (b, z)
-       if b.bit c then
-         if tgt.kind == .div && tgt.line == ins.line then .hit b c else .stop "division fault"
-       else
-       let (b, nc) := b.node { op := .not, w := 1, a := c }
-       let b := b.assume nc
-       let ex? : Option (B × Arg) := match op with
-         | .udiv => if f.exact then
-             let (b, rem) := b.node { op := .urem, w, a := xa, b := ya }
-             let (b, rz) := b.node { op := .eq, w := 1, aw := w, a := rem, b := .imm 0 }
-             some (b.node { op := .not, w := 1, a := rz })
-           else none
-         | .sdiv => if f.exact then
-             let (b, rem) := b.node { op := .srem, w, a := xa, b := ya }
-             let (b, rz) := b.node { op := .eq, w := 1, aw := w, a := rem, b := .imm 0 }
-             some (b.node { op := .not, w := 1, a := rz })
-           else none
-         | _ => none
-       match ex? with
-       | some (b, ov) =>
-         if b.bit ov then .ok (b.assume ov) (.conc (.poison (.int w)))
-         else
-           let (b, nov) := b.node { op := .not, w := 1, a := ov }
-           let (b, r) := (b.assume nov).node
-             { op := match op with | .udiv => .udiv | .urem => .urem | .sdiv => .sdiv | _ => .srem,
-               w, a := xa, b := ya }
-           .ok b (.int w r)
-       | none =>
-         let (b, r) := b.node
-           { op := match op with | .udiv => .udiv | .urem => .urem | .sdiv => .sdiv | _ => .srem,
-             w, a := xa, b := ya }
-         .ok b (.int w r)) := by
-  dsimp only; generalize Concrete.intFlags fl = f
-  cases hz : b.node { op := .eq, w := 1, aw := w, a := ya, b := .imm 0 } with | mk b1 z =>
-  obtain ⟨hle1, hv1⟩ := B.le_node_eq hz
-  have hzVal : ∀ (hle : b1.le bF), (z.val V 1).getLsbD 0 = (ya.val V w == 0#w) := fun hle => by
-    rw [G.val_node hz hle 1]; simp only [Node.sem, BitVec.setWidth_eq, Arg.val_imm]
-    cases (ya.val V w == 0#w) <;> rfl
-  have hdivF : ∀ (b2 : B) (c : Arg) (hb2 : b1.le b2) (hv2 : b2.vars = b1.vars)
-      (hcVal : ∀ (hle : b2.le bF), (c.val V 1).getLsbD 0 =
-        match op with
-        | .sdiv | .srem => (ya.val V w == 0#w) || ((xa.val V w == BitVec.intMin w) && (ya.val V w == BitVec.allOnes w))
-        | _ => (ya.val V w == 0#w)),
-      LaneOK E tgt ins V bF b
-        ((binSpec op f (.value (xa.val V w)) (.value (ya.val V w))).map (ofW w))
-        (if b2.bit c then
-          if tgt.kind == .div && tgt.line == ins.line then .hit b2 c else .stop "division fault"
-        else
-          let (b3, nc) := b2.node { op := .not, w := 1, a := c }
-          let b3 := b3.assume nc
-          let ex? : Option (B × Arg) := match op with
-            | .udiv => if f.exact then
-                let (b3, rem) := b3.node { op := .urem, w, a := xa, b := ya }
-                let (b3, rz) := b3.node { op := .eq, w := 1, aw := w, a := rem, b := .imm 0 }
-                some (b3.node { op := .not, w := 1, a := rz })
-              else none
-            | .sdiv => if f.exact then
-                let (b3, rem) := b3.node { op := .srem, w, a := xa, b := ya }
-                let (b3, rz) := b3.node { op := .eq, w := 1, aw := w, a := rem, b := .imm 0 }
-                some (b3.node { op := .not, w := 1, a := rz })
-              else none
-            | _ => none
-          match ex? with
-          | some (b4, ov) =>
-            if b4.bit ov then .ok (b4.assume ov) (.conc (.poison (.int w)))
-            else
-              let (b5, nov) := b4.node { op := .not, w := 1, a := ov }
-              let (b6, r) := (b5.assume nov).node
-                { op := match op with | .udiv => .udiv | .urem => .urem | .sdiv => .sdiv | _ => .srem,
-                  w, a := xa, b := ya }
-              .ok b6 (.int w r)
-          | none =>
-            let (b4, r) := b3.node
-              { op := match op with | .udiv => .udiv | .urem => .urem | .sdiv => .sdiv | _ => .srem,
-                w, a := xa, b := ya }
-            .ok b4 (.int w r)) := by
-    intro b2 c hb2 hv2 hcVal
-    by_cases hbit : b2.bit c = true
-    · simp only [hbit, ↓reduceIte]
-      by_cases hk : (tgt.kind == .div && tgt.line == ins.line) = true
-      · simp only [hk, ↓reduceIte]
-        refine ⟨B.le_trans hle1 hb2, hv2.trans hv1, fun hle hc => ?_⟩
-        simp only [holds, hcVal hle] at hc; simp only [Bool.and_eq_true, beq_iff_eq] at hk
-        rcases hop with rfl | rfl | rfl | rfl
-        · exact ⟨.divByZero, by simp [binSpec, IntSpec.liftDiv, show ya.val V w = 0#w by simpa using hc]; rfl,
-            by simp [Target.hit, kindOf, hk.1, hk.2]⟩
-        · exact ⟨.divByZero, by simp [binSpec, IntSpec.liftDiv, show ya.val V w = 0#w by simpa using hc]; rfl,
-            by simp [Target.hit, kindOf, hk.1, hk.2]⟩
-        all_goals
-          simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hc
-          rcases hc with hy | ⟨hx, hy⟩
-          · exact ⟨.divByZero, by simp [binSpec, IntSpec.liftDiv, hy]; rfl,
-              by simp [Target.hit, kindOf, hk.1, hk.2]⟩
-          · exact ⟨.divOverflow, by
-              simp [binSpec, IntSpec.liftDiv, IntSpec.sdiv, IntSpec.srem, hx, hy, Nat.pos_iff_ne_zero.mp hw.1]; rfl,
-              by simp [Target.hit, kindOf, hk.1, hk.2]⟩
-      · simp only [hk, Bool.false_eq_true, ↓reduceIte]; trivial
-    · simp only [hbit, Bool.false_eq_true, ↓reduceIte]
-      let b3 := (b2.node { op := .not, w := 1, a := c }).1.assume (b2.node { op := .not, w := 1, a := c }).2
-      have hle3 : b.le b3 := B.le_trans hle1 (B.le_trans hb2 (B.le_trans (B.le_node _ _) (B.le_assume _ _)))
-      have hv3 : b3.vars = b.vars := by simp [b3, hv2, hv1]
-      have hsafe : ∀ (hle : b3.le bF), ya.val V w ≠ 0#w ∧
-          (op = .sdiv ∨ op = .srem → ¬ (xa.val V w = BitVec.intMin w ∧ ya.val V w = BitVec.allOnes w)) := fun hle => by
-        have h0 := not_holds_false G hle; rw [hcVal (B.le_of_node (B.le_of_assume hle))] at h0
-        rcases hop with rfl | rfl | rfl | rfl
-        · exact ⟨by simpa using h0, fun h => by rcases h with h | h <;> cases h⟩
-        · exact ⟨by simpa using h0, fun h => by rcases h with h | h <;> cases h⟩
-        all_goals
-          simp only [Bool.or_eq_false_iff, Bool.and_eq_false_iff, beq_eq_false_iff_ne] at h0
-          exact ⟨h0.1, fun _ ⟨hx, hy⟩ => h0.2.elim (· hx) (· hy)⟩
-      have hexact : ∀ (remOp divOp : Symb.Op) (remV divV : BitVec w),
-          (∀ k, ({ op := remOp, w, a := xa, b := ya } : Node).sem k env V = remV) →
-          (b3.le bF → ∀ k, ({ op := divOp, w, a := xa, b := ya } : Node).sem k env V = divV) →
-          (b3.le bF → (binSpec op f (.value (xa.val V w)) (.value (ya.val V w))).map (ofW w) =
-            .ok (if f.exact && (remV != 0#w) then .poison (.int w) else .int w (u64 divV))) →
-          LaneOK E tgt ins V bF b
-            ((binSpec op f (.value (xa.val V w)) (.value (ya.val V w))).map (ofW w))
-            (match if f.exact then
-                let (b3, rem) := b3.node { op := remOp, w, a := xa, b := ya }
-                let (b3, rz) := b3.node { op := .eq, w := 1, aw := w, a := rem, b := .imm 0 }
-                some (b3.node { op := .not, w := 1, a := rz })
-              else none with
-             | some (b4, ov) =>
-               if b4.bit ov then .ok (b4.assume ov) (.conc (.poison (.int w)))
-               else
-                 let (b5, nov) := b4.node { op := .not, w := 1, a := ov }
-                 let (b6, r) := (b5.assume nov).node { op := divOp, w, a := xa, b := ya }
-                 .ok b6 (.int w r)
-             | none =>
-               let (b4, r) := b3.node { op := divOp, w, a := xa, b := ya }
-               .ok b4 (.int w r)) := fun remOp divOp remV divV hrem hdiv hsp => by
-        have h := ovfGuard_ok (E := E) (tgt := tgt) G ins b b3 hle3 hv3 w (f.exact && (remV != 0#w))
-          (if f.exact then
-             let (b3, rem) := b3.node { op := remOp, w, a := xa, b := ya }
-             let (b3, rz) := b3.node { op := .eq, w := 1, aw := w, a := rem, b := .imm 0 }
-             some (b3.node { op := .not, w := 1, a := rz })
-           else none)
-          ((binSpec op f (.value (xa.val V w)) (.value (ya.val V w))).map (ofW w)) divV
-          (fun b' => let (b'', r) := b'.node { op := divOp, w, a := xa, b := ya }; .ok b'' (.int w r))
-          (by cases f.exact
-              · rfl
-              · simp only [↓reduceIte, Bool.true_and]
-                obtain ⟨hlr, hvr, hvalr⟩ := roundtripNe_ok G b3 remOp w xa (.imm 0) ya remV (fun _ => hrem)
-                exact ⟨hlr, hvr, fun hle => by simpa [Arg.val_imm] using hvalr hle⟩)
-          hsp
-          (fun b' hlb' _ => by
-            cases hn : b'.node { op := divOp, w, a := xa, b := ya } with | mk b'' r =>
-            obtain ⟨hl, hv⟩ := B.le_node_eq hn
-            exact ⟨hl, hv, fun hle => ⟨_, rfl, by
-              simp [RegOK, G.val_node hn hle w, hdiv (B.le_trans hlb' (B.le_trans hl hle))]⟩⟩)
-        cases hf : f.exact <;> simp only [hf, Bool.false_eq_true, ↓reduceIte] at h ⊢ <;> exact h
-      rcases hop with rfl | rfl | rfl | rfl
-      · exact hexact .urem .udiv (xa.val V w % ya.val V w) (xa.val V w / ya.val V w)
-          (fun _ => rfl) (fun hle _ => by simp [Node.sem, BitVec.smtUDiv, (hsafe hle).1])
-          (fun hle => by simp [binSpec, IntSpec.liftDiv, IntSpec.udiv, (hsafe hle).1]; split <;> rfl)
-      · exact ⟨B.le_trans hle3 (B.le_node _ _), by rw [B.node_vars]; exact hv3, fun hle =>
-          ⟨.int w (u64 (xa.val V w % ya.val V w)),
-            by simp [binSpec, IntSpec.liftDiv, IntSpec.urem, (hsafe (B.le_of_node hle)).1]; rfl,
-            by simp only [RegOK]; rw [G.val hle]; rfl⟩⟩
-      · exact hexact .srem .sdiv ((xa.val V w).srem (ya.val V w)) ((xa.val V w).sdiv (ya.val V w))
-          (fun _ => rfl) (fun hle _ => by simp [Node.sem, smtSDiv_ne _ _ (hsafe hle).1])
-          (fun hle => by simp [binSpec, IntSpec.liftDiv, IntSpec.sdiv, (hsafe hle).1, (hsafe hle).2 (.inl rfl)]; split <;> rfl)
-      · exact ⟨B.le_trans hle3 (B.le_node _ _), by rw [B.node_vars]; exact hv3, fun hle =>
-          let hs := hsafe (B.le_of_node hle)
-          ⟨.int w (u64 ((xa.val V w).srem (ya.val V w))),
-            by simp [binSpec, IntSpec.liftDiv, IntSpec.srem, hs.1, hs.2 (.inr rfl)]; rfl,
-            by simp [RegOK, G.val hle, Node.sem]⟩⟩
-  rcases hop with rfl | rfl | rfl | rfl
-  · exact hdivF b1 z (B.le_refl _) rfl hzVal
-  · exact hdivF b1 z (B.le_refl _) rfl hzVal
-  all_goals
-    refine hdivF _ _ (B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _) (B.le_node _ _)))) rfl (fun hle => ?_)
-    have lf3 := B.le_of_node hle; have lf2 := B.le_of_node lf3; have lf1 := B.le_of_node lf2
-    have hz' := hzVal (B.le_of_node lf1)
-    rw [G.val_at hle 1]
-    simp only [Node.sem, G.val_at lf3 1, G.val_at lf2 1, G.val_at lf1 1,
-      BitVec.setWidth_eq, BitVec.getLsbD_or, BitVec.getLsbD_and, hz', intMinArg_val, onesArg_val]
-    cases (xa.val V w == BitVec.intMin w) <;> cases (ya.val V w == BitVec.allOnes w) <;> rfl
+private theorem symIntBinPolicy_sound {env : Nat → Nat} (G : Good env V bF ans) (ins : PI) :
+    (symIntBinPolicy tgt ins.line).Sound (bBvLogic bF) V (laneResOK E tgt ins V) where
+  retVal {w a res} hr _ := ⟨bStep_refl _, fun _ => ⟨.int w (u64 res), rfl, by simp [RegOK, hr]⟩⟩
+  guardSafe hc hfail hk := (bBvLogic bF).wp_mono (symGuardSafe_wp G ins hfail hk) fun _ h => h hc
+  guardSafe2 {w _ _ c1 c2 ok1 ok2 k cf} h1 h2 hfail hk :=
+    (bBvLogic bF).wp_seq ((bBvOps_sound G).and1 c1 c2) fun c =>
+      (bBvLogic bF).wp_mono
+        (symGuardSafe_wp G ins (okB := ok1 && ok2) hfail
+          ((bBvLogic bF).wp_mono hk fun _ hr h12 => by
+            obtain ⟨h1', h2'⟩ := Bool.and_eq_true_iff.mp h12; exact hr h1' h2'))
+        fun _ hres hc => hres (by rw [hc, h1, h2])
+  guardDivFault {w x y signed k cf} _ hzero hovf hk := by
+    have hcont : ∀ (c : Arg),
+        (bBvLogic bF).Wp (do
+          if (← get).bit c then
+            pure (if tgt.kind == .div && tgt.line == ins.line then .hit c else .stop "division fault")
+          else
+            let nc ← bBvOps.not1 c
+            modify (·.assume nc)
+            k)
+        fun r =>
+          (c.val V 1).getLsbD 0 =
+            ((y.val V w == 0#w) || (signed && ((x.val V w == BitVec.intMin w) && (y.val V w == BitVec.allOnes w)))) →
+          laneResOK E tgt ins V cf r := fun c b => by
+      dsimp only [bBvLogic, StateT.run, bind, StateT.bind, get, getThe, MonadStateOf.get,
+        StateT.get, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet, pure, StateT.pure,
+        Id.run, bBvOps, bNode]
+      by_cases hbit : b.bit c = true
+      · simp only [hbit, ↓reduceIte]
+        by_cases htg : (tgt.kind == .div && tgt.line == ins.line) = true
+        · simp only [htg, ↓reduceIte]
+          refine ⟨bStep_refl _, fun _ hcval hc => ?_⟩
+          simp only [holds, hcval, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hc
+          simp only [Bool.and_eq_true, beq_iff_eq] at htg
+          rcases hc with hy | ⟨hsig, hx, hy⟩
+          · exact ⟨.divByZero, by rw [hzero hy]; rfl, by simp [Target.hit, kindOf, htg.1, htg.2]⟩
+          · exact ⟨.divOverflow, by rw [hovf hsig hx hy]; rfl, by simp [Target.hit, kindOf, htg.1, htg.2]⟩
+        · simp only [htg, Bool.false_eq_true, ↓reduceIte]; exact ⟨bStep_refl _, fun _ _ => trivial⟩
+      · simp only [hbit, Bool.false_eq_true, ↓reduceIte]
+        let b1 := (b.node { op := .not, w := 1, a := c }).1.assume (b.node { op := .not, w := 1, a := c }).2
+        have hb1 : BStep b b1 := ⟨B.le_trans (B.le_node _ _) (B.le_assume _ _), rfl⟩
+        have ⟨hs, hp⟩ := hk b1
+        refine ⟨bStep_trans hb1 hs, fun hle hcval => ?_⟩
+        have h0 : ((y.val V w == 0#w) || (signed && ((x.val V w == BitVec.intMin w) && (y.val V w == BitVec.allOnes w)))) = false :=
+          hcval ▸ not_holds_false G (B.le_trans hs.1 hle)
+        simp only [Bool.or_eq_false_iff, Bool.and_eq_false_iff, beq_eq_false_iff_ne] at h0
+        refine hp hle h0.1 fun hsig ⟨hx, hy⟩ => ?_
+        rcases h0.2 with hns | hnx | hny
+        · rw [hsig] at hns; cases hns
+        · exact hnx hx
+        · exact hny hy
+    refine (bBvLogic bF).wp_seq (CoreExec.divZeroCond_sound (bBvOps_sound G) w y) fun z => ?_
+    cases signed
+    · exact (bBvLogic bF).wp_mono (hcont z) fun _ hr hz => hr (by simpa using hz)
+    · exact (bBvLogic bF).wp_seq (CoreExec.sdivOvfCond_sound (bBvOps_sound G) w x y) fun ov =>
+        (bBvLogic bF).wp_seq ((bBvOps_sound G).or1 z ov) fun c =>
+          (bBvLogic bF).wp_mono (hcont c) fun _ hr hor hov hz => hr (by rw [hor, hz, hov]; rfl)
+  unsup _ := ⟨bStep_refl _, fun _ => trivial⟩
 
 theorem sibinWLane_ok {env : Nat → Nat} (G : Good env V bF ans) (ins : PI) (b : B)
     (op : BinOp) (fl : Flags) {w : Nat} (hw : 0 < w ∧ w ≤ 64) (xa ya : Arg) :
     LaneOK E tgt ins V bF b
       ((binSpec op (Concrete.intFlags fl) (.value (xa.val V w)) (.value (ya.val V w))).map (ofW w))
-      (sibinWLane tgt ins.line b op fl w xa ya) := by
-  unfold sibinWLane
-  have hchk : ∀ (o : Symb.Op) (ps pu : Bool) (mkS mkU : B → B × Arg) (res : BitVec w),
-      (∀ b0, b0.le (mkS b0).1 ∧ (mkS b0).1.vars = b0.vars ∧ ((mkS b0).1.le bF → ((mkS b0).2.val V 1).getLsbD 0 = ps)) →
-      (∀ b0, b0.le (mkU b0).1 ∧ (mkU b0).1.vars = b0.vars ∧ ((mkU b0).1.le bF → ((mkU b0).2.val V 1).getLsbD 0 = pu)) →
-      (∀ k, ({ op := o, w, a := xa, b := ya } : Node).sem k env V = res) →
-      LaneOK E tgt ins V bF b
-        (.ok (if (Concrete.intFlags fl).nsw && ps || (Concrete.intFlags fl).nuw && pu
-              then .poison (.int w) else .int w (u64 res)))
-        (match b.flagOvf (Concrete.intFlags fl).nsw (Concrete.intFlags fl).nuw mkS mkU with
-         | none => let (b, r) := b.node { op := o, w, a := xa, b := ya }; .ok b (.int w r)
-         | some (b, ov) =>
-           if b.bit ov then .ok (b.assume ov) (.conc (.poison (.int w)))
-           else
-             let (b, nov) := b.node { op := .not, w := 1, a := ov }
-             let (b, r) := (b.assume nov).node { op := o, w, a := xa, b := ya }
-             .ok b (.int w r)) := fun o ps pu mkS mkU res hS hU hsem =>
-    ovfGuard_ok G ins b b (B.le_refl _) rfl w
-      ((Concrete.intFlags fl).nsw && ps || (Concrete.intFlags fl).nuw && pu)
-      (b.flagOvf (Concrete.intFlags fl).nsw (Concrete.intFlags fl).nuw mkS mkU) _ res
-      (fun b' => let (b'', r) := b'.node { op := o, w, a := xa, b := ya }; .ok b'' (.int w r))
-      (by have hfl := B.flagOvf_ok G b (Concrete.intFlags fl).nsw (Concrete.intFlags fl).nuw ps pu mkS mkU hS hU
-          cases hfo : b.flagOvf (Concrete.intFlags fl).nsw (Concrete.intFlags fl).nuw mkS mkU with
-          | none => rw [hfo] at hfl; dsimp only at hfl; simp [hfl.1, hfl.2]
-          | some bo => rw [hfo] at hfl; exact hfl)
-      (fun _ => rfl)
-      (fun b' _ _ => by
-        cases hn : b'.node { op := o, w, a := xa, b := ya } with | mk b'' r =>
-        obtain ⟨hl, hv⟩ := B.le_node_eq hn
-        exact ⟨hl, hv, fun hle => ⟨_, rfl, by simp [RegOK, G.val_node hn hle w, hsem]⟩⟩)
-  cases op with
-  | add =>
-    rw [show (binSpec .add (Concrete.intFlags fl) (.value (xa.val V w)) (.value (ya.val V w))).map (ofW w) =
-      .ok (if (Concrete.intFlags fl).nsw && (xa.val V w).saddOverflow (ya.val V w) ||
-              (Concrete.intFlags fl).nuw && (xa.val V w).uaddOverflow (ya.val V w)
-           then .poison (.int w) else .int w (u64 (xa.val V w + ya.val V w))) by
-      simp [binSpec, IntSpec.lift2, IntSpec.add]; split <;> rfl]
-    exact hchk .add _ _ _ _ _ (fun b0 => B.saddOvf_ok G b0 hw.1 xa ya) (fun b0 => B.uaddOvf_ok G b0 w xa ya) (fun _ => rfl)
-  | sub =>
-    rw [show (binSpec .sub (Concrete.intFlags fl) (.value (xa.val V w)) (.value (ya.val V w))).map (ofW w) =
-      .ok (if (Concrete.intFlags fl).nsw && (xa.val V w).ssubOverflow (ya.val V w) ||
-              (Concrete.intFlags fl).nuw && (xa.val V w).usubOverflow (ya.val V w)
-           then .poison (.int w) else .int w (u64 (xa.val V w - ya.val V w))) by
-      simp [binSpec, IntSpec.lift2, IntSpec.sub]; split <;> rfl]
-    exact hchk .sub _ _ _ _ _ (fun b0 => B.ssubOvf_ok G b0 hw.1 xa ya) (fun b0 => B.usubOvf_ok G b0 w xa ya) (fun _ => rfl)
-  | mul =>
-    rw [show (binSpec .mul (Concrete.intFlags fl) (.value (xa.val V w)) (.value (ya.val V w))).map (ofW w) =
-      .ok (if (Concrete.intFlags fl).nsw && (xa.val V w).smulOverflow (ya.val V w) ||
-              (Concrete.intFlags fl).nuw && (xa.val V w).umulOverflow (ya.val V w)
-           then .poison (.int w) else .int w (u64 (xa.val V w * ya.val V w))) by
-      simp [binSpec, IntSpec.lift2, IntSpec.mul]; split <;> rfl]
-    exact hchk .mul _ _ _ _ _ (fun b0 => B.smulOvf_ok G b0 hw.1 xa ya) (fun b0 => B.umulOvf_ok G b0 w xa ya) (fun _ => rfl)
-  | and | or | xor =>
-    refine ⟨B.le_node _ _, rfl, fun hle => ⟨_, by simp [binSpec, IntSpec.lift2, IntSpec.and, IntSpec.or, IntSpec.xor]; rfl, ?_⟩⟩
-    have hval := G.val (b := b) hle; simp only [B.node, Node.sem] at hval; simp only [RegOK, ofW, hval]
-  | shl => exact sibinShift_ok G ins b .shl fl xa ya (.inl rfl)
-  | lshr => exact sibinShift_ok G ins b .lshr fl xa ya (.inr (.inl rfl))
-  | ashr => exact sibinShift_ok G ins b .ashr fl xa ya (.inr (.inr rfl))
-  | udiv => exact sibinDiv_ok G ins b .udiv fl hw xa ya (.inl rfl)
-  | urem => exact sibinDiv_ok G ins b .urem fl hw xa ya (.inr (.inl rfl))
-  | sdiv => exact sibinDiv_ok G ins b .sdiv fl hw xa ya (.inr (.inr (.inl rfl)))
-  | srem => exact sibinDiv_ok G ins b .srem fl hw xa ya (.inr (.inr (.inr rfl)))
-  | fadd | fsub | fmul | fdiv | frem => trivial
+      (sibinWLane tgt ins.line b op fl w xa ya) :=
+  laneOK_of_runLane (CoreExec.intBinCore_sound (bBvOps_sound G) (symIntBinPolicy_sound G ins) op fl hw.1 xa ya)
 
 private theorem regOK_eq_conc_of_non_int {sv : SV} {v : Val} (h : RegOK V sv v)
     (hnint : ∀ w a, sv ≠ .int w a) (hv : ∀ k b, v ≠ .flt k b)
@@ -1571,13 +986,10 @@ private theorem regOK_eq_conc_of_non_int {sv : SV} {v : Val} (h : RegOK V sv v)
 
 theorem sibinLane_ok (hI : IntOK ops) {env : Nat → Nat} (G : Good env V bF ans) (ins : PI) (b : B)
     (op : BinOp) (fl : Flags) (lane : Ty) {sx sy : SV} {vx vy : Val}
-    (hx : RegOK V sx vx) (hy : RegOK V sy vy)
-    (hux : sx.hasUndef = false) (huy : sy.hasUndef = false) :
+    (hx : RegOK V sx vx) (hy : RegOK V sy vy) (huy : sy.hasUndef = false) :
     LaneOK E tgt ins V bF b (ibinLane ops op fl lane vx vy)
       (sibinLane tgt ins.line b op fl lane sx sy) := by
   unfold sibinLane
-  simp only [unset_false_of_hasUndef_false hux, unset_false_of_hasUndef_false huy, hux, huy,
-    Bool.or_self, Bool.false_eq_true, ↓reduceIte]
   have hgen : LaneOK E tgt ins V bF b (ibinLane ops op fl lane vx vy)
       (match SV.width2 sx sy with
        | none => .stop "operands"
@@ -1637,43 +1049,34 @@ theorem sibin_ok {hP : PrivOK ops E.layout} (hI : IntOK ops) {env : Nat → Nat}
     (s : SThread) (m : σ) (b : B) {op : BinOp} {fl : Flags} {lane : Ty} {a c : Opnd}
     (hop : (insAt p s.fn s.pc).op = .ibin op fl lane a c) :
     StepOK ops p E tgt ans fa V bF hP s m b
-      (sibin E tgt (insAt p s.fn s.pc) s m b op fl lane (sfetch s.regs a) (sfetch s.regs c)) := by
-  unfold sibin
-  exact pureBinStep_pv _ (ibinLane ops op fl lane) (by rw [hop]; rfl)
+      (sPureBin E tgt (insAt p s.fn s.pc) s m b (sibinLane tgt (insAt p s.fn s.pc).line · op fl lane)
+        (sfetch s.regs a) (sfetch s.regs c)) :=
+  pureBinStep_pv _ (ibinLane ops op fl lane) (by rw [hop]; rfl)
     (fun f hu => by rw [hop]; simp only [pv, pvK]; cases h1 : f a <;> cases h2 : f c <;>
       (rw [h1, h2] at hu; first | (simp [hu]; done) | simp [isUnset] at hu))
     (fun f hu1 hu2 hd1 hd2 => by
       rw [hop]; simp only [pv, pvK]; cases h1 : f a <;> cases h2 : f c
       case int.int => simp [lift2, ibinLane, choose]
       all_goals rw [h1] at hu1 hd1; rw [h2] at hu2 hd2; simp [hu1, hu2, hd1, hd2, undefNote])
-    (fun b0 _ _ _ _ hx hy hux huy => sibinLane_ok hI G _ b0 op fl lane hx hy hux huy)
+    (fun b0 _ _ _ _ hx hy _ huy => sibinLane_ok hI G _ b0 op fl lane hx hy huy)
 
-/-! ## Integer comparisons (`sicmp`, using `IR.Lower.canonICmp_intSpec_eq`) -/
+/-! ## Integer comparisons (`sicmp`, via `CoreExec.icmpCore_sound`) -/
 
 theorem sicmpWLane_ok {env : Nat → Nat} (G : Good env V bF ans) (ins : PI) (b : B)
     (pr : ICmp) (w : Nat) (xa ya : Arg) :
     LaneOK E tgt ins V bF b
       (.ok (.int 1 (u64 (BitVec.ofBool (IntSpec.icmp pr (xa.val V w) (ya.val V w))))))
       (sicmpWLane b pr w xa ya) := by
-  have hnot : ∀ x : Bool, ~~~BitVec.ofBool x = BitVec.ofBool (!x) := by decide
-  rw [← AIRLean.IR.Lower.canonICmp_intSpec_eq pr (xa.val V w) (ya.val V w)]
-  unfold sicmpWLane; cases pr <;> simp only [AIRLean.IR.Lower.canonICmpPair]
-  case ne =>
-    refine ⟨B.le_trans (B.le_node _ _) (B.le_node _ _), rfl, fun hle => ⟨_, rfl, ?_⟩⟩
-    simp only [RegOK, G.val hle, Node.sem, G.val_at (B.le_of_node hle) 1, BitVec.setWidth_eq,
-      IntSpec.icmp, bne, hnot]
-  all_goals
-    exact ⟨B.le_node _ _, rfl, fun hle => ⟨_, rfl, by
-      simp only [RegOK, G.val hle, Node.sem, BitVec.setWidth_eq, IntSpec.icmp]⟩⟩
+  unfold sicmpWLane
+  cases hm : (CoreExec.icmpCore bBvOps pr w xa ya).run b with | mk r b' =>
+  have ⟨hs, hp⟩ := bBvLogic_run (CoreExec.icmpCore_sound (bBvOps_sound G) pr w xa ya) b hm
+  exact ⟨hs.1, hs.2, fun hle => ⟨_, rfl, by simp [RegOK, hp hle]⟩⟩
 
 theorem sicmpLane_ok (hI : IntOK ops) {env : Nat → Nat} (G : Good env V bF ans) (ins : PI)
     (b : B) (pr : ICmp) (lane : Ty) {sx sy : SV} {vx vy : Val}
-    (hx : RegOK V sx vx) (hy : RegOK V sy vy)
-    (hux : sx.hasUndef = false) (huy : sy.hasUndef = false) :
+    (hx : RegOK V sx vx) (hy : RegOK V sy vy) :
     LaneOK E tgt ins V bF b (icmpLane ops pr lane vx vy) (sicmpLane b pr sx sy) := by
   unfold sicmpLane
-  simp only [unset_false_of_hasUndef_false hux, unset_false_of_hasUndef_false huy, hux, huy,
-    Bool.or_self, Bool.false_eq_true, ↓reduceIte]
   split
   · simp only [RegOK] at hx; rw [hx]; exact ⟨B.le_refl _, rfl, fun _ => ⟨.poison (.int 1), rfl, RegOK.mkConc _⟩⟩
   · simp only [RegOK] at hy; rw [hy]; exact ⟨B.le_refl _, rfl, fun _ => ⟨.poison (.int 1), by cases vx <;> rfl, RegOK.mkConc _⟩⟩
@@ -1697,18 +1100,17 @@ theorem sicmp_ok {hP : PrivOK ops E.layout} (hI : IntOK ops) {env : Nat → Nat}
     (s : SThread) (m : σ) (b : B) {pr : ICmp} {lane : Ty} {a c : Opnd}
     (hop : (insAt p s.fn s.pc).op = .icmp pr lane a c) :
     StepOK ops p E tgt ans fa V bF hP s m b
-      (sicmp E tgt (insAt p s.fn s.pc) s m b pr (sfetch s.regs a) (sfetch s.regs c)) := by
-  unfold sicmp
-  exact pureBinStep_pv _ (icmpLane ops pr lane) (by rw [hop]; rfl)
+      (sPureBin E tgt (insAt p s.fn s.pc) s m b (sicmpLane · pr) (sfetch s.regs a) (sfetch s.regs c)) :=
+  pureBinStep_pv _ (icmpLane ops pr lane) (by rw [hop]; rfl)
     (fun f hu => by rw [hop]; simp only [pv, pvK]; cases h1 : f a <;> cases h2 : f c <;>
       (rw [h1, h2] at hu; first | (simp [hu]; done) | simp [isUnset] at hu))
     (fun f hu1 hu2 hd1 hd2 => by
       rw [hop]; simp only [pv, pvK]; cases h1 : f a <;> cases h2 : f c
       case int.int => simp [lift2, icmpLane, choose]
       all_goals rw [h1] at hu1 hd1; rw [h2] at hu2 hd2; simp [hu1, hu2, hd1, hd2, undefNote])
-    (fun b0 _ _ _ _ hx hy hux huy => sicmpLane_ok hI G _ b0 pr lane hx hy hux huy)
+    (fun b0 _ _ _ _ hx hy _ _ => sicmpLane_ok hI G _ b0 pr lane hx hy)
 
-/-! ## Casts (`scast`) -/
+/-! ## Casts (`scast`, via `CoreExec.icastCore_sound`) -/
 
 private def castLaneVal (ops : Ops σ) (op : CastOp) (fl : Flags) (sl dl : Ty) (vx : Val) : R Val :=
   let f : Val → R Val := match op with
@@ -1720,33 +1122,37 @@ private def castLaneVal (ops : Ops σ) (op : CastOp) (fl : Flags) (sl dl : Ty) (
 theorem scastLane_ok (hI : IntOK ops) (hF : FltOK ops) (hG : GepOK ops E.layout)
     {env : Nat → Nat} (G : Good env V bF ans) (ins : PI) (b : B)
     (op : CastOp) (fl : Flags) (sl dl : Ty) {sx : SV} {vx : Val}
-    (hx : RegOK V sx vx) (hux : sx.hasUndef = false) :
+    (hx : RegOK V sx vx) :
     LaneOK E tgt ins V bF b (castLaneVal ops op fl sl dl vx) (scastLane b op sl dl sx) := by
   unfold scastLane
-  simp only [unset_false_of_hasUndef_false hux, hux, Bool.false_eq_true, ↓reduceIte]
   split
   · simp only [RegOK] at hx; subst hx; exact ⟨B.le_refl _, rfl, fun _ => ⟨.poison dl, rfl, RegOK.mkConc _⟩⟩
-  · have hintCast : ∀ (w v : Nat) (cond : Prop) [Decidable cond] (o : Symb.Op) (f : BitVec w → BitVec v)
-        (msg1 msg2 : String),
-        (op = .zext ∨ op = .sext ∨ op = .trunc) → sl = .int w → dl = .int v →
-        (cond → ∀ X : BitVec w, ops.icast op (.int w) (.int v) (.int w (u64 X)) = .ok (.int v (u64 (f X)))) →
-        (∀ xa k, ({ op := o, w := v, aw := w, a := xa } : Node).sem k env V = f (xa.val V w)) →
+  · have hintCast : ∀ (w v : Nat), (op = .zext ∨ op = .sext ∨ op = .trunc) →
+        sl = .int w → dl = .int v →
         LaneOK E tgt ins V bF b (castLaneVal ops op fl sl dl vx)
-          (if !decide cond then .stop msg1 else match intArg w sx with
-           | some xa => let (b, r) := b.node { op := o, w := v, aw := w, a := xa }; .ok b (.int v r)
-           | none => .stop msg2) := fun w v cond _ o f _ _ hop hsl hdl hic hsem => by
-      subst hsl hdl; split
-      · trivial
-      · rename_i hw; simp only [Bool.not_eq_true', decide_eq_false_iff_not, Classical.not_not] at hw
-        cases hxa : intArg w sx with
+          (match intArg w sx with
+           | some xa => match CoreExec.icastCore bBvOps op w v xa with
+             | some m => let (r, b') := m.run b; .ok b' (.int v r)
+             | none => .stop "int cast widths"
+           | none => .stop "int cast operand") := fun w v hop hsl hdl => by
+      subst hsl hdl
+      cases hxa : intArg w sx with
+      | none => trivial
+      | some xa =>
+        dsimp only
+        cases hm : CoreExec.icastCore bBvOps op w v xa with
         | none => trivial
-        | some xa =>
-          rw [intArg_ok hxa hx]; dsimp only
-          cases hn : b.node { op := o, w := v, aw := w, a := xa } with | mk b' r =>
-          dsimp only; obtain ⟨hl, hv⟩ := B.le_node_eq hn
-          exact ⟨hl, hv, fun hle => ⟨.int v (u64 (f (xa.val V w))),
-            by rcases hop with rfl | rfl | rfl <;> simp only [castLaneVal, choose, hic hw],
-            by simp only [RegOK, G.val_node hn hle v, hsem, BitVec.setWidth_eq]⟩⟩
+        | some mc =>
+          dsimp only; rw [intArg_ok hxa hx]
+          have hsound := CoreExec.icastCore_sound (bBvOps_sound G) hm
+          cases hr : mc.run b with | mk r b' =>
+          have hr' : mc b = (r, b') := hr
+          rcases hop with rfl | rfl | rfl <;>
+            (obtain ⟨h1, h2, h3, hwp⟩ := hsound; have ⟨hs, hp⟩ := hwp b; rw [hr'] at hs hp
+             exact ⟨hs.1, hs.2, fun hle => ⟨_, by
+               simp only [castLaneVal, choose]
+               first | exact hI.zext w v _ h1 h2 h3 | exact hI.sext w v _ h1 h2 h3 | exact hI.trunc w v _ h1 h2 h3,
+               by simp [RegOK, hp hle]⟩⟩)
     have hfp : ∀ (k ko : FKind) (hf : ∀ bits, ∃ c, ops.fcast op fl (.float k) (.float ko) (.flt k bits) = .ok (.flt ko c)),
         sl = .float k → dl = .float ko → (op = .fpext ∨ op = .fptrunc) →
         LaneOK E tgt ins V bF b (castLaneVal ops op fl sl dl vx)
@@ -1767,33 +1173,9 @@ theorem scastLane_ok (hI : IntOK ops) (hF : FltOK ops) (hG : GepOK ops E.layout)
         exact ⟨B.le_refl _, rfl, fun _ => ⟨.flt ko c, by rcases hop with rfl | rfl <;> simpa [castLaneVal, choose] using hc, RegOK.mkFlt c⟩⟩
       · simp only [hcond, ↓reduceIte]; trivial
     cases op with
-    | zext =>
-      cases sl with
-      | int w =>
-        cases dl with
-        | int v =>
-          exact hintCast w v (0 < w ∧ w < v ∧ v ≤ 64) .zext (·.setWidth v) _ _ (.inl rfl) rfl rfl
-            (fun hw X => hI.zext w v X hw.1 hw.2.1 hw.2.2) (fun _ _ => rfl)
-        | _ => trivial
-      | _ => trivial
-    | sext =>
-      cases sl with
-      | int w =>
-        cases dl with
-        | int v =>
-          exact hintCast w v (0 < w ∧ w < v ∧ v ≤ 64) .sext (·.signExtend v) _ _ (.inr (.inl rfl)) rfl rfl
-            (fun hw X => hI.sext w v X hw.1 hw.2.1 hw.2.2) (fun _ _ => rfl)
-        | _ => trivial
-      | _ => trivial
-    | trunc =>
-      cases sl with
-      | int w =>
-        cases dl with
-        | int v =>
-          exact hintCast w v (0 < v ∧ v < w ∧ w ≤ 64) (.extract 0) (·.setWidth v) _ _ (.inr (.inr rfl)) rfl rfl
-            (fun hw X => hI.trunc w v X hw.1 hw.2.1 hw.2.2) (fun _ _ => BitVec.eq_of_toNat_eq (by simp [Node.sem]))
-        | _ => trivial
-      | _ => trivial
+    | zext => cases sl with | int w => (cases dl with | int v => exact hintCast w v (.inl rfl) rfl rfl | _ => trivial) | _ => trivial
+    | sext => cases sl with | int w => (cases dl with | int v => exact hintCast w v (.inr (.inl rfl)) rfl rfl | _ => trivial) | _ => trivial
+    | trunc => cases sl with | int w => (cases dl with | int v => exact hintCast w v (.inr (.inr rfl)) rfl rfl | _ => trivial) | _ => trivial
     | fpext => cases sl with | float k => (cases dl with | float ko => exact hfp k ko (hF.fpext fl k ko) rfl rfl (.inl rfl) | _ => trivial) | _ => trivial
     | fptrunc => cases sl with | float k => (cases dl with | float ko => exact hfp k ko (hF.fptrunc fl k ko) rfl rfl (.inr rfl) | _ => trivial) | _ => trivial
     | sitofp => cases sl with | int w => (cases dl with | float ko => exact hitof w ko (hF.sitofp fl w ko) rfl rfl (.inl rfl) | _ => trivial) | _ => trivial
@@ -1864,9 +1246,9 @@ theorem scast_ok {hP : PrivOK ops E.layout} (hI : IntOK ops) (hF : FltOK ops) (h
   | zext | sext | trunc | fpext | fptrunc | sitofp | uitofp | fptosi | fptoui | ptrtoint | inttoptr | addrspacecast =>
     exact pureUnStep_ok _ (castLaneVal ops op fl (laneOf src) (laneOf dst)) hunset
       (fun regs st cm hr hu hd => by rw [hstep regs st cm hr hu hd, hbc]; rfl)
-      (fun b0 _ _ hx hux => by rw [hbc]; exact scastLane_ok hI hF hG G _ b0 _ fl _ _ hx hux)
+      (fun b0 _ _ hx _ => by rw [hbc]; exact scastLane_ok hI hF hG G _ b0 _ fl _ _ hx)
 
-/-! ## Select (`sselect`, using `EvalDomain.selectValIdxM_rel`) -/
+/-! ## Select (`sselect`, via `sVecLoop_ok`) -/
 
 private def selectLaneVal (err : String) (vc vx vy pz : Val) : R Val :=
   match vc with
@@ -1952,71 +1334,38 @@ theorem sselect_ok {hP : PrivOK ops E.layout} {env : Nat → Nat} (G : Good env 
           | some ys =>
             cases hpz : pz with
             | vec pzs =>
-              by_cases hsz : (cs.size == xs.size && xs.size == ys.size && ys.size == pzs.size) = true
-              · simp only [hsz, ↓reduceIte]
-                have ⟨⟨hsz1, hsz2⟩, hsz3⟩ : (cs.size = xs.size ∧ xs.size = ys.size) ∧ ys.size = pzs.size := by simpa using hsz
+              by_cases hsz : cs.size = xs.size ∧ xs.size = ys.size ∧ ys.size = pzs.size
+              · simp only [hsz]
+                have ⟨hsz1, hsz2, hsz3⟩ := hsz
                 have hgo_ok : ∀ {ccs cts cfs : Array Val},
                     RegsOK V cs ccs → RegsOK V xs cts → RegsOK V ys cfs →
                     LaneOK E tgt (insAt p s.fn s.pc) V bF b
                       (selectVal (.vec ccs) (.vec cts) (.vec cfs) (.vec pzs))
-                      (sselect.go cs xs ys pzs 0 b #[]) := fun {ccs cts cfs} hrc hrx hry => by
-                  let selM : Option Nat → SV → SV → SV → MonoLaneM SV := fun k sc sx sy =>
-                    let pzLane := match k with | some i => pzs[i]! | none => pz
-                    ⟨fun b0 => (sselectLane b0 sc sx sy pzLane).toT, fun b0 => by
-                      have hm := (sselectLane_ok (E := E) (tgt := tgt) G (insAt p s.fn s.pc) b0
-                        "select condition lane" (regOK_inhabited V sc).choose_spec
-                        (regOK_inhabited V sx).choose_spec (regOK_inhabited V sy).choose_spec (pz := pzLane)).mono
-                      cases hs : sselectLane b0 sc sx sy pzLane <;> rw [hs] at hm <;> exact hm⟩
-                  let csel : Option Nat → Val → Val → Val → R Val := fun k vc vx vy =>
-                    selectLaneVal "select condition lane" vc vx vy (match k with | some i => pzs[i]! | none => pz)
-                  have hsel := selectValIdxM_rel (svVecDomainRel (E := E) (tgt := tgt) (V := V) (bF := bF) (insAt p s.fn s.pc))
-                    (sel := selM) (csel := csel)
-                    (fun k sc vc sx vx sy vy hc hx hy b0 => laneOKT_of_laneOK.mpr
-                      (sselectLane_ok (E := E) (tgt := tgt) G (insAt p s.fn s.pc) b0 "select condition lane" hc hx hy))
-                    (RegOK.mkVec hrc) (RegOK.mkVec hrx) (RegOK.mkVec hry)
-                  have heqS : (sselect.go cs xs ys pzs 0 b #[]).toT =
-                      (selectValIdxM svVecDomain selM (.vec cs) (.vec xs) (.vec ys)).run b := by
-                    have hlen : cs.size = xs.size ∧ xs.size = ys.size := ⟨hsz1, hsz2⟩
-                    unfold selectValIdxM svVecDomain SV.asVec; simp only [hlen]
-                    exact laneLoop_eq_mapRangeGo cs.size
-                      (fun i hi => selM (some i) cs[i] (xs[i]'(hsz1 ▸ hi)) (ys[i]'(hsz2 ▸ hsz1 ▸ hi)))
-                      (sselect.go cs xs ys pzs)
-                      (fun i b0 acc h => by unfold sselect.go; simp [h])
-                      (fun i hi b0 acc => by
-                        conv => lhs; unfold sselect.go
-                        have h4 : i < pzs.size := by omega
-                        simp only [hi, hsz1 ▸ hi, hsz2 ▸ hsz1 ▸ hi, h4, ↓reduceDIte, selM,
-                          Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem h4, Option.getD_some]
-                        cases sselectLane b0 cs[i] (xs[i]'(hsz1 ▸ hi)) (ys[i]'(hsz2 ▸ hsz1 ▸ hi)) pzs[i] <;> rfl)
-                      cs.size 0 b #[] (by omega)
-                  have heqC : selectValIdxM concreteVecDomain csel (.vec ccs) (.vec cts) (.vec cfs) =
-                      selectVal (.vec ccs) (.vec cts) (.vec cfs) (.vec pzs) := by
-                    have hclen : ccs.size = cts.size ∧ cts.size = cfs.size :=
-                      ⟨by rw [← hrc.1, ← hrx.1]; exact hsz1, by rw [← hrx.1, ← hry.1]; exact hsz2⟩
-                    have hcpz : cfs.size = pzs.size := hry.1.symm.trans hsz3
-                    unfold selectValIdxM concreteVecDomain; simp only [hclen, and_self, ↓reduceDIte]
-                    have hselEq : selectVal (.vec ccs) (.vec cts) (.vec cfs) (.vec pzs) =
-                        .vec <$> (List.range pzs.size).toArray.mapM
-                          (fun i => csel (some i) ccs[i]! cts[i]! cfs[i]!) := by
-                      simp only [selectVal, hclen.1, hclen.2, hcpz, beq_self_eq_true, Bool.and_self, ↓reduceIte]
-                      congr 1; rw [List.mapM_toArray, List.mapM_toArray]; congr 1
-                      induction (List.range pzs.size) with
-                      | nil => rfl
-                      | cons k l ih => simp only [List.mapM_cons, ih]; cases ccs[k]! <;> rfl
-                    rw [hselEq, ← mapRangeM_eq_array_mapM (List.range pzs.size).toArray]
-                    have hszR : (List.range pzs.size).toArray.size = ccs.size := by simp [← hcpz, ← hclen.2, ← hclen.1]
-                    have hmapEq := mapRangeM_congr hszR.symm
-                      (fun j hj => csel (some j) ccs[j] (cts[j]'(hclen.1 ▸ hj)) (cfs[j]'(hclen.2 ▸ hclen.1 ▸ hj)))
-                      (fun j hj => csel (some (List.range pzs.size).toArray[j]) ccs[(List.range pzs.size).toArray[j]]!
-                        cts[(List.range pzs.size).toArray[j]]! cfs[(List.range pzs.size).toArray[j]]!)
-                      fun j hj1 _ => by
-                        simp [hj1, hclen.1 ▸ hj1, hclen.2 ▸ hclen.1 ▸ hj1]
-                    rw [hmapEq]
-                    cases mapRangeM (M := R) (List.range pzs.size).toArray.size
-                        (fun j hj => csel (some (List.range pzs.size).toArray[j]) ccs[(List.range pzs.size).toArray[j]]!
-                          cts[(List.range pzs.size).toArray[j]]! cfs[(List.range pzs.size).toArray[j]]!) <;>
-                      simp [bind, Except.bind, pure, Except.pure, Functor.map, Except.map]
-                  rw [← laneOKT_of_laneOK, heqS, ← heqC]; exact hsel b
+                      (sVecLoop cs.size (fun i hi b0 =>
+                        sselectLane b0 cs[i] (xs[i]'(hsz1 ▸ hi)) (ys[i]'(hsz2 ▸ hsz1 ▸ hi))
+                          (pzs[i]'(hsz3 ▸ hsz2 ▸ hsz1 ▸ hi))) b) := fun {ccs cts cfs} hrc hrx hry => by
+                  have hclen1 : ccs.size = cts.size := hrc.1.symm.trans (hsz1.trans hrx.1)
+                  have hclen2 : cts.size = cfs.size := hrx.1.symm.trans (hsz2.trans hry.1)
+                  have hcpz : cfs.size = pzs.size := hry.1.symm.trans hsz3
+                  have hselEq : selectVal (.vec ccs) (.vec cts) (.vec cfs) (.vec pzs) =
+                      .vec <$> (List.range cs.size).toArray.mapM
+                        (fun i => selectLaneVal "select condition lane" ccs[i]! cts[i]! cfs[i]! pzs[i]!) := by
+                    simp only [selectVal, hclen1, hclen2, hcpz, beq_self_eq_true, Bool.and_self, ↓reduceIte,
+                      show pzs.size = cs.size by omega]
+                    congr 1; rw [List.mapM_toArray, List.mapM_toArray]; congr 1
+                    induction (List.range cs.size) with
+                    | nil => rfl
+                    | cons k l ih => simp only [List.mapM_cons, ih]; cases ccs[k]! <;> rfl
+                  rw [hselEq]
+                  exact sVecLoop_ok cs.size _ _ b fun i hi b0 => by
+                    have h1 : i < ccs.size := hrc.1 ▸ hi
+                    have h2 : i < cts.size := hclen1 ▸ h1
+                    have h3 : i < cfs.size := hclen2 ▸ h2
+                    have h4 : i < pzs.size := hcpz ▸ h3
+                    simpa [h1, h2, h3, h4] using
+                      sselectLane_ok G (insAt p s.fn s.pc) b0 "select condition lane"
+                        (hrc.2 i hi h1) (hrx.2 i (hsz1 ▸ hi) h2) (hry.2 i (hsz2 ▸ hsz1 ▸ hi) h3)
+                        (pz := pzs[i])
                 refine finishLane_of_ok ?_ fun regs st cm hr _ _ => ?_
                 · obtain ⟨regs0, hr0⟩ := regsOK_inhabited V s.regs
                   obtain ⟨_, _, hrc⟩ := asVec_some hvc (hr0.fetch c)
@@ -2026,7 +1375,7 @@ theorem sselect_ok {hP : PrivOK ops E.layout} {env : Nat → Nat} (G : Good env 
                   obtain ⟨_, hfa, hrx⟩ := asVec_some hva (hr.fetch a)
                   obtain ⟨_, hfd, hry⟩ := asVec_some hvd (hr.fetch d)
                   exact ⟨_, by rw [hstep regs st cm hr, hfc, hfa, hfd, hpz], hgo_ok hrc hrx hry⟩
-              · simp only [hsz, Bool.false_eq_true, ↓reduceIte]; trivial
+              · simp only [hsz]; trivial
             | _ => trivial
       | none =>
         refine finishLane_of_ok ?_ fun regs st cm hr _ _ => ?_
@@ -2186,29 +1535,42 @@ theorem sgep_ok {hP : PrivOK ops E.layout} (hG : GepOK ops E.layout) {env : Nat 
                   rw [hstepGep regs st cm hr as q (fetch_conc hsb hr) hint, hgep hle as q]⟩
             | _ => trivial
           | ptr as alloc baseOff off1 =>
-            cases hov : b1.saddOvf 64 off1 d with | mk b2 ov =>
-            obtain ⟨hl2, hv2, hovVal⟩ := B.saddOvf_ok G b1 (by omega : 0 < 64) off1 d
-            rw [hov] at hl2 hv2 hovVal; dsimp only at hl2 hv2 hovVal; simp only [hov]
-            by_cases hbit : b2.bit ov = true
-            · simp only [hbit, ↓reduceIte]; trivial
-            · simp only [hbit, Bool.false_eq_true, ↓reduceIte]
-              cases hnov : b2.node { op := .not, w := 1, a := ov } with | mk b3 nov =>
-              cases hoff : (b3.assume nov).node { op := .add, w := 64, a := off1, b := d } with | mk b4 off' =>
-              obtain ⟨hl3, hv3⟩ := B.le_node_eq hnov; obtain ⟨hl4, hv4⟩ := B.le_node_eq hoff
-              refine sput_ok (B.le_trans hl1 (B.le_trans hl2 (B.le_trans hl3 (B.le_trans (B.le_assume _ _) hl4))))
-                (by rw [hv4]; simp [B.assume, hv3, hv2, hv1]) fun hle regs st cm hr _ _ => ?_
+            have hwp' : (bBvLogic bF).Wp (do
+                let off' ← bBvOps.bin .add 64 off1 d
+                let ok ← CoreExec.noOvfCond bBvOps true .add 64 65 off1 d off'
+                pure (off', ok))
+                fun p => p.1.val V 64 = off1.val V 64 + d.val V 64 ∧
+                  (p.2.val V 1).getLsbD 0 = !((off1.val V 64).saddOverflow (d.val V 64)) := by
+              refine (bBvLogic bF).wp_seq ((bBvOps_sound G).bin .add (by decide) 64 off1 d) fun off' =>
+                (bBvLogic bF).wp_seq (CoreExec.noOvfCond_sound (bBvOps_sound G) true .add (by decide) 64 65 off1 d off' (· + ·) fun _ _ => rfl) fun ok =>
+                  (bBvLogic bF).wp_pure fun hok hoff => ?_
+              have hoff' : off'.val V 64 = off1.val V 64 + d.val V 64 := hoff
+              refine ⟨hoff', ?_⟩
+              rw [hok, hoff']; simp [CoreExec.noOvf_sadd_iff (by omega : 0 < 64)]
+            dsimp only
+            cases hrun : (do let off' ← bBvOps.bin .add 64 off1 d
+                             let ok ← CoreExec.noOvfCond bBvOps true .add 64 65 off1 d off'
+                             pure (off', ok)).run b1 with | mk oo b2 =>
+            obtain ⟨off', ok⟩ := oo
+            have ⟨hs2, hp2⟩ := bBvLogic_run hwp' b1 hrun
+            dsimp only
+            by_cases hbit : b2.bit ok = true
+            · simp only [hbit, ↓reduceIte]
+              refine sput_ok (B.le_trans hl1 (B.le_trans hs2.1 (B.le_assume _ _)))
+                (by simpa [B.assume, hs2.2] using hv1) fun hle regs st cm hr _ _ => ?_
               obtain ⟨_, _, hgep, hint⟩ := hidxInt regs hr
               have hfb : fetch regs base = .ptr as ⟨alloc, baseOff + (off1.val V 64).toInt⟩ := by
                 have := hr.fetch base; rw [hsb] at this; simpa [RegOK] using this
-              have hle3a : (b3.assume nov).le bF := B.le_trans hl4 hle
-              have hle2 : b2.le bF := B.le_trans hl3 (B.le_of_assume hle3a)
-              have h0 := assume_not_false G hnov hle3a; rw [hovVal hle2] at h0
+              have hle2 : b2.le bF := B.le_of_assume hle
+              obtain ⟨hoffEq, hokEq⟩ := hp2 hle2
+              have hnov : (off1.val V 64).saddOverflow (d.val V 64) = false := by
+                have ha := G.assumed hle; simp only [holds, hokEq, Bool.not_eq_true'] at ha; exact ha
               have htoInt : (off'.val V 64).toInt = (off1.val V 64).toInt + (d.val V 64).toInt := by
-                rw [show off'.val V 64 = off1.val V 64 + d.val V 64 by rw [G.val_node hoff hle 64]; rfl]
-                exact BitVec.toInt_add_of_not_saddOverflow (by simp [h0])
+                rw [hoffEq]; exact BitVec.toInt_add_of_not_saddOverflow (by simp [hnov])
               refine ⟨.ptr as ⟨alloc, baseOff + (off'.val V 64).toInt⟩, by simp [RegOK], ?_⟩
-              rw [hstepGep regs st cm hr as _ hfb hint, hgep (B.le_trans hl2 hle2) as _]
+              rw [hstepGep regs st cm hr as _ hfb hint, hgep (B.le_trans hs2.1 hle2) as _]
               simp only [htoInt, Int.add_assoc]
+            · simp only [hbit, Bool.false_eq_true, ↓reduceIte]; trivial
           | _ => trivial
 
 private theorem sShuffleFill_ok {sas sbs : Array SV} {cas cbs : Array Val}
@@ -2338,7 +1700,7 @@ private theorem sInsertVal_ok : ∀ (idx : List Nat) {sv se : SV} {cv ce : Val},
     | none => cases hcv : cv with | agg ces => exact absurd hcv (asAgg_none ha h ces) | _ => rfl
 
 private theorem svecIdx_ok {hP : PrivOK ops E.layout} {env : Nat → Nat} (G : Good env V bF ans)
-    {s : SThread} {m : σ} {b : B} {v i : Opnd} {pz : Val} {msg msgW msgO : String}
+    {s : SThread} {m : σ} {b : B} {v i : Opnd} {pz : Val} {err : String}
     (sf : Array SV → Nat → SV) (cf : Array Val → Array Val → Nat → Val)
     (hres : ∀ es regs ces k, RegsOK V s.regs regs → RegsOK V es ces → RegOK V (sf es k) (cf regs ces k))
     (hstep : ∀ regs st cm ces, RegsOK V s.regs regs → fetch regs v = .vec ces →
@@ -2347,21 +1709,10 @@ private theorem svecIdx_ok {hP : PrivOK ops E.layout} {env : Nat → Nat} (G : G
         | .poison _ => cput s regs st (insAt p s.fn s.pc) cm (pure pz) 0
         | iv => match indexOf iv with
           | some k => cput s regs st (insAt p s.fn s.pc) cm (pure (cf regs ces k)) (undefNote (Eval.hasUndef iv))
-          | none => cfault s regs st (insAt p s.fn s.pc) cm (.unsupported msg)) :
+          | none => cfault s regs st (insAt p s.fn s.pc) cm (.unsupported err)) :
     StepOK ops p E tgt ans fa V bF hP s m b
-      (match (sfetch s.regs v).asVec, sfetch s.regs i with
-       | some _, .conc (.poison _) => sput (insAt p s.fn s.pc) s m b (.conc pz) 0
-       | some es, .conc iv =>
-         if Eval.hasUndef iv then .stop "undef operand" else
-         match indexOf iv with
-         | some k => sput (insAt p s.fn s.pc) s m b (sf es k) 0
-         | none => sfault E tgt (insAt p s.fn s.pc) b (.unsupported msg)
-       | some es, .int w ia =>
-         if !(0 < w ∧ w ≤ 64) then .stop msgW else
-         let k := (b.val w ia).toNat
-         let (b, eq) := b.node { op := .eq, w := 1, aw := w, a := ia, b := .imm k }
-         sput (insAt p s.fn s.pc) s m (b.assume eq) (sf es k) 0
-       | _, _ => .stop msgO) := by
+      (svecIdx E tgt (insAt p s.fn s.pc) s m b (sfetch s.regs v) (sfetch s.regs i) pz err sf) := by
+  unfold svecIdx
   cases hvv : (sfetch s.regs v).asVec with
   | none => cases sfetch s.regs i <;> trivial
   | some es =>
@@ -2372,7 +1723,7 @@ private theorem svecIdx_ok {hP : PrivOK ops E.layout} {env : Nat → Nat} (G : G
             (if Eval.hasUndef iv then .stop "undef operand" else
              match indexOf iv with
              | some k => sput (insAt p s.fn s.pc) s m b (sf es k) 0
-             | none => sfault E tgt (insAt p s.fn s.pc) b (.unsupported msg)) := fun hnp => by
+             | none => sfault E tgt (insAt p s.fn s.pc) b (.unsupported err)) := fun hnp => by
         by_cases hnu : Eval.hasUndef iv = true
         · simp only [hnu, ↓reduceIte]; trivial
         · have hnu' := Bool.eq_false_iff.mpr hnu; simp only [hnu', Bool.false_eq_true, ↓reduceIte]
@@ -2632,10 +1983,9 @@ private theorem pinPrivOff_ok {hP : PrivOK ops E.layout} {env : Nat → Nat} (G 
       (∀ regs, RegsOK V s.regs regs → b'.le bF → fetch regs a = .ptr as ⟨alloc, baseOff + (b.val 64 off).toInt⟩) →
       StepOK ops p E tgt ans fa V bF hP s m b (k b' ⟨alloc, baseOff + (b.val 64 off).toInt⟩)) :
     StepOK ops p E tgt ans fa V bF hP s m b
-      (let g := b.val 64 off
-       let (b1, eq) := b.node { op := .eq, w := 1, aw := 64, a := off, b := .imm g.toNat }
-       k (b1.assume eq) ⟨alloc, baseOff + g.toInt⟩) := by
-  dsimp only
+      (let (b', offVal) := b.pinOff off
+       k b' ⟨alloc, baseOff + offVal⟩) := by
+  unfold B.pinOff; dsimp only
   cases heq : b.node { op := .eq, w := 1, aw := 64, a := off, b := .imm (b.val 64 off).toNat } with | mk b1 eq =>
   dsimp only; obtain ⟨hl1, hv1⟩ := B.le_node_eq heq
   refine hk b1 eq heq (B.le_trans hl1 (B.le_assume _ _)) (by simpa [B.assume] using hv1) fun regs hr hle => ?_
@@ -2645,7 +1995,8 @@ private theorem pinPrivOff_ok {hP : PrivOK ops E.layout} {env : Nat → Nat} (G 
     simpa only [BitVec.ofNat_toNat, BitVec.setWidth_eq] using assume_eq_imm G heq hle
   rw [hfa, hoffEq]
 
-/-- Shared symbolic shared-pointer OOB check combinator used by both `sload_ok` and `sstore_ok`. -/
+/-- Shared symbolic shared-pointer OOB check combinator (`CoreExec.oob66Cond_sound`), used by both
+`sload_ok` and `sstore_ok`. -/
 private theorem sharedOob_ok {hP : PrivOK ops E.layout} {env : Nat → Nat} (G : Good env V bF ans)
     {s : SThread} {m : σ} {b : B} {ty : Ty} {alloc : Nat} {baseOff : Int} {off : Arg}
     {msgSz msgRng : String} {kOob kInb : B → Arg → SOut σ}
@@ -2664,18 +2015,19 @@ private theorem sharedOob_ok {hP : PrivOK ops E.layout} {env : Nat → Nat} (G :
   cases hsz : E.size alloc with
   | none => dsimp only; trivial
   | some n =>
-    dsimp only
-    cases hoob : b.oob66 baseOff off n (E.bytes ty) with
-    | none => dsimp only; trivial
-    | some bo =>
-      dsimp only; obtain ⟨b1, oob⟩ := bo
-      obtain ⟨hl1, hv1, hoobVal⟩ := B.oob66_ok G b baseOff off n (E.bytes ty) hoob
+    dsimp only; unfold B.oob66
+    cases hoob : CoreExec.oob66Cond bBvOps baseOff off n (E.bytes ty) with
+    | none => trivial
+    | some mk =>
+      cases hrun : mk.run b with | mk oob b1 =>
+      have ⟨hs, hp⟩ := bBvLogic_run (CoreExec.oob66Cond_sound (bBvOps_sound G) baseOff off n (E.bytes ty) hoob) b hrun
+      simp only [Option.map, hrun]
       have hqOob : ∀ hle : b1.le bF, (oob.val V 1).getLsbD 0 = E.oob ty ⟨alloc, baseOff + (off.val V 64).toInt⟩ :=
-        fun hle => by rw [hoobVal hle]; simp [Env.oob, hsz]
+        fun hle => by rw [hp hle]; simp [Env.oob, hsz]
       by_cases hbit : b1.bit oob = true
-      · simp only [hbit, ↓reduceIte]; exact hOob n b1 oob hsz hl1 hv1 hqOob hbit
+      · simp only [hbit, ↓reduceIte]; exact hOob n b1 oob hsz hs.1 hs.2 hqOob hbit
       · simp only [hbit, Bool.false_eq_true, ↓reduceIte]
-        exact hInb n b1 oob hsz hl1 hv1 hqOob (Bool.eq_false_iff.mpr hbit)
+        exact hInb n b1 oob hsz hs.1 hs.2 hqOob (Bool.eq_false_iff.mpr hbit)
 
 private theorem sloadPriv_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) {b0 b : B}
     (hle0 : b0.le b) (hv0 : b.vars = b0.vars)
@@ -2697,7 +2049,7 @@ private theorem sloadPriv_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) {
     have hpred := List.find?_some hf; simp only [Bool.and_eq_true, beq_iff_eq] at hpred
     obtain ⟨⟨⟨hal, hoff⟩, htyB⟩, _⟩ := hpred
     cases hval : sl.val with
-    | none => dsimp only; trivial
+    | none => trivial
     | some sv =>
       dsimp only
       by_cases hok : (ops.load m ty (.ptr as q) al).isOk = true
@@ -2771,7 +2123,7 @@ theorem sload_ok {hP : PrivOK ops E.layout} {env : Nat → Nat} (G : Good env V 
               | none =>
                 dsimp only
                 cases hans : sanswer E.layout ty b with
-                | none => dsimp only; trivial
+                | none => trivial
                 | some bx =>
                   dsimp only; obtain ⟨_, _⟩ := bx; obtain ⟨hle, hok⟩ := sanswer_ok G E.layout hans
                   exact sresume_ok hle fun hle' regs st cm hr _ _ =>
@@ -2809,7 +2161,7 @@ theorem sload_ok {hP : PrivOK ops E.layout} {env : Nat → Nat} (G : Good env V 
             simp only [Bool.and_eq_true, beq_iff_eq] at htgt; simp [react, Target.hit, htgt.1, htgt.2, ho]
           · simp only [htgt, Bool.false_eq_true, ↓reduceIte]
             cases hans : sanswer E.layout ty (b1.assume oob) with
-            | none => dsimp only; trivial
+            | none => trivial
             | some bx =>
               dsimp only; obtain ⟨_, _⟩ := bx; obtain ⟨hl2, hok⟩ := sanswer_ok G E.layout hans
               exact sresume_ok (B.le_trans hl1 (B.le_trans (B.le_assume _ _) hl2))
@@ -2833,7 +2185,7 @@ theorem sload_ok {hP : PrivOK ops E.layout} {env : Nat → Nat} (G : Good env V 
             cases hinbN : b1.node { op := .not, w := 1, a := oob } with | mk b2 inb =>
             dsimp only; obtain ⟨hl2, hv2⟩ := B.le_node_eq hinbN
             cases hans : sanswer E.layout ty (b2.assume inb) with
-            | none => dsimp only; trivial
+            | none => trivial
             | some bx =>
               dsimp only; obtain ⟨_, _⟩ := bx; obtain ⟨hl3, hok⟩ := sanswer_ok G E.layout hans
               exact sresume_ok (B.le_trans hl1 (B.le_trans hl2 (B.le_trans (B.le_assume _ _) hl3)))
@@ -2888,7 +2240,7 @@ private theorem sstorePriv_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) 
         exact ⟨regs, st, cm', by rw [hstep regs st cm hr hle, hcs, hr4], hr1 ▸ hr, hr2 ▸ hstk, hr3 ▸ hm'⟩
     | error f =>
       exact sfault_ok hle0 fun hle regs st cm hr _ hm => by rw [hstep regs st cm hr hle, herr regs cm f hr hm hst]
-  unfold sstorePriv
+  unfold sstorePriv sstoreSymSlot
   cases hsv : sfetch s.regs v with
   | conc xv =>
     cases hinfo : E.layout.info ty with
@@ -3120,18 +2472,10 @@ theorem sext_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
          | .error e => sfault E tgt (insAt p s.fn s.pc) b e
        else match lifetimeDir name, (vs[1]? : Option Val) with
        | some false, some (.ptr _ _) =>
-         match ops.call s.ctx name rty vs m with
-         | .ok (none, m') => snext (insAt p s.fn s.pc) { s with
-             pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 } m' b
-         | .error e => sfault E tgt (insAt p s.fn s.pc) b e
-         | _ => .stop "lifetime.end returned value"
+         scallVoid ops E tgt (insAt p s.fn s.pc) s m b name rty vs "lifetime.end returned value"
        | some true, some (.ptr 0 q) =>
          if s.sm.all (·.alloc != q.alloc) then
-           match ops.call s.ctx name rty vs m with
-           | .ok (none, m') => snext (insAt p s.fn s.pc) { s with
-               pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 } m' b
-           | .error e => sfault E tgt (insAt p s.fn s.pc) b e
-           | _ => .stop "lifetime.start returned value"
+           scallVoid ops E tgt (insAt p s.fn s.pc) s m b name rty vs "lifetime.start returned value"
          else .stop "lifetime.start on allocation with symbolic slots"
        | _, _ => .stop "call while symbolic private memory is live") := by
   dsimp only
@@ -3177,10 +2521,8 @@ theorem sext_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
       (∀ cm f, hP.rel V m s.sm cm → ops.call s.ctx name rty vs m = .error f →
         ops.call s.ctx name rty vs cm = .error f) →
       StepOK ops p E tgt ans fa V bF hP s m b
-        (match ops.call s.ctx name rty vs m with
-         | .ok (none, m') => snext (insAt p s.fn s.pc) { s with pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 } m' b
-         | .error e => sfault E tgt (insAt p s.fn s.pc) b e
-         | _ => .stop msg) := fun _ hok herr => by
+        (scallVoid ops E tgt (insAt p s.fn s.pc) s m b name rty vs msg) := fun _ hok herr => by
+    unfold scallVoid
     cases hcl : ops.call s.ctx name rty vs m with
     | error f => exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ hm => by rw [hstepCall regs st cm hr, herr cm f hm hcl]
     | ok rm =>
@@ -3212,7 +2554,7 @@ theorem sext_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
           ⟨regs, st, cm', by rw [hstepCall regs st cm hr, hcc], hr, hstk, hm'⟩
   · simp only [hok1, Bool.false_eq_true, ↓reduceIte]
     cases hld : lifetimeDir name with
-    | none => dsimp only; trivial
+    | none => trivial
     | some isStart =>
       cases hv1 : (vs[1]? : Option Val) with
       | none => cases isStart <;> trivial

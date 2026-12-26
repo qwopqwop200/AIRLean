@@ -1,5 +1,6 @@
 import AIRLean.Symb.SymEval
 import AIRLean.Symb.ProofUtil
+import AIRLean.IR.CoreExec
 import AIRLean.IR.EvalDomain
 import AIRLean.Sem.IntVProof
 import AIRLean.Sem.Int
@@ -8,12 +9,10 @@ import AIRLean.Sem.Mem
 /-!
 # Auxiliary soundness lemmas for `SymEval`
 
-Register and call-stack simulation (`RegOK`, `RegsOK`, `FrameOK`, `StackOK`) built on
-`IR.EvalDomain` container relations, formula extension and `Good` invariants with `EvalDomain`
-`MonoStateT` / `RelEnv.ofBackwardStateExcept` (`BStep`, `BM`, `bRelEnv`), bit-vector overflow
-and bounds-check proofs (`uaddOvf_ok`..`smulOvf_ok`, `oob66_ok`), symbolic GEP soundness via
-`EvalDomain.evalGepM_rel` and `EvalDomain.planGep_gepOffset` (`GepOK`, `gepOK_concrete`,
-`sgepDelta_ok`), and private-memory symbolic overlay soundness (`PrivOK`, `privOK_concrete`).
+Register and call-stack simulation (`RegOK`, `RegsOK`, `FrameOK`, `StackOK`), formula extension
+and `Good` invariants (`BStep`, `Good`), `IR.CoreExec.BvLogic` / `bBvOps_sound` instantiation,
+symbolic GEP soundness (`GepOK`, `gepOK_concrete`, `sgepDelta_ok`), and private-memory symbolic
+overlay soundness (`PrivOK`, `privOK_concrete`).
 -/
 
 namespace AIRLean.Symb.SymEval
@@ -371,7 +370,7 @@ theorem asAgg_none {sv : SV} {v : Val} (h : sv.asAgg = none) (hv : RegOK V sv v)
 
 end Regs
 
-/-! ## The formula so far (`B.le`, `Good`, and `EvalDomain` `BM` monad) -/
+/-! ## The formula so far (`B.le`, `BStep`, `Good`) -/
 
 /-- `b'` extends `b`: more nodes, assumptions and inputs. -/
 def B.le (b b' : B) : Prop :=
@@ -403,31 +402,12 @@ theorem B.le_fresh (b : B) (w : Nat) : b.le (b.fresh w).1 :=
 @[simp] theorem B.assume_vars (b : B) (c : Arg) : (b.assume c).vars = b.vars := rfl
 @[simp] theorem B.fresh_vars (b : B) (w : Nat) : (b.fresh w).1.vars = b.vars.push b.nodes.size := rfl
 
-/-- Monotone step on `B` preserving `vars` (used to instantiate `EvalDomain.MonoStateT`). -/
+/-- Monotone step on `B` preserving `vars`. -/
 def BStep (b b' : B) : Prop := b.le b' ∧ b'.vars = b.vars
 
 theorem bStep_refl (b : B) : BStep b b := ⟨B.le_refl b, rfl⟩
 theorem bStep_trans {a b c : B} (h1 : BStep a b) (h2 : BStep b c) : BStep a c :=
   ⟨B.le_trans h1.1 h2.1, h2.2.trans h1.2⟩
-
-/-- `EvalDomain.MonoStateT` specialization for symbolic formula building on `B`. -/
-abbrev BM (ε α : Type) := MonoStateT BStep ε α
-
-@[instance_reducible] def instMonadBM {ε : Type} : Monad (BM ε) :=
-  MonoStateT.instMonad bStep_refl (fun _ _ _ => bStep_trans)
-
-attribute [local instance] instMonadBM
-
-/-- `EvalDomain.RelEnv` instantiation for `BM` via `RelEnv.ofBackwardStateExcept`. -/
-def bRelEnv {ε : Type} (V : Nat → PBV) (bF : B) : RelEnv (BM ε) SV :=
-  RelEnv.ofBackwardStateExcept bStep_refl (fun _ _ _ => bStep_trans)
-    (·.le bF) (fun _ _ h h' => B.le_trans h.1 h') (RegOK V)
-
-/-- Lift `B.node` into `BM`. -/
-def bNodeM {ε : Type} (n : Node) : BM ε Arg :=
-  ⟨fun b => let (b', a) := b.node n; .ok (a, b'), fun b _ b' h => by
-    simp only [StateT.run, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨_, rfl⟩ := h; exact ⟨B.le_node b n, rfl⟩⟩
 
 /-- The final formula `bF` holds under `env` (node values `V`), and the inputs are the answers
 of `ans`. -/
@@ -484,265 +464,56 @@ theorem Good.val_node (G : Good env V bF ans) {b b' : B} {n : Node} {a : Arg}
 
 end Good
 
-/-! ## Overflow and bounds-check predicate proofs -/
+/-! ## `CoreExec.BvLogic` instantiation and symbolic GEP lemmas -/
 
-section OvfProofs
+section CoreAndGep
 variable {env : Nat → Nat} {V : Nat → PBV} {bF : B} {ans : Nat → UInt64}
 
-/-- Reusable spec for a `B`-extending predicate builder returning a 1-bit `Arg`. -/
-abbrev OvfSpec (V : Nat → PBV) (bF b : B) (r : B × Arg) (p : Bool) : Prop :=
-  b.le r.1 ∧ r.1.vars = b.vars ∧ (r.1.le bF → (r.2.val V 1).getLsbD 0 = p)
+/-- `CoreExec.BvLogic` for `StateM B`: every step preserves `BStep` and satisfies `P` under `b'.le bF`. -/
+def bBvLogic (bF : B) : CoreExec.BvLogic (StateM B) where
+  Wp m P := ∀ b, let (a, b') := m.run b; BStep b b' ∧ (b'.le bF → P a)
+  wp_pure hp _ := ⟨bStep_refl _, fun _ => hp⟩
+  wp_seq := fun {_ _ m _ _ _} hm hf b => by
+    have h1 := hm b
+    have h2 := hf (m.run b).1 (m.run b).2
+    exact ⟨bStep_trans h1.1 h2.1, fun hle => h2.2 hle (h1.2 (B.le_trans h2.1.1 hle))⟩
+  wp_mono h hP b := let ⟨hs, hp⟩ := h b; ⟨hs, fun hle => hP _ (hp hle)⟩
 
-theorem uaddOvf_bv {w : Nat} (x y : BitVec w) : (x + y).ult x = x.uaddOverflow y := by
-  unfold BitVec.uaddOverflow BitVec.ult
-  have hx := x.isLt; have hy := y.isLt
-  rw [BitVec.toNat_add]
-  by_cases h : x.toNat + y.toNat < 2 ^ w
-  · rw [Nat.mod_eq_of_lt h]; simp; omega
-  · have h2 : x.toNat + y.toNat - 2 ^ w < 2 ^ w := by omega
-    rw [Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_of_lt h2]; simp; omega
+private theorem node_sem_indep (n : Node) (hn : n.op ≠ .var) (k : Nat) (env : Nat → Nat)
+    (V : Nat → PBV) : n.sem k env V = n.sem 0 (fun _ => 0) V := by
+  cases h : n.op <;> simp [Node.sem, h] at hn ⊢
 
-theorem usubOvf_bv {w : Nat} (x y : BitVec w) : x.ult y = x.usubOverflow y := rfl
+private theorem bNode_wp (G : Good env V bF ans) (n : Node) (hn : n.op ≠ .var) :
+    (bBvLogic bF).Wp (bNode n) fun r => r.val V n.w = n.sem 0 (fun _ => 0) V := by
+  intro b
+  exact ⟨⟨B.le_node b n, rfl⟩, fun hle => by
+    have h := G.val (b := b) (n := n) hle
+    rw [node_sem_indep n hn b.nodes.size env V] at h
+    exact h⟩
 
-private theorem toInt_bounds {w : Nat} (x : BitVec w) :
-    -(2 ^ (w - 1) : Int) ≤ x.toInt ∧ x.toInt < 2 ^ (w - 1) :=
-  ⟨BitVec.le_toInt x, BitVec.toInt_lt⟩
+theorem bBvOps_sound (G : Good env V bF ans) : bBvOps.Sound (bBvLogic bF) V where
+  bin op hn w a b := bNode_wp G { op, w, a, b } hn
+  cmp op hn aw a b := bNode_wp G { op, w := 1, aw, a, b } hn
+  not1 a := (bBvLogic bF).wp_mono (bNode_wp G { op := .not, w := 1, a } (by intro h; cases h)) fun _ h => by
+    simp [h, Node.sem]
+  and1 a b := (bBvLogic bF).wp_mono (bNode_wp G { op := .and, w := 1, a, b } (by intro h; cases h)) fun _ h => by
+    simp [h, Node.sem]
+  or1 a b := (bBvLogic bF).wp_mono (bNode_wp G { op := .or, w := 1, a, b } (by intro h; cases h)) fun _ h => by
+    simp [h, Node.sem]
+  eqN w a b := (bBvLogic bF).wp_mono (bNode_wp G { op := .eq, w := 1, aw := w, a, b } (by intro h; cases h)) fun _ h => by
+    simp [h, Node.sem, ProofUtil.bv_getLsbD_ofBool_zero]
+  zext aw w a := bNode_wp G { op := .zext, w, aw, a } (by intro h; cases h)
+  sext aw w a := bNode_wp G { op := .sext, w, aw, a } (by intro h; cases h)
+  extract aw lo w a := bNode_wp G { op := .extract lo, w, aw, a } (by intro h; cases h)
+  ite w c a b := bNode_wp G { op := .ite, w, a, b, c } (by intro h; cases h)
 
 private theorem pow2_succ_sub {w : Nat} (hw : 0 < w) : (2 : Nat) ^ w = 2 * 2 ^ (w - 1) := by
   cases w with | zero => omega | succ k => simp [Nat.pow_succ, Nat.mul_comm]
 
-private theorem ipow2_succ_sub {w : Nat} (hw : 0 < w) : (2 : Int) ^ w = 2 * (2 : Int) ^ (w - 1) := by
-  cases w with | zero => omega | succ k => simp [Int.pow_succ, Int.mul_comm]
-
 private theorem bmod_pow2_eq {w : Nat} (hw : 0 < w) {n : Int}
     (h1 : -(2 ^ (w - 1) : Int) ≤ n) (h2 : n < 2 ^ (w - 1)) : n.bmod (2 ^ w) = n := by
-  have hcast : ((2 ^ w : Nat) : Int) = 2 * (2 : Int) ^ (w - 1) := by
-    rw [pow2_succ_sub hw]; simp
+  have hcast : ((2 ^ w : Nat) : Int) = 2 * (2 : Int) ^ (w - 1) := by rw [pow2_succ_sub hw]; simp
   exact Int.bmod_eq_of_le (by omega) (by omega)
-
-private theorem signedBinOvf_bv {w w' : Nat} (hw : 0 < w) (hww' : w ≤ w')
-    (f : Int → Int → Int) (bv : ∀ {k}, BitVec k → BitVec k → BitVec k) (x y : BitVec w)
-    (hsem : ∀ {k} (a b : BitVec k), (bv a b).toInt = (f a.toInt b.toInt).bmod (2 ^ k))
-    (hfitW' : -(2 ^ (w' - 1) : Int) ≤ f x.toInt y.toInt ∧ f x.toInt y.toInt < 2 ^ (w' - 1)) :
-    (!(bv (x.signExtend w') (y.signExtend w') == (bv x y).signExtend w')) =
-      !decide (-(2 ^ (w - 1) : Int) ≤ f x.toInt y.toInt ∧ f x.toInt y.toInt < 2 ^ (w - 1)) := by
-  have hwide : (bv (x.signExtend w') (y.signExtend w')).toInt = f x.toInt y.toInt := by
-    rw [hsem, BitVec.toInt_signExtend_of_le hww', BitVec.toInt_signExtend_of_le hww']
-    exact bmod_pow2_eq (by omega) hfitW'.1 hfitW'.2
-  have hse : ((bv x y).signExtend w').toInt = (bv x y).toInt := BitVec.toInt_signExtend_of_le hww'
-  have heq : (bv (x.signExtend w') (y.signExtend w') = (bv x y).signExtend w') ↔
-      (-(2 ^ (w - 1) : Int) ≤ f x.toInt y.toInt ∧ f x.toInt y.toInt < 2 ^ (w - 1)) :=
-    ⟨fun h => by rw [show f x.toInt y.toInt = (bv x y).toInt by rw [← hwide, ← hse, h]]; exact toInt_bounds _,
-     fun ⟨h1, h2⟩ => BitVec.eq_of_toInt_eq (by rw [hwide, hse, hsem, bmod_pow2_eq hw h1 h2])⟩
-  by_cases hc : bv (x.signExtend w') (y.signExtend w') = (bv x y).signExtend w'
-  · rw [beq_iff_eq.mpr hc, decide_eq_true (heq.mp hc)]
-  · rw [beq_false_of_ne hc, decide_eq_false (mt heq.mpr hc)]
-
-theorem saddOvf_bv {w : Nat} (hw : 0 < w) (x y : BitVec w) :
-    (!(x.signExtend (w + 1) + y.signExtend (w + 1) == (x + y).signExtend (w + 1))) =
-      x.saddOverflow y := by
-  have hpow := ipow2_succ_sub hw; have hx := toInt_bounds x; have hy := toInt_bounds y
-  rw [signedBinOvf_bv (w' := w + 1) hw (by omega) (· + ·) (· + ·) x y
-    (fun a b => BitVec.toInt_add a b) ⟨by simp; omega, by simp; omega⟩]
-  unfold BitVec.saddOverflow
-  by_cases h : -(2 ^ (w - 1) : Int) ≤ x.toInt + y.toInt ∧ x.toInt + y.toInt < 2 ^ (w - 1) <;>
-    simp [h] <;> omega
-
-theorem ssubOvf_bv {w : Nat} (hw : 0 < w) (x y : BitVec w) :
-    (!(x.signExtend (w + 1) - y.signExtend (w + 1) == (x - y).signExtend (w + 1))) =
-      x.ssubOverflow y := by
-  have hpow := ipow2_succ_sub hw; have hx := toInt_bounds x; have hy := toInt_bounds y
-  rw [signedBinOvf_bv (w' := w + 1) hw (by omega) (· - ·) (· - ·) x y
-    (fun a b => @BitVec.toInt_sub _ a b) ⟨by simp; omega, by simp; omega⟩]
-  unfold BitVec.ssubOverflow
-  by_cases h : -(2 ^ (w - 1) : Int) ≤ x.toInt - y.toInt ∧ x.toInt - y.toInt < 2 ^ (w - 1) <;>
-    simp [h] <;> omega
-
-theorem umulOvf_bv {w : Nat} (x y : BitVec w) :
-    (!((x.setWidth (2 * w) * y.setWidth (2 * w)).extractLsb' w w == 0#w)) = x.umulOverflow y := by
-  unfold BitVec.umulOverflow
-  have h2w : 2 ^ (2 * w) = 2 ^ w * 2 ^ w := by rw [Nat.two_mul, Nat.pow_add]
-  have hprod : x.toNat * y.toNat < 2 ^ (2 * w) := by
-    rw [h2w]; exact Nat.mul_lt_mul_of_lt_of_lt x.isLt y.isLt
-  have hm : (x.setWidth (2 * w) * y.setWidth (2 * w)).toNat = x.toNat * y.toNat := by
-    rw [BitVec.toNat_mul, ProofUtil.bv_toNat_setWidth_of_le x (by omega),
-      ProofUtil.bv_toNat_setWidth_of_le y (by omega), Nat.mod_eq_of_lt hprod]
-  have hex : ((x.setWidth (2 * w) * y.setWidth (2 * w)).extractLsb' w w).toNat =
-      x.toNat * y.toNat / 2 ^ w := by
-    rw [BitVec.extractLsb'_toNat, hm, Nat.shiftRight_eq_div_pow,
-      Nat.mod_eq_of_lt (Nat.div_lt_of_lt_mul (by rw [← h2w]; exact hprod))]
-  have hzero : ((x.setWidth (2 * w) * y.setWidth (2 * w)).extractLsb' w w = 0#w) ↔
-      x.toNat * y.toNat < 2 ^ w :=
-    ⟨fun h => (Nat.div_eq_zero_iff_lt (Nat.two_pow_pos w)).mp (by rw [← hex, h]; rfl),
-     fun h => BitVec.eq_of_toNat_eq (by rw [hex, BitVec.toNat_ofNat, Nat.zero_mod, Nat.div_eq_of_lt h])⟩
-  by_cases hc : (x.setWidth (2 * w) * y.setWidth (2 * w)).extractLsb' w w = 0#w
-  · have := hzero.mp hc; simp [hc]; omega
-  · have := Nat.le_of_not_lt (mt hzero.mpr hc); simp [hc, this]
-
-theorem smulOvf_bv {w : Nat} (hw : 0 < w) (x y : BitVec w) :
-    (!(x.signExtend (2 * w) * y.signExtend (2 * w) == (x * y).signExtend (2 * w))) =
-      x.smulOverflow y := by
-  by_cases hw1 : w = 1
-  · subst hw1; revert x y; decide
-  · have hx := toInt_bounds x; have hy := toInt_bounds y
-    have hpow2 : (2 : Int) ^ (2 * w - 1) = 2 * ((2 : Int) ^ (w - 1) * (2 : Int) ^ (w - 1)) := by
-      rw [show 2 * w - 1 = 1 + ((w - 1) + (w - 1)) by omega, Int.pow_add, Int.pow_add]; simp
-    have hm : (0 : Int) < (2 : Int) ^ (w - 1) := by
-      have : (0 : Nat) < 2 ^ (w - 1) := Nat.two_pow_pos (w - 1)
-      have : ((2 ^ (w - 1) : Nat) : Int) = (2 : Int) ^ (w - 1) := by simp
-      omega
-    have hprod : (x.toInt * y.toInt).natAbs ≤ ((2 : Int) ^ (w - 1)).natAbs * ((2 : Int) ^ (w - 1)).natAbs := by
-      rw [Int.natAbs_mul]; exact Nat.mul_le_mul (by omega) (by omega)
-    have hsq : ((2 : Int) ^ (w - 1) * (2 : Int) ^ (w - 1)) =
-        ((((2 : Int) ^ (w - 1)).natAbs * ((2 : Int) ^ (w - 1)).natAbs : Nat) : Int) := by
-      rw [show ((2 : Int) ^ (w - 1)) = (((2 : Int) ^ (w - 1)).natAbs : Int) by omega]; simp
-    have hpos_sq : (0 : Int) < (2 : Int) ^ (w - 1) * (2 : Int) ^ (w - 1) := Int.mul_pos hm hm
-    rw [signedBinOvf_bv (w' := 2 * w) hw (by omega) (· * ·) (· * ·) x y
-      (fun a b => BitVec.toInt_mul a b) ⟨by omega, by omega⟩]
-    unfold BitVec.smulOverflow
-    by_cases h : -(2 ^ (w - 1) : Int) ≤ x.toInt * y.toInt ∧ x.toInt * y.toInt < 2 ^ (w - 1) <;>
-      simp [h] <;> omega
-
-theorem B.uaddOvf_ok (G : Good env V bF ans) (b : B) (w : Nat) (xa ya : Arg) :
-    OvfSpec V bF b (b.uaddOvf w xa ya) ((xa.val V w).uaddOverflow (ya.val V w)) := by
-  unfold B.uaddOvf; dsimp only
-  refine ⟨B.le_trans (B.le_node _ _) (B.le_node _ _), rfl, fun hle => ?_⟩
-  rw [G.val_at hle 1]
-  simp only [Node.sem, G.val_at (B.le_of_node hle) w, BitVec.setWidth_eq,
-    ProofUtil.bv_getLsbD_ofBool_zero, uaddOvf_bv]
-
-theorem B.usubOvf_ok (G : Good env V bF ans) (b : B) (w : Nat) (xa ya : Arg) :
-    OvfSpec V bF b (b.usubOvf w xa ya) ((xa.val V w).usubOverflow (ya.val V w)) := by
-  unfold B.usubOvf
-  refine ⟨B.le_node _ _, rfl, fun hle => ?_⟩
-  rw [G.val_at hle 1]; simp only [Node.sem, BitVec.setWidth_eq, ProofUtil.bv_getLsbD_ofBool_zero, usubOvf_bv]
-
-private theorem B.sExtOvf_ok (G : Good env V bF ans) (b : B) (op : Op) (w w' : Nat) (xa ya : Arg)
-    (bv : ∀ {k}, BitVec k → BitVec k → BitVec k)
-    (hop : ∀ k i a b, ({ op, w := k, a, b } : Node).sem i env V = bv (a.val V k) (b.val V k)) :
-    let (b1, sx) := b.node { op := .sext, w := w', aw := w, a := xa }
-    let (b2, sy) := b1.node { op := .sext, w := w', aw := w, a := ya }
-    let (b3, s1) := b2.node { op, w := w', a := sx, b := sy }
-    let (b4, s0) := b3.node { op, w, a := xa, b := ya }
-    let (b5, se) := b4.node { op := .sext, w := w', aw := w, a := s0 }
-    let (b6, eq) := b5.node { op := .eq, w := 1, aw := w', a := s1, b := se }
-    OvfSpec V bF b (b6.node { op := .not, w := 1, a := eq })
-      (!(bv ((xa.val V w).signExtend w') ((ya.val V w).signExtend w') ==
-        (bv (xa.val V w) (ya.val V w)).signExtend w')) := by
-  dsimp only
-  refine ⟨B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _)
-    (B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _) (B.le_node _ _)))))),
-    rfl, fun hle => ?_⟩
-  have lf6 := B.le_of_node hle; have lf5 := B.le_of_node lf6; have lf4 := B.le_of_node lf5
-  have lf3 := B.le_of_node lf4; have lf2 := B.le_of_node lf3; have lf1 := B.le_of_node lf2
-  rw [G.val_at hle 1]; simp only [Node.sem, BitVec.setWidth_eq]
-  rw [G.val_at lf6 1]; simp only [Node.sem, BitVec.setWidth_eq, ProofUtil.bv_not_ofBool_lsb]
-  rw [G.val_at lf5 w', G.val_at lf3 w', hop]; simp only [Node.sem, BitVec.setWidth_eq]
-  rw [G.val_at lf4 w, hop, G.val_at lf2 w', G.val_at lf1 w']; simp only [Node.sem, BitVec.setWidth_eq]
-
-theorem B.saddOvf_ok (G : Good env V bF ans) (b : B) {w : Nat} (hw : 0 < w) (xa ya : Arg) :
-    OvfSpec V bF b (b.saddOvf w xa ya) ((xa.val V w).saddOverflow (ya.val V w)) :=
-  let ⟨h1, h2, h3⟩ := B.sExtOvf_ok G b .add w (w + 1) xa ya (· + ·) (fun _ _ _ _ => rfl)
-  ⟨h1, h2, fun hle => (h3 hle).trans (saddOvf_bv hw _ _)⟩
-
-theorem B.ssubOvf_ok (G : Good env V bF ans) (b : B) {w : Nat} (hw : 0 < w) (xa ya : Arg) :
-    OvfSpec V bF b (b.ssubOvf w xa ya) ((xa.val V w).ssubOverflow (ya.val V w)) :=
-  let ⟨h1, h2, h3⟩ := B.sExtOvf_ok G b .sub w (w + 1) xa ya (· - ·) (fun _ _ _ _ => rfl)
-  ⟨h1, h2, fun hle => (h3 hle).trans (ssubOvf_bv hw _ _)⟩
-
-theorem B.umulOvf_ok (G : Good env V bF ans) (b : B) (w : Nat) (xa ya : Arg) :
-    OvfSpec V bF b (b.umulOvf w xa ya) ((xa.val V w).umulOverflow (ya.val V w)) := by
-  unfold B.umulOvf; dsimp only
-  refine ⟨B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _)
-    (B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _) (B.le_node _ _))))), rfl, fun hle => ?_⟩
-  have lf5 := B.le_of_node hle; have lf4 := B.le_of_node lf5; have lf3 := B.le_of_node lf4
-  have lf2 := B.le_of_node lf3; have lf1 := B.le_of_node lf2
-  rw [G.val_at hle 1]
-  simp only [Node.sem, G.val_at lf5 1, G.val_at lf4 w, G.val_at lf3 (2 * w),
-    G.val_at lf2 (2 * w), G.val_at lf1 (2 * w), BitVec.setWidth_eq, Arg.val_imm,
-    ProofUtil.bv_not_ofBool_lsb, umulOvf_bv]
-
-theorem B.smulOvf_ok (G : Good env V bF ans) (b : B) {w : Nat} (hw : 0 < w) (xa ya : Arg) :
-    OvfSpec V bF b (b.smulOvf w xa ya) ((xa.val V w).smulOverflow (ya.val V w)) :=
-  let ⟨h1, h2, h3⟩ := B.sExtOvf_ok G b .mul w (2 * w) xa ya (· * ·) (fun _ _ _ _ => rfl)
-  ⟨h1, h2, fun hle => (h3 hle).trans (smulOvf_bv hw _ _)⟩
-
-theorem B.flagOvf_le_ok (G : Good env V bF ans) (b : B) (nsw nuw ps pu : Bool)
-    (mkS mkU : B → B × Arg)
-    (hS : ∀ b0, b.le b0 → OvfSpec V bF b0 (mkS b0) ps)
-    (hU : ∀ b0, b.le b0 → OvfSpec V bF b0 (mkU b0) pu) :
-    match b.flagOvf nsw nuw mkS mkU with
-    | none => nsw = false ∧ nuw = false
-    | some bo => OvfSpec V bF b bo (nsw && ps || nuw && pu) := by
-  cases nsw <;> cases nuw <;> simp only [B.flagOvf]
-  · simp
-  · obtain ⟨h1, h2, h3⟩ := hU b (B.le_refl _); exact ⟨h1, h2, fun hle => by simpa using h3 hle⟩
-  · obtain ⟨h1, h2, h3⟩ := hS b (B.le_refl _); exact ⟨h1, h2, fun hle => by simpa using h3 hle⟩
-  · obtain ⟨h1s, h2s, h3s⟩ := hS b (B.le_refl _)
-    obtain ⟨h1u, h2u, h3u⟩ := hU _ h1s
-    refine ⟨B.le_trans h1s (B.le_trans h1u (B.le_node _ _)), by rw [B.node_vars, h2u, h2s], fun hle => ?_⟩
-    have hleU := B.le_of_node hle
-    rw [G.val_at hle 1]
-    simp only [Node.sem, BitVec.setWidth_eq, BitVec.getLsbD_or, h3s (B.le_trans h1u hleU), h3u hleU,
-      Bool.true_and]
-
-theorem B.flagOvf_ok (G : Good env V bF ans) (b : B) (nsw nuw : Bool) (ps pu : Bool)
-    (mkS mkU : B → B × Arg)
-    (hS : ∀ b0, OvfSpec V bF b0 (mkS b0) ps)
-    (hU : ∀ b0, OvfSpec V bF b0 (mkU b0) pu) :
-    match b.flagOvf nsw nuw mkS mkU with
-    | none => nsw = false ∧ nuw = false
-    | some bo => OvfSpec V bF b bo (nsw && ps || nuw && pu) :=
-  B.flagOvf_le_ok G b nsw nuw ps pu mkS mkU (fun b0 _ => hS b0) (fun b0 _ => hU b0)
-
-theorem B.oob66_ok (G : Good env V bF ans) (b : B) (baseOff : Int) (off : Arg) (n sz : Nat)
-    {b' : B} {oob : Arg} (h : b.oob66 baseOff off n sz = some (b', oob)) :
-    OvfSpec V bF b (b', oob)
-      (decide (baseOff + (off.val V 64).toInt < 0) ||
-       decide ((n : Int) < baseOff + (off.val V 64).toInt + sz)) := by
-  unfold B.oob66 at h; split at h
-  · rename_i hbd; obtain ⟨hlo, hhi, hn, hsz⟩ := hbd
-    cases h1 : b.node { op := .sext, w := 66, aw := 64, a := off } with | mk b1 x66 =>
-    cases h2 : b1.node { op := .add, w := 66, a := .imm (BitVec.ofInt 66 baseOff).toNat, b := x66 } with | mk b2 pos =>
-    cases h3 : b2.node { op := .add, w := 66, a := pos, b := .imm sz } with | mk b3 posEnd =>
-    cases h4 : b3.node { op := .slt, w := 1, aw := 66, a := pos, b := .imm 0 } with | mk b4 neg =>
-    cases h5 : b4.node { op := .slt, w := 1, aw := 66, a := .imm n, b := posEnd } with | mk b5 over =>
-    cases h6 : b5.node { op := .or, w := 1, a := neg, b := over } with | mk b6 oob' =>
-    rw [h1] at h; dsimp only at h
-    rw [h2] at h; dsimp only at h
-    rw [h3] at h; dsimp only at h
-    rw [h4] at h; dsimp only at h
-    rw [h5] at h; dsimp only at h
-    rw [h6] at h
-    simp only [Option.some.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h
-    obtain ⟨l1, v1⟩ := B.le_node_eq h1; obtain ⟨l2, v2⟩ := B.le_node_eq h2
-    obtain ⟨l3, v3⟩ := B.le_node_eq h3; obtain ⟨l4, v4⟩ := B.le_node_eq h4
-    obtain ⟨l5, v5⟩ := B.le_node_eq h5; obtain ⟨l6, v6⟩ := B.le_node_eq h6
-    refine ⟨B.le_trans l1 (B.le_trans l2 (B.le_trans l3 (B.le_trans l4 (B.le_trans l5 l6)))),
-      by rw [v6, v5, v4, v3, v2, v1], fun hle => ?_⟩
-    have lf5 := B.le_trans l6 hle; have lf4 := B.le_trans l5 lf5; have lf3 := B.le_trans l4 lf4
-    have lf2 := B.le_trans l3 lf3; have lf1 := B.le_trans l2 lf2
-    rw [G.val_node h6 hle 1]
-    simp only [Node.sem, G.val_node h5 lf5 1, G.val_node h4 lf4 1, G.val_node h3 lf3 66,
-      G.val_node h2 lf2 66, G.val_node h1 lf1 66,
-      BitVec.setWidth_eq, Arg.val_imm, BitVec.getLsbD_or, ProofUtil.bv_getLsbD_ofBool_zero]
-    let X := off.val V 64
-    have hX := toInt_bounds X
-    have hse : (X.signExtend 66).toInt = X.toInt := BitVec.toInt_signExtend_of_le (by omega)
-    have hnat : ∀ m : Nat, m < 2 ^ 65 → (BitVec.ofNat 66 m).toInt = (m : Int) := fun m hm => by
-      rw [BitVec.toInt_eq_toNat_cond]; simp [BitVec.toNat_ofNat]; omega
-    have hbi : (BitVec.ofNat 66 (BitVec.ofInt 66 baseOff).toNat).toInt = baseOff := by
-      rw [BitVec.ofNat_toNat, BitVec.setWidth_eq, BitVec.toInt_ofInt]; exact Int.bmod_eq_of_le (by omega) (by omega)
-    have hpos : (BitVec.ofNat 66 (BitVec.ofInt 66 baseOff).toNat + X.signExtend 66).toInt = baseOff + X.toInt := by
-      rw [BitVec.toInt_add, hbi, hse]; exact Int.bmod_eq_of_le (by omega) (by omega)
-    have hposEnd : (BitVec.ofNat 66 (BitVec.ofInt 66 baseOff).toNat + X.signExtend 66 +
-        BitVec.ofNat 66 sz).toInt = baseOff + X.toInt + sz := by
-      rw [BitVec.toInt_add, hpos, hnat sz (by omega)]; exact Int.bmod_eq_of_le (by omega) (by omega)
-    dsimp only [X] at hpos hposEnd
-    simp only [BitVec.slt, hpos, hposEnd, hnat 0 (by omega), hnat n (by omega)]; rfl
-  · cases h
-
-/-! ## Symbolic GEP lemmas via `EvalDomain.GepDomainRel` & `planGep_gepOffset` -/
 
 theorem wrap64_eq_ofInt_toInt (d : Int) : Concrete.wrap64 d = (BitVec.ofInt 64 d).toInt := by
   unfold Concrete.wrap64; rw [BitVec.toInt_ofInt]; unfold Int.bmod; dsimp only
@@ -771,7 +542,7 @@ theorem ofInt_sextIdx {w : Nat} (hw : 0 < w ∧ w ≤ 64) (X : BitVec w) :
   rw [sextIdx_eq_toInt hw X]
   apply BitVec.eq_of_toInt_eq
   rw [BitVec.toInt_signExtend_of_le hw.2, BitVec.toInt_ofInt]
-  have hx := toInt_bounds X
+  have h1 := BitVec.le_toInt X; have h2 : X.toInt < 2 ^ (w - 1) := BitVec.toInt_lt
   have hpowN : 2 ^ (w - 1) ≤ 2 ^ 63 := Nat.pow_le_pow_right (by omega) (by omega)
   have hpow : (2 : Int) ^ (w - 1) ≤ 2 ^ 63 := by
     have : ((2 ^ (w - 1) : Nat) : Int) = (2 : Int) ^ (w - 1) := by simp
@@ -816,57 +587,6 @@ theorem sgepIdx64_ok (G : Good env V bF ans) {b b' : B} {sv : SV} {v : Val} {iv 
     | _ => simp [sgepIdx64] at h
   | _ => simp [sgepIdx64] at h
 
-/-- `EvalDomain.GepDomain` over `BM Unit` matching `sgepDelta` / `sgepRest` node-for-node. -/
-private def symGepDomain : GepDomain Arg (Option Arg) (BM Unit) where
-  zero := pure none
-  addConst acc off := match acc with
-    | some a => do let r ← bNodeM { op := .add, w := 64, a, b := .imm (off % 2 ^ 64) }; pure (some r)
-    | none => pure (some (.imm (off % 2 ^ 64)))
-  addScaled acc iv sz := do
-    let sc ← bNodeM { op := .mul, w := 64, a := iv, b := .imm (sz % 2 ^ 64) }
-    match acc with
-    | some a => do let r ← bNodeM { op := .add, w := 64, a, b := sc }; pure (some r)
-    | none => pure (some sc)
-
-private def gepROff (V : Nat → PBV) : Option Arg → Int → Prop
-  | none, d => BitVec.ofInt 64 d = 0#64
-  | some a, d => a.val V 64 = BitVec.ofInt 64 d
-
-private def gepRIdx (V : Nat → PBV) (a : Arg) (wb : Nat × UInt64) : Prop :=
-  a.val V 64 = BitVec.ofInt 64 (sextIdx wb.1 wb.2)
-
-private theorem bNodeM_ok (G : Good env V bF ans) (n : Node) :
-    ∀ b a b', (bNodeM (ε := Unit) n).run.run b = .ok (a, b') → b'.le bF →
-      ∀ w, a.val V w = (n.sem b.nodes.size env V).setWidth w := fun b _ _ h hb w => by
-  simp only [bNodeM, StateT.run, Except.ok.injEq, Prod.mk.injEq] at h
-  obtain ⟨rfl, rfl⟩ := h; exact G.val_at hb w
-
-private theorem symGepDomainRel (G : Good env V bF ans) :
-    GepDomainRel (bRelEnv (ε := Unit) V bF) (gepRIdx V) (gepROff V) symGepDomain where
-  zero_rel := fun _ _ _ ha _ => by
-    simp only [symGepDomain, pure, StateT.pure, Except.pure, StateT.run, Except.ok.injEq, Prod.mk.injEq] at ha
-    obtain ⟨rfl, _⟩ := ha; exact ⟨0, rfl, rfl⟩
-  addConst_rel := fun {acc cacc} off hacc _ _ _ hr hs' => by
-    cases acc <;> simp only [gepROff] at hacc <;>
-      simp only [symGepDomain, bind, StateT.bind, pure, StateT.pure, Except.pure,
-        StateT.run, Except.bind, bNodeM, Except.ok.injEq, Prod.mk.injEq] at hr <;> obtain ⟨rfl, rfl⟩ := hr
-    · exact ⟨cacc + off, rfl, by
-        simp only [gepROff, Arg.val_imm, ← ofInt_ofNat, ofInt_add, hacc, BitVec.zero_add]⟩
-    · exact ⟨cacc + off, rfl, by
-        simp only [gepROff, G.val_at hs' 64, Node.sem, BitVec.setWidth_eq, Arg.val_imm,
-          ← ofInt_ofNat, ofInt_add, hacc]⟩
-  addScaled_rel := fun {acc cacc _ wb} sz hacc hwb _ _ _ hr hs' => by
-    simp only [gepRIdx] at hwb
-    cases acc <;> simp only [gepROff] at hacc <;>
-      simp only [symGepDomain, bind, StateT.bind, pure, StateT.pure, Except.pure,
-        StateT.run, Except.bind, bNodeM, Except.ok.injEq, Prod.mk.injEq] at hr <;> obtain ⟨rfl, rfl⟩ := hr
-    · exact ⟨cacc + sextIdx wb.1 wb.2 * sz, rfl, by
-        simp only [gepROff, G.val_at hs' 64, Node.sem, BitVec.setWidth_eq, Arg.val_imm,
-          hwb, ← ofInt_ofNat, ofInt_add, ofInt_mul, hacc, BitVec.zero_add]⟩
-    · exact ⟨cacc + sextIdx wb.1 wb.2 * sz, rfl, by
-        simp only [gepROff, G.val_at hs' 64, Node.sem, BitVec.setWidth_eq,
-          G.val_at (B.le_of_node hs') 64, Arg.val_imm, hwb, ← ofInt_ofNat, ofInt_add, ofInt_mul, hacc]⟩
-
 private def gepIdxFn : Val → R (Nat × UInt64)
   | .int w x => if Concrete.okW w then pure (w, x) else Concrete.unsup s!"GEP index i{w}"
   | .wide w lo _ => if okWide w then pure (64, lo) else Concrete.unsup s!"GEP index i{w}"
@@ -878,79 +598,44 @@ private theorem mapM_gepIdx_cons {w : Nat} {x : UInt64} {vrest : List Val} {is :
   have hokw : Concrete.okW w = true := by unfold Concrete.okW; simp [hw1, hw2]
   rw [List.mapM_cons, his]; simp only [gepIdxFn, hokw, ↓reduceIte, bind, Except.bind, pure, Except.pure]
 
-private def svGepIdxAt (svs : List SV) (pos : Nat) : BM Unit Arg :=
-  ⟨fun b => match svs[pos]? with
-    | some sv => match sgepIdx64 b sv with | some (b', iv) => .ok (iv, b') | none => .error ()
-    | none => .error (),
-   fun b iv b' h => by
-    simp only [StateT.run] at h
-    cases hsv : svs[pos]? with
-    | none => simp [hsv] at h
-    | some sv =>
-      simp only [hsv] at h
-      cases hi : sgepIdx64 b sv with
-      | none => simp [hi] at h
-      | some bi =>
-        simp only [hi, Except.ok.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl⟩ := h
-        cases sv with
-        | int w a =>
-          simp only [sgepIdx64] at hi; split at hi
-          · split at hi
-            · cases hi; exact bStep_refl _
-            · cases hi; exact ⟨B.le_node _ _, rfl⟩
-          · cases hi
-        | conc u =>
-          cases u with
-          | int w x => simp only [sgepIdx64] at hi; split at hi <;> cases hi; exact bStep_refl _
-          | _ => simp [sgepIdx64] at hi
-        | _ => simp [sgepIdx64] at hi⟩
-
-private theorem sgepRest_plan (G : Good env V bF ans) (L : Layout) (svs0 : List SV) :
-    ∀ fuel b t pos (svs : List SV) (vs : List Val) acc b' out,
-      svs = svs0.drop pos → svs.length = vs.length →
+private theorem sgepRest_ok (G : Good env V bF ans) (L : Layout) :
+    ∀ fuel b t (svs : List SV) (vs : List Val) acc (d0 : Int) b' out,
+      svs.length = vs.length →
       (∀ i (h1 : i < svs.length) (h2 : i < vs.length), RegOK V svs[i] vs[i]) →
       sgepRest L fuel b t svs acc = some (b', out) →
-      ∃ is : List (Nat × UInt64),
-        is.length = svs.length ∧
-        (∀ v ∈ vs, ∃ w x, v = .int w x) ∧
-        vs.mapM gepIdxFn = .ok is ∧
-        ∀ constIdx : Nat → Option Int,
-          (∀ j w x, is[j]? = some (w, x) → constIdx (pos + j) = some ((x &&& mask w).toNat : Int)) →
-          ∃ steps finalTy,
-            planGepRest L fuel is.length t pos constIdx = .ok (steps, finalTy) ∧
-            (evalGepFromM symGepDomain (svGepIdxAt svs0) (some acc) steps).run.run b = .ok (some out, b') := by
+      b.le b' ∧ b'.vars = b.vars ∧
+        ∃ is : List (Nat × UInt64),
+          (∀ v ∈ vs, ∃ w x, v = .int w x) ∧
+          vs.mapM gepIdxFn = .ok is ∧
+          ∃ d : Int, L.gepRest fuel t is = .ok d ∧
+            (b'.le bF → acc.val V 64 = BitVec.ofInt 64 d0 → out.val V 64 = BitVec.ofInt 64 (d0 + d)) := by
   intro fuel; induction fuel with
   | zero =>
-    intro b t pos svs vs acc b' out _ hlen _ h
+    intro b t svs vs acc d0 b' out hlen _ h
     cases svs with
     | nil =>
       cases vs with
       | nil =>
         simp [sgepRest] at h; obtain ⟨rfl, rfl⟩ := h
-        exact ⟨[], rfl, fun _ hm => absurd hm List.not_mem_nil, rfl, fun _ _ =>
-          ⟨[], t, rfl, rfl⟩⟩
+        exact ⟨B.le_refl _, rfl, [], fun _ hm => absurd hm List.not_mem_nil, rfl, 0, rfl,
+          fun _ ha => by simpa using ha⟩
       | cons _ _ => simp at hlen
     | cons _ _ => simp [sgepRest] at h
   | succ fuel ih =>
-    intro b t pos svs vs acc b' out hdrop hlen hall h
+    intro b t svs vs acc d0 b' out hlen hall h
     cases svs with
     | nil =>
       cases vs with
       | nil =>
         simp [sgepRest] at h; obtain ⟨rfl, rfl⟩ := h
-        exact ⟨[], rfl, fun _ hm => absurd hm List.not_mem_nil, rfl, fun _ _ =>
-          ⟨[], t, rfl, rfl⟩⟩
+        exact ⟨B.le_refl _, rfl, [], fun _ hm => absurd hm List.not_mem_nil, rfl, 0, rfl,
+          fun _ ha => by simpa using ha⟩
       | cons _ _ => simp at hlen
     | cons sv rest =>
       cases vs with
       | nil => simp at hlen
       | cons v vrest =>
         have hv0 : RegOK V sv v := hall 0 (by simp) (by simp)
-        have hpos_sv : svs0[pos]? = some sv := by
-          have := congrArg List.head? hdrop; simpa [List.head?_drop] using this.symm
-        have hdrop' : rest = svs0.drop (pos + 1) := by
-          have := congrArg List.tail hdrop; simpa [List.tail_drop] using this
         have hrestLen : rest.length = vrest.length := by simpa using hlen
         have hrestAll : ∀ i (h1 : i < rest.length) (h2 : i < vrest.length), RegOK V rest[i] vrest[i] :=
           fun i h1 h2 => hall (i + 1) (by simpa using h1) (by simpa using h2)
@@ -959,31 +644,38 @@ private theorem sgepRest_plan (G : Good env V bF ans) (L : Layout) (svs0 : List 
             let (b2, sc) := sgepScale b1 iv stride
             let (b3, acc') := b2.node { op := .add, w := 64, a := acc, b := sc }
             sgepRest L fuel b3 e rest acc' = some (b', out) →
-            ∃ w x is, v = .int w x ∧ is.length = rest.length ∧
-              (∀ u ∈ v :: vrest, ∃ w' x', u = .int w' x') ∧
-              (v :: vrest).mapM gepIdxFn = .ok ((w, x) :: is) ∧
-              ∀ constIdx : Nat → Option Int,
-                (∀ j w' x', ((w, x) :: is)[j]? = some (w', x') →
-                  constIdx (pos + j) = some ((x' &&& mask w').toNat : Int)) →
-                ∃ restSteps finalTy,
-                  planGepRest L fuel is.length e (pos + 1) constIdx = .ok (restSteps, finalTy) ∧
-                  (evalGepFromM symGepDomain (svGepIdxAt svs0) (some acc)
-                    ((pos, .seqStride stride) :: restSteps)).run.run b = .ok (some out, b') := by
+            b.le b' ∧ b'.vars = b.vars ∧
+              ∃ w x is d, v = .int w x ∧
+                (∀ u ∈ v :: vrest, ∃ w' x', u = .int w' x') ∧
+                (v :: vrest).mapM gepIdxFn = .ok ((w, x) :: is) ∧
+                L.gepRest fuel e is = .ok d ∧
+                (b'.le bF → acc.val V 64 = BitVec.ofInt 64 d0 →
+                  out.val V 64 = BitVec.ofInt 64 (d0 + (sextIdx w x * stride + d))) := by
           intro e stride b1 iv hidx hrec
-          obtain ⟨_, _, w, x, rfl, hw1, hw2, _⟩ := sgepIdx64_ok G hidx hv0
-          obtain ⟨is, hisLen, hallInt, his, hplan⟩ := ih _ e (pos + 1) rest vrest _ b' out hdrop' hrestLen hrestAll hrec
-          refine ⟨w, x, is, rfl, hisLen,
-            fun u hu => (List.mem_cons.mp hu).elim (fun h => ⟨w, x, h⟩) (hallInt u),
-            mapM_gepIdx_cons hw1 hw2 his, fun constIdx hci => ?_⟩
-          obtain ⟨restSteps, finalTy, hp, hev⟩ := hplan constIdx fun j w' x' hj => by
-            simpa [Nat.add_assoc, Nat.add_comm 1 j] using hci (j + 1) w' x' hj
-          refine ⟨restSteps, finalTy, hp, ?_⟩
-          unfold evalGepFromM
-          change (svGepIdxAt svs0 pos >>= fun ix => symGepDomain.addScaled (some acc) ix stride >>=
-            fun a => evalGepFromM symGepDomain (svGepIdxAt svs0) a restSteps).run.run b = _
-          simp only [bind, StateT.bind, pure, StateT.pure, StateT.run, Except.bind,
-            svGepIdxAt, symGepDomain, bNodeM, hpos_sv, hidx]
-          exact hev
+          obtain ⟨hle1, hv1, w, x, rfl, hw1, hw2, hiv⟩ := sgepIdx64_ok G hidx hv0
+          cases hscN : sgepScale b1 iv stride with | mk b2 sc =>
+          cases haddN : b2.node { op := .add, w := 64, a := acc, b := sc } with | mk b3 acc' =>
+          have hrec' : sgepRest L fuel b3 e rest acc' = some (b', out) := by
+            rw [show b3 = _ from congrArg Prod.fst haddN.symm, show acc' = _ from congrArg Prod.snd haddN.symm,
+              show b2 = _ from congrArg Prod.fst hscN.symm, show sc = _ from congrArg Prod.snd hscN.symm]
+            exact hrec
+          obtain ⟨hle2, hv2⟩ := B.le_node_eq hscN
+          obtain ⟨hle3, hv3⟩ := B.le_node_eq haddN
+          obtain ⟨hleR, hvR, is, hai, his, d, hd, hout⟩ :=
+            ih b3 e rest vrest acc' (d0 + sextIdx w x * stride) b' out hrestLen hrestAll hrec'
+          refine ⟨B.le_trans hle1 (B.le_trans hle2 (B.le_trans hle3 hleR)), by rw [hvR, hv3, hv2, hv1],
+            w, x, is, d, rfl,
+            fun u hu => (List.mem_cons.mp hu).elim (fun h => ⟨w, x, h⟩) (hai u),
+            mapM_gepIdx_cons hw1 hw2 his, hd, fun hleF ha => ?_⟩
+          have hle3F := B.le_trans hleR hleF
+          have hle2F := B.le_trans hle3 hle3F
+          have hsc : sc.val V 64 = BitVec.ofInt 64 (sextIdx w x * stride) := by
+            rw [G.val_node hscN hle2F 64]
+            simp only [Node.sem, BitVec.setWidth_eq, hiv (B.le_trans hle2 hle2F), Arg.val_imm, ← ofInt_ofNat, ofInt_mul]
+          have hacc' : acc'.val V 64 = BitVec.ofInt 64 (d0 + sextIdx w x * stride) := by
+            rw [G.val_node haddN hle3F 64]
+            simp only [Node.sem, BitVec.setWidth_eq, ha, hsc, ofInt_add]
+          simpa [Int.add_assoc] using hout hleF hacc'
         unfold sgepRest at h
         cases hres : L.resolve t <;> simp only [hres] at h
         case struct fs packed =>
@@ -1001,24 +693,19 @@ private theorem sgepRest_plan (G : Good env V bF ans) (L : Layout) (svs0 : List 
                   | error _ => simp only [hfk, hoff] at h; cases h
                   | ok offs =>
                     simp only [hfk, hoff] at h
-                    obtain ⟨is, hisLen, hallInt, his, hplan⟩ :=
-                      ih _ f (pos + 1) rest vrest _ b' out hdrop' hrestLen hrestAll h
-                    refine ⟨(w, x) :: is, by simp [hisLen],
-                      fun u hu => (List.mem_cons.mp hu).elim (fun h => ⟨w, x, h⟩) (hallInt u),
-                      mapM_gepIdx_cons hw.1 hw.2 his, fun constIdx hci => ?_⟩
-                    obtain ⟨restSteps, finalTy, hp, hev⟩ := hplan constIdx fun j w' x' hj => by
-                      simpa [Nat.add_assoc, Nat.add_comm 1 j] using hci (j + 1) w' x' hj
-                    have hc0 := hci 0 w x rfl; simp only [Nat.add_zero] at hc0
-                    refine ⟨(pos, .structField (offs.getD (x &&& mask w).toNat 0)) :: restSteps, finalTy, ?_, ?_⟩
-                    · unfold planGepRest
-                      simp only [List.length_cons, hres, hc0, show ¬(((x &&& mask w).toNat : Int) < 0) by omega,
-                        ↓reduceIte, Int.toNat_natCast, hfk, hoff, hp, bind, Except.bind, pure, Except.pure]; rfl
-                    · unfold evalGepFromM
-                      change (symGepDomain.addConst (some acc) (offs.getD (x &&& mask w).toNat 0) >>=
-                        fun a => evalGepFromM symGepDomain (svGepIdxAt svs0) a restSteps).run.run b = _
-                      simp only [bind, StateT.bind, pure, StateT.pure, StateT.run, Except.bind,
-                        symGepDomain, bNodeM]
-                      exact hev
+                    let o := offs.getD (x &&& mask w).toNat 0
+                    obtain ⟨hleR, hvR, is, hai, his, d, hd, hout⟩ :=
+                      ih _ f rest vrest _ (d0 + o) b' out hrestLen hrestAll h
+                    have hle1 := B.le_node b { op := .add, w := 64, a := acc, b := .imm (o % 2 ^ 64) }
+                    refine ⟨B.le_trans hle1 hleR, by rw [hvR, B.node_vars], (w, x) :: is,
+                      fun u hu => (List.mem_cons.mp hu).elim (fun h => ⟨w, x, h⟩) (hai u),
+                      mapM_gepIdx_cons hw.1 hw.2 his, (o : Int) + d, ?_, fun hleF ha => ?_⟩
+                    · simp only [Layout.gepRest, hres, hfk, hoff, hd, bind, Except.bind, pure, Except.pure]; rfl
+                    · have hacc' : (b.node { op := .add, w := 64, a := acc, b := .imm (o % 2 ^ 64) }).2.val V 64 =
+                          BitVec.ofInt 64 (d0 + o) := by
+                        rw [G.val_at (B.le_trans hleR hleF) 64]
+                        simp only [Node.sem, BitVec.setWidth_eq, ha, Arg.val_imm, ← ofInt_ofNat, ofInt_add, o]
+                      simpa [Int.add_assoc] using hout hleF hacc'
               · cases h
             | _ => simp at h
           | _ => simp at h
@@ -1030,11 +717,9 @@ private theorem sgepRest_plan (G : Good env V bF ans) (L : Layout) (svs0 : List 
             | none => simp [hie, hidx] at h
             | some bi =>
               simp only [hie, hidx] at h
-              obtain ⟨w, x, is, rfl, hisLen, hai, his, hplan⟩ := hseq e ie.alloc bi.1 bi.2 hidx h
-              refine ⟨(w, x) :: is, by simp [hisLen], hai, his, fun constIdx hci => ?_⟩
-              obtain ⟨restSteps, finalTy, hp, hev⟩ := hplan constIdx hci
-              exact ⟨(pos, .seqStride ie.alloc) :: restSteps, finalTy, by
-                unfold planGepRest; simp only [List.length_cons, hres, hie, hp, bind, Except.bind, pure, Except.pure]; rfl, hev⟩
+              obtain ⟨hle, hv, w, x, is, d, rfl, hai, his, hd, hout⟩ := hseq e ie.alloc bi.1 bi.2 hidx h
+              exact ⟨hle, hv, (w, x) :: is, hai, his, sextIdx w x * ie.alloc + d, by
+                simp only [Layout.gepRest, hres, hie, hd, bind, Except.bind, pure, Except.pure], hout⟩
         case vec n e =>
           split at h; · cases h
           rename_i he1
@@ -1045,19 +730,17 @@ private theorem sgepRest_plan (G : Good env V bF ans) (L : Layout) (svs0 : List 
             | none => simp [hie, hidx] at h
             | some bi =>
               simp only [hie, hidx] at h
-              obtain ⟨w, x, is, rfl, hisLen, hai, his, hplan⟩ := hseq e ie.size bi.1 bi.2 hidx h
-              refine ⟨(w, x) :: is, by simp [hisLen], hai, his, fun constIdx hci => ?_⟩
-              obtain ⟨restSteps, finalTy, hp, hev⟩ := hplan constIdx hci
-              refine ⟨(pos, .seqStride ie.size) :: restSteps, finalTy, ?_, hev⟩
-              unfold planGepRest; simp only [List.length_cons, hres]
+              obtain ⟨hle, hv, w, x, is, d, rfl, hai, his, hd, hout⟩ := hseq e ie.size bi.1 bi.2 hidx h
+              refine ⟨hle, hv, (w, x) :: is, hai, his, sextIdx w x * ie.size + d, ?_, hout⟩
+              simp only [Layout.gepRest, hres]
               cases hre : L.resolve e with
               | int m =>
                 cases m with
                 | succ m' => cases m' with
                   | zero => exact absurd (by simp [hre]) he1
-                  | succ _ => simp only [hie, hp, bind, Except.bind, pure, Except.pure]; rfl
-                | zero => simp only [hie, hp, bind, Except.bind, pure, Except.pure]; rfl
-              | _ => simp only [hie, hp, bind, Except.bind, pure, Except.pure]; rfl
+                  | succ _ => simp only [hie, hd, bind, Except.bind, pure, Except.pure]
+                | zero => simp only [hie, hd, bind, Except.bind, pure, Except.pure]
+              | _ => simp only [hie, hd, bind, Except.bind, pure, Except.pure]
         all_goals cases h
 
 private theorem sgepDelta_spec (G : Good env V bF ans) (L : Layout) {b b' : B} {srcTy : Ty}
@@ -1103,76 +786,23 @@ private theorem sgepDelta_spec (G : Good env V bF ans) (L : Layout) {b b' : B} {
         | none => simp [hi0, hidx] at h
         | some bi =>
           obtain ⟨b1, iv⟩ := bi; simp only [hi0, hidx] at h
-          obtain ⟨_, _, w, x, rfl, hw1, hw2, _⟩ := sgepIdx64_ok G hidx hv0
-          obtain ⟨is, hisLen, hallInt, his, hplan⟩ :=
-            sgepRest_plan G L (sv :: rest) layoutFuel (sgepScale b1 iv i0.alloc).1 srcTy 1 rest vrest
-              (sgepScale b1 iv i0.alloc).2 b' out rfl (by simpa using hlen)
+          obtain ⟨hle1, hv1, w, x, rfl, hw1, hw2, hiv⟩ := sgepIdx64_ok G hidx hv0
+          obtain ⟨hleR, hvR, is, hai, his, d, hd, hout⟩ :=
+            sgepRest_ok G L layoutFuel (sgepScale b1 iv i0.alloc).1 srcTy rest vrest
+              (sgepScale b1 iv i0.alloc).2 (sextIdx w x * i0.alloc) b' out (by simpa using hlen)
               (fun i h1 h2 => hall (i + 1) (by simpa using h1) (by simpa using h2)) h
-          let fullIs := (w, x) :: is
-          let constIdx : Nat → Option Int := fun pos =>
-            (fullIs[pos]?).map fun wb => ((wb.2 &&& mask wb.1).toNat : Int)
-          obtain ⟨restSteps, finalTy, hpRest, hevRest⟩ := hplan constIdx fun j w' x' hj => by
-            simp [constIdx, fullIs, show 1 + j = j + 1 by omega, hj]
-          let steps := (0, GepStep.baseStride i0.alloc) :: restSteps
-          have hplanFull : planGep L srcTy fullIs.length constIdx = .ok (steps, finalTy) := by
-            simp only [fullIs, List.length_cons, planGep, hi0, hpRest, bind, Except.bind, pure, Except.pure]; rfl
-          have hevFull : (evalGepM symGepDomain (svGepIdxAt (sv :: rest)) steps).run.run b =
-              .ok (some out, b') := by
-            have hzero : symGepDomain.zero = pure none := rfl
-            have hsc : ∀ ix sz, symGepDomain.addScaled none ix sz =
-                (bNodeM { op := .mul, w := 64, a := ix, b := .imm (sz % 2 ^ 64) } >>= fun sc => pure (some sc)) :=
-              fun _ _ => rfl
-            unfold evalGepM evalGepFromM
-            change (symGepDomain.zero >>= fun z => svGepIdxAt (sv :: rest) 0 >>= fun ix =>
-              symGepDomain.addScaled z ix i0.alloc >>= fun a =>
-                evalGepFromM symGepDomain (svGepIdxAt (sv :: rest)) a restSteps).run.run b = _
-            rw [hzero]
-            simp only [bind, StateT.bind, pure, StateT.pure, Except.pure, StateT.run, Except.bind,
-              svGepIdxAt, List.getElem?_cons_zero, hidx, hsc, bNodeM]
-            simpa only [sgepScale, StateT.run] using hevRest
-          have hstep := (evalGepM symGepDomain (svGepIdxAt (sv :: rest)) steps).mono b (some out) b' hevFull
-          let cIdxAt : Nat → R (Nat × UInt64) := fun pos =>
-            match fullIs[pos]? with | some wb => .ok wb | none => .error (.unsupported "gep idx")
-          have hIdxRel : ∀ pos, (bRelEnv (ε := Unit) V bF).RM
-              (svGepIdxAt (sv :: rest) pos) (gepRIdx V) (cIdxAt pos) := by
-            intro pos b0 a b0' hrun hb0'
-            simp only [svGepIdxAt, StateT.run] at hrun
-            cases hsvP : (sv :: rest)[pos]? with
-            | none => simp [hsvP] at hrun
-            | some svP =>
-              simp only [hsvP] at hrun
-              cases hixP : sgepIdx64 b0 svP with
-              | none => simp [hixP] at hrun
-              | some biP =>
-                simp only [hixP, Except.ok.injEq, Prod.mk.injEq] at hrun
-                obtain ⟨rfl, rfl⟩ := hrun
-                have hposLt : pos < (sv :: rest).length := (List.getElem?_eq_some_iff.mp hsvP).1
-                have hposV : pos < (Val.int w x :: vrest).length := hlen ▸ hposLt
-                have hrokP : RegOK V svP (Val.int w x :: vrest)[pos] := by
-                  have hget := (List.getElem?_eq_some_iff.mp hsvP).2
-                  rw [← hget]; exact hall pos hposLt hposV
-                obtain ⟨_, _, wP, xP, hvP, _, _, hvalP⟩ := sgepIdx64_ok G hixP hrokP
-                have hfullP : fullIs[pos]? = some (wP, xP) := by
-                  have hmap : (Val.int w x :: vrest).mapM gepIdxFn = .ok fullIs :=
-                    mapM_gepIdx_cons (x := x) hw1 hw2 his
-                  obtain ⟨hlenI, hgetI⟩ := AIRLean.Sem.Int.V.list_mapM_get hmap
-                  have hposI : pos < fullIs.length := by rw [hlenI]; exact hposV
-                  have hg := hgetI pos hposV
-                  simp only [List.getElem!_eq_getElem?_getD,
-                    List.getElem?_eq_getElem hposI, Option.getD_some, hvP, gepIdxFn] at hg
-                  split at hg
-                  · simp only [pure, Except.pure, Except.ok.injEq] at hg
-                    rw [List.getElem?_eq_getElem hposI, ← hg]
-                  · simp [Concrete.unsup] at hg
-                exact ⟨(wP, xP), by simp [cIdxAt, hfullP], hvalP hb0'⟩
+          have hle2 := B.le_node b1 { op := .mul, w := 64, a := iv, b := .imm (i0.alloc % 2 ^ 64) }
           have hallInt' : ∀ u ∈ Val.int w x :: vrest, ∃ w' x', u = .int w' x' :=
-            fun u hu => (List.mem_cons.mp hu).elim (fun h => ⟨w, x, h⟩) (hallInt u)
-          refine ⟨hstep.1, hstep.2, hallInt', fun hleF as p => ?_⟩
-          obtain ⟨d, hdEval, hro⟩ := evalGepM_rel (symGepDomainRel G) hIdxRel steps b (some out) b' hevFull hleF
-          have hplanEq := planGep_gepOffset L srcTy fullIs constIdx
-            (fun pos w' b' hp => by simp [constIdx, hp]) cIdxAt (fun pos wb hp => by simp [cIdxAt, hp]) hplanFull
-          rw [hplanEq] at hdEval
-          rw [hgep fullIs d hallInt' (mapM_gepIdx_cons hw1 hw2 his) hdEval, wrap64_eq_ofInt_toInt, hro]
+            fun u hu => (List.mem_cons.mp hu).elim (fun h => ⟨w, x, h⟩) (hai u)
+          refine ⟨B.le_trans hle1 (B.le_trans hle2 hleR), by simpa [sgepScale, hv1] using hvR, hallInt', fun hleF as p => ?_⟩
+          have hle2F := B.le_trans hleR hleF
+          have hsc : (sgepScale b1 iv i0.alloc).2.val V 64 = BitVec.ofInt 64 (sextIdx w x * i0.alloc) := by
+            simp only [sgepScale, G.val_at hle2F 64, Node.sem, BitVec.setWidth_eq,
+              hiv (B.le_trans hle2 hle2F), Arg.val_imm, ← ofInt_ofNat, ofInt_mul]
+          have hgo : L.gepOffset srcTy ((w, x) :: is) = .ok (sextIdx w x * i0.alloc + d) := by
+            simp only [Layout.gepOffset, hi0, hd, bind, Except.bind, pure, Except.pure]
+          rw [hgep ((w, x) :: is) (sextIdx w x * i0.alloc + d) hallInt' (mapM_gepIdx_cons hw1 hw2 his) hgo,
+            wrap64_eq_ofInt_toInt, hout hleF hsc]
 
 theorem sgepDelta_allInt (G : Good env V bF ans) (L : Layout) {b b' : B} {srcTy : Ty}
     {svs : List SV} {vs : List Val} {out : Arg}
@@ -1192,7 +822,7 @@ theorem sgepDelta_ok (G : Good env V bF ans) (L : Layout) {b b' : B} {srcTy : Ty
         .ok (.ptr as ⟨p.alloc, p.off + (out.val V 64).toInt⟩)) :=
   let s := sgepDelta_spec G L hlen hall h; ⟨s.1, s.2.1, s.2.2.2⟩
 
-end OvfProofs
+end CoreAndGep
 
 /-! ## The primitives (`IntOK`, `FltOK`, `GepOK`, `PrivOK`) -/
 
