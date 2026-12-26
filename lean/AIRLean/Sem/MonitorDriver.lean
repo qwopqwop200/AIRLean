@@ -1,8 +1,8 @@
 import Lean.Data.Json
 import AIRLean.IR.Parse
 import AIRLean.IR.Kernel
-import AIRLean.Sem.Mem
-import AIRLean.Sem.Int
+import AIRLean.Sem.MemDefs
+import AIRLean.Sem.IntDefs
 import AIRLean.Sem.Float
 import AIRLean.Sem.MonitorCore
 import AIRLean.Sem.FastDiv

@@ -1,5 +1,5 @@
 import AIRLean.Bounds.FormatBoundsDefs
-import AIRLean.Fuzz.Num
+import AIRLean.Fuzz.NumDefs
 
 /-!
 # Runtime fuzz error-bound definitions (`Fuzz/BoundsDefs`)

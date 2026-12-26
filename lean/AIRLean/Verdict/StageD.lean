@@ -107,31 +107,24 @@ def exactMismatches (v : View) (g det : ByteArray) (esz : Nat) (fmt : Option Fmt
   let r := exactCore v g det esz fmt
   (r.1, r.2.filter fun (e0, e1, _) => exactDiffers v g det e0 e1)
 
+private def isNanSpan (v : View) (g : ByteArray) (k : Fk) (e0 : Nat) : Bool :=
+  let sz := k.size
+  let e1 := e0 + sz
+  e1 ≤ v.size && e1 ≤ g.size &&
+  (List.range sz).all (fun j => v.wr (e0 + j)) &&
+  isNanPair (some (Fk.toFmt k)) sz (le v.data e0 e1) (le g e0 e1)
+
 /-- Whether a single-byte mismatch at `pos` inside a mixed-dtype `device char*` binding belongs
 to a whole, naturally aligned float element (of one of the float kinds `fks` written to the
 binding) where both reference `v` and GPU `g` hold NaNs in that float format. -/
 def isMixedNanByte (v : View) (g : ByteArray) (fks : List Fk) (pos : Nat) : Bool :=
-  fks.any fun k =>
-    let sz := k.size
-    let e0 := pos / sz * sz
-    let e1 := e0 + sz
-    e1 ≤ v.size && e1 ≤ g.size &&
-    (List.range sz).all (fun j => v.wr (e0 + j)) &&
-    isNanPair (some (Fk.toFmt k)) sz (le v.data e0 e1) (le g e0 e1)
+  fks.any fun k => isNanSpan v g k (pos / k.size * k.size)
 
 /-- Whether `pos` lies inside any (possibly unaligned) whole float span `[e0, e0 + sz)` of a
 written float kind `k ∈ fks` where both `v` and `g` decode as NaN in `k`. -/
 def hasUnalignedMixedNan (v : View) (g : ByteArray) (fks : List Fk) (pos : Nat) : Bool :=
   fks.any fun k =>
-    let sz := k.size
-    (List.range sz).any fun off =>
-      if off ≤ pos then
-        let e0 := pos - off
-        let e1 := e0 + sz
-        e1 ≤ v.size && e1 ≤ g.size &&
-        (List.range sz).all (fun j => v.wr (e0 + j)) &&
-        isNanPair (some (Fk.toFmt k)) sz (le v.data e0 e1) (le g e0 e1)
-      else false
+    (List.range k.size).any fun off => off ≤ pos && isNanSpan v g k (pos - off)
 
 /-- Filter aligned quiet-NaN payload byte differences out of single-byte mismatches on a
 mixed-dtype `device char*` binding that receives float stores of kinds `fks`. -/
@@ -441,6 +434,13 @@ structure Classified where
   nondetBytes : Nat
   exact : List (Nat × List (Nat × Nat × Bool))
 
+private def elemSizeFor (L : Launch) (fk : Option Fk) (i vSize : Nat) : Nat :=
+  match fk with
+  | some k => k.size
+  | none => match L.code.types.find? (·.1 == i) with
+    | some (_, _, s) => s
+    | none => if vSize % 4 == 0 then 4 else 1
+
 def classify (L : Launch) (r : Run) : Classified := Id.run do
   let ds := dets L r
   let det (i : Nat) := ((ds.lookup i)).getD .empty
@@ -469,11 +469,7 @@ def classify (L : Launch) (r : Run) : Classified := Id.run do
   for i in order do
     let some v := r.views i | continue
     let fk := kinds.lookup i
-    let esz := match fk with
-      | some k => k.size
-      | none => match (L.code.types.find? (·.1 == i)) with
-        | some (_, _, s) => s
-        | none => if v.size % 4 == 0 then 4 else 1
+    let esz := elemSizeFor L fk i v.size
     let (c, bad0) := exactMismatches v (gpu0 L i) (det i) esz (fk.map Fk.toFmt)
     let bad :=
       if fk.isNone && L.code.bytes.contains i then
@@ -570,15 +566,15 @@ def ModelStats.model (s : ModelStats) : Model :=
 def modelStats (L : Launch) (a : Run) (cl : Classified) (approxBad : List (Nat × List ApproxBad))
     (rs : List Nat) (m : ModelRuns) : ModelStats := Id.run do
   let x := m.x
-  if !rs.contains m.roundTo then
-    return { roundTo := m.roundTo, why := some "rounding is not a candidate for this launch" }
-  if !x.full L then
-    return { roundTo := m.roundTo, why := some "model run sampled threadgroups" }
-  if x.facts.rounded == 0 then return { roundTo := m.roundTo, why := some "no load moved" }
-  if x.facts.roundFailed then
-    return { roundTo := m.roundTo, why := some "a rounded load would leave its allocation" }
-  if !(caps L.code L.fixups x.facts true).isEmpty then
-    return { roundTo := m.roundTo, why := some "caps in the model run" }
+  let guards : List (Bool × String) := [
+    (!rs.contains m.roundTo, "rounding is not a candidate for this launch"),
+    (!x.full L, "model run sampled threadgroups"),
+    (x.facts.rounded == 0, "no load moved"),
+    (x.facts.roundFailed, "a rounded load would leave its allocation"),
+    (!(caps L.code L.fixups x.facts true).isEmpty, "caps in the model run")
+  ]
+  if let some (_, why) := guards.find? (·.1) then
+    return { roundTo := m.roundTo, why := some why }
   let ds := dets L a
   let mut nExact := 0
   let mut nApprox := 0
@@ -590,11 +586,7 @@ def modelStats (L : Launch) (a : Run) (cl : Classified) (approxBad : List (Nat �
     let det := (ds.lookup i).getD .empty
     let g := gpu0 L i
     let k := cl.kinds.lookup i
-    let esz := match k with
-      | some k => k.size
-      | none => match (L.code.types.find? (·.1 == i)) with
-        | some (_, _, s) => s
-        | none => if v.size % 4 == 0 then 4 else 1
+    let esz := elemSizeFor L k i v.size
     let (c, be) := exactMismatches v g det esz (k.map Fk.toFmt)
     nExact := nExact + c
     bad := bad + be.length

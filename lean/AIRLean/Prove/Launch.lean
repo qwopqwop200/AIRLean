@@ -1,5 +1,5 @@
 import AIRLean.Prove.Spec
-import AIRLean.Prove.SweepDisjoint
+import AIRLean.Prove.SweepDisjointDefs
 import AIRLean.Sem.ApproxRules
 import AIRLean.Sem.GroupEval
 import Std.Data.HashSet

@@ -3,6 +3,8 @@ import AIRLean.Nan.BirthDefs
 import AIRLean.Nan.OriginDefs
 import AIRLean.Nan.Precision
 import AIRLean.Nan.Count
+import AIRLean.JsonUtil
+import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.NanCheck
 
@@ -28,10 +30,8 @@ premise). Floats travel as the integers of their binary64 bits.
   estimate); `exact` (null unless reported): every shadow of the worst crossing was exact.
 -/
 
-open Lean AIRLean.Nan
+open Lean AIRLean.Nan AIRLean.JsonUtil AIRLean.Cmd.JsonRpc
 open AIRLean.IR (FKind)
-
-def field (j : Json) (k : String) : Json := (j.getObjVal? k).toOption.getD .null
 
 def natOf (j : Json) : Except String Nat := do
   let i ← j.getInt?
@@ -88,17 +88,17 @@ def bindOf (r : Json) : Except String Bind := do
   | _ => throw s!"binding is not [index, elem, access, exact, in_nan, in_inf, out]: {r.compress}"
 
 def launchOf (j : Json) : Except String Launch := do
-  let skip ← match field j "skip" with
+  let skip ← match jGet j "skip" with
     | .null => pure none
     | v => some <$> strOf v
-  pure ⟨← natOf (field j "seq"), skip, ← (← arrOf (field j "binds")).mapM bindOf⟩
+  pure ⟨← natOf (jGet j "seq"), skip, ← (← arrOf (jGet j "binds")).mapM bindOf⟩
 
 def judgeJson (j : Judge) : Json :=
   Json.mkObj [
     ("outputs", .arr (j.outputs.map fun (i, k, n, f, v) =>
       Json.arr #[.num i, .str k, .num n, .num f, .str v]).toArray),
-    ("inputs_bad", .arr (j.bad.map .str).toArray),
-    ("inputs_nan", .arr (j.nanIn.map fun i => .num i).toArray)]
+    ("inputs_bad", jStrArr j.bad),
+    ("inputs_nan", jNatArr j.nanIn)]
 
 def namedJson : Option (Nat × Judge) → Json
   | some (s, j) => .arr #[.num s, judgeJson j]
@@ -151,73 +151,58 @@ def pkindOf : String → Except String PKind
   | s => throw s!"not a precision format: {s}"
 
 def siteOf (j : Json) : Except String Site := do
-  let worst ← match field j "worst" with
+  let worst ← match jGet j "worst" with
     | .null => pure none
     | w => do
-      let shs ← (← arrOf (field w "shs")).mapM shadowOf
-      let s ← shadowOf (field w "s")
-      pure (some ⟨← (← arrOf (field w "vals")).mapM ratBits, shs.map (·.1), ← ratBits (field w "x"),
+      let shs ← (← arrOf (jGet w "shs")).mapM shadowOf
+      let s ← shadowOf (jGet w "s")
+      pure (some ⟨← (← arrOf (jGet w "vals")).mapM ratBits, shs.map (·.1), ← ratBits (jGet w "x"),
         s.1, shs.all (·.2) && s.2⟩)
-  pure ⟨← strOf (field j "name"), ← pkindOf (← strOf (field j "kind")), ← natOf (field j "k"),
-    ← natOf (field j "n"), ← natOf (field j "bad"), ← natOf (field j "cross"), worst⟩
+  pure ⟨← strOf (jGet j "name"), ← pkindOf (← strOf (jGet j "kind")), ← natOf (jGet j "k"),
+    ← natOf (jGet j "n"), ← natOf (jGet j "bad"), ← natOf (jGet j "cross"), worst⟩
 
 def answer (j : Json) : Except String Json := do
-  match field j "op" with
+  match jGet j "op" with
   | .str "origin" =>
-    let ls ← (← arrOf (field j "launches")).mapM launchOf
+    let ls ← (← arrOf (jGet j "launches")).mapM launchOf
     let (st, o) ← origin ls
     pure (Json.mkObj [("judged", .num st.judged), ("origin", namedJson o),
       ("first_output", namedJson st.firstOut), ("first_input", namedJson st.firstIn)])
   | .str "birth" =>
-    let k := match field j "kind" with | .str s => floatKind s | _ => none
-    let callee := match field j "callee" with | .str s => s | _ => ""
-    let fast := match field j "fast" with | .bool b => b | _ => false
-    let ftzTag := match field j "ftz" with | .bool b => b | _ => false
-    let o := bopExt (← strOf (field j "inst")) callee fast ftzTag
-    let ops ← (← arrOf (field j "operands")).mapM (lanesOf k)
-    let c ← birthOf o ops (← lanesOf k (field j "result")) ftzTag
-    pure (Json.mkObj [("cause", match c with | some c => .str c | none => .null)])
+    let k := (jStr? j "kind").bind floatKind
+    let ftzTag := jBool j "ftz"
+    let o := bopExt (← strOf (jGet j "inst")) (jStr j "callee") (jBool j "fast") ftzTag
+    let ops ← (← arrOf (jGet j "operands")).mapM (lanesOf k)
+    let c ← birthOf o ops (← lanesOf k (jGet j "result")) ftzTag
+    pure (Json.mkObj [("cause", jOptStr c)])
   | .str "site" =>
     let (rep, d) ← site (← siteOf j)
     pure (Json.mkObj [("report", .bool rep),
-      ("bits", match d with | some (b, _) => .num b.toBits.toNat | none => .null),
-      ("cause", match d with | some (_, c, _) => .str c | none => .null),
-      ("exact", match d with | some (_, _, e) => .bool e | none => .null)])
+      ("bits", jOptNat (d.map (·.1.toBits.toNat))),
+      ("cause", jOptStr (d.map (·.2.1))),
+      ("exact", jOptBool (d.map (·.2.2)))])
   | op => throw s!"unknown op {op.compress}"
 
 /-- The answer to a `nonfinite` request (it reads files). -/
 def nonfiniteAnswer (j : Json) : IO Json := do
-  let ks ← IO.ofExcept (strOf (field j "kind"))
-  let raw ← IO.FS.readBinFile (← IO.ofExcept (strOf (field j "data")))
-  let before ← match field j "before" with
+  let ks ← IO.ofExcept (strOf (jGet j "kind"))
+  let raw ← IO.FS.readBinFile (← IO.ofExcept (strOf (jGet j "data")))
+  let before ← match jGet j "before" with
     | .null => pure none
     | b => some <$> IO.FS.readBinFile (← IO.ofExcept (strOf b))
   let (nan, inf, new, old) ← match floatKind ks, PFKind.ofString? ks with
     | some k, _ => pure (count k raw before)
     | _, some pk => pure (countPacked pk raw before)
     | none, none => throw (IO.userError "kind is not a float format")
-  let bits : Option UInt64 → Json := fun | some b => .num b.toNat | none => .null
-  return Json.mkObj [("nan", .num nan), ("inf", .num inf), ("new", bits new), ("old", bits old)]
+  return Json.mkObj [("nan", .num nan), ("inf", .num inf),
+    ("new", jOptNat (new.map (·.toNat))), ("old", jOptNat (old.map (·.toNat)))]
 
-partial def loop (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
-  let line ← inp.getLine
-  if line.isEmpty then return
-  let t := line.trimAscii.toString
-  unless t.isEmpty do
-    let res ← match Json.parse t with
-      | .ok j =>
-        if field j "op" == .str "nonfinite" then
-          try nonfiniteAnswer j catch e => pure (Json.mkObj [("error", .str (toString e))])
-        else pure (match answer j with
-          | .ok a => a
-          | .error e => Json.mkObj [("error", .str e)])
-      | .error e => pure (Json.mkObj [("error", .str e)])
-    out.putStrLn res.compress
-    out.flush
-  loop inp out
-
-def main : IO UInt32 := do
-  loop (← IO.getStdin) (← IO.getStdout)
-  return 0
+def main : IO UInt32 :=
+  runJsonLoopIO (lax := false) (onParseErr := bareErrJson) fun j =>
+    if jGet j "op" == .str "nonfinite" then
+      try nonfiniteAnswer j catch e => pure (bareErrJson (toString e))
+    else pure (match answer j with
+      | .ok a => a
+      | .error e => bareErrJson e)
 
 end AIRLean.Cmd.NanCheck

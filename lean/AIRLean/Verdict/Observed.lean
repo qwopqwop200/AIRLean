@@ -1,3 +1,4 @@
+import AIRLean.JsonUtil
 import AIRLean.Verdict.Guards
 import AIRLean.Verdict.JsonLax
 import AIRLean.Verdict.Ggml
@@ -49,7 +50,7 @@ compare as exact decimals.
 -/
 
 namespace AIRLean.Verdict.Observed
-open Lean AIRLean.Verdict
+open Lean AIRLean.Verdict AIRLean.JsonUtil
 
 /-- The names of the conditions that do not hold. -/
 def failing (cs : List (String × Bool)) : List String :=
@@ -79,10 +80,7 @@ def pyLower (s : String) : String := String.join (s.toList.map lowerChar)
 def pyStrip (s : String) : String :=
   String.ofList ((s.toList.dropWhile pySpace).reverse.dropWhile pySpace).reverse
 
-def str (j : Json) : String :=
-  match j with
-  | .str s => s
-  | _ => ""
+def str (j : Json) : String := (asStr? j).getD ""
 
 /-! ## GPU error classes (`triage.classify_gpu_error`) -/
 
@@ -109,8 +107,7 @@ def rejectionTypes : List String :=
 
 /-- `triage.INTERNAL_SIGNALS`. -/
 def internalSignal (s : Int) : Option String :=
-  if s == 11 then some "SIGSEGV" else if s == 10 then some "SIGBUS"
-  else if s == 6 then some "SIGABRT" else none
+  ([(11, "SIGSEGV"), (10, "SIGBUS"), (6, "SIGABRT")].find? (·.1 == s)).map (·.2)
 
 /-- The exception type an error text starts with, or "". A non-ASCII character counts as
 alphanumeric here, failing closed so unrelated heads are never conflated. -/
@@ -139,12 +136,17 @@ def classify (err kb : String) (signal : Option Int) : String × String :=
 
 /-! ## The rules -/
 
-def arr (j : Json) (k : String) : List Json :=
-  match get j k with
-  | .arr a => a.toList
-  | _ => []
+def arr (j : Json) (k : String) : List Json := jArr j k
 
 def isFalse (j : Json) : Bool := j == .bool false
+
+private def strictIntGe (j : Json) (k : String) (lo : Int) : Bool :=
+  match strictInt (get j k) with | some r => decide (lo ≤ r) | none => false
+
+private def strictIntGt (j : Json) (k : String) (lo : Int) : Bool :=
+  match strictInt (get j k) with | some r => decide (lo < r) | none => false
+
+private def isFreshRepro (j : Json) : Bool := pyEq (get j "fresh") (.str "REPRODUCED")
 
 /-- `triage._error_path`: `errors` the three GPU runs' error texts (null: did not raise),
 `kb_internal`, `cpu_error` (null: the CPU backend ran without raising), `fresh` the standalone
@@ -205,10 +207,10 @@ def metamorphic (j : Json) : List (String × Bool) :=
   let cpu := str (get j "cpu")
   [("exact relation", pyEq (get j "relation_class") (.str "exact")),
    ("not a shape mismatch", !pyEq (get j "mismatch_kind") (.str "shape")),
-   ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
+   ("3/3", strictIntGe j "reps" 3),
    ("finite inputs", !truthy (get j "specials")),
    ("cpu", pyEq (get j "cpu") (.str "holds") || (startsWith cpu "error" && truthy (get j "wrong"))),
-   ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
+   ("fresh", isFreshRepro j)]
 
 /-- `boundary.check_rows`: `fail` the first wrong or raising run of the R sweep, `again` the
 fresh trigger run, `control` the run at fewer rows, `cpu` the CPU backend's run at R. -/
@@ -365,9 +367,9 @@ reproduced in a fresh process. -/
 def harness (j : Json) : List (String × Bool) :=
   [("exact comparison", isTrue (get j "exact")),
    ("finite inputs", !truthy (get j "specials")),
-   ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
+   ("3/3", strictIntGe j "reps" 3),
    ("cpu", isTrue (get j "cpu_ok")),
-   ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
+   ("fresh", isFreshRepro j)]
 
 /-- Call-order pollution: `op(pA)` followed by `op(pB)` gives a different output for `pB` than
 `op(pB)` alone in a fresh process: non-atomic op, finite inputs, differs from solo, 3/3 identical
@@ -377,10 +379,10 @@ def callOrder (j : Json) : List (String × Bool) :=
   [("non-atomic", !truthy (get j "atomic")),
    ("finite inputs", !truthy (get j "specials")),
    ("differs from solo", isTrue (get j "differs")),
-   ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
+   ("3/3", strictIntGe j "reps" 3),
    ("solo consistent", isTrue (get j "solo_consistent")),
    ("cpu", isTrue (get j "cpu_ok")),
-   ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
+   ("fresh", isFreshRepro j)]
 
 /-- Outside-view byte refill non-interference: refilling bytes strictly outside an input
 view (or past its storage extent) with sentinels A, B, A, B changes the output 3/3 on exact
@@ -388,9 +390,9 @@ inputs while A1 == A2 and B1 == B2, and repeats in a fresh process. -/
 def nonInterference (j : Json) : List (String × Bool) :=
   [("exact inputs", isTrue (get j "inputs_exact")),
    ("differs", isTrue (get j "differs")),
-   ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
+   ("3/3", strictIntGe j "reps" 3),
    ("A/B/A/B stable", isTrue (get j "abab_stable")),
-   ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
+   ("fresh", isFreshRepro j)]
 
 /-- Contiguous-copy layout replay: re-running a recorded exact op on
 contiguous copies of its non-contiguous inputs differs 3/3 on finite inputs, passes A/B/A/B
@@ -399,9 +401,9 @@ def layoutReplay (j : Json) : List (String × Bool) :=
   [("exact op", isTrue (get j "exact_op")),
    ("finite inputs", !truthy (get j "specials")),
    ("differs", isTrue (get j "differs")),
-   ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
+   ("3/3", strictIntGe j "reps" 3),
    ("A/B/A/B stable", isTrue (get j "abab_stable")),
-   ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
+   ("fresh", isFreshRepro j)]
 
 /-- The exact, non-statistical random-op invariant kinds accepted for CONFIRMED. Distribution or
 statistical tests are never in this list. -/
@@ -413,9 +415,9 @@ zero-probability support exclusion, and same-seed bitwise determinism; no statis
 def randomInvariant (j : Json) : List (String × Bool) :=
   [("exact invariant", exactRandomInvariants.contains (str (get j "invariant"))),
    ("violated", isTrue (get j "violated")),
-   ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
+   ("3/3", strictIntGe j "reps" 3),
    ("cpu", isTrue (get j "cpu_ok")),
-   ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
+   ("fresh", isFreshRepro j)]
 
 /-- Exact integer-fill and strided-vs-contiguous value check on ggml
 Metal: order-independent exact op with bounded integer fill (`< 2^p`), CPU strided/cont exact
@@ -425,9 +427,9 @@ def ggmlExact (j : Json) : List (String × Bool) :=
   [("exact op", isTrue (get j "exact_op")),
    ("exact fill", isTrue (get j "exact_fill")),
    ("cpu consistent", isTrue (get j "cpu_consistent")),
-   ("exact diff", match strictInt (get j "exact_diff") with | some d => decide (0 < d) | none => false),
-   ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
-   ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
+   ("exact diff", strictIntGt j "exact_diff" 0),
+   ("3/3", strictIntGe j "reps" 3),
+   ("fresh", isFreshRepro j)]
 
 /-- Fused compiled elementwise DAG (`mx.compile` / `torch.compile`) verified
 by Lean `fuzzcheck` (`kDag`) against the eager/CPU baseline: `fuzzcheck` confirmed the compiled
@@ -437,8 +439,8 @@ def fusedDag (j : Json) : List (String × Bool) :=
   [("fuzzcheck confirmed", pyEq (get j "fuzzcheck") (.str "confirmed")),
    ("eager within", pyEq (get j "eager") (.str "within")),
    ("no specials", !truthy (get j "specials")),
-   ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
-   ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
+   ("3/3", strictIntGe j "reps" 3),
+   ("fresh", isFreshRepro j)]
 
 /-- The rule of each path. -/
 def rules : List (String × (Json → List (String × Bool))) :=
@@ -509,19 +511,27 @@ theorem ggml_confirmed {j : Json} (h : failing (ggml j) = []) :
     · simp [ho] at h1
     · exact h1
 
+private theorem strictIntGe_true {j : Json} {k : String} {lo : Int} (h : strictIntGe j k lo = true) :
+    ∃ r, strictInt (get j k) = some r ∧ lo ≤ r := by
+  unfold strictIntGe at h
+  cases hr : strictInt (get j k) with
+  | none => simp [hr] at h
+  | some r => simp only [hr, decide_eq_true_eq] at h; exact ⟨r, rfl, h⟩
+
+private theorem strictIntGt_true {j : Json} {k : String} {lo : Int} (h : strictIntGt j k lo = true) :
+    ∃ r, strictInt (get j k) = some r ∧ lo < r := by
+  unfold strictIntGt at h
+  cases hr : strictInt (get j k) with
+  | none => simp [hr] at h
+  | some r => simp only [hr, decide_eq_true_eq] at h; exact ⟨r, rfl, h⟩
+
 theorem harness_confirmed {j : Json} (h : failing (harness j) = []) :
     isTrue (get j "exact") = true ∧ (!truthy (get j "specials")) = true ∧
       (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
       isTrue (get j "cpu_ok") = true ∧ pyEq (get j "fresh") (.str "REPRODUCED") = true := by
   have := failing_nil h
-  simp only [harness, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
-  refine ⟨this.1, this.2.1, ?_, this.2.2.2.1, this.2.2.2.2⟩
-  have h3 := this.2.2.1
-  cases hr : strictInt (get j "reps") with
-  | none => simp [hr] at h3
-  | some r =>
-    simp only [hr, decide_eq_true_eq] at h3
-    exact ⟨r, rfl, h3⟩
+  simp only [harness, isFreshRepro, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
+  exact ⟨this.1, this.2.1, strictIntGe_true this.2.2.1, this.2.2.2.1, this.2.2.2.2⟩
 
 theorem call_order_confirmed {j : Json} (h : failing (callOrder j) = []) :
     (!truthy (get j "atomic")) = true ∧ (!truthy (get j "specials")) = true ∧
@@ -529,42 +539,25 @@ theorem call_order_confirmed {j : Json} (h : failing (callOrder j) = []) :
       isTrue (get j "solo_consistent") = true ∧ isTrue (get j "cpu_ok") = true ∧
       pyEq (get j "fresh") (.str "REPRODUCED") = true := by
   have := failing_nil h
-  simp only [callOrder, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
-  refine ⟨this.1, this.2.1, this.2.2.1, ?_, this.2.2.2.2.1, this.2.2.2.2.2.1, this.2.2.2.2.2.2⟩
-  have h3 := this.2.2.2.1
-  cases hr : strictInt (get j "reps") with
-  | none => simp [hr] at h3
-  | some r =>
-    simp only [hr, decide_eq_true_eq] at h3
-    exact ⟨r, rfl, h3⟩
+  simp only [callOrder, isFreshRepro, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
+  exact ⟨this.1, this.2.1, this.2.2.1, strictIntGe_true this.2.2.2.1, this.2.2.2.2.1,
+    this.2.2.2.2.2.1, this.2.2.2.2.2.2⟩
 
 theorem non_interference_confirmed {j : Json} (h : failing (nonInterference j) = []) :
     isTrue (get j "inputs_exact") = true ∧ isTrue (get j "differs") = true ∧
       (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
       isTrue (get j "abab_stable") = true ∧ pyEq (get j "fresh") (.str "REPRODUCED") = true := by
   have := failing_nil h
-  simp only [nonInterference, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
-  refine ⟨this.1, this.2.1, ?_, this.2.2.2.1, this.2.2.2.2⟩
-  have h3 := this.2.2.1
-  cases hr : strictInt (get j "reps") with
-  | none => simp [hr] at h3
-  | some r =>
-    simp only [hr, decide_eq_true_eq] at h3
-    exact ⟨r, rfl, h3⟩
+  simp only [nonInterference, isFreshRepro, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
+  exact ⟨this.1, this.2.1, strictIntGe_true this.2.2.1, this.2.2.2.1, this.2.2.2.2⟩
 
 theorem layout_replay_confirmed {j : Json} (h : failing (layoutReplay j) = []) :
     isTrue (get j "exact_op") = true ∧ (!truthy (get j "specials")) = true ∧
       isTrue (get j "differs") = true ∧ (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
       isTrue (get j "abab_stable") = true ∧ pyEq (get j "fresh") (.str "REPRODUCED") = true := by
   have := failing_nil h
-  simp only [layoutReplay, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
-  refine ⟨this.1, this.2.1, this.2.2.1, ?_, this.2.2.2.2.1, this.2.2.2.2.2⟩
-  have h3 := this.2.2.2.1
-  cases hr : strictInt (get j "reps") with
-  | none => simp [hr] at h3
-  | some r =>
-    simp only [hr, decide_eq_true_eq] at h3
-    exact ⟨r, rfl, h3⟩
+  simp only [layoutReplay, isFreshRepro, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
+  exact ⟨this.1, this.2.1, this.2.2.1, strictIntGe_true this.2.2.2.1, this.2.2.2.2.1, this.2.2.2.2.2⟩
 
 theorem random_invariant_confirmed {j : Json} (h : failing (randomInvariant j) = []) :
     str (get j "invariant") ∈ exactRandomInvariants ∧
@@ -573,15 +566,9 @@ theorem random_invariant_confirmed {j : Json} (h : failing (randomInvariant j) =
       isTrue (get j "cpu_ok") = true ∧
       pyEq (get j "fresh") (.str "REPRODUCED") = true := by
   have := failing_nil h
-  simp only [randomInvariant, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq,
+  simp only [randomInvariant, isFreshRepro, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq,
     List.contains_iff_mem] at this
-  refine ⟨this.1, this.2.1, ?_, this.2.2.2.1, this.2.2.2.2⟩
-  have h3 := this.2.2.1
-  cases hr : strictInt (get j "reps") with
-  | none => simp [hr] at h3
-  | some r =>
-    simp only [hr, decide_eq_true_eq] at h3
-    exact ⟨r, rfl, h3⟩
+  exact ⟨this.1, this.2.1, strictIntGe_true this.2.2.1, this.2.2.2.1, this.2.2.2.2⟩
 
 theorem ggml_exact_confirmed {j : Json} (h : failing (ggmlExact j) = []) :
     isTrue (get j "exact_op") = true ∧ isTrue (get j "exact_fill") = true ∧
@@ -590,20 +577,9 @@ theorem ggml_exact_confirmed {j : Json} (h : failing (ggmlExact j) = []) :
       (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
       pyEq (get j "fresh") (.str "REPRODUCED") = true := by
   have := failing_nil h
-  simp only [ggmlExact, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
-  refine ⟨this.1, this.2.1, this.2.2.1, ?_, ?_, this.2.2.2.2.2⟩
-  · have hd := this.2.2.2.1
-    cases hdv : strictInt (get j "exact_diff") with
-    | none => simp [hdv] at hd
-    | some d =>
-      simp only [hdv, decide_eq_true_eq] at hd
-      exact ⟨d, rfl, hd⟩
-  · have hr := this.2.2.2.2.1
-    cases hrv : strictInt (get j "reps") with
-    | none => simp [hrv] at hr
-    | some r =>
-      simp only [hrv, decide_eq_true_eq] at hr
-      exact ⟨r, rfl, hr⟩
+  simp only [ggmlExact, isFreshRepro, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
+  exact ⟨this.1, this.2.1, this.2.2.1, strictIntGt_true this.2.2.2.1, strictIntGe_true this.2.2.2.2.1,
+    this.2.2.2.2.2⟩
 
 theorem fused_dag_confirmed {j : Json} (h : failing (fusedDag j) = []) :
     pyEq (get j "fuzzcheck") (.str "confirmed") = true ∧
@@ -612,13 +588,7 @@ theorem fused_dag_confirmed {j : Json} (h : failing (fusedDag j) = []) :
       (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
       pyEq (get j "fresh") (.str "REPRODUCED") = true := by
   have := failing_nil h
-  simp only [fusedDag, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
-  refine ⟨this.1, this.2.1, this.2.2.1, ?_, this.2.2.2.2⟩
-  have hr := this.2.2.2.1
-  cases hrv : strictInt (get j "reps") with
-  | none => simp [hrv] at hr
-  | some r =>
-    simp only [hrv, decide_eq_true_eq] at hr
-    exact ⟨r, rfl, hr⟩
+  simp only [fusedDag, isFreshRepro, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
+  exact ⟨this.1, this.2.1, this.2.2.1, strictIntGe_true this.2.2.2.1, this.2.2.2.2⟩
 
 end AIRLean.Verdict.Observed

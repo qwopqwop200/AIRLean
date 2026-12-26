@@ -1,3 +1,4 @@
+import AIRLean.JsonUtil
 import AIRLean.IR.Syntax
 import AIRLean.IR.Parse
 import AIRLean.Verdict.Py
@@ -21,7 +22,7 @@ magnitude `>= 2^13` and the sign of the reduction's identity.
 -/
 
 namespace AIRLean.Verdict.SentinelLint
-open Lean AIRLean.IR
+open Lean AIRLean.IR AIRLean.JsonUtil
 
 /-- Direction of a float extreme reduction. -/
 inductive Dir where
@@ -59,15 +60,17 @@ def sentinelOfVal (dir : Dir) : Value → Option (FKind × Nat)
     if isFiniteSentinelBits dir fk bits then some (fk, bits) else none
   | _ => none
 
+private def maxRedPrefixes : List String :=
+  ["air.simd_max.", "air.quad_max.", "air.fmax.", "llvm.maxnum.", "llvm.maximum."]
+
+private def minRedPrefixes : List String :=
+  ["air.simd_min.", "air.quad_min.", "air.fmin.", "llvm.minnum.", "llvm.minimum."]
+
 /-- Classify a reduction intrinsic callee (`air.simd_max.*`, `air.quad_max.*`, `air.fmax.*`,
 `llvm.maxnum.*`, `llvm.maximum.*` and their `min` counterparts). -/
 def redDir (callee : String) : Option Dir :=
-  if callee.startsWith "air.simd_max." || callee.startsWith "air.quad_max." ||
-     callee.startsWith "air.fmax." || callee.startsWith "llvm.maxnum." ||
-     callee.startsWith "llvm.maximum." then some .max
-  else if callee.startsWith "air.simd_min." || callee.startsWith "air.quad_min." ||
-          callee.startsWith "air.fmin." || callee.startsWith "llvm.minnum." ||
-          callee.startsWith "llvm.minimum." then some .min
+  if maxRedPrefixes.any (fun p => callee.startsWith p) then some .max
+  else if minRedPrefixes.any (fun p => callee.startsWith p) then some .min
   else none
 
 /-- One identity-sentinel lead in a function. -/
@@ -93,19 +96,15 @@ structure Seed where
 def findSentinelIn (dir : Dir) (vs : List Value) : Option (FKind × Nat) :=
   vs.findSome? (sentinelOfVal dir)
 
+private def seedsFromVals (r : String) (line : Nat) (vs : List Value) : List (String × Seed) :=
+  ([.max, .min] : List Dir).filterMap fun dir =>
+    (findSentinelIn dir vs).map fun (fk, b) => (r, ⟨dir, fk, b, line⟩)
+
 /-- Extract any finite sentinel seed carried by a `phi` or `select` instruction. -/
 def seedsOf (i : Instr) : List (String × Seed) :=
   match i.res, i.op with
-  | some r, .phi inc =>
-    let vs := inc.map (·.1)
-    let m := (findSentinelIn .max vs).map fun (fk, b) => (r, ⟨.max, fk, b, i.line⟩)
-    let n := (findSentinelIn .min vs).map fun (fk, b) => (r, ⟨.min, fk, b, i.line⟩)
-    m.toList ++ n.toList
-  | some r, .select _ t f =>
-    let vs := [t, f]
-    let m := (findSentinelIn .max vs).map fun (fk, b) => (r, ⟨.max, fk, b, i.line⟩)
-    let n := (findSentinelIn .min vs).map fun (fk, b) => (r, ⟨.min, fk, b, i.line⟩)
-    m.toList ++ n.toList
+  | some r, .phi inc => seedsFromVals r i.line (inc.map (·.1))
+  | some r, .select _ t f => seedsFromVals r i.line [t, f]
   | _, _ => []
 
 /-- Check whether an operand `v` of a reduction of direction `dir` is either a direct finite
@@ -162,6 +161,16 @@ private theorem findSentinelIn_sound {dir : Dir} {vs : List Value} {fk : FKind} 
   obtain ⟨_, v, _, _, hv, _⟩ := h
   exact sentinelOfVal_sound hv
 
+private theorem seedsFromVals_sound {r : String} {line : Nat} {vs : List Value} {q : String × Seed}
+    (h : q ∈ seedsFromVals r line vs) : isFiniteSentinelBits q.2.dir q.2.fkind q.2.bits = true := by
+  unfold seedsFromVals at h
+  rw [List.mem_filterMap] at h
+  obtain ⟨dir, _, hd⟩ := h
+  rw [Option.map_eq_some_iff] at hd
+  obtain ⟨⟨fk, b⟩, hf, hq⟩ := hd
+  cases hq
+  exact findSentinelIn_sound hf
+
 private theorem seedsOf_sound {j : Instr} {q : String × Seed} (h : q ∈ seedsOf j) :
     isFiniteSentinelBits q.2.dir q.2.fkind q.2.bits = true := by
   unfold seedsOf at h
@@ -169,14 +178,8 @@ private theorem seedsOf_sound {j : Instr} {q : String × Seed} (h : q ∈ seedsO
   | none => simp [hres] at h
   | some r =>
     cases hop : j.op with
-    | phi inc =>
-      simp only [hres, hop, List.mem_append, Option.mem_toList, Option.map_eq_some_iff] at h
-      rcases h with ⟨⟨fk, b⟩, hf, hq⟩ | ⟨⟨fk, b⟩, hf, hq⟩ <;> (
-        cases hq; exact findSentinelIn_sound hf)
-    | select _ t f =>
-      simp only [hres, hop, List.mem_append, Option.mem_toList, Option.map_eq_some_iff] at h
-      rcases h with ⟨⟨fk, b⟩, hf, hq⟩ | ⟨⟨fk, b⟩, hf, hq⟩ <;> (
-        cases hq; exact findSentinelIn_sound hf)
+    | phi inc => simp only [hres, hop] at h; exact seedsFromVals_sound h
+    | select _ t f => simp only [hres, hop] at h; exact seedsFromVals_sound h
     | _ => simp [hres, hop] at h
 
 /-- Every lead emitted by `ofFunction` corresponds to a call to a max/min reduction intrinsic in
@@ -239,12 +242,8 @@ def leadJson (x : SentinelLead) : Json :=
   ]
 
 def answer (j : Json) : Except String Json := do
-  let text ← match Verdict.get j "text" with
-    | .str s => pure s
-    | _ => throw "sentinel-leads: missing text"
-  let kernel : Option String := match Verdict.get j "kernel" with
-    | .str s => if s.isEmpty then none else some s
-    | _ => none
+  let text ← (reqStr j "text").mapError fun _ => "sentinel-leads: missing text"
+  let kernel := jStrNE? j "kernel"
   match Parse.parseModule text.toUTF8 with
   | .error e => return Json.mkObj [("error", .str s!"line {e.line}: {e.msg}")]
   | .ok m =>

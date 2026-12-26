@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 
 /-!
 # Pure Lean 4 Operational Recording Diagnostics (`AIRLean.Report.Diagnostics`)
@@ -26,7 +26,7 @@ reports non-tiered operational signals (`tiered = false` always):
 -/
 
 namespace AIRLean.Report.Diagnostics
-open Lean
+open Lean AIRLean.JsonUtil
 
 /-! ## Constants & Data Model -/
 
@@ -180,9 +180,9 @@ def gpuTimeoutDiagnostics (rec : RecordingInput) : List Diagnostic :=
         details := Json.mkObj [
           ("pid", .num cb.pid),
           ("cb", .num cb.cb),
-          ("code", match cb.code with | some c => .num c | none => .null),
+          ("code", jOptInt cb.code),
           ("error", .str cb.error),
-          ("kernels", .arr (cb.kernels.map .str).toArray)
+          ("kernels", jStrArr cb.kernels)
         ]
       }
     else if cb.committed && !cb.completed then
@@ -194,7 +194,7 @@ def gpuTimeoutDiagnostics (rec : RecordingInput) : List Diagnostic :=
           ("pid", .num cb.pid),
           ("cb", .num cb.cb),
           ("status", .str "uncompleted"),
-          ("kernels", .arr (cb.kernels.map .str).toArray)
+          ("kernels", jStrArr cb.kernels)
         ]
       }
     else
@@ -210,7 +210,7 @@ def gpuTimeoutDiagnostics (rec : RecordingInput) : List Diagnostic :=
               ("cb", .num cb.cb),
               ("code", .num c),
               ("error", .str cb.error),
-              ("kernels", .arr (cb.kernels.map .str).toArray)
+              ("kernels", jStrArr cb.kernels)
             ]
           }
         else none
@@ -358,7 +358,7 @@ def zeroWorkDispatchDiagnostics (ds : List DispatchRecord) : List Diagnostic :=
   else
     let samples := (zeros.take 20).map fun d =>
       Json.mkObj [
-        ("seq", match d.seq with | some s => .num s | none => .null),
+        ("seq", jOptNat d.seq),
         ("kernel", .str d.kernel),
         ("grid", d.grid.toJson),
         ("threads_per_threadgroup", d.tptg.toJson)
@@ -382,7 +382,7 @@ def threadgroupUnderutilizationDiagnostics (ds : List DispatchRecord)
         let rem := tptg % simdWidth
         if rem != 0 && tptg > simdWidth && rem ≤ simdWidth / 2 then
           some (Json.mkObj [
-            ("seq", match d.seq with | some s => .num s | none => .null),
+            ("seq", jOptNat d.seq),
             ("kernel", .str d.kernel),
             ("threads_per_threadgroup", d.tptg.toJson),
             ("tptg_size", .num tptg),
@@ -489,8 +489,8 @@ def compareRecordings (recA recB : RecordingInput) : CompareResult :=
         ("dispatches_a", .num seqA.length),
         ("dispatches_b", .num seqB.length),
         ("first_sequence_diff", firstDiffJson),
-        ("only_in_a", .arr (onlyInA.map .str).toArray),
-        ("only_in_b", .arr (onlyInB.map .str).toArray),
+        ("only_in_a", jStrArr onlyInA),
+        ("only_in_b", jStrArr onlyInB),
         ("count_diffs", Json.mkObj countDiffs)
       ]
     }
@@ -546,82 +546,49 @@ def formatDiagnostics (diags : List Diagnostic) : String :=
 
 /-! ## JSON Codecs for `ReportCmd` -/
 
-private def jStr (j : Json) (k : String) (d : String := "") : String :=
-  match j.getObjVal? k with
-  | .ok (.str s) => s
-  | _ => d
-
-private def jNat (j : Json) (k : String) (d : Nat := 0) : Nat :=
-  match j.getObjVal? k with
-  | .ok v => match v.getInt? with | .ok i => if i ≥ 0 then i.toNat else d | .error _ => d
-  | .error _ => d
-
-private def jOptNat (j : Json) (k : String) : Option Nat :=
-  match j.getObjVal? k with
-  | .ok v => match v.getInt? with | .ok i => if i ≥ 0 then some i.toNat else none | .error _ => none
-  | .error _ => none
-
-private def jOptInt (j : Json) (k : String) : Option Int :=
-  match j.getObjVal? k with
-  | .ok v => match v.getInt? with | .ok i => some i | .error _ => none
-  | .error _ => none
-
-private def jBool (j : Json) (k : String) (d : Bool := false) : Bool :=
-  match j.getObjVal? k with
-  | .ok (.bool b) => b
-  | _ => d
-
-private def jStrList (j : Json) (k : String) : List String :=
-  match j.getObjVal? k with
-  | .ok (.arr a) => a.toList.filterMap fun v => match v with | .str s => some s | _ => none
-  | _ => []
-
 private def parseDim3 (j : Json) (d : Dim3 := {}) : Dim3 :=
-  match j with
-  | .arr a =>
-    let xs := a.toList.map fun v => match v.getInt? with | .ok i => if i ≥ 0 then i.toNat else 0 | .error _ => 0
-    match xs with
+  match asArr? j with
+  | some xs =>
+    match xs.map fun v => (asNat? v).getD 0 with
     | [x, y, z] => { x, y, z }
     | [x, y] => { x, y, z := 1 }
     | [x] => { x, y := 1, z := 1 }
     | _ => d
-  | _ => d
+  | none => d
 
 def DispatchRecord.ofJson (j : Json) : DispatchRecord :=
-  let grid := match j.getObjVal? "grid" with | .ok v => parseDim3 v {} | .error _ => {}
-  let tptg := match j.getObjVal? "threads_per_threadgroup" with
-    | .ok v => parseDim3 v {}
-    | .error _ => match j.getObjVal? "tptg" with | .ok v => parseDim3 v {} | .error _ => {}
-  let tpg := match j.getObjVal? "threads_per_grid" with
-    | .ok (.arr a) => some (parseDim3 (.arr a) {})
+  let grid := parseDim3 (jGet j "grid")
+  let tptg := parseDim3 ((jGet? j "threads_per_threadgroup").orElse (fun _ => jGet? j "tptg") |>.getD .null)
+  let tpg := match jGet? j "threads_per_grid" with
+    | some v@(.arr _) => some (parseDim3 v)
     | _ => none
   {
-    seq := jOptNat j "seq"
-    pid := jNat j "pid" 0
-    epoch := jNat j "epoch" 0
-    kernel := jStr j "kernel" ""
+    seq := jNat? j "seq"
+    pid := jNat j "pid"
+    epoch := jNat j "epoch"
+    kernel := jStr j "kernel"
     grid
     tptg
     threadsPerGrid := tpg
-    commandBuffer := jNat j "command_buffer" (jNat j "cb" 0)
+    commandBuffer := jNat j "command_buffer" (jNat j "cb")
   }
 
 def CbInfo.ofJson (j : Json) : CbInfo :=
-  let hasCommit := match j.getObjVal? "commit" with
-    | .ok .null => false
-    | .ok (.bool b) => b
-    | .ok _ => true
-    | .error _ => jBool j "committed" false
-  let hasComplete := match j.getObjVal? "complete" with
-    | .ok .null => false
-    | .ok (.bool b) => b
-    | .ok _ => true
-    | .error _ => jBool j "completed" true
+  let hasCommit := match jGet? j "commit" with
+    | some .null => false
+    | some (.bool b) => b
+    | some _ => true
+    | none => jBool j "committed" false
+  let hasComplete := match jGet? j "complete" with
+    | some .null => false
+    | some (.bool b) => b
+    | some _ => true
+    | none => jBool j "completed" true
   {
-    pid := jNat j "pid" 0
-    cb := jNat j "cb" 0
-    code := jOptInt j "code"
-    error := jStr j "error" ""
+    pid := jNat j "pid"
+    cb := jNat j "cb"
+    code := jInt? j "code"
+    error := jStr j "error"
     committed := hasCommit
     completed := hasComplete
     kernels := jStrList j "kernels"
@@ -629,29 +596,28 @@ def CbInfo.ofJson (j : Json) : CbInfo :=
 
 def BufferEvent.ofJson (j : Json) : BufferEvent :=
   {
-    pid := jNat j "pid" 0
-    ev := jStr j "ev" ""
-    uid := jOptNat j "uid"
-    length := jNat j "len" (jNat j "size" 0)
+    pid := jNat j "pid"
+    ev := jStr j "ev"
+    uid := jNat? j "uid"
+    length := jNat j "len" (jNat j "size")
     how := jStr j "how" "free"
-    cb := jOptNat j "cb"
-    kernel := jStr j "kernel" ""
+    cb := jNat? j "cb"
+    kernel := jStr j "kernel"
   }
 
 def MetaRow.ofJson (j : Json) : MetaRow :=
   {
-    phase := jStr j "phase" ""
-    timedOut := jBool j "timed_out" false
+    phase := jStr j "phase"
+    timedOut := jBool j "timed_out"
     raw := j
   }
 
 def RecordingInput.ofJson (j : Json) : RecordingInput :=
-  let arr (k : String) : List Json := match j.getObjVal? k with | .ok (.arr a) => a.toList | _ => []
   {
-    dispatches := (arr "dispatches").map DispatchRecord.ofJson
-    cbs := (arr "cbs").map CbInfo.ofJson
-    events := (arr "events").map BufferEvent.ofJson
-    metaRows := (arr "meta_rows").map MetaRow.ofJson
+    dispatches := (jArr j "dispatches").map DispatchRecord.ofJson
+    cbs := (jArr j "cbs").map CbInfo.ofJson
+    events := (jArr j "events").map BufferEvent.ofJson
+    metaRows := (jArr j "meta_rows").map MetaRow.ofJson
   }
 
 def diagnoseRecordingJson (recJson : Json) (compareJson? : Option Json := none) : Json :=

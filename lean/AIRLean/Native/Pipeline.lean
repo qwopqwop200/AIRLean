@@ -1,7 +1,8 @@
 import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.Verdict.JsonLax
 import AIRLean.Verdict.StopReasons
-import AIRLean.Rec.Validate
+import AIRLean.Rec.ValidateDefs
 import AIRLean.Rec.Info
 import AIRLean.Rec.Recording
 import AIRLean.Rec.Sha256
@@ -41,6 +42,7 @@ schema-v1 `findings-v1` JSON emission, and multi-format reporting (`AIRLean.Repo
 namespace AIRLean.Native.Pipeline
 
 open Lean
+open AIRLean.JsonUtil
 open AIRLean.Engine.ShardMerge (Tier)
 open AIRLean.Engine.FindingsCore
   (EngineFinding SuppressionRule FindingGroup fingerprintFinding applySuppressions
@@ -133,7 +135,7 @@ def PipelineFinding.withFingerprint (f : PipelineFinding) : PipelineFinding :=
 def PipelineFinding.toJson (f : PipelineFinding) : Json :=
   let fp := if f.fingerprint.isEmpty then fingerprintFinding f.toEngineFinding else f.fingerprint
   let supField : Json := if f.suppressed then .str f.suppressedReason else .null
-  let seqField : Json := match f.seq with | some n => .num n | none => .null
+  let seqField : Json := jOptNat f.seq
   Json.mkObj [
     ("tier", .str f.tier.toString),
     ("kind", .str f.kind),
@@ -365,9 +367,9 @@ def PipelineResult.toJson (r : PipelineResult) : Json :=
     ("findings", .arr (r.findings.map PipelineFinding.toJson).toArray),
     ("groups", .arr (r.groups.map FindingGroup.toJson).toArray),
     ("coverage", r.coverage.toJson),
-    ("tool_failures", .arr (r.toolFailures.map .str).toArray),
-    ("untrusted", .arr (r.untrusted.map .str).toArray),
-    ("notes", .arr (r.notes.map .str).toArray),
+    ("tool_failures", jStrArr r.toolFailures),
+    ("untrusted", jStrArr r.untrusted),
+    ("notes", jStrArr r.notes),
     ("recording_info", r.recordingInfo.getD .null),
     ("hazard_summary", r.hazardSummary.getD .null),
     ("gpu_replay", r.gpuReplay.getD .null),
@@ -591,54 +593,41 @@ private def parseDim3List (xs : List Nat) (fallback : Nat × Nat × Nat := (1, 1
 private def ceilDiv (a b : Nat) : Nat :=
   if b == 0 then 1 else max 1 ((a + b - 1) / b)
 
-private def jsonStrD (j : Json) (k : String) (d : String := "") : String :=
-  match j.getObjVal? k with
-  | .ok (.str s) => s
-  | _ => d
-
-private def jsonNatD (j : Json) (k : String) (d : Nat := 0) : Nat :=
-  match j.getObjVal? k with
-  | .ok (.num ⟨m, 0⟩) => if m ≥ 0 then m.toNat else d
-  | _ => d
-
 /-- Parse findings emitted by `LeanEval.run` or `LeanEval.symb` into `PipelineFinding` records. -/
 def parseEvalFindings (evalJson : Json) (defaultKernel : String)
     (seq? : Option Nat := none) (source : String := "sem") : List PipelineFinding :=
   let fromFindingsArr : List PipelineFinding :=
-    match evalJson.getObjVal? "findings" with
-    | .ok (.arr arr) =>
-      arr.toList.map fun fj =>
-        let rawTier := jsonStrD fj "tier" "definite"
-        let kind := jsonStrD fj "kind" "unknown"
-        let kernel := let k := jsonStrD fj "kernel"; if k.isEmpty then defaultKernel else k
-        let rule := jsonStrD fj "rule"
-        let line := jsonNatD fj "line" 0
-        let src := jsonStrD fj "src"
-        let anchor := jsonStrD fj "air_anchor"
-        let msg :=
-          let m := jsonStrD fj "message"
-          if !m.isEmpty then m else jsonStrD fj "detail" kind
-        let pf : PipelineFinding :=
-          { tier := normalizeTier rawTier
-            kind, kernel, rule, line, src, airAnchor := anchor,
-            message := msg, source, seq := seq? }
-        pf.withFingerprint
-    | _ => []
+    (jArr evalJson "findings").map fun fj =>
+      let rawTier := jStr fj "tier" "definite"
+      let kind := jStr fj "kind" "unknown"
+      let kernel := let k := jStr fj "kernel"; if k.isEmpty then defaultKernel else k
+      let rule := jStr fj "rule"
+      let line := jNat fj "line" 0
+      let src := jStr fj "src"
+      let anchor := jStr fj "air_anchor"
+      let msg :=
+        let m := jStr fj "message"
+        if !m.isEmpty then m else jStr fj "detail" kind
+      let pf : PipelineFinding :=
+        { tier := normalizeTier rawTier
+          kind, kernel, rule, line, src, airAnchor := anchor,
+          message := msg, source, seq := seq? }
+      pf.withFingerprint
   if !fromFindingsArr.isEmpty then
     fromFindingsArr
   else
-    match evalJson.getObjVal? "fault" with
-    | .ok faultObj =>
-      let kind := jsonStrD faultObj "kind"
+    match jGet? evalJson "fault" with
+    | some faultObj =>
+      let kind := jStr faultObj "kind"
       if kind.isEmpty then []
       else
-        let line := jsonNatD faultObj "line" 0
-        let msg := jsonStrD evalJson "reason" kind
+        let line := jNat faultObj "line" 0
+        let msg := jStr evalJson "reason" kind
         let pf : PipelineFinding :=
           { tier := .definite
             kind, kernel := defaultKernel, line, message := msg, source, seq := seq? }
         [pf.withFingerprint]
-    | _ => []
+    | none => []
 
 /-- Build a self-contained `case.json` directory for a standalone kernel `.ll` file with zero-initialized
     buffers for every buffer argument of `kernel`. -/
@@ -972,16 +961,16 @@ private def analyzeSingleDispatchIO (rec : AIRLean.Rec.Recording) (d : AIRLean.R
           }
           pure { sel := .chosen, rep := some rep, skipped := !allExact, replay := none }
         | .ok evJson =>
-          let statusStr := jsonStrD evJson "status"
+          let statusStr := jStr evJson "status"
           let stageBFindings := parseEvalFindings evJson d.kernel (some d.seq) "sem"
           for pf in stageBFindings do
             findings := findings.push pf
-          let runTgs := match evJson.getObjVal? "threadgroups" with
-            | .ok (.arr a) => a.size
-            | _ => if statusStr == "ok" then min totalTgs opts.maxTgs else 0
+          let runTgs := match jArr? evJson "threadgroups" with
+            | some a => a.length
+            | none => if statusStr == "ok" then min totalTgs opts.maxTgs else 0
           let unsup := if statusStr == "unsupported" && stageBFindings.isEmpty then
-            jsonStrD evJson "reason" "unsupported" else ""
-          let errStr := if statusStr == "error" then jsonStrD evJson "reason" "error" else ""
+            jStr evJson "reason" "unsupported" else ""
+          let errStr := if statusStr == "error" then jStr evJson "reason" "error" else ""
           let rep : AIRLean.Coverage.Rep := {
             how := "stageb", unsupported := unsup, error := errStr, ll := true, own := true,
             run := runTgs, total := totalTgs, timeLimited := false, exact := allExact

@@ -1,5 +1,6 @@
 import Lean
 import AIRLean.Bounds.Fuzz
+import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.BoundsGen
 
@@ -18,7 +19,7 @@ points and returns `hi`.
 value of each definition: the differential test of the translation (`tests/lean/test_lean.py`).
 -/
 
-open Lean AIRLean.Bounds
+open Lean AIRLean.Bounds AIRLean.Cmd.JsonRpc
 
 /-- The definitions emitted, in dependency order. -/
 def emitted : List Name := [
@@ -271,23 +272,16 @@ def main (args : List String) : IO UInt32 := do
     IO.print out
     return 0
   | ["eval"] =>
-    let stdin ← IO.getStdin
-    let stdout ← IO.getStdout
-    let mut line ← stdin.getLine
-    while !line.isEmpty do
-      let ws := (line.trimAscii.toString.splitOn " ").filter (· ≠ "")
-      match ws with
+    runLinesExitIO fun line => do
+      match (line.splitOn " ").filter (· ≠ "") with
       | name :: qs =>
         let some (_, k, f) := table.find? (fun t => t.1.getString! == name)
-          | IO.eprintln s!"boundsgen: unknown {name}"; return 2
+          | IO.eprintln s!"boundsgen: unknown {name}"; return .error 2
         let some xs := qs.mapM parseRat
-          | IO.eprintln s!"boundsgen: bad number in {line}"; return 2
-        if xs.length != k then IO.eprintln s!"boundsgen: {name} takes {k}"; return 2
-        stdout.putStrLn (toString (f xs.toArray))
-        stdout.flush
-      | [] => pure ()
-      line ← stdin.getLine
-    return 0
+          | IO.eprintln s!"boundsgen: bad number in {line}"; return .error 2
+        if xs.length != k then IO.eprintln s!"boundsgen: {name} takes {k}"; return .error 2
+        return .ok (some (toString (f xs.toArray)))
+      | [] => return .ok none
   | _ => IO.eprintln "usage: boundsgen [eval]"; return 2
 where
   parseRat (s : String) : Option Rat := do

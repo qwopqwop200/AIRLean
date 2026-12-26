@@ -1,6 +1,8 @@
 import AIRLean.Model.EpochSeq
 import AIRLean.Sem.GroupSpec
 import AIRLean.Sem.Concrete
+import AIRLean.Sem.Int
+import AIRLean.Sem.Mem
 
 /-!
 # Evaluator threads in the scheduler's model (prove mode, W4)

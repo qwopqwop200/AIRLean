@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.Verdict.AbiLayout
 import AIRLean.Verdict.Py
 
@@ -24,8 +25,9 @@ Headline theorems:
 namespace AIRLean.Verdict.ClangAbiParse
 
 open Lean
+open AIRLean.JsonUtil (jArr? jGet jGet? jNat? jStr? jStrNE?)
 open AIRLean.Verdict.AbiLayout
-open AIRLean.Verdict (get get? int? truthy)
+open AIRLean.Verdict (truthy)
 
 /-! ## Verified MSL & Host Type Alignment Tables -/
 
@@ -113,53 +115,44 @@ def computeMslStructLayout (name : String) (fields : List (String × String))
   let total := roundUp cur maxAlign
   pure { name, fields := outFields, size := total, align := maxAlign, alloc := total, packed }
 
-private def jNat? (j : Json) : Option Nat :=
-  match int? j with
-  | some i => if i ≥ 0 then some i.toNat else none
-  | none => none
-
 /-- Extract a `HostStruct` from a declarative JSON schema. -/
 def extractHostFromSchema (schema : Json) : Except String HostStruct := do
-  let name ← match get schema "name" with
-    | .str s => if s.isEmpty then throw "host struct schema requires non-empty 'name'" else pure s
-    | _ => throw "host struct schema requires string 'name'"
-  let rawFields ← match get schema "fields" with
-    | .arr a => pure a.toList
-    | _ => throw s!"host struct '{name}': 'fields' must be a list"
-  let packed := truthy (get schema "packed")
+  let name ← match jStr? schema "name" with
+    | some s => if s.isEmpty then throw "host struct schema requires non-empty 'name'" else pure s
+    | none => throw "host struct schema requires string 'name'"
+  let rawFields ← match jArr? schema "fields" with
+    | some xs => pure xs
+    | none => throw s!"host struct '{name}': 'fields' must be a list"
+  let packed := truthy (jGet schema "packed")
   let mut cur : Nat := 0
   let mut maxAlign : Nat := 1
   let mut parsed : List HostField := []
   let mut idx : Nat := 0
   for raw in rawFields do
-    let fname := match get raw "name" with
-      | .str s => if s.isEmpty then s!"field_{idx}" else s
-      | _ => s!"field_{idx}"
-    let szOpt := jNat? (get raw "size")
-    let alOpt := jNat? (get raw "align")
+    let fname := (jStrNE? raw "name").getD s!"field_{idx}"
+    let szOpt := jNat? raw "size"
+    let alOpt := jNat? raw "align"
     let (sz, al) ← match szOpt, alOpt with
       | some s, some a => pure (s, a)
       | _, _ =>
-        match get raw "type" with
-        | .str ftype =>
+        match jStr? raw "type" with
+        | some ftype =>
           match hostTypeSpec ftype with
           | some (dsz, dal) => pure (szOpt.getD dsz, alOpt.getD dal)
           | none => throw s!"host struct '{name}' field '{fname}': unknown type '{ftype}'"
-        | _ => throw s!"host struct '{name}' field '{fname}': missing type or size/align"
+        | none => throw s!"host struct '{name}' field '{fname}': missing type or size/align"
     if al < 1 then
       throw s!"host struct '{name}' field '{fname}': invalid align={al}"
     let eff := if packed then 1 else al
-    let off := (jNat? (get raw "offset")).getD (roundUp cur eff)
-    let isDead := match get? raw "is_dead" with
-      | some v => truthy v
-      | none => truthy (get raw "isDead")
+    let off := (jNat? raw "offset").getD (roundUp cur eff)
+    let isDead := truthy ((jGet? raw "is_dead").getD (jGet raw "isDead"))
     parsed := parsed ++ [{ name := fname, offset := off, size := sz, align := al, isDead }]
     cur := max cur (off + sz)
     maxAlign := max maxAlign eff
     idx := idx + 1
-  let align := (jNat? (get schema "align")).getD maxAlign
-  let size := (jNat? (get schema "size")).getD (roundUp cur align)
-  let stride := (jNat? (get schema "stride")).getD size
+  let align := (jNat? schema "align").getD maxAlign
+  let size := (jNat? schema "size").getD (roundUp cur align)
+  let stride := (jNat? schema "stride").getD size
   pure { name, fields := parsed, size, align, stride }
 
 /-! ## Pure-Lean Clang Record-Layout Dump Parser -/
@@ -405,81 +398,56 @@ theorem checkClangVsAirAbi_sound (dumpText : String) (air : AirStructLayout) (in
   dsimp only at h
   cases hf : (parseClangLayout dumpText inBits).find? (·.name == air.name) with
   | some hFound =>
-    rw [hf] at h
-    injection h with hEq
-    cases hEq
-    intro m hm
-    exact checkStructAbi_sound hs air m hm
+    rw [hf] at h; cases h; exact checkStructAbi_sound hs air
   | none =>
     rw [hf] at h
     cases hl : parseClangLayout dumpText inBits with
-    | nil => rw [hl] at h; cases h
     | cons x xs =>
       cases xs with
-      | nil =>
-        rw [hl] at h
-        injection h with hEq
-        cases hEq
-        intro m hm
-        exact checkStructAbi_sound hs air m hm
-      | cons y ys =>
-        rw [hl] at h; cases h
+      | nil => rw [hl] at h; cases h; exact checkStructAbi_sound hs air
+      | cons _ _ => rw [hl] at h; cases h
+    | nil => rw [hl] at h; cases h
 
 /-! ## JSON Serialization (`Cmd.WaveCheck` `abi_layout`) -/
 
 def hostFieldToJson (f : HostField) : Json :=
   Json.mkObj [
-    ("name", .str f.name),
-    ("offset", .num f.offset),
-    ("size", .num f.size),
-    ("align", .num f.align),
-    ("isDead", .bool f.isDead),
-    ("is_dead", .bool f.isDead)
+    ("name", .str f.name), ("offset", .num f.offset), ("size", .num f.size),
+    ("align", .num f.align), ("isDead", .bool f.isDead), ("is_dead", .bool f.isDead)
   ]
 
 def hostStructToJson (hs : HostStruct) : Json :=
   Json.mkObj [
-    ("name", .str hs.name),
-    ("size", .num hs.size),
-    ("align", .num hs.align),
-    ("stride", .num hs.stride),
-    ("fields", .arr (hs.fields.map hostFieldToJson).toArray)
+    ("name", .str hs.name), ("size", .num hs.size), ("align", .num hs.align),
+    ("stride", .num hs.stride), ("fields", .arr (hs.fields.map hostFieldToJson).toArray)
   ]
 
 def airFieldToJson (f : AirFieldLayout) : Json :=
   Json.mkObj [
-    ("index", .num f.index),
-    ("offset", .num f.offset),
-    ("size", .num f.size),
-    ("align", .num f.align),
-    ("alloc", .num f.alloc)
+    ("index", .num f.index), ("offset", .num f.offset), ("size", .num f.size),
+    ("align", .num f.align), ("alloc", .num f.alloc)
   ]
 
 def airStructToJson (air : AirStructLayout) : Json :=
   Json.mkObj [
-    ("name", .str air.name),
-    ("size", .num air.size),
-    ("align", .num air.align),
-    ("alloc", .num air.alloc),
-    ("packed", .bool air.packed),
+    ("name", .str air.name), ("size", .num air.size), ("align", .num air.align),
+    ("alloc", .num air.alloc), ("packed", .bool air.packed),
     ("fields", .arr (air.fields.map airFieldToJson).toArray)
   ]
 
 def abiMismatchToJson (structName : String) (tier : String := "definite") : AbiMismatch → Json
-  | .fieldOffsetDrift fn idx ho ao => Json.mkObj [
-      ("kind", .str "field-offset-drift"), ("struct_name", .str structName),
-      ("field_name", .str fn), ("field_index", .num idx),
-      ("host_offset", .num ho), ("air_offset", .num ao), ("tier", .str tier)]
   | .strideSkew sn hs as_ => Json.mkObj [
       ("kind", .str "stride-skew"), ("struct_name", .str sn),
       ("host_stride", .num hs), ("air_stride", .num as_), ("tier", .str tier)]
-  | .sizeMismatch fn idx hs as_ => Json.mkObj [
-      ("kind", .str "size-mismatch"), ("struct_name", .str structName),
+  | m =>
+    let (kind, fn, idx, hk, hv, ak, av) := match m with
+      | .fieldOffsetDrift fn idx ho ao => ("field-offset-drift", fn, idx, "host_offset", ho, "air_offset", ao)
+      | .sizeMismatch fn idx hs as_ => ("size-mismatch", fn, idx, "host_size", hs, "air_size", as_)
+      | .alignMismatch fn idx ha aa => ("align-mismatch", fn, idx, "host_align", ha, "air_align", aa)
+      | .strideSkew .. => ("stride-skew", "", 0, "", 0, "", 0)
+    Json.mkObj [
+      ("kind", .str kind), ("struct_name", .str structName),
       ("field_name", .str fn), ("field_index", .num idx),
-      ("host_size", .num hs), ("air_size", .num as_), ("tier", .str tier)]
-  | .alignMismatch fn idx ha aa => Json.mkObj [
-      ("kind", .str "align-mismatch"), ("struct_name", .str structName),
-      ("field_name", .str fn), ("field_index", .num idx),
-      ("host_align", .num ha), ("air_align", .num aa), ("tier", .str tier)]
+      (hk, .num hv), (ak, .num av), ("tier", .str tier)]
 
 end AIRLean.Verdict.ClangAbiParse

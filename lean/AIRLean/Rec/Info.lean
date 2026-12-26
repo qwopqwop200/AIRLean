@@ -1,6 +1,7 @@
 import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.Verdict.JsonLax
-import AIRLean.Rec.Validate
+import AIRLean.Rec.ValidateDefs
 
 /-!
 # Pure Lean 4 Recording Info, Kernel Census, Dispatch Filter & Stream Segment Tracker
@@ -25,7 +26,7 @@ Headline theorems (standard 3 axioms only, zero `sorry`, zero `partial def`):
 -/
 
 namespace AIRLean.Rec.Info
-open Lean
+open Lean AIRLean.JsonUtil
 open AIRLean.Rec.Validate
 
 /-! ## Core Summary & Census Structures -/
@@ -50,9 +51,9 @@ def DispatchSummary.toJson (d : DispatchSummary) : Json :=
     ("seq", .num d.seq),
     ("kernel", .str d.kernel),
     ("dispatch_kind", .str d.dispatchKind),
-    ("grid", .arr (d.grid.map fun (n : Nat) => (n : Json)).toArray),
-    ("threads_per_threadgroup", .arr (d.threadgroup.map fun (n : Nat) => (n : Json)).toArray),
-    ("timestamp_ns", match d.timestampNs with | some t => .num t | none => .null),
+    ("grid", jNatArr d.grid),
+    ("threads_per_threadgroup", jNatArr d.threadgroup),
+    ("timestamp_ns", jOptNat d.timestampNs),
     ("byte_size", .num d.byteSize),
     ("origin", .str d.origin)
   ]
@@ -100,7 +101,7 @@ structure RecordingInfo where
 
 def RecordingInfo.toJson (info : RecordingInfo) : Json :=
   Json.mkObj [
-    ("pids", .arr (info.pids.map fun (p : Nat) => (p : Json)).toArray),
+    ("pids", jNatArr info.pids),
     ("process_count", .num info.pids.length),
     ("images", .arr (info.images.map ImageCount.toJson).toArray),
     ("image_count", .num info.images.length),
@@ -110,9 +111,9 @@ def RecordingInfo.toJson (info : RecordingInfo) : Json :=
     ("event_count", .num info.eventCount),
     ("event_kinds", .arr (info.eventKinds.map EventKindCount.toJson).toArray),
     ("gap_count", .num info.gapCount),
-    ("gaps", .arr (info.gaps.map Json.str).toArray),
-    ("min_timestamp_ns", match info.minTimestampNs with | some t => .num t | none => .null),
-    ("max_timestamp_ns", match info.maxTimestampNs with | some t => .num t | none => .null),
+    ("gaps", jStrArr info.gaps),
+    ("min_timestamp_ns", jOptNat info.minTimestampNs),
+    ("max_timestamp_ns", jOptNat info.maxTimestampNs),
     ("time_span_ns", .num info.timeSpanNs),
     ("total_bytes", .num info.totalBytes)
   ]
@@ -338,7 +339,7 @@ structure StreamTracker where
 
 def StreamTracker.toJson (t : StreamTracker) : Json :=
   Json.mkObj [
-    ("processed", .arr (t.processed.map Json.str).toArray),
+    ("processed", jStrArr t.processed),
     ("states", .arr (t.states.map fun (n, st) =>
       Json.mkObj [("segment", .str n), ("state", .str st.toString)]).toArray),
     ("max_pending", .num t.maxPending),
@@ -356,11 +357,11 @@ structure StreamPlanStep where
 
 def StreamPlanStep.toJson (s : StreamPlanStep) : Json :=
   Json.mkObj [
-    ("to_process", .arr (s.toProcess.map Json.str).toArray),
+    ("to_process", jStrArr s.toProcess),
     ("to_drop", .arr (s.toDrop.map fun (n, why) =>
       Json.mkObj [("segment", .str n), ("reason", .str why)]).toArray),
-    ("still_open", .arr (s.stillOpen.map Json.str).toArray),
-    ("skipped_already_processed", .arr (s.skippedAlreadyProcessed.map Json.str).toArray),
+    ("still_open", jStrArr s.stillOpen),
+    ("skipped_already_processed", jStrArr s.skippedAlreadyProcessed),
     ("tracker", s.nextTracker.toJson)
   ]
 
@@ -543,60 +544,37 @@ def computeInfo (ds : List DispatchSummary) (events : List String)
     timeSpanNs := span,
     totalBytes }
 
-private def getObj? (j : Json) (k : String) : Option Json :=
-  (j.getObjVal? k).toOption
-
-private def asNat? : Json → Option Nat
-  | .num n => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
-  | _ => none
-
-private def asStr? : Json → Option String
-  | .str s => some s
-  | _ => none
-
-private def asNatList (j : Json) : List Nat :=
-  match j with
-  | .arr a => a.toList.filterMap asNat?
-  | _ => []
-
 /-- Parse dispatch summaries from a JSONL recording string. -/
 def parseDispatchesJsonl (text : String) : List DispatchSummary :=
   let lines := splitNonEmptyLines text
   lines.filterMap fun (_, raw) =>
     match AIRLean.Verdict.JsonLax.parse raw with
-    | .ok (.obj _) =>
-      match AIRLean.Verdict.JsonLax.parse raw with
-      | .ok j =>
-        let origin := (getObj? j "origin" >>= asStr?).getD ""
-        let pid := match getObj? j "pid" >>= asNat? with
-          | some p => p
-          | none => pidFromOrigin origin
-        let epoch := (getObj? j "epoch" >>= asNat?).getD 0
-        let seq := (getObj? j "seq" >>= asNat?).getD 0
-        let kernel := (getObj? j "kernel" >>= asStr?).getD ""
-        let dispatchKind := (getObj? j "dispatch_kind" >>= asStr?).getD "threadgroups"
-        let grid := match getObj? j "grid" with | some g => asNatList g | none => [1, 1, 1]
-        let tg := match getObj? j "threads_per_threadgroup" with
+    | .ok j@(.obj _) =>
+      let origin := jStr j "origin"
+      let pid := (jNat? j "pid").getD (pidFromOrigin origin)
+      let epoch := jNat j "epoch"
+      let seq := jNat j "seq"
+      let kernel := jStr j "kernel"
+      let dispatchKind := jStr j "dispatch_kind" "threadgroups"
+      let grid := match jGet? j "grid" with | some g => asNatList g | none => [1, 1, 1]
+      let tg := match jGet? j "threads_per_threadgroup" with
+        | some t => asNatList t
+        | none =>
+          match jGet? j "threadgroup" with
           | some t => asNatList t
-          | none =>
-            match getObj? j "threadgroup" with
-            | some t => asNatList t
-            | none => [1, 1, 1]
-        let ts? := match getObj? j "timestamp_ns" >>= asNat? with
-          | some t => some t
-          | none => getObj? j "ts_ns" >>= asNat?
-        some {
-          pid, epoch, seq, kernel, dispatchKind, grid, threadgroup := tg,
-          timestampNs := ts?, byteSize := raw.utf8ByteSize, origin
-        }
-      | .error _ => none
+          | none => [1, 1, 1]
+      let ts? := (jNat? j "timestamp_ns").orElse fun () => jNat? j "ts_ns"
+      some {
+        pid, epoch, seq, kernel, dispatchKind, grid, threadgroup := tg,
+        timestampNs := ts?, byteSize := raw.utf8ByteSize, origin
+      }
     | _ => none
 
 /-- Parse event kinds from an `.events.jsonl` string. -/
 def parseEventsJsonl (text : String) : List String :=
   (splitNonEmptyLines text).filterMap fun (_, raw) =>
     match AIRLean.Verdict.JsonLax.parse raw with
-    | .ok j => getObj? j "ev" >>= asStr?
+    | .ok j => jStr? j "ev"
     | .error _ => none
 
 /-- Compute `RecordingInfo` directly from raw JSONL texts (dispatches + optional meta & events). -/

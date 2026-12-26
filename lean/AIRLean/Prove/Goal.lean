@@ -1,6 +1,6 @@
 import AIRLean.Prove.Launch
-import AIRLean.Prove.Prune
-import AIRLean.Symb.DivFact
+import AIRLean.Prove.PruneDefs
+import AIRLean.Symb.DivFactDefs
 
 /-!
 # The goal of a prove run

@@ -1,5 +1,7 @@
 import AIRLean.Fuzz.Bounds
 import AIRLean.Fuzz.FlushDefs
+import AIRLean.Bounds.ErrorBounds
+import AIRLean.Fuzz.Num
 
 /-!
 # Underflow in the fuzz check's sum and dot bounds

@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import AIRLean.Verdict.JsonLax
+import AIRLean.JsonUtil
 import AIRLean.Verdict.ReportLint
 import AIRLean.Verdict.DiffCheck
 import AIRLean.Engine.ConfigParse
@@ -9,6 +9,7 @@ import AIRLean.Native.MetalHost
 import AIRLean.Native.MetalToolchain
 import AIRLean.Native.Pipeline
 import AIRLean.Native.RecReader
+import Cmd.JsonRpc
 import Cmd.WaveCheck
 import Cmd.NativeChecks
 
@@ -32,6 +33,8 @@ strictly outside Lean's TCB in the separate `airlean-metal-host` binary (`lean/f
 
 namespace AIRLean.Cmd.NativeCli
 open Lean
+open AIRLean.JsonUtil
+open AIRLean.Cmd.JsonRpc (errJson okJson parseJson)
 open AIRLean.Verdict.ReportLint
 open AIRLean.Verdict.DiffCheck
 
@@ -47,37 +50,29 @@ private def usageText : String :=
   ]
 
 private def readJsonFile (path : String) : IO (Except String Json) := do
-  try
-    let text ← IO.FS.readFile path
-    pure (AIRLean.Verdict.JsonLax.parse text)
-  catch e =>
-    pure (.error s!"cannot read '{path}': {e}")
+  try pure (parseJson (← IO.FS.readFile path))
+  catch e => pure (.error s!"cannot read '{path}': {e}")
 
 private def readTextFile (path : String) : IO (Except String String) := do
-  try
-    let text ← IO.FS.readFile path
-    pure (.ok text)
-  catch e =>
-    pure (.error s!"cannot read '{path}': {e}")
+  try pure (.ok (← IO.FS.readFile path))
+  catch e => pure (.error s!"cannot read '{path}': {e}")
 
 private def emitJson (j : Json) : IO Unit :=
   IO.println j.compress
 
+private def failJson (code : UInt32) (msg : String) : IO UInt32 := do
+  emitJson (errJson msg)
+  pure code
+
 private def runReportLint (findingsPath reportPath : String) : IO UInt32 := do
   match ← readJsonFile findingsPath with
-  | .error e =>
-    emitJson (Json.mkObj [("ok", .bool false), ("error", .str e)])
-    pure 2
+  | .error e => failJson 2 e
   | .ok doc =>
     match ← readTextFile reportPath with
-    | .error e =>
-      emitJson (Json.mkObj [("ok", .bool false), ("error", .str e)])
-      pure 2
+    | .error e => failJson 2 e
     | .ok reportText =>
       match extractGroundTruth doc with
-      | .error e =>
-        emitJson (Json.mkObj [("ok", .bool false), ("error", .str e)])
-        pure 2
+      | .error e => failJson 2 e
       | .ok gt =>
         let errs := checkReportGT reportText gt
         let ok := errs.isEmpty
@@ -91,23 +86,13 @@ private def runReportLint (findingsPath reportPath : String) : IO UInt32 := do
 
 private def runVerifyReceipt (receiptPath : String) : IO UInt32 := do
   match ← readJsonFile receiptPath with
-  | .error e =>
-    emitJson (Json.mkObj [("ok", .bool false), ("error", .str e)])
-    pure 2
+  | .error e => failJson 2 e
   | .ok doc =>
     match verifyOptReceipt doc with
     | .ok rc =>
-      emitJson (Json.mkObj [
-        ("ok", .bool true),
-        ("receipt", rc.toJson)
-      ])
+      emitJson (okJson [("receipt", rc.toJson)])
       pure 0
-    | .error e =>
-      emitJson (Json.mkObj [
-        ("ok", .bool false),
-        ("error", .str e)
-      ])
-      pure 1
+    | .error e => failJson 1 e
 
 private structure DiffFlags where
   failOnTiers : List Tier := defaultFailOnTiers
@@ -138,27 +123,17 @@ private def parseDiffFlags (flags : DiffFlags) : List String → Except String D
 
 private def runDiff (oldPath newPath : String) (flagArgs : List String) : IO UInt32 := do
   match parseDiffFlags {} flagArgs with
-  | .error e =>
-    emitJson (Json.mkObj [("ok", .bool false), ("error", .str e)])
-    pure 2
+  | .error e => failJson 2 e
   | .ok flags =>
     match ← readJsonFile oldPath with
-    | .error e =>
-      emitJson (Json.mkObj [("ok", .bool false), ("error", .str e)])
-      pure 2
+    | .error e => failJson 2 e
     | .ok oldJson =>
       match ← readJsonFile newPath with
-      | .error e =>
-        emitJson (Json.mkObj [("ok", .bool false), ("error", .str e)])
-        pure 2
+      | .error e => failJson 2 e
       | .ok newJson =>
         match FindingsDoc.ofJson oldJson, FindingsDoc.ofJson newJson with
-        | .error e, _ =>
-          emitJson (Json.mkObj [("ok", .bool false), ("error", .str s!"{oldPath}: {e}")])
-          pure 2
-        | _, .error e =>
-          emitJson (Json.mkObj [("ok", .bool false), ("error", .str s!"{newPath}: {e}")])
-          pure 2
+        | .error e, _ => failJson 2 s!"{oldPath}: {e}"
+        | _, .error e => failJson 2 s!"{newPath}: {e}"
         | .ok oldDoc, .ok newDoc =>
           let result := diffDocs oldDoc newDoc flags.includeSuppressed
           let exitNat := decideDiffExit flags.failOnTiers flags.failOnCoverageDrop result
@@ -192,21 +167,17 @@ private def locateMetalHost (explicit? : Option String) : IO (Option System.File
     ]
     findExistingPath (envCandidates ++ appCandidates ++ defaultCandidates)
 
+private def metalHostErr (msg : String) : IO UInt32 := do
+  emitJson (Json.mkObj [("ok", .bool false), ("available", .bool false), ("error", .str msg)])
+  pure 1
+
 private def runMetalInfo (explicitBin? : Option String) : IO UInt32 := do
   match ← locateMetalHost explicitBin? with
   | none =>
-    emitJson (Json.mkObj [
-      ("ok", .bool false),
-      ("available", .bool false),
-      ("error", .str "airlean-metal-host binary not found; compile lean/ffi/metal_host.m into out/bin/airlean-metal-host")
-    ])
-    pure 1
+    metalHostErr "airlean-metal-host binary not found; compile lean/ffi/metal_host.m into out/bin/airlean-metal-host"
   | some hostBin =>
     try
-      let out ← IO.Process.output {
-        cmd := hostBin.toString
-        args := #["--info"]
-      }
+      let out ← IO.Process.output { cmd := hostBin.toString, args := #["--info"] }
       let trimmed := out.stdout.trimAscii.toString
       if out.exitCode == 0 && !trimmed.isEmpty then
         IO.println trimmed
@@ -215,54 +186,35 @@ private def runMetalInfo (explicitBin? : Option String) : IO UInt32 := do
         IO.println trimmed
         pure 1
       else
-        let errMsg :=
-          if out.stderr.trimAscii.toString.isEmpty then
-            s!"airlean-metal-host exited with status {out.exitCode}"
-          else
-            out.stderr.trimAscii.toString
-        emitJson (Json.mkObj [
-          ("ok", .bool false),
-          ("available", .bool false),
-          ("error", .str errMsg)
-        ])
-        pure 1
+        let stderrTrim := out.stderr.trimAscii.toString
+        let errMsg := if stderrTrim.isEmpty then s!"airlean-metal-host exited with status {out.exitCode}" else stderrTrim
+        metalHostErr errMsg
     catch e =>
-      emitJson (Json.mkObj [
-        ("ok", .bool false),
-        ("available", .bool false),
-        ("error", .str s!"failed to execute airlean-metal-host: {e}")
-      ])
-      pure 1
+      metalHostErr s!"failed to execute airlean-metal-host: {e}"
 
 private def runMetallibAudit (path : String) : IO UInt32 := do
   let res ← AIRLean.Cmd.WaveCheck.auditMetallibPath path
   emitJson res
-  match res.getObjVal? "ok" with
-  | .ok (.bool true) => pure 0
-  | _ => pure 1
+  pure (if jBool res "ok" then 0 else 1)
+
+private def attachField (k : String) (v : Json) (j : Json) : Json :=
+  match j with
+  | .obj kv => .obj (kv.insert k v)
+  | _ => Json.mkObj [(k, v)]
 
 private def attachOp (op : String) (j : Json) : Json :=
-  match j with
-  | .obj kv => .obj (kv.insert "op" (.str op))
-  | _ => Json.mkObj [("op", .str op)]
+  attachField "op" (.str op) j
 
 private def runWavecheckOneShot (op : String) (jsonPath? : Option String) : IO UInt32 := do
   let req? : Except String Json ← match jsonPath? with
     | none => pure (.ok (Json.mkObj [("op", .str op)]))
-    | some p => do
-      match ← readJsonFile p with
-      | .error e => pure (.error e)
-      | .ok j => pure (.ok (attachOp op j))
+    | some p => (·.map (attachOp op)) <$> readJsonFile p
   match req? with
-  | .error e =>
-    emitJson (Json.mkObj [("ok", .bool false), ("error", .str e)])
-    pure 2
+  | .error e => failJson 2 e
   | .ok req =>
     let res ← AIRLean.Cmd.WaveCheck.answerIO req
     emitJson res
-    match res.getObjVal? "error" with
-    | .ok _ => pure 1
-    | .error _ => pure 0
+    pure (if (jGet? res "error").isSome then 1 else 0)
 
 /-- Main entrypoint for the pure Lean 4 native CLI dispatcher. -/
 def main (args : List String) : IO UInt32 := do
@@ -337,9 +289,8 @@ private def parsedFlagsToJson (c : AIRLean.Native.CliArgs.ParsedCmd) : Json :=
     else match v.toNat? with
       | some n => (nk, .num n)
       | none => (nk, .str v)
-  let multis := c.multiFlags.map fun (k, vs) =>
-    (normKey k, .arr (vs.map Json.str).toArray)
-  Json.mkObj (singles ++ multis ++ [("positionals", .arr (c.positionals.map Json.str).toArray)])
+  let multis := c.multiFlags.map fun (k, vs) => (normKey k, jStrArr vs)
+  Json.mkObj (singles ++ multis ++ [("positionals", jStrArr c.positionals)])
 
 private def jsonStdoutMode (cmd : AIRLean.Native.CliArgs.ParsedCmd) : Bool :=
   match cmd.getFlag? "json" with
@@ -442,16 +393,27 @@ private def emitCheckResult (asJson : Bool) (jsonPath? : Option String)
   if asJson then
     emitJson j
   else
-    match j.getObjValAs? String "text" with
-    | .ok txt => IO.println txt
-    | .error _ =>
-      match j.getObjValAs? String "rendered" with
-      | .ok txt => IO.println txt
-      | .error _ =>
-        match j.getObjValAs? String "markdown" with
-        | .ok txt => IO.println txt
-        | .error _ => emitJson j
+    match jStr? j "text" <|> jStr? j "rendered" <|> jStr? j "markdown" with
+    | some txt => IO.println txt
+    | none => emitJson j
   pure code
+
+private def buildPipelineOpts (cmd : AIRLean.Native.CliArgs.ParsedCmd) (fmt : String)
+    (suppressions : List AIRLean.Engine.FindingsCore.SuppressionRule) :
+    AIRLean.Native.Pipeline.PipelineOpts := {
+  gpu := !cmd.hasFlag "no-gpu"
+  sem := !cmd.hasFlag "no-sem"
+  symbolic := cmd.hasFlag "symbolic"
+  noHazard := cmd.hasFlag "no-hazard"
+  failOn := parseFailOnArg (cmd.getFlag? "fail-on")
+  format := fmt
+  kernelFilter := cmd.getMultiFlag "kernel"
+  skipKernel := cmd.getMultiFlag "skip-kernel"
+  maxPerKernel := cmd.getFlagNat? "max-per-kernel"
+  maxTgs := if cmd.hasFlag "quick" then 4 else 16
+  strictComplete := cmd.hasFlag "strict-complete"
+  suppressions := suppressions
+}
 
 /-- Full native top-level CLI entrypoint (`airlean-bin cli <args...>`). -/
 def mainCli (args : List String) : IO UInt32 := do
@@ -490,21 +452,7 @@ def mainCli (args : List String) : IO UInt32 := do
             IO.eprintln s!"airlean analyze: {e}"
             pure 2
           | .ok suppressions =>
-            let opts : AIRLean.Native.Pipeline.PipelineOpts := {
-              gpu := !cmd.hasFlag "no-gpu"
-              sem := !cmd.hasFlag "no-sem"
-              symbolic := cmd.hasFlag "symbolic"
-              noHazard := cmd.hasFlag "no-hazard"
-              failOn := parseFailOnArg (cmd.getFlag? "fail-on")
-              format := fmt
-              kernelFilter := cmd.getMultiFlag "kernel"
-              skipKernel := cmd.getMultiFlag "skip-kernel"
-              maxPerKernel := cmd.getFlagNat? "max-per-kernel"
-              maxTgs := if cmd.hasFlag "quick" then 4 else 16
-              strictComplete := cmd.hasFlag "strict-complete"
-              suppressions := suppressions
-            }
-            match ← AIRLean.Native.Pipeline.analyzeRecordingIO recPath opts with
+            match ← AIRLean.Native.Pipeline.analyzeRecordingIO recPath (buildPipelineOpts cmd fmt suppressions) with
             | .error e =>
               IO.eprintln s!"airlean: tool failure: {e}"
               pure 4
@@ -531,11 +479,9 @@ def mainCli (args : List String) : IO UInt32 := do
         else
           match ← AIRLean.Native.MetalHost.runRecord outPath none targetCmd with
           | .ok j =>
-            match j.getObjValAs? Bool "ok" with
-            | .ok true => emitJson j; pure 0
-            | _ =>
-              let errMsg := (j.getObjValAs? String "error").toOption.getD "recording failed"
-              IO.eprintln s!"airlean record: {errMsg}"; pure 4
+            if jBool j "ok" then emitJson j; pure 0
+            else
+              IO.eprintln s!"airlean record: {jStr j "error" "recording failed"}"; pure 4
           | .error e => IO.eprintln s!"airlean record: {e}"; pure 4
       | ["check"] =>
         let outPath := (cmd.getFlag? "out").getD "out/recordings/check.jsonl"
@@ -557,30 +503,14 @@ def mainCli (args : List String) : IO UInt32 := do
             match ← AIRLean.Native.MetalHost.runRecord outPath none targetCmd with
             | .error e => IO.eprintln s!"airlean check: {e}"; pure 4
             | .ok j =>
-              match j.getObjValAs? Bool "ok" with
-              | .ok true =>
-                let opts : AIRLean.Native.Pipeline.PipelineOpts := {
-                  gpu := !cmd.hasFlag "no-gpu"
-                  sem := !cmd.hasFlag "no-sem"
-                  symbolic := cmd.hasFlag "symbolic"
-                  noHazard := cmd.hasFlag "no-hazard"
-                  failOn := parseFailOnArg (cmd.getFlag? "fail-on")
-                  format := fmt
-                  kernelFilter := cmd.getMultiFlag "kernel"
-                  skipKernel := cmd.getMultiFlag "skip-kernel"
-                  maxPerKernel := cmd.getFlagNat? "max-per-kernel"
-                  maxTgs := if cmd.hasFlag "quick" then 4 else 16
-                  strictComplete := cmd.hasFlag "strict-complete"
-                  suppressions := suppressions
-                }
-                match ← AIRLean.Native.Pipeline.analyzeRecordingIO outPath opts with
+              if jBool j "ok" then
+                match ← AIRLean.Native.Pipeline.analyzeRecordingIO outPath (buildPipelineOpts cmd fmt suppressions) with
                 | .error e => IO.eprintln s!"airlean: tool failure: {e}"; pure 4
                 | .ok res =>
                   emitPipelineOutputs cmd res
                   pure res.exitCode.toUInt32
-              | _ =>
-                let errMsg := (j.getObjValAs? String "error").toOption.getD "recording failed"
-                IO.eprintln s!"airlean check: {errMsg}"; pure 4
+              else
+                IO.eprintln s!"airlean check: {jStr j "error" "recording failed"}"; pure 4
       | ["kernel"] =>
         match cmd.positionals.head? with
         | none => IO.eprintln "airlean kernel: missing .metal or .metallib path"; pure 2
@@ -637,57 +567,21 @@ def mainCli (args : List String) : IO UInt32 := do
         emitCheckResult wantJsonStdout jsonOutPath? code j
       | ["rec", sub] =>
         let baseReq := parsedFlagsToJson cmd
-        let withPath (j : Json) (p : String) : Json :=
-          match j with
-          | .obj kv => .obj (kv.insert "path" (.str p))
-          | _ => Json.mkObj [("path", .str p)]
+        let runRecOp (op : String) (req : Json) : IO UInt32 := do
+          let (code, j) ← AIRLean.Cmd.NativeChecks.runRecIO (attachOp op req)
+          emitCheckResult wantJsonStdout jsonOutPath? code j
         match sub with
-        | "info" =>
+        | "info" | "validate" =>
+          let (fileOp, inlineOp) := if sub == "info" then ("rec_info_file", "rec_info") else ("rec_validate_file", "rec_validate")
           match cmd.positionals.head? with
-          | some path =>
-            let req := attachOp "rec_info_file" (withPath baseReq path)
-            let (code, j) ← AIRLean.Cmd.NativeChecks.runRecIO req
-            emitCheckResult wantJsonStdout jsonOutPath? code j
+          | some path => runRecOp fileOp (attachField "path" (.str path) baseReq)
           | none =>
-            if (baseReq.getObjVal? "jsonl").isOk then
-              let req := attachOp "rec_info" baseReq
-              let (code, j) ← AIRLean.Cmd.NativeChecks.runRecIO req
-              emitCheckResult wantJsonStdout jsonOutPath? code j
-            else
-              IO.eprintln "airlean rec info: missing recording path"
-              pure 2
-        | "validate" =>
+            if (jGet? baseReq "jsonl").isSome then runRecOp inlineOp baseReq
+            else IO.eprintln s!"airlean rec {sub}: missing recording path"; pure 2
+        | "kernels" | "redact" =>
           match cmd.positionals.head? with
-          | some path =>
-            let req := attachOp "rec_validate_file" (withPath baseReq path)
-            let (code, j) ← AIRLean.Cmd.NativeChecks.runRecIO req
-            emitCheckResult wantJsonStdout jsonOutPath? code j
-          | none =>
-            if (baseReq.getObjVal? "jsonl").isOk then
-              let req := attachOp "rec_validate" baseReq
-              let (code, j) ← AIRLean.Cmd.NativeChecks.runRecIO req
-              emitCheckResult wantJsonStdout jsonOutPath? code j
-            else
-              IO.eprintln "airlean rec validate: missing recording path"
-              pure 2
-        | "kernels" =>
-          match cmd.positionals.head? with
-          | some path =>
-            let req := attachOp "rec_kernels" (withPath baseReq path)
-            let (code, j) ← AIRLean.Cmd.NativeChecks.runRecIO req
-            emitCheckResult wantJsonStdout jsonOutPath? code j
-          | none =>
-            IO.eprintln "airlean rec kernels: missing recording path"
-            pure 2
-        | "redact" =>
-          match cmd.positionals.head? with
-          | some path =>
-            let req := attachOp "rec_redact" (withPath baseReq path)
-            let (code, j) ← AIRLean.Cmd.NativeChecks.runRecIO req
-            emitCheckResult wantJsonStdout jsonOutPath? code j
-          | none =>
-            IO.eprintln "airlean rec redact: missing recording path"
-            pure 2
+          | some path => runRecOp s!"rec_{sub}" (attachField "path" (.str path) baseReq)
+          | none => IO.eprintln s!"airlean rec {sub}: missing recording path"; pure 2
         | "rotate" | "pack" | "unpack" =>
           IO.eprintln s!"airlean rec {sub}: subcommand '{sub}' is not yet implemented in the native Lean CLI"
           pure 2

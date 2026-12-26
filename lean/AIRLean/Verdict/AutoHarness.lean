@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.Verdict.Py
 import AIRLean.Hazard.HazardRules
 
@@ -23,7 +24,8 @@ Headline theorems:
 namespace AIRLean.Verdict.AutoHarness
 
 open Lean
-open AIRLean.Verdict (get get? int? truthy)
+open AIRLean.JsonUtil (asInt? jArr jNat jNat? jNatArr jOptField jStr jStr?)
+open AIRLean.Verdict (get truthy)
 
 /-! ## Type normalization & buffer dtype inference -/
 
@@ -217,54 +219,38 @@ structure EncodedFc where
   rawB64 : String
   deriving Repr
 
+private def fcIntBits? : String → Option (Nat × Nat)
+  | "char" | "uchar" => some (8, 1)
+  | "short" | "ushort" => some (16, 2)
+  | "int" | "uint" => some (32, 4)
+  | "long" | "ulong" => some (64, 8)
+  | _ => none
+
 /-- Encode one function-constant value into its Metal type tag and little-endian Base64 bytes. -/
 def encodeFcValue (fcType : String) (v : FcVal) : Except String EncodedFc :=
   match fcTypeSpec? fcType with
   | none => .error s!"unsupported function_constant type '{fcType}'"
   | some (mtlType, _) =>
-    let (normVal, rawBytes) : FcVal × ByteArray := match mtlType with
-      | "bool" =>
+    let (normVal, rawBytes) : FcVal × ByteArray :=
+      if mtlType == "bool" then
         let b := fcValAsBool v
         (.bool b, pushLeBytes (if b then 1 else 0) 1)
-      | "char" =>
+      else if let some (bits, width) := fcIntBits? mtlType then
         let n := fcValAsInt v
-        (.int n, pushLeBytes (intToTwosComp n 8) 1)
-      | "uchar" =>
-        let n := fcValAsInt v
-        (.int n, pushLeBytes (intToTwosComp n 8) 1)
-      | "short" =>
-        let n := fcValAsInt v
-        (.int n, pushLeBytes (intToTwosComp n 16) 2)
-      | "ushort" =>
-        let n := fcValAsInt v
-        (.int n, pushLeBytes (intToTwosComp n 16) 2)
-      | "int" =>
-        let n := fcValAsInt v
-        (.int n, pushLeBytes (intToTwosComp n 32) 4)
-      | "uint" =>
-        let n := fcValAsInt v
-        (.int n, pushLeBytes (intToTwosComp n 32) 4)
-      | "long" =>
-        let n := fcValAsInt v
-        (.int n, pushLeBytes (intToTwosComp n 64) 8)
-      | "ulong" =>
-        let n := fcValAsInt v
-        (.int n, pushLeBytes (intToTwosComp n 64) 8)
-      | "float" =>
-        let f := fcValAsFloat v
-        let bits := f.toFloat32.toBits.toNat
-        (.float f, pushLeBytes bits 4)
-      | "bfloat" =>
-        let f := fcValAsFloat v
-        let bits := (f.toFloat32.toBits >>> 16).toNat
-        (.float f, pushLeBytes bits 2)
-      | "half" =>
-        let f := fcValAsFloat v
-        let bits := (float32ToHalfBits f.toFloat32.toBits).toNat
-        (.float f, pushLeBytes bits 2)
-      | _ =>
-        let n := fcValAsInt v
-        (.int n, pushLeBytes (intToTwosComp n 32) 4)
+        (.int n, pushLeBytes (intToTwosComp n bits) width)
+      else match mtlType with
+        | "float" =>
+          let f := fcValAsFloat v
+          (.float f, pushLeBytes f.toFloat32.toBits.toNat 4)
+        | "bfloat" =>
+          let f := fcValAsFloat v
+          (.float f, pushLeBytes (f.toFloat32.toBits >>> 16).toNat 2)
+        | "half" =>
+          let f := fcValAsFloat v
+          (.float f, pushLeBytes (float32ToHalfBits f.toFloat32.toBits).toNat 2)
+        | _ =>
+          let n := fcValAsInt v
+          (.int n, pushLeBytes (intToTwosComp n 32) 4)
     .ok { mtlType, value := normVal, rawB64 := base64Encode rawBytes }
 
 /-- Serialize `EncodedFc` as `{"type", "value", "raw"}`. -/
@@ -582,59 +568,40 @@ theorem autoHarness_grid_positive (cfg : HarnessConfig) (kmeta : AirKernelMeta)
 
 /-! ## JSON Parsing & Serialization (`AirInfo` and launch-spec JSON schema) -/
 
-private def jNat? (j : Json) : Option Nat :=
-  match int? j with
-  | some i => if i ≥ 0 then some i.toNat else none
-  | none => none
-
 /-- Parse one `KernelArgMeta` from an `AirInfo` arg JSON object. -/
 def parseKernelArgJson (j : Json) : KernelArgMeta :=
-  let loc := match get j "location_index" with
-    | .bool _ => none
-    | v => jNat? v
-  { index := (jNat? (get j "index")).getD 0
-    kind := match get j "kind" with | .str s => s | _ => "buffer"
-    name := match get j "name" with | .str s => s | _ => ""
-    typeName := match get j "type_name" with | .str s => s | _ => ""
-    addressSpace := jNat? (get j "address_space")
-    locationIndex := loc
-    access := match get j "access" with | .str s => some s | _ => none
+  { index := jNat j "index"
+    kind := jStr j "kind" "buffer"
+    name := jStr j "name"
+    typeName := jStr j "type_name"
+    addressSpace := jNat? j "address_space"
+    locationIndex := jNat? j "location_index"
+    access := jStr? j "access"
     unused := truthy (get j "unused")
-    elem := match get j "elem" with | .str s => s | _ => "" }
+    elem := jStr j "elem" }
 
 /-- Parse one `FcDecl` from an `AirInfo` `function_constants` entry JSON object. -/
 def parseFcDeclJson? (j : Json) : Option FcDecl :=
-  match get j "index" with
-  | .bool _ => none
-  | v => (jNat? v).map fun idx =>
-    { index := idx
-      fcType := match get j "type" with | .str s => s | _ => "bool"
-      name := match get j "name" with | .str s => s | _ => "" }
+  (jNat? j "index").map fun index =>
+    { index, fcType := jStr j "type" "bool", name := jStr j "name" }
 
 /-- Parse `AirKernelMeta` from an `AirInfo` JSON object. -/
 def parseAirKernelMetaJson (j : Json) : AirKernelMeta :=
-  let args := match get j "args" with
-    | .arr a => a.toList.map parseKernelArgJson
-    | _ => []
-  let fcs := match get j "function_constants" with
-    | .arr a => a.toList.filterMap parseFcDeclJson?
-    | _ => []
-  let maxWg := jNat? (get j "max_work_group_size")
-  { args, functionConstants := fcs, maxWorkGroupSize := maxWg }
+  { args := (jArr j "args").map parseKernelArgJson
+    functionConstants := (jArr j "function_constants").filterMap parseFcDeclJson?
+    maxWorkGroupSize := jNat? j "max_work_group_size" }
 
 /-- Parse a JSON scalar into `FcVal`. -/
 def parseFcValJson? : Json → Option FcVal
   | .bool b => some (.bool b)
   | .num n =>
-    match int? (.num n) with
+    match asInt? (.num n) with
     | some i => some (.int i)
     | none => some (.float n.toFloat)
   | .str s =>
     if s == "true" then some (.bool true)
     else if s == "false" then some (.bool false)
-    else match s.toInt? with
-      | some i => some (.int i)
-      | none => none
+    else s.toInt?.map .int
   | _ => none
 
 /-- Serialize a `function_constants` specialization map (`{"0": {...}, ...}`). -/
@@ -644,35 +611,29 @@ def fcAssignToJson (assign : List (Nat × EncodedFc)) : Json :=
 /-- Serialize `SynthLaunchSpec` to its canonical launch-spec JSON representation. -/
 def synthLaunchSpecToJson (s : SynthLaunchSpec) : Json :=
   let bufJsons := s.buffers.map fun b =>
-    let base : List (String × Json) := [
-      ("name", .str b.name),
-      ("index", .num b.index),
-      ("shape", .arr (b.shape.map fun (x : Nat) => Json.num x).toArray),
-      ("dtype", .str b.dtype),
-      ("fill", .str b.fill)
-    ]
-    Json.mkObj (if b.isConstant then base ++ [("constant", .bool true)] else base)
-  let baseFields : List (String × Json) := [
+    Json.mkObj ([
+      ("name", .str b.name), ("index", .num b.index), ("shape", jNatArr b.shape),
+      ("dtype", .str b.dtype), ("fill", .str b.fill)
+    ] ++ if b.isConstant then [("constant", .bool true)] else [])
+  let optList {α : Type} (k : String) (xs : List α) (f : List α → Json) : List (String × Json) :=
+    if xs.isEmpty then [] else [(k, f xs)]
+  let stdField := jOptField "std" .str (s.std.filter (!·.isEmpty))
+  Json.mkObj ([
     ("file", .str s.file),
     ("kernel", .str s.kernel),
-    ("grid", Json.arr #[.num s.grid.1, .num s.grid.2.1, .num s.grid.2.2]),
-    ("threadgroup", Json.arr #[.num s.threadgroup.1, .num s.threadgroup.2.1, .num s.threadgroup.2.2]),
+    ("grid", jNatArr [s.grid.1, s.grid.2.1, s.grid.2.2]),
+    ("threadgroup", jNatArr [s.threadgroup.1, s.threadgroup.2.1, s.threadgroup.2.2]),
     ("dispatch_kind", .str s.dispatchKind),
     ("fast_math", .bool s.fastMath),
     ("buffers", .arr bufJsons.toArray)
-  ]
-  let withStd := match s.std with
-    | some st => if st.isEmpty then baseFields else baseFields ++ [("std", .str st)]
-    | none => baseFields
-  let withTg := if s.threadgroupMemory.isEmpty then withStd
-    else withStd ++ [("threadgroup_memory", Json.mkObj (s.threadgroupMemory.map fun (k, v) => (toString k, .num v)))]
-  let withTex := if s.textures.isEmpty then withTg
-    else withTg ++ [("textures", .arr (s.textures.map fun t => Json.mkObj [
-      ("index", .num t.index), ("type", .num t.texType), ("pixel_format", .num t.pixelFormat),
-      ("width", .num t.width), ("height", .num t.height), ("depth", .num t.depth)
-    ]).toArray)]
-  let withFc := if s.functionConstants.isEmpty then withTex
-    else withTex ++ [("function_constants", fcAssignToJson s.functionConstants)]
-  Json.mkObj withFc
+  ] ++ stdField
+    ++ optList "threadgroup_memory" s.threadgroupMemory (fun tms =>
+        Json.mkObj (tms.map fun (k, v) => (toString k, .num v)))
+    ++ optList "textures" s.textures (fun txs =>
+        .arr (txs.map fun t => Json.mkObj [
+          ("index", .num t.index), ("type", .num t.texType), ("pixel_format", .num t.pixelFormat),
+          ("width", .num t.width), ("height", .num t.height), ("depth", .num t.depth)
+        ]).toArray)
+    ++ optList "function_constants" s.functionConstants fcAssignToJson)
 
 end AIRLean.Verdict.AutoHarness

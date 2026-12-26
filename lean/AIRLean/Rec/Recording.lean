@@ -1,5 +1,6 @@
 import Std.Data.HashMap
 import Std.Data.HashSet
+import AIRLean.JsonUtil
 import AIRLean.Rec.Blobs
 
 /-!
@@ -26,7 +27,7 @@ values (a bool as an integer, non-strict base64) are refused here: fail closed.
 -/
 
 namespace AIRLean.Rec
-open Lean Std
+open Lean Std AIRLean.JsonUtil
 
 def FORMAT : String := "airlean-recording"
 def MAJOR : Nat := 2
@@ -37,20 +38,25 @@ abbrev Image := Nat × Nat
 
 /-! ## JSON fields -/
 
-def get? (j : Json) (k : String) : Option Json := (j.getObjVal? k).toOption
+def get? (j : Json) (k : String) : Option Json := jGet? j k
 
-def asNat (where_ k : String) : Json → Except String Nat
-  | .num n => if n.exponent == 0 && n.mantissa ≥ 0 then pure n.mantissa.toNat
-              else throw s!"{where_}: {k} is not a non-negative integer"
-  | _ => throw s!"{where_}: {k} is not an integer"
+def asNat (where_ k : String) (v : Json) : Except String Nat :=
+  match asNat? v with
+  | some n => pure n
+  | none =>
+    match v with
+    | .num _ => throw s!"{where_}: {k} is not a non-negative integer"
+    | _ => throw s!"{where_}: {k} is not an integer"
 
-def asInt (where_ k : String) : Json → Except String Int
-  | .num n => if n.exponent == 0 then pure n.mantissa else throw s!"{where_}: {k} is not an integer"
-  | _ => throw s!"{where_}: {k} is not an integer"
+def asInt (where_ k : String) (v : Json) : Except String Int :=
+  match asInt? v with
+  | some i => pure i
+  | none => throw s!"{where_}: {k} is not an integer"
 
-def asStr (where_ k : String) : Json → Except String String
-  | .str s => pure s
-  | _ => throw s!"{where_}: {k} is not a string"
+def asStr (where_ k : String) (v : Json) : Except String String :=
+  match asStr? v with
+  | some s => pure s
+  | none => throw s!"{where_}: {k} is not a string"
 
 def natD (w : String) (j : Json) (k : String) (d : Nat) : Except String Nat :=
   match get? j k with | none => pure d | some v => asNat w k v
@@ -229,11 +235,8 @@ def readBlobsPath (rec : String) (notes : IO.Ref (Array String)) : IO (Option St
   let p := rec ++ ".meta.jsonl"
   if !(← System.FilePath.pathExists p) then return none
   forLines p notes none fun acc _ _ _ m => do
-    match get? m "phase" with
-    | some (.str "start") =>
-      match get? m "blobs_path" with
-      | some (.str s) => if s.isEmpty then return acc else return some s
-      | _ => return acc
+    match jStr? m "phase" with
+    | some "start" => return (jStrNE? m "blobs_path").orElse fun () => acc
     | _ => return acc
 
 /-- Open `<rec>.blobs` or (when absent) shared `blobsPath`, enforcing `AIRLEAN_UNTRUSTED`
@@ -319,19 +322,16 @@ def agree : Option Sizes → Option Sizes → Option Sizes
 A grid entry that is not a non-negative integer makes the record unreadable (a record standing for
 any grid and agreeing on no size is the safe side). -/
 def callOf (r : Json) : Option String × Option (Array Nat) × Option Sizes :=
-  let name := match get? r "name" with | some (.str s) => some s | _ => none
+  let name := jStr? r "name"
   let read : Option (Array Nat × Sizes) := do
     let n ← name
     if n.isEmpty then none
     let .arr g ← get? r "grid" | none
-    let grid ← g.mapM fun
-      | .num x => if x.exponent == 0 && x.mantissa ≥ 0 then some x.mantissa.toNat else none
-      | _ => none
+    let grid ← g.mapM asNat?
     let .obj kv ← get? r "args" | none
     let sizes ← kv.toArray.filterMapM fun (k, v) => match v with
       | .null => some none
-      | .num x => if x.exponent == 0 && x.mantissa ≥ 0 then some (some (k, x.mantissa)) else none
-      | _ => none
+      | _ => (asNat? v).map fun n => some (k, (n : Int))
     pure (grid, sizes)
   match read with
   | some (g, a) => (name, some g, some a)
@@ -362,22 +362,18 @@ def readMeta (rec : String) (notes : IO.Ref (Array String)) : IO Meta := do
   let (md, _) ← forLines p notes (({ hasMeta := true } : Meta), ({} : HashSet (String × String))) fun (md, libs) no _ _ m => do
     let w := s!"{p}:{no}"
     let image ← lift (imageOf w m)
-    match get? m "phase" with
-    | some (.str "start") =>
+    match jStr? m "phase" with
+    | some "start" =>
       checkFormat m w
       let req := match get? m "requires" with | some (.arr rs) => rs | _ => #[]
       let checked := req.any (· == .str "snapshot-validity")
-      let cr := get? m "commit_recheck" == some (.bool true)
-      let bp := match get? m "blobs_path" with
-        | some (.str s) => if s.isEmpty then md.blobsPath else some s
-        | _ => md.blobsPath
-      let startDisp := match get? m "dispatches" with
-        | some (.num n) => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
-        | _ => none
+      let cr := jBool m "commit_recheck"
+      let bp := (jStrNE? m "blobs_path").orElse fun () => md.blobsPath
+      let startDisp := jNat? m "dispatches"
       let prevStarts := md.starts.getD image 0
       let startSeq := if prevStarts == 0 then md.startSeq.insert image startDisp
                       else md.startSeq.insert image none
-      let lateLoad := if get? m "late_load" == some (.bool true) && !md.lateLoad.contains image.1 then
+      let lateLoad := if jBool m "late_load" && !md.lateLoad.contains image.1 then
           md.lateLoad.push image.1 else md.lateLoad
       let execs := if versionGe12 (get? m "format_version") then md.execs.insert image else md.execs.erase image
       return ({ md with starts := md.starts.insert image (prevStarts + 1),
@@ -385,97 +381,74 @@ def readMeta (rec : String) (notes : IO.Ref (Array String)) : IO Meta := do
                           checked := if checked then md.checked.insert image else md.checked,
                           commitRecheck := if cr then md.commitRecheck.insert image else md.commitRecheck,
                           blobsPath := bp }, libs)
-    | some (.str "exit") =>
-      let exitDisp := match get? m "dispatches" with
-        | some (.num n) => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
-        | _ => none
-      let unrec := match get? m "unsupported" with
-        | some (.arr xs) => xs.foldl (init := md.unrecorded) fun acc v => match v with
-            | .str s => if isUnrecordedFeature s && !acc.contains s then acc.push s else acc
-            | _ => acc
-        | _ => md.unrecorded
+    | some "exit" =>
+      let exitDisp := jNat? m "dispatches"
+      let unrec := (jStrList m "unsupported").foldl (init := md.unrecorded) fun acc s =>
+        if isUnrecordedFeature s && !acc.contains s then acc.push s else acc
       return ({ md with exits := md.exits.insert image exitDisp,
                           exited := md.exited.insert image,
                           unrecorded := unrec }, libs)
-    | some (.str "exec") =>
-      let exitDisp := match get? m "dispatches" with
-        | some (.num n) => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
-        | _ => none
-      return ({ md with exits := md.exits.insert image exitDisp,
+    | some "exec" =>
+      return ({ md with exits := md.exits.insert image (jNat? m "dispatches"),
                           exited := md.exited.insert image,
                           execd := md.execd.insert image }, libs)
-    | some (.str "exec-failed") =>
+    | some "exec-failed" =>
       return ({ md with exited := md.exited.erase image,
                           exits := md.exits.erase image }, libs)
-    | some (.str "crashed") =>
-      let sig := match get? m "signal" with
-        | some (.str s) => if s.isEmpty then "signal" else s
-        | _ => "signal"
-      let exitDisp := match get? m "dispatches" with
-        | some (.num n) => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
-        | _ => none
+    | some "crashed" =>
+      let sig := (jStrNE? m "signal").getD "signal"
       return ({ md with crashed := md.crashed.insert image sig,
-                          exits := md.exits.insert image exitDisp }, libs)
-    | some (.str "note") =>
-      match get? m "what" with
-      | some (.str "write-failed") =>
-        let f := match get? m "file" with | some (.str s) => s | _ => "unknown"
-        let idx := match get? m "seq", get? m "n" with
-          | some (.num n), _ => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
-          | _, some (.num n) => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
-          | _, _ => none
+                          exits := md.exits.insert image (jNat? m "dispatches") }, libs)
+    | some "note" =>
+      match jStr? m "what" with
+      | some "write-failed" =>
+        let f := jStr m "file" "unknown"
+        let idx := (jNat? m "seq").orElse fun () => jNat? m "n"
         return ({ md with writeFailed := md.writeFailed.push (f, image, idx) }, libs)
-      | some (.str "late-load") =>
+      | some "late-load" =>
         let lateLoad := if md.lateLoad.contains image.1 then md.lateLoad else md.lateLoad.push image.1
         return ({ md with lateLoad }, libs)
       | _ => return (md, libs)
-    | some (.str "cb-checked") =>
-      match get? m "cb" with
-      | some (.num cb) =>
-        if cb.exponent == 0 && cb.mantissa > 0 then
-          return ({ md with cbChecked := md.cbChecked.insert (image.1, image.2, cb.mantissa.toNat) }, libs)
+    | some "cb-checked" =>
+      match jNat? m "cb" with
+      | some cb =>
+        if cb > 0 then
+          return ({ md with cbChecked := md.cbChecked.insert (image.1, image.2, cb) }, libs)
         else return (md, libs)
-      | _ => return (md, libs)
-    | some (.str "invalid") =>
-      match get? m "seq", get? m "buffer" with
-      | some (.num s), some (.str b) =>
-        if s.exponent == 0 && s.mantissa ≥ 0 then
-          return ({ md with invalid := md.invalid.insert (image.1, image.2, s.mantissa.toNat, b) }, libs)
-        else return (md, libs)
+      | none => return (md, libs)
+    | some "invalid" =>
+      match jNat? m "seq", jStr? m "buffer" with
+      | some s, some b =>
+        return ({ md with invalid := md.invalid.insert (image.1, image.2, s, b) }, libs)
       | _, _ => return (md, libs)
-    | some (.str "table-changed") =>
-      match get? m "seq", get? m "table" with
-      | some (.num s), some (.num t) =>
-        if s.exponent == 0 && s.mantissa ≥ 0 && t.exponent == 0 && t.mantissa ≥ 0 then
-          let k := (image.1, image.2, s.mantissa.toNat, t.mantissa.toNat)
-          return ({ md with tableChanged := md.tableChanged.insert k }, libs)
-        else return (md, libs)
+    | some "table-changed" =>
+      match jNat? m "seq", jNat? m "table" with
+      | some s, some t =>
+        return ({ md with tableChanged := md.tableChanged.insert (image.1, image.2, s, t) }, libs)
       | _, _ => return (md, libs)
-    | some (.str "extent") =>
+    | some "extent" =>
       -- A bad extent line is recording corruption
       let e ← lift (do
         let n k := match get? m k with | some v => asNat w k v | none => throw s!"{w}: bad extent line"
-        let some (.str b) := get? m "buffer" | throw s!"{w}: bad extent line"
+        let some b := jStr? m "buffer" | throw s!"{w}: bad extent line"
         return (b, ← n "seq_lo", ← n "seq_hi", ← n "nbytes") : Except String _)
       let k := (image.1, image.2, e.1)
       return ({ md with extents := md.extents.alter k fun l => some ((l.getD #[]).push e.2) }, libs)
-    | some (.str "library") =>
+    | some "library" =>
       let k := ((get? m "path").getD .null |>.compress, (get? m "sha256").getD .null |>.compress)
       if libs.contains k then return (md, libs)
       checkLibrary m p notes (some rec)
       return (md, libs.insert k)
-    | some (.str "mark") =>
-      match get? m "label" with
-      | some (.str l) =>
+    | some "mark" =>
+      match jStr? m "label" with
+      | some l =>
         if !l.startsWith ARGS_MARK then return (md, libs)
         let r := match Json.parse (l.drop ARGS_MARK.length).toString with
           | .ok r@(.obj _) => r
           | _ => Json.mkObj []
-        let seq := match get? m "seq" with
-          | some (.num n) => if n.exponent == 0 && n.mantissa ≥ 0 then n.mantissa.toNat else 0
-          | _ => 0
+        let seq := jNat m "seq"
         return ({ md with marks := md.marks.push (image, seq, r) }, libs)
-      | _ => return (md, libs)
+      | none => return (md, libs)
     | _ => return (md, libs)
   return { md with calls := kernelCalls (md.marks.filter fun (i, _) => md.starts.getD i 0 ≤ 1) }
 
@@ -627,7 +600,7 @@ def parseBinding (w : String) (hasStore : Bool) (b : Json) : Except String Bindi
     unordered := ← match get? b "unordered" with
       | none => pure none
       | some v => do some <$> ((← v.getArr?).mapM (asInt w "unordered")),
-    resident := match get? b "resident" with | some (.str r) => some r | _ => none,
+    resident := jStr? b "resident",
     extent := ← match get? b "extent" with
       | none | some .null => pure none
       | some (.arr #[lo, hi]) => do pure (some (← asInt w "extent" lo, ← asInt w "extent" hi))
@@ -673,31 +646,27 @@ def parseDispatch (w : String) (store : Option Store) (o : Json) : IO Dispatch :
       | _ => pure ((i, .empty), stride)
     let bytesArgs := bytesPairs.map (·.1)
     let bytesArgStrides := bytesPairs.map (·.2)
-    let targets := (← arrD w o "pointer_fixups").filterMap fun f =>
-      match get? f "target" with | some (.str t) => some t | _ => none
+    let targets := (← arrD w o "pointer_fixups").filterMap (jStr? · "target")
     let fixups := (← arrD w o "pointer_fixups").map fun f => do
-      let int k := (get? f k).bind fun | .num n => if n.exponent == 0 then some n.mantissa else none | _ => none
-      let .str t ← get? f "target" | none
-      let .str i ← get? f "in" | none
+      let t ← jStr? f "target"
+      let i ← jStr? f "in"
       if i == "resource" then
-        let .str buf ← get? f "buffer" | none
+        let buf ← jStr? f "buffer"
         pure ({ inBytes := false, inResource := true, buffer := buf,
-                offset := ← int "offset", target := t, targetOffset := ← int "target_offset" } : Fixup)
+                offset := ← jInt? f "offset", target := t, targetOffset := ← jInt? f "target_offset" } : Fixup)
       else if i == "bytes" || i == "buffer" then
-        pure ({ inBytes := i == "bytes", inResource := false, index := ← int "index",
-                offset := ← int "offset", target := t, targetOffset := ← int "target_offset" } : Fixup)
+        pure ({ inBytes := i == "bytes", inResource := false, index := ← jInt? f "index",
+                offset := ← jInt? f "offset", target := t, targetOffset := ← jInt? f "target_offset" } : Fixup)
       else none
     let indirect := match get? o "indirect_args" with
-      | some a@(.obj _) => match get? a "buffer", get? a "offset", get? a "len" with
-        | some (.str b), some (.num n), none => if n.exponent == 0 && n.mantissa ≥ 0 then some (b, n.mantissa.toNat, 12) else none
-        | some (.str b), some (.num n), some (.num 12) => if n.exponent == 0 && n.mantissa ≥ 0 then some (b, n.mantissa.toNat, 12) else none
-        | some (.str b), some (.num n), some (.num 24) => if n.exponent == 0 && n.mantissa ≥ 0 then some (b, n.mantissa.toNat, 24) else none
+      | some a@(.obj _) => match jStr? a "buffer", jNat? a "offset", get? a "len" with
+        | some b, some n, none => some (b, n, 12)
+        | some b, some n, some (.num 12) => some (b, n, 12)
+        | some b, some n, some (.num 24) => some (b, n, 24)
         | _, _, _ => none
       | _ => none
     let tables := match get? o "function_tables" with
-      | some (.arr ts) => if ts.isEmpty then none else ts.mapM fun t => match get? t "index" with
-        | some (.num n) => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
-        | _ => none
+      | some (.arr ts) => if ts.isEmpty then none else ts.mapM (jNat? · "index")
       | _ => none
     return {
       pid := ← natD w o "pid" (pidOfOrigin origin), epoch := ← natD w o "epoch" 0, seq := ← natD w o "seq" 0,
@@ -1143,7 +1112,7 @@ def countLaunches (rec : String) (ranges : IcbRanges) : IO Launches := do
     let w := s!"{rec}:{no}"
     -- A line whose ICB range check cannot be read is counted, not refused
     if !((icbRan ranges w o).toOption.getD true) then return acc
-    let origin := match get? o "origin" with | some (.str s) => s | _ => ""
+    let origin := jStr o "origin"
     let k ← lift (do
       return (← natD w o "pid" (pidOfOrigin origin), ← natD w o "epoch" 0,
         ← match get? o "kernel" with
@@ -1240,12 +1209,11 @@ structure Gap where
   deriving Inhabited, BEq, Repr
 
 def Gap.toJson (g : Gap) : Json :=
-  let optN : Option Nat → Json | some n => (n : Json) | none => .null
   Json.mkObj [
     ("kind", .str g.kind),
     ("file", .str g.file),
-    ("pid", optN g.pid),
-    ("epoch", optN g.epoch),
+    ("pid", jOptNat g.pid),
+    ("epoch", jOptNat g.epoch),
     ("runs", .arr (g.runs.map fun (a, b) => .arr #[(a : Json), (b : Json)])),
     ("count", (g.count : Json)),
     ("detail", .str g.detail)]
@@ -1367,7 +1335,7 @@ def Recording.gaps (r : Recording) : IO (Array Gap) := do
   if ← System.FilePath.pathExists r.path then
     dispByImg ← forLines r.path notesRef {} fun acc no _ _ o => do
       let w := s!"{r.path}:{no}"
-      let origin := match get? o "origin" with | some (.str s) => s | _ => ""
+      let origin := jStr o "origin"
       let pid ← lift (natD w o "pid" (pidOfOrigin origin))
       let ep ← lift (natD w o "epoch" 0)
       let seq ← lift (natD w o "seq" 0)

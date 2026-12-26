@@ -1,3 +1,4 @@
+import AIRLean.JsonUtil
 import AIRLean.Verdict.Guards
 
 /-!
@@ -33,6 +34,7 @@ If no independent peer (and not own CPU) passes `within`, the finding strictly s
 namespace AIRLean.Verdict.CrossFrameworkGate
 
 open Lean AIRLean.Verdict
+open AIRLean.JsonUtil (jArr jGet jStr)
 
 /-- The four supported Apple Silicon GPU tensor frameworks in the 4-way peer arbiter. -/
 inductive Framework where
@@ -140,27 +142,19 @@ def decideTier (obs : CrossFrameworkObs) : String :=
 
 /-! ## JSON adapter (ready for `Verdict/Observed.lean` wiring) -/
 
-private def jsonStr (j : Json) : String :=
-  match j with
-  | .str s => s
-  | _ => ""
-
 /-- Parse a `CrossFrameworkObs` from JSON observations (fail-closed on missing/unknown fields). -/
 def CrossFrameworkObs.ofJson? (j : Json) : Option CrossFrameworkObs := do
-  let blamed ← Framework.ofString? (jsonStr (get j "blamed"))
-  let kind := MismatchKind.ofString (jsonStr (get j "kind"))
-  let reps : Nat := match strictInt (get j "reps") with
+  let blamed ← Framework.ofString? (jStr j "blamed")
+  let kind := MismatchKind.ofString (jStr j "kind")
+  let reps : Nat := match strictInt (jGet j "reps") with
     | some (.ofNat n) => n
     | _ => 0
-  let freshReproduced := pyEq (get j "fresh") (.str "REPRODUCED")
-  let blamedStatus := BoundStatus.ofString (jsonStr (get j "blamed_status"))
-  let ownCpuStatus := BoundStatus.ofString (jsonStr (get j "own_cpu_status"))
-  let peers : List PeerResult := match get j "peers" with
-    | .arr a => a.toList.filterMap fun item =>
-        match Framework.ofString? (jsonStr (get item "framework")) with
-        | some fw => some { framework := fw, status := BoundStatus.ofString (jsonStr (get item "status")) }
-        | none => none
-    | _ => []
+  let freshReproduced := pyEq (jGet j "fresh") (.str "REPRODUCED")
+  let blamedStatus := BoundStatus.ofString (jStr j "blamed_status")
+  let ownCpuStatus := BoundStatus.ofString (jStr j "own_cpu_status")
+  let peers : List PeerResult := (jArr j "peers").filterMap fun item =>
+    (Framework.ofString? (jStr item "framework")).map fun fw =>
+      { framework := fw, status := BoundStatus.ofString (jStr item "status") }
   pure { blamed, kind, reps, freshReproduced, blamedStatus, ownCpuStatus, peers }
 
 /-- JSON rule adapter returning named `(condition, passed)` pairs (fails closed if `blamed` is invalid). -/

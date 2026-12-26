@@ -5,7 +5,6 @@ import AIRLean.Verdict.Lint
 import AIRLean.Verdict.Observed
 import AIRLean.Verdict.BuildFail
 import AIRLean.Verdict.KernelIdentity
-import AIRLean.Verdict.JsonLax
 import AIRLean.Verdict.Fixups
 import AIRLean.Verdict.Select
 import AIRLean.Verdict.RuleIds
@@ -17,6 +16,8 @@ import AIRLean.Verdict.AirInfo
 import AIRLean.Verdict.Seal
 import AIRLean.Verdict.Trust
 import AIRLean.Verdict.OptGate
+import AIRLean.JsonUtil
+import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.VerdictCheck
 
@@ -64,11 +65,7 @@ Input: one JSON object per line, `{"op": ..., ...}`; output: one JSON object per
 * `echo` `{value}` -> `{value}`: the value as read, for the test of the reader
 -/
 
-open Lean AIRLean.Verdict
-
-def optStr : Option String → Json
-  | some s => .str s
-  | none => .null
+open Lean AIRLean.Verdict AIRLean.JsonUtil AIRLean.Cmd.JsonRpc
 
 def boolOf (j : Json) (k : String) : Except String Bool :=
   match get j k with
@@ -97,12 +94,12 @@ def strs (j : Json) (k : String) : Except String (List String) := do
 
 def labelJson (kb : KnownBug) (v : Option String) : Json :=
   Json.mkObj ([("id", .str kb.id), ("title", .str kb.title), ("upstream", .str kb.upstream),
-    ("version", optStr v)] ++ if kb.documented then [("documented", .bool true)] else [])
+    ("version", jOptStr v)] ++ if kb.documented then [("documented", .bool true)] else [])
 
 def reportJson (r : Report) (tier : String) : Json :=
   Json.mkObj [("op", .str r.op), ("space", .str r.space),
-    ("offset", match r.offset with | some n => .num n | none => .null), ("address", optStr r.address),
-    ("function", optStr r.function), ("frame", optStr r.frame), ("kind", .str (findingKind r.op)),
+    ("offset", jOptNat r.offset), ("address", jOptStr r.address),
+    ("function", jOptStr r.function), ("frame", jOptStr r.frame), ("kind", .str (findingKind r.op)),
     ("tier", .str tier)]
 
 /-- The request's known-bug entries (`known_bugs`, a list; none when absent). -/
@@ -112,10 +109,10 @@ def extraBugs (j : Json) : Except String (List KnownBug) := do
 def tables (extra : List KnownBug) : Json :=
   Json.mkObj [
     ("known_bugs", .arr ((knownTable extra).map fun kb => Json.mkObj [
-      ("id", .str kb.id), ("lib", .str kb.lib), ("kernels", .arr (kb.kernels.map .str).toArray),
-      ("kinds", .arr (kb.kinds.map .str).toArray), ("title", .str kb.title), ("upstream", .str kb.upstream),
-      ("order", .num kb.order), ("last_affected", optStr kb.lastAffected), ("fixed", .arr (kb.fixed.map .str).toArray),
-      ("macos", match kb.macos with | some (lo, hi) => .arr #[.str lo, optStr hi] | none => .arr #[]),
+      ("id", .str kb.id), ("lib", .str kb.lib), ("kernels", jStrArr kb.kernels),
+      ("kinds", jStrArr kb.kinds), ("title", .str kb.title), ("upstream", .str kb.upstream),
+      ("order", .num kb.order), ("last_affected", jOptStr kb.lastAffected), ("fixed", jStrArr kb.fixed),
+      ("macos", match kb.macos with | some (lo, hi) => .arr #[.str lo, jOptStr hi] | none => .arr #[]),
       ("when", kb.when.toJson), ("documented", .bool kb.documented)]).toArray),
     ("preview", Json.mkObj (previewTable.map fun (k, v) => (k, .str v))),
     ("tested_builds", .arr (testedBuilds.map fun (f, m, b, c) =>
@@ -129,44 +126,39 @@ def tables (extra : List KnownBug) : Json :=
         ("tg_memory_api_limit", .num p.tgMemoryApiLimit),
         ("tg_memory_works", .num p.tgMemoryWorks),
         ("grid_axis_wrap", .num p.gridAxisWrap)]),
-      ("verified_rules", .arr (p.verifiedRules.map .str).toArray),
-      ("verified_sources", .arr (p.verifiedSources.map .str).toArray),
+      ("verified_rules", jStrArr p.verifiedRules),
+      ("verified_sources", jStrArr p.verifiedSources),
       ("allows_measured_tags", .bool p.allowsMeasuredTags)]).toArray),
-    ("measured_rules", .arr (measuredRules.map .str).toArray),
-    ("measured_sources", .arr (measuredSources.map .str).toArray),
-    ("rules", .arr (rules.map fun p => .str p.1).toArray),
+    ("measured_rules", jStrArr measuredRules),
+    ("measured_sources", jStrArr measuredSources),
+    ("rules", jStrArr (rules.map Prod.fst)),
     ("rule_ids", .arr (ruleIds.map fun (k, v) => .arr #[.str k, .str v]).toArray),
-    ("observed_unordered", .arr (overlapRelations.map .str).toArray),
+    ("observed_unordered", jStrArr overlapRelations),
     ("program_error_codes", .arr (programErrorCodes.map fun i => .num i).toArray),
     ("in_flight", .arr (inFlight.map fun i => .num i).toArray),
     ("device_max_threads", .num deviceMaxThreads), ("tg_memory_works", .num tgMemoryWorks),
     ("completed", .num completed),
     ("api_validation", Json.mkObj (AIRLean.ApiRules.validation.map fun (k, v) => (k, .str v))),
-    ("sig_caps", .arr (sigCapPrefixes.map .str).toArray),
-    ("packages", .arr (packages.map .str).toArray), ("branched", .arr (branched.map .str).toArray)]
+    ("sig_caps", jStrArr sigCapPrefixes),
+    ("packages", jStrArr packages), ("branched", jStrArr branched)]
 
 def answer (j : Json) : Except String Json := do
   match get j "op" with
   | .str "guard" =>
     let f ← Finding.ofJson (get j "finding")
-    pure (Json.mkObj [("violation", optStr (violation f))])
+    pure (Json.mkObj [("violation", jOptStr (violation f))])
   | .str "preview" =>
     let f ← Finding.ofJson (get j "finding")
     let (mark, tier) := gate f (← boolOf j "preview")
     pure (Json.mkObj [("mark", .bool mark), ("tier", .str tier)])
   | .str "hw_gate" =>
     let f ← Finding.ofJson (get j "finding")
-    let fam := match get j "family" with | .str s => s | _ => ""
-    let mac := match get j "macos" with | .str s => s | _ => ""
-    let bld := match get j "macos_build" with | .str s => s | _ => ""
-    let chip := match get j "chip" with | .str s => s | _ => ""
-    let (capped, tier) := hwGate f fam mac bld chip
+    let (capped, tier) := hwGate f (jStr j "family") (jStr j "macos") (jStr j "macos_build") (jStr j "chip")
     pure (Json.mkObj [("capped", .bool capped), ("tier", .str tier)])
   | .str "known" =>
     let f ← Finding.ofJson (get j "finding")
-    let macos := match get j "macos" with | .str s => s | _ => ""
     let table := knownTable (← extraBugs j)
-    pure (Json.mkObj [("known_bugs", .arr ((known table f macos).map fun (kb, v) => labelJson kb v).toArray)])
+    pure (Json.mkObj [("known_bugs", .arr ((known table f (jStr j "macos")).map fun (kb, v) => labelJson kb v).toArray)])
   | .str "mismatch" =>
     let approx := pyEq (get j "path") (.str "approx")
     let k := match get j "kind" with | .str s => Fmt.ofString? s | _ => none
@@ -175,8 +167,8 @@ def answer (j : Json) : Except String Json := do
       | .arr #[size, x, y, .bool whole] => pure ({ size := ← natOf size, expect := ← natOf x, got := ← natOf y, whole } : Elem)
       | _ => throw s!"element is not [size, expected, gpu, whole]: {e.compress}"
     let (tier, rule) := decide approx k (← strs j "caps") (← boolOf j "full") elems (← boolOf j "mis")
-    pure (Json.mkObj [("tier", .str tier), ("rule", optStr rule),
-      ("signatures", .arr (elems.map fun x => optStr (sigOf k x)).toArray)])
+    pure (Json.mkObj [("tier", .str tier), ("rule", jOptStr rule),
+      ("signatures", .arr (elems.map fun x => jOptStr (sigOf k x)).toArray)])
   | .str "misaligned" =>
     let models ← (← arrOf j "models").mapM fun m => do
       let count (k : String) : Except String Nat := match get m k with
@@ -189,13 +181,11 @@ def answer (j : Json) : Except String Json := do
     let blocked := !(← arrOf j "blocked").isEmpty
     let first := if blocked then none else models.find? Model.matches
     pure (Json.mkObj [("confirmed", .bool (misConfirmed blocked models)),
-      ("round_to", match first with | some m => .num m.roundTo | none => .null)])
+      ("round_to", jOptNat (first.map (·.roundTo)))])
   | .str "validation" =>
     let msgs ← strs j "messages"
-    let kernel := match get j "kernel" with | .str s => s | _ => ""
-    let fns : List String := match get j "functions" with
-      | .arr xs => xs.toList.filterMap fun | .str s => some s | _ => none
-      | _ => []
+    let kernel := jStr j "kernel"
+    let fns := jStrList j "functions"
     let reports := match parseValidation msgs with | [] => [unparsed] | rs => rs
     let (exact, late, sure) := (← boolOf j "exact", ← boolOf j "late", ← boolOf j "sure")
     let mfp ← optBool j "may_form_pointers"
@@ -219,7 +209,7 @@ def answer (j : Json) : Except String Json := do
   | .str "observed" =>
     match get j "path" with
     | .str p => match Observed.missing p j with
-      | some m => pure (Json.mkObj [("confirmed", .bool m.isEmpty), ("missing", .arr (m.map .str).toArray)])
+      | some m => pure (Json.mkObj [("confirmed", .bool m.isEmpty), ("missing", jStrArr m)])
       | none => throw s!"unknown observation path {p}"
     | v => throw s!"path is not a string: {v.compress}"
   | .str "build-fail" => pure (BuildFail.answer j)
@@ -235,8 +225,6 @@ def answer (j : Json) : Except String Json := do
   | op => throw s!"unknown op {op.compress}"
 
 def sealAnswer (req ans : Json) : IO Unit := do
-  let str (j : Json) (k : String) : String :=
-    match get j k with | .str s => s | _ => ""
   let emit (source kind tier kernel : String) (line : Option Nat := none)
       (rule : String := "") (observed : String := "") : IO Unit :=
     if Seal.isStrong tier then
@@ -244,46 +232,46 @@ def sealAnswer (req ans : Json) : IO Unit := do
     else pure ()
   match get req "op" with
   | .str "validation" =>
-    let kernel := str req "kernel"
-    for r in (ans.getObjValD "reports").getArr?.toOption.getD #[] do
-      emit "gpu-validation" (str r "kind") (str r "tier") kernel
+    let kernel := jStr req "kernel"
+    for r in jArr ans "reports" do
+      emit "gpu-validation" (jStr r "kind") (jStr r "tier") kernel
   | .str "nondet" =>
-    emit "gpu-nondeterminism" "race" (str ans "tier") (str req "kernel")
+    emit "gpu-nondeterminism" "race" (jStr ans "tier") (jStr req "kernel")
   | .str "stage_d" =>
-    let kernel := str req "kernel"
+    let kernel := jStr req "kernel"
     if ans.getObjValD "confirmed" == .bool true then
       emit "diffexec" "misaligned" Seal.CONFIRMED kernel (rule := "misaligned-merged-load")
-    for f in (ans.getObjValD "found").getArr?.toOption.getD #[] do
-      emit "diffexec" "gpu-interp-mismatch" (str f "tier") kernel (rule := str f "rule")
+    for f in jArr ans "found" do
+      emit "diffexec" "gpu-interp-mismatch" (jStr f "tier") kernel (rule := jStr f "rule")
   | .str "mismatch" =>
-    emit "diffexec" "gpu-interp-mismatch" (str ans "tier") (str req "kernel") (rule := str ans "rule")
+    emit "diffexec" "gpu-interp-mismatch" (jStr ans "tier") (jStr req "kernel") (rule := jStr ans "rule")
   | .str "misaligned" =>
     if ans.getObjValD "confirmed" == .bool true then
-      emit "diffexec" "misaligned" Seal.CONFIRMED (str req "kernel") (rule := "misaligned-merged-load")
+      emit "diffexec" "misaligned" Seal.CONFIRMED (jStr req "kernel") (rule := "misaligned-merged-load")
   | .str "triage" =>
-    let k := str req "kind"
-    if str ans "verdict" == Seal.CONFIRMED && (k == "oob-read" || k == "oob-write") then
-      emit "triage" k Seal.CONFIRMED (str req "kernel")
-        (line := Seal.optNat (req.getObjValD "line")) (rule := str req "rule")
+    let k := jStr req "kind"
+    if jStr ans "verdict" == Seal.CONFIRMED && (k == "oob-read" || k == "oob-write") then
+      emit "triage" k Seal.CONFIRMED (jStr req "kernel")
+        (line := Seal.optNat (req.getObjValD "line")) (rule := jStr req "rule")
         (observed := "gpu-validation")
   | .str "fill" =>
-    let k := str req "kind"
+    let k := jStr req "kind"
     if ans.getObjValD "observed" == .bool true && (k == "oob-read" || k == "oob-write") then
-      emit "triage" k Seal.CONFIRMED (str req "kernel")
-        (line := Seal.optNat (req.getObjValD "line")) (rule := str req "rule")
+      emit "triage" k Seal.CONFIRMED (jStr req "kernel")
+        (line := Seal.optNat (req.getObjValD "line")) (rule := jStr req "rule")
         (observed := "neighbour-fill")
   | .str "live" =>
-    for grp in (ans.getObjValD "reports").getArr?.toOption.getD #[] do
-      for r in grp.getArr?.toOption.getD #[] do
-        emit "live-validation" (str r "kind") (str r "tier") (str r "function")
+    for grp in jArr ans "reports" do
+      for r in (asArr? grp).getD [] do
+        emit "live-validation" (jStr r "kind") (jStr r "tier") (jStr r "function")
   | .str "launch" =>
-    for _ in (ans.getObjValD "losses").getArr?.toOption.getD #[] do
-      emit "launch" "launch-limit" Seal.DEFINITE (str req "kernel") (rule := "grid-axis-wrap")
+    for _ in jArr ans "losses" do
+      emit "launch" "launch-limit" Seal.DEFINITE (jStr req "kernel") (rule := "grid-axis-wrap")
   | .str "observed" =>
     if ans.getObjValD "confirmed" == .bool true then
-      let p := str req "path"
-      let k := str req "kernel"
-      let kind := let rk := str req "kind"; if rk.isEmpty then p else rk
+      let p := jStr req "path"
+      let k := jStr req "kernel"
+      let kind := let rk := jStr req "kind"; if rk.isEmpty then p else rk
       if p == "non-interference" then
         emit "non-interference" "outside-view-read" Seal.CONFIRMED k
       else if p == "layout-replay" then
@@ -295,53 +283,41 @@ def sealAnswer (req ans : Json) : IO Unit := do
       else
         emit "observed" kind Seal.CONFIRMED k (observed := p)
   | .str "build-fail" =>
-    let t := str ans "tier"
+    let t := jStr ans "tier"
     if t == Seal.DEFINITE then
-      emit "build-fail" "kernel-build-failed" Seal.DEFINITE (str req "kernel")
+      emit "build-fail" "kernel-build-failed" Seal.DEFINITE (jStr req "kernel")
   | .str "kernel-identity" =>
-    let t := str ans "tier"
+    let t := jStr ans "tier"
     if t == Seal.DEFINITE then
-      emit "kernel-identity" "kernel-identity-mismatch" Seal.DEFINITE (str req "kernel")
+      emit "kernel-identity" "kernel-identity-mismatch" Seal.DEFINITE (jStr req "kernel")
   | _ => pure ()
 
-partial def loop (cache : Requests.Cache) (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
-  let line ← inp.getLine
-  if line.isEmpty then return
-  let t := line.trimAscii.toString
-  unless t.isEmpty do
-    let res ← match JsonLax.parse t with
-      | .ok j => do
-        if get j "op" == .str "verify_seals" then
-          Seal.answer j
-        else if get j "op" == .str "lint" then
-          match Lint.answerWithSeals j with
-          | .ok (a, seals) =>
-            try
-              for s in seals do Seal.appendRecord s
-              pure a
-            catch e => pure (Json.mkObj [("error", .str s!"seal write failed: {e}")])
-          | .error e => pure (Json.mkObj [("error", .str e)])
-        else
-          let info ← AirInfo.answer? j
-          let a := match ← Requests.answer? cache j with
-            | some a => a
-            | none => match info with
-              | some a => .ok a
-              | none => answer j
-          match a with
-          | .ok a =>
-            try
-              sealAnswer j a
-              pure a
-            catch e => pure (Json.mkObj [("error", .str s!"seal write failed: {e}")])
-          | .error e => pure (Json.mkObj [("error", .str e)])
-      | .error e => pure (Json.mkObj [("error", .str s!"not JSON: {e}")])
-    out.putStrLn res.compress
-    out.flush
-  loop cache inp out
-
 def main : IO UInt32 := do
-  loop (← IO.mkRef {}) (← IO.getStdin) (← IO.getStdout)
-  return 0
+  let cache : Requests.Cache ← IO.mkRef {}
+  runJsonLoopIO (lax := true) (onParseErr := fun e => bareErrJson s!"not JSON: {e}") fun j => do
+    if get j "op" == .str "verify_seals" then
+      Seal.answer j
+    else if get j "op" == .str "lint" then
+      match Lint.answerWithSeals j with
+      | .ok (a, seals) =>
+        try
+          for s in seals do Seal.appendRecord s
+          pure a
+        catch e => pure (bareErrJson s!"seal write failed: {e}")
+      | .error e => pure (bareErrJson e)
+    else
+      let info ← AirInfo.answer? j
+      let a := match ← Requests.answer? cache j with
+        | some a => a
+        | none => match info with
+          | some a => .ok a
+          | none => answer j
+      match a with
+      | .ok a =>
+        try
+          sealAnswer j a
+          pure a
+        catch e => pure (bareErrJson s!"seal write failed: {e}")
+      | .error e => pure (bareErrJson e)
 
 end AIRLean.Cmd.VerdictCheck

@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.Verdict.Assumptions
 import AIRLean.Verdict.JsonLax
 
@@ -28,7 +28,7 @@ integrity verifier for `airlean verify-opt` receipts (`AIRLean.Verdict.OptGate`)
 -/
 
 namespace AIRLean.Verdict.ReportLint
-open Lean
+open Lean AIRLean.JsonUtil
 
 /-- Canonical assumption IDs mirroring `AIRLean.Verdict.Assumptions.validIds` (25 IDs). -/
 abbrev canonicalAssumptionIds : List String := AIRLean.Verdict.Assumptions.validIds
@@ -56,8 +56,8 @@ def GroundTruth.toJson (gt : GroundTruth) : Json :=
     ("launches", .num gt.launches),
     ("full", .num gt.full),
     ("exit_code", .num gt.exitCode),
-    ("kernels", .arr (gt.kernels.map .str).toArray),
-    ("kinds", .arr (gt.kinds.map .str).toArray),
+    ("kernels", jStrArr gt.kernels),
+    ("kinds", jStrArr gt.kinds),
     ("has_untested_hardware", .bool gt.hasUntestedHardware)
   ]
 
@@ -90,20 +90,17 @@ structure ReceiptCheck where
   deriving Repr, BEq, DecidableEq, Inhabited
 
 def ReceiptCheck.toJson (r : ReceiptCheck) : Json :=
-  let optField (k : String) : Option String → List (String × Json)
-    | some v => [(k, .str v)]
-    | none => []
   Json.mkObj ([
     ("verdict", .str r.verdict),
     ("accepted", .bool r.accepted),
     ("exit_code", .num r.exitCode),
     ("tainted", .bool r.tainted),
     ("assurance_badge", .str r.assuranceBadge),
-    ("assumptions", .arr (r.assumptions.map .str).toArray),
-    ("disclosed_gaps", .arr (r.disclosedGaps.map .str).toArray)
-  ] ++ optField "baseline_sha256" r.baselineSha256
-    ++ optField "candidate_sha256" r.candidateSha256
-    ++ optField "spec_sha256" r.specSha256)
+    ("assumptions", jStrArr r.assumptions),
+    ("disclosed_gaps", jStrArr r.disclosedGaps)
+  ] ++ jOptField "baseline_sha256" .str r.baselineSha256
+    ++ jOptField "candidate_sha256" .str r.candidateSha256
+    ++ jOptField "spec_sha256" .str r.specSha256)
 
 /-! ## Character & string helpers (pure structural recursion) -/
 
@@ -231,6 +228,10 @@ private def isAtomChar (c : Char) : Bool :=
 private def flushAtom (cur : List Char) (acc : List Tok) : List Tok :=
   if cur.isEmpty then acc else .atom (String.ofList cur.reverse) :: acc
 
+private def punctTokTable : List (Char × Tok) :=
+  [('\n', .nl), (':', .colon), ('=', .eq), ('/', .slash), ('[', .lbrack), (']', .rbrack),
+   ('(', .lparen), (')', .rparen), ('`', .md), ('*', .md)]
+
 private def tokenizeChars : List Char → List Char → List Tok → List Tok
   | [], cur, acc => (flushAtom cur acc).reverse
   | c :: cs, cur, acc =>
@@ -240,16 +241,9 @@ private def tokenizeChars : List Char → List Char → List Tok → List Tok
       let acc' := flushAtom cur acc
       let nextAcc :=
         if c == ' ' || c == '\t' || c == '\r' then acc'
-        else if c == '\n' then .nl :: acc'
-        else if c == ':' then .colon :: acc'
-        else if c == '=' then .eq :: acc'
-        else if c == '/' then .slash :: acc'
-        else if c == '[' then .lbrack :: acc'
-        else if c == ']' then .rbrack :: acc'
-        else if c == '(' then .lparen :: acc'
-        else if c == ')' then .rparen :: acc'
-        else if c == '`' || c == '*' then .md :: acc'
-        else .other c :: acc'
+        else match punctTokTable.find? (·.1 == c) with
+          | some (_, t) => t :: acc'
+          | none => .other c :: acc'
       tokenizeChars cs [] nextAcc
 
 private def tokenize (s : String) : List Tok :=
@@ -297,44 +291,31 @@ private def dropMd : List Tok → List Tok
 /-! ## Individual lint rules -/
 
 /-- Rule 1: `tier-count-mismatch` (`N CONFIRMED` and `CONFIRMED: N` / `CONFIRMED = N`). -/
+private def tierCountErr (gt : GroundTruth) (nStr tStr fmt evidence : String) : List LintError :=
+  match parseNatAtom nStr, parseTierName tStr with
+  | some claimed, some tier =>
+    let actual := tierTruthVal gt tier
+    if claimed != actual then
+      [{ code := "tier-count-mismatch"
+         message := s!"Report claims {fmt}, but ground truth has {actual}."
+         evidence }]
+    else []
+  | _, _ => []
+
 private def scanTierCounts (gt : GroundTruth) : List Tok → List LintError
   | [] => []
   | .atom nStr :: .atom tStr :: rest =>
+    let lbl := (parseTierName tStr).map upperTier |>.getD tStr
+    tierCountErr gt nStr tStr s!"{nStr} {lbl} findings" s!"{nStr} {tStr}" ++
+      scanTierCounts gt (.atom tStr :: rest)
+  | .atom tStr :: sep :: .atom nStr :: rest =>
     let here :=
-      match parseNatAtom nStr, parseTierName tStr with
-      | some claimed, some tier =>
-        let actual := tierTruthVal gt tier
-        if claimed != actual then
-          [{ code := "tier-count-mismatch"
-             message := s!"Report claims {claimed} {upperTier tier} findings, but ground truth has {actual}."
-             evidence := s!"{nStr} {tStr}" }]
-        else []
-      | _, _ => []
-    here ++ scanTierCounts gt (.atom tStr :: rest)
-  | .atom tStr :: .colon :: .atom nStr :: rest =>
-    let here :=
-      match parseTierName tStr, parseNatAtom nStr with
-      | some tier, some claimed =>
-        let actual := tierTruthVal gt tier
-        if claimed != actual then
-          [{ code := "tier-count-mismatch"
-             message := s!"Report claims {upperTier tier}: {claimed}, but ground truth has {actual}."
-             evidence := s!"{tStr}: {nStr}" }]
-        else []
-      | _, _ => []
-    here ++ scanTierCounts gt (.atom nStr :: rest)
-  | .atom tStr :: .eq :: .atom nStr :: rest =>
-    let here :=
-      match parseTierName tStr, parseNatAtom nStr with
-      | some tier, some claimed =>
-        let actual := tierTruthVal gt tier
-        if claimed != actual then
-          [{ code := "tier-count-mismatch"
-             message := s!"Report claims {upperTier tier}: {claimed}, but ground truth has {actual}."
-             evidence := s!"{tStr} = {nStr}" }]
-        else []
-      | _, _ => []
-    here ++ scanTierCounts gt (.atom nStr :: rest)
+      if sep == .colon || sep == .eq then
+        let lbl := (parseTierName tStr).map upperTier |>.getD tStr
+        let ev := if sep == .colon then s!"{tStr}: {nStr}" else s!"{tStr} = {nStr}"
+        tierCountErr gt nStr tStr s!"{lbl}: {nStr}" ev
+      else []
+    here ++ scanTierCounts gt (sep :: .atom nStr :: rest)
   | _ :: rest => scanTierCounts gt rest
 
 def tierCountErrors (prose : String) (gt : GroundTruth) : List LintError :=
@@ -356,6 +337,15 @@ where
     | .nl :: rest => .nl :: stripWasParen rest
     | _ :: rest => skipUntilRparen rest
 
+private def cleanClaimPairs : List (String × String) :=
+  [("no", "findings"), ("no", "bugs"), ("no", "defects"),
+   ("zero", "findings"), ("zero", "bugs"), ("all", "clean")]
+
+private def mkOverstatedClaim (bugTotal : Nat) (ev : String) : LintError :=
+  { code := "overstated-verdict"
+    message := s!"Report claims '{ev}' despite {bugTotal} CONFIRMED/DEFINITE finding(s)."
+    evidence := ev }
+
 private def scanNoBugsClaims (bugTotal : Nat) : List Tok → List LintError
   | [] => []
   | .atom a :: .atom b :: rest =>
@@ -365,47 +355,27 @@ private def scanNoBugsClaims (bugTotal : Nat) : List Tok → List LintError
       match rest with
       | .atom c :: _ =>
         if la == "no" && lb == "issues" && toLowerStr c == "found" then
-          [{ code := "overstated-verdict"
-             message := s!"Report claims '{a} {b} {c}' despite {bugTotal} CONFIRMED/DEFINITE finding(s)."
-             evidence := s!"{a} {b} {c}" }]
-        else if (la == "no" && (lb == "findings" || lb == "bugs" || lb == "defects")) ||
-                (la == "zero" && (lb == "findings" || lb == "bugs")) ||
-                (la == "all" && lb == "clean") then
-          [{ code := "overstated-verdict"
-             message := s!"Report claims '{a} {b}' despite {bugTotal} CONFIRMED/DEFINITE finding(s)."
-             evidence := s!"{a} {b}" }]
+          [mkOverstatedClaim bugTotal s!"{a} {b} {c}"]
+        else if cleanClaimPairs.contains (la, lb) then [mkOverstatedClaim bugTotal s!"{a} {b}"]
         else []
       | _ =>
-        if (la == "no" && (lb == "findings" || lb == "bugs" || lb == "defects")) ||
-           (la == "zero" && (lb == "findings" || lb == "bugs")) ||
-           (la == "all" && lb == "clean") then
-          [{ code := "overstated-verdict"
-             message := s!"Report claims '{a} {b}' despite {bugTotal} CONFIRMED/DEFINITE finding(s)."
-             evidence := s!"{a} {b}" }]
+        if cleanClaimPairs.contains (la, lb) then [mkOverstatedClaim bugTotal s!"{a} {b}"]
         else []
     here ++ scanNoBugsClaims bugTotal (.atom b :: rest)
   | _ :: rest => scanNoBugsClaims bugTotal rest
 
 private def scanOverstatedBadges : List Tok → List LintError
   | [] => []
-  | .lbrack :: .atom t :: .rbrack :: rest =>
-    let here :=
-      match isStrongTierAtom t with
-      | some lbl =>
-        [{ code := "overstated-verdict"
-           message := "Report claims a CONFIRMED/DEFINITE verdict when only SUSPECT finding(s) exist."
-           evidence := s!"[{lbl}]" }]
-      | none => []
-    here ++ scanOverstatedBadges rest
-  | .lbrack :: .atom t :: .lbrack :: rest =>
-    let here :=
-      match isStrongTierAtom t with
-      | some lbl =>
-        [{ code := "overstated-verdict"
-           message := "Report claims a CONFIRMED/DEFINITE verdict when only SUSPECT finding(s) exist."
-           evidence := s!"[{lbl}[" }]
-      | none => []
-    here ++ scanOverstatedBadges rest
+  | .lbrack :: .atom t :: close :: rest =>
+    if close == .rbrack || close == .lbrack then
+      let here := match isStrongTierAtom t with
+        | some lbl =>
+          [{ code := "overstated-verdict"
+             message := "Report claims a CONFIRMED/DEFINITE verdict when only SUSPECT finding(s) exist."
+             evidence := s!"[{lbl}{if close == .rbrack then "]" else "["}" }]
+        | none => []
+      here ++ scanOverstatedBadges rest
+    else scanOverstatedBadges (close :: rest)
   | _ :: rest => scanOverstatedBadges rest
 
 def overstatedErrors (prose : String) (gt : GroundTruth) : List LintError :=
@@ -418,34 +388,25 @@ def overstatedErrors (prose : String) (gt : GroundTruth) : List LintError :=
     []
 
 /-- Rule 3: `coverage-count-mismatch` (`N of M launches` or `N / M launches`). -/
+private def checkCoveragePair (gt : GroundTruth) (a b l evidence : String) : List LintError :=
+  if toLowerStr l == "launches" then
+    match parseNatAtom a, parseNatAtom b with
+    | some cf, some cl =>
+      if cf != gt.full || cl != gt.launches then
+        [{ code := "coverage-count-mismatch"
+           message := s!"Report claims {cf} of {cl} launches, but ground truth has {gt.full} of {gt.launches} launches."
+           evidence }]
+      else []
+    | _, _ => []
+  else []
+
 private def scanCoverage (gt : GroundTruth) : List Tok → List LintError
   | [] => []
   | .atom a :: .atom sep :: .atom b :: .atom l :: rest =>
-    let here :=
-      if toLowerStr sep == "of" && toLowerStr l == "launches" then
-        match parseNatAtom a, parseNatAtom b with
-        | some cf, some cl =>
-          if cf != gt.full || cl != gt.launches then
-            [{ code := "coverage-count-mismatch"
-               message := s!"Report claims {cf} of {cl} launches, but ground truth has {gt.full} of {gt.launches} launches."
-               evidence := s!"{a} {sep} {b} {l}" }]
-          else []
-        | _, _ => []
-      else []
+    let here := if toLowerStr sep == "of" then checkCoveragePair gt a b l s!"{a} {sep} {b} {l}" else []
     here ++ scanCoverage gt (.atom sep :: .atom b :: .atom l :: rest)
   | .atom a :: .slash :: .atom b :: .atom l :: rest =>
-    let here :=
-      if toLowerStr l == "launches" then
-        match parseNatAtom a, parseNatAtom b with
-        | some cf, some cl =>
-          if cf != gt.full || cl != gt.launches then
-            [{ code := "coverage-count-mismatch"
-               message := s!"Report claims {cf} of {cl} launches, but ground truth has {gt.full} of {gt.launches} launches."
-               evidence := s!"{a}/{b} {l}" }]
-          else []
-        | _, _ => []
-      else []
-    here ++ scanCoverage gt (.atom b :: .atom l :: rest)
+    checkCoveragePair gt a b l s!"{a}/{b} {l}" ++ scanCoverage gt (.atom b :: .atom l :: rest)
   | _ :: rest => scanCoverage gt rest
 
 def coverageErrors (prose : String) (gt : GroundTruth) : List LintError :=
@@ -532,59 +493,43 @@ private def skipToRbrackOnLine : List Tok → Option (List Tok)
   | .rbrack :: rest => some rest
   | _ :: rest => skipToRbrackOnLine rest
 
+private def mkUngrounded (tag kern evidence : String) : LintError :=
+  { code := "ungrounded-finding-claim"
+    message := s!"Report cites {tag} on kernel '{kern}', which is not present in any finding."
+    evidence }
+
+private def checkUngroundedIdent (gt : GroundTruth) (lbl ident : String) : List LintError :=
+  if !isNonKernelWord ident && !gt.kernels.contains ident && !gt.kinds.contains ident then
+    [mkUngrounded lbl ident s!"{lbl}: {ident}"]
+  else []
+
 private def scanUngrounded (gt : GroundTruth) : List Tok → List LintError
   | [] => []
   | .atom t :: .colon :: rest =>
     let here :=
-      match isStrongTierAtom t with
-      | some lbl =>
-        match dropMd rest with
-        | .atom ident :: rest2 =>
-          if (parseNatAtom ident).isSome then
-            []
-          else
-            match dropMd rest2 with
-            | .atom inTok :: rest3 =>
-              if inTok == "in" then
-                match dropMd rest3 with
-                | .atom kern :: _ =>
-                  if !isNonKernelWord kern && !gt.kernels.contains kern then
-                    [{ code := "ungrounded-finding-claim"
-                       message := s!"Report cites {lbl} on kernel '{kern}', which is not present in any finding."
-                       evidence := s!"{lbl}: {ident} in {kern}" }]
-                  else []
-                | _ => []
-              else
-                if !isNonKernelWord ident && !gt.kernels.contains ident && !gt.kinds.contains ident then
-                  [{ code := "ungrounded-finding-claim"
-                     message := s!"Report cites {lbl} on kernel '{ident}', which is not present in any finding."
-                     evidence := s!"{lbl}: {ident}" }]
-                else []
-            | _ =>
-              if !isNonKernelWord ident && !gt.kernels.contains ident && !gt.kinds.contains ident then
-                [{ code := "ungrounded-finding-claim"
-                   message := s!"Report cites {lbl} on kernel '{ident}', which is not present in any finding."
-                   evidence := s!"{lbl}: {ident}" }]
+      match isStrongTierAtom t, dropMd rest with
+      | some lbl, .atom ident :: rest2 =>
+        if (parseNatAtom ident).isSome then []
+        else
+          match dropMd rest2 with
+          | .atom "in" :: rest3 =>
+            match dropMd rest3 with
+            | .atom kern :: _ =>
+              if !isNonKernelWord kern && !gt.kernels.contains kern then
+                [mkUngrounded lbl kern s!"{lbl}: {ident} in {kern}"]
               else []
-        | _ => []
-      | none => []
+            | _ => []
+          | _ => checkUngroundedIdent gt lbl ident
+      | _, _ => []
     here ++ scanUngrounded gt rest
   | .lbrack :: .atom t :: rest =>
     let here :=
-      match isStrongTierAtom t with
-      | some lbl =>
-        match skipToRbrackOnLine rest with
-        | some afterBrack =>
-          match findInKernelOnLine afterBrack with
-          | some kern =>
-            if !isNonKernelWord kern && !gt.kernels.contains kern then
-              [{ code := "ungrounded-finding-claim"
-                 message := s!"Report cites [{lbl}] on kernel '{kern}', which is not present in any finding."
-                 evidence := s!"[{lbl}] ... in {kern}" }]
-            else []
-          | none => []
-        | none => []
-      | none => []
+      match isStrongTierAtom t, skipToRbrackOnLine rest >>= findInKernelOnLine with
+      | some lbl, some kern =>
+        if !isNonKernelWord kern && !gt.kernels.contains kern then
+          [mkUngrounded s!"[{lbl}]" kern s!"[{lbl}] ... in {kern}"]
+        else []
+      | _, _ => []
     here ++ scanUngrounded gt rest
   | _ :: rest => scanUngrounded gt rest
 
@@ -593,58 +538,26 @@ def ungroundedClaimErrors (prose : String) (gt : GroundTruth) : List LintError :
 
 /-! ## Ground truth extraction from `findings-v1` JSON -/
 
-private def getOptNatField (j : Json) (k : String) (d : Nat := 0) : Nat :=
-  match j.getObjVal? k with
-  | .ok v =>
-    match v.getInt? with
-    | .ok i => if i ≥ 0 then i.toNat else d
-    | .error _ => d
-  | .error _ => d
-
-private def getOptIntField (j : Json) (k : String) : Option Int :=
-  match j.getObjVal? k with
-  | .ok v =>
-    match v.getInt? with
-    | .ok i => some i
-    | .error _ => none
-  | .error _ => none
-
-private def getOptBoolField (j : Json) (k : String) (d : Bool := false) : Bool :=
-  match j.getObjVal? k with
-  | .ok (.bool b) => b
-  | _ => d
-
-private def getOptStrField (j : Json) (k : String) : String :=
-  match j.getObjVal? k with
-  | .ok (.str s) => s
-  | _ => ""
-
 private def isFindingSuppressed (f : Json) : Bool :=
-  match f.getObjVal? "details" with
-  | .ok det =>
-    match det.getObjVal? "suppressed" with
-    | .ok (.str s) => !s.isEmpty
-    | .ok (.bool b) => b
-    | _ => false
+  match jGet? (jGet f "details") "suppressed" with
+  | some (.str s) => !s.isEmpty
+  | some (.bool b) => b
   | _ => false
 
 private def findingHasUntestedHw (f : Json) : Bool :=
-  match f.getObjVal? "details" with
-  | .ok det => getOptBoolField det "untested_hardware" false
-  | _ => false
+  jBool (jGet f "details") "untested_hardware"
 
 private def groupFindingsAux (idx : Int) (seen : List (Int × Bool)) :
     List Json → List (String × Bool)
   | [] => []
   | f :: fs =>
-    let grp := (getOptIntField f "group").getD (-idx)
+    let grp := (jInt? f "group").getD (-idx)
     let sup := isFindingSuppressed f
     let key := (grp, sup)
     if seen.contains key then
       groupFindingsAux (idx + 1) seen fs
     else
-      let tier := toLowerStr (getOptStrField f "tier")
-      (tier, sup) :: groupFindingsAux (idx + 1) (key :: seen) fs
+      (toLowerStr (jStr f "tier"), sup) :: groupFindingsAux (idx + 1) (key :: seen) fs
 
 /-- Extract authoritative grouped counts, coverage, exit code, and known kernels/kinds from
 an `airlean-findings` schema-v1 JSON document. -/
@@ -652,44 +565,28 @@ def extractGroundTruth (doc : Json) : Except String GroundTruth := do
   match doc with
   | .obj _ => pure ()
   | _ => throw "report-lint: findings document must be a JSON object"
-  let findingsList : List Json ← match doc.getObjVal? "findings" with
-    | .error _ => pure []
-    | .ok .null => pure []
-    | .ok (.arr a) => pure a.toList
-    | .ok _ => throw "report-lint: 'findings' must be a JSON array"
+  let findingsList : List Json ← match jGet? doc "findings" with
+    | none | some .null => pure []
+    | some (.arr a) => pure a.toList
+    | some _ => throw "report-lint: 'findings' must be a JSON array"
   let grouped := groupFindingsAux 0 [] findingsList
-  let confirmed := (grouped.filter (fun p => p.1 == "confirmed" && !p.2)).length
-  let definite := (grouped.filter (fun p => p.1 == "definite" && !p.2)).length
-  let suspect := (grouped.filter (fun p => p.1 == "suspect" && !p.2)).length
-  let suppressed := (grouped.filter (fun p => p.2)).length
-  let kernels := dedupStrings (findingsList.filterMap fun f =>
-    let k := getOptStrField f "kernel"
-    if k.isEmpty then none else some k)
-  let kinds := dedupStrings (findingsList.filterMap fun f =>
-    let k := getOptStrField f "kind"
-    if k.isEmpty then none else some k)
-  let (launches, full) := match doc.getObjVal? "coverage" with
-    | .ok cov => (getOptNatField cov "launches" 0, getOptNatField cov "full" 0)
-    | .error _ => (0, 0)
-  let exitCode := getOptNatField doc "exit_code" 0
-  let envUntested := match doc.getObjVal? "environment" with
-    | .ok env =>
-      let hpUntested := match env.getObjVal? "hardware_profile" with
-        | .ok hp =>
-          match hp.getObjVal? "tested" with
-          | .ok (.bool false) => true
-          | _ => false
-        | .error _ => false
-      getOptBoolField env "untested_hardware" false || hpUntested
-    | .error _ => false
-  let hasUntestedHardware :=
-    getOptBoolField doc "untested_hardware" false ||
-    envUntested ||
-    findingsList.any findingHasUntestedHw
+  let countTier (t : String) := (grouped.filter fun p => p.1 == t && !p.2).length
+  let cov := jGet doc "coverage"
+  let env := jGet doc "environment"
+  let hpUntested := jBool? (jGet env "hardware_profile") "tested" == some false
   pure {
-    confirmed, definite, suspect, suppressed,
-    launches, full, exitCode,
-    kernels, kinds, hasUntestedHardware
+    confirmed := countTier "confirmed"
+    definite := countTier "definite"
+    suspect := countTier "suspect"
+    suppressed := (grouped.filter (·.2)).length
+    launches := jNat cov "launches"
+    full := jNat cov "full"
+    exitCode := jNat doc "exit_code"
+    kernels := dedupStrings (findingsList.filterMap (jStrNE? · "kernel"))
+    kinds := dedupStrings (findingsList.filterMap (jStrNE? · "kind"))
+    hasUntestedHardware :=
+      jBool doc "untested_hardware" || jBool env "untested_hardware" || hpUntested ||
+      findingsList.any findingHasUntestedHw
   }
 
 /-- Deterministically lint `reportText` against extracted `GroundTruth`. -/
@@ -710,45 +607,25 @@ def checkReport (reportText : String) (doc : Json) : Except String (List LintErr
 
 /-! ## `airlean-verify-opt` receipt integrity verifier -/
 
-private def reqStrField (j : Json) (k : String) : Except String String :=
-  match j.getObjVal? k with
-  | .ok (.str s) => pure s
-  | .ok v => throw s!"verify-receipt: '{k}' must be a string, got {v.compress}"
-  | .error _ => throw s!"verify-receipt: missing required string field '{k}'"
-
-private def reqBoolField (j : Json) (k : String) : Except String Bool :=
-  match j.getObjVal? k with
-  | .ok (.bool b) => pure b
-  | .ok v => throw s!"verify-receipt: '{k}' must be a bool, got {v.compress}"
-  | .error _ => throw s!"verify-receipt: missing required bool field '{k}'"
-
-private def reqNatField (j : Json) (k : String) : Except String Nat :=
-  match j.getObjVal? k with
-  | .ok v =>
-    match v.getInt? with
-    | .ok i => if i ≥ 0 then pure i.toNat else throw s!"verify-receipt: '{k}' is negative"
-    | .error _ => throw s!"verify-receipt: '{k}' must be a non-negative integer, got {v.compress}"
-  | .error _ => throw s!"verify-receipt: missing required integer field '{k}'"
+private def vr {α} (r : Except String α) : Except String α :=
+  r.mapError ("verify-receipt: " ++ ·)
 
 private def optStrListField (j : Json) (k : String) : Except String (List String) :=
-  match j.getObjVal? k with
-  | .error _ => pure []
-  | .ok .null => pure []
-  | .ok (.arr a) =>
-    a.toList.mapM fun elem =>
-      match elem with
-      | .str s => pure s
-      | v => throw s!"verify-receipt: '{k}' element must be a string, got {v.compress}"
-  | .ok v => throw s!"verify-receipt: '{k}' must be an array of strings, got {v.compress}"
+  match jGet? j k with
+  | none | some .null => pure []
+  | some (.arr a) =>
+    a.toList.mapM fun elem => match asStr? elem with
+      | some s => pure s
+      | none => throw s!"verify-receipt: '{k}' element must be a string, got {elem.compress}"
+  | some v => throw s!"verify-receipt: '{k}' must be an array of strings, got {v.compress}"
 
 private def checkOptDigest (container : Json) (k : String) : Except String (Option String) :=
-  match container.getObjVal? k with
-  | .error _ => pure none
-  | .ok .null => pure none
-  | .ok (.str s) =>
+  match jGet? container k with
+  | none | some .null => pure none
+  | some (.str s) =>
     if isValidSha256 s then pure (some s)
     else throw s!"verify-receipt: invalid SHA-256 digest for '{k}': {s}"
-  | .ok v => throw s!"verify-receipt: digest '{k}' must be a string or null, got {v.compress}"
+  | some v => throw s!"verify-receipt: digest '{k}' must be a string or null, got {v.compress}"
 
 private def checkFirstDigest (containers : List Json) (k : String) : Except String (Option String) := do
   match containers with
@@ -823,38 +700,32 @@ def parseOptReceiptRaw (json : Json) : Except String (ReceiptCheck × Option Str
   match json with
   | .obj _ => pure ()
   | _ => throw "verify-receipt: receipt must be a JSON object"
-  match json.getObjVal? "schema" with
-  | .ok (.str "airlean-verify-opt") => pure ()
-  | .ok v => throw s!"verify-receipt: unexpected schema {v.compress} (expected \"airlean-verify-opt\")"
-  | .error _ => throw "verify-receipt: missing required field 'schema'"
-  match json.getObjVal? "schema_version" with
-  | .ok v =>
-    match v.getInt? with
-    | .ok 1 => pure ()
-    | _ => throw s!"verify-receipt: unsupported schema_version {v.compress} (expected 1)"
-  | .error _ => throw "verify-receipt: missing required field 'schema_version'"
-  let verdict ← reqStrField json "verdict"
-  let accepted ← reqBoolField json "accepted"
-  let exitCode ← reqNatField json "exit_code"
-  let tainted ← reqBoolField json "tainted"
-  let assuranceBadge ← reqStrField json "assurance_badge"
+  match jGet? json "schema" with
+  | some (.str "airlean-verify-opt") => pure ()
+  | some v => throw s!"verify-receipt: unexpected schema {v.compress} (expected \"airlean-verify-opt\")"
+  | none => throw "verify-receipt: missing required field 'schema'"
+  match jGet? json "schema_version" with
+  | some v =>
+    if asInt? v == some 1 then pure ()
+    else throw s!"verify-receipt: unsupported schema_version {v.compress} (expected 1)"
+  | none => throw "verify-receipt: missing required field 'schema_version'"
+  let verdict ← vr (reqStr json "verdict")
+  let accepted ← vr (reqBool json "accepted")
+  let exitCode ← vr (reqNat json "exit_code")
+  let tainted ← vr (reqBool json "tainted")
+  let assuranceBadge ← vr (reqStr json "assurance_badge")
   let disclosedGaps ← optStrListField json "disclosed_gaps"
   let assumptions ← optStrListField json "assumptions"
   let digestContainers : List Json :=
-    (match json.getObjVal? "provenance" with | .ok p => [p] | .error _ => []) ++
-    (match json.getObjVal? "digests" with | .ok d => [d] | .error _ => []) ++
-    [json]
+    (jGet? json "provenance").toList ++ (jGet? json "digests").toList ++ [json]
   let baselineSha256 ← checkFirstDigest digestContainers "baseline_sha256"
   let candidateSha256 ← checkFirstDigest digestContainers "candidate_sha256"
   let specSha256 ← checkFirstDigest digestContainers "spec_sha256"
   let _ ← checkFirstDigest digestContainers "baseline_air_sha256"
   let _ ← checkFirstDigest digestContainers "candidate_air_sha256"
   let expectedSpecSha ← checkFirstDigest digestContainers "expected_spec_sha256"
-  pure ({
-    verdict, accepted, exitCode, tainted, assuranceBadge,
-    assumptions, disclosedGaps,
-    baselineSha256, candidateSha256, specSha256
-  }, expectedSpecSha)
+  pure ({ verdict, accepted, exitCode, tainted, assuranceBadge, assumptions, disclosedGaps,
+          baselineSha256, candidateSha256, specSha256 }, expectedSpecSha)
 
 /-- Verify structural, verdict/exit-code, taint/badge, digest, and canonical assumption
 integrity of an `airlean-verify-opt` JSON receipt. -/

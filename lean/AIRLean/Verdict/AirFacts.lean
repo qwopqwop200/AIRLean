@@ -195,11 +195,8 @@ def devPtr (v : Value) : Bool :=
   | .ptr _ 1 => true
   | _ => false
 
-/-- Local pointer names in `f` proven to originate exclusively from local `alloca` instructions
-(through `getelementptr`, `bitcast`, `addrspacecast`, `select`, `phi`, `freeze`). -/
-def allocaPtrs (f : Function) : Std.HashSet String := Id.run do
+private def ptrDeps (f : Function) : Array (String × List Value) := Id.run do
   let mut deps : Array (String × List Value) := #[]
-  let mut cand : Std.HashSet String := {}
   for b in f.blocks do
     for i in b.instrs do
       if let some r := i.res then
@@ -210,9 +207,14 @@ def allocaPtrs (f : Function) : Std.HashSet String := Id.run do
           | .select _ t e => some [t, e]
           | .phi inc => if inc.isEmpty then none else some (inc.map (·.1))
           | _ => none
-        if let some ds := ds? then
-          deps := deps.push (r, ds)
-          cand := cand.insert r
+        if let some ds := ds? then deps := deps.push (r, ds)
+  return deps
+
+/-- Local pointer names in `f` proven to originate exclusively from local `alloca` instructions
+(through `getelementptr`, `bitcast`, `addrspacecast`, `select`, `phi`, `freeze`). -/
+def allocaPtrs (f : Function) : Std.HashSet String := Id.run do
+  let deps := ptrDeps f
+  let mut cand : Std.HashSet String := deps.foldl (fun acc (r, _) => acc.insert r) {}
   for _ in [0:deps.size] do
     let mut changed := false
     for (r, ds) in deps do
@@ -335,22 +337,8 @@ private def valOrigin (env : Std.HashMap String PtrOrigin) : Value → PtrOrigin
 Pointers not proven to derive from `init` or local `alloca` (e.g. `load`, `inttoptr`, external call
 results) stay `.unknown` (fail-closed). -/
 def ptrOriginsInFn (f : Function) (init : Std.HashMap String PtrOrigin) : Std.HashMap String PtrOrigin := Id.run do
-  let mut env := init
-  let mut deps : Array (String × List Value) := #[]
-  for b in f.blocks do
-    for i in b.instrs do
-      if let some r := i.res then
-        let ds? : Option (List Value) := match i.op with
-          | .alloca .. => some []
-          | .gep _ base _ => some [base]
-          | .cast .bitcast v _ | .cast .addrspacecast v _ | .freeze v => some [v]
-          | .select _ t e => some [t, e]
-          | .phi inc => if inc.isEmpty then none else some (inc.map (·.1))
-          | _ => none
-        if let some ds := ds? then
-          deps := deps.push (r, ds)
-          if !env.contains r then
-            env := env.insert r (.known [])
+  let deps := ptrDeps f
+  let mut env := deps.foldl (fun acc (r, _) => if acc.contains r then acc else acc.insert r (.known [])) init
   let mut stabilized := false
   for _ in [0:deps.size + 1] do
     let mut changed := false

@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 
 /-!
 # Pure Lean 4 Assumptions Ledger Diff (`AIRLean.Report.AssumptionsDiff`)
@@ -21,7 +21,7 @@ key into `added`, `removed`, `unchanged`, or `changed`, and detects trust weaken
 -/
 
 namespace AIRLean.Report.AssumptionsDiff
-open Lean
+open Lean AIRLean.JsonUtil
 
 /-! ## Trigger State Lattice -/
 
@@ -105,7 +105,7 @@ def AssumptionChange.toJson (c : AssumptionChange) : Json :=
   Json.mkObj [
     ("target", .str c.target),
     ("id", .str c.id),
-    ("from", match c.fromState with | some st => .str st.toString | none => .null),
+    ("from", jOpt (fun st => .str st.toString) c.fromState),
     ("to", .str c.toState.toString)
   ]
 
@@ -209,15 +209,11 @@ def diffLedgers (baseline current : List AssumptionEntry) : AssumptionsDiffResul
 
 /-! ## JSON Extraction & Serialization (`Cmd.ReportCmd`) -/
 
-private def jStr (j : Json) (k : String) (d : String := "") : String :=
-  match j.getObjVal? k with
-  | .ok (.str s) => s
-  | _ => d
-
-private def jObjEntries (j : Json) : List (String × Json) :=
-  match j with
-  | .obj kv => kv.toList
-  | _ => []
+private def ingestObj (target : String) (entries : List (String × Json)) : List AssumptionEntry :=
+  entries.filterMap fun (aid, rawSt) =>
+    let clean := aid.trimAscii.toString
+    if clean.isEmpty then none
+    else some { target, id := clean, state := normalizeTriggerStateJson rawSt }
 
 private def ingestItem (defaultTarget : String) (item : Json) : List AssumptionEntry :=
   match item with
@@ -225,22 +221,15 @@ private def ingestItem (defaultTarget : String) (item : Json) : List AssumptionE
     let aid := s.trimAscii.toString
     if aid.isEmpty then [] else [{ target := defaultTarget, id := aid, state := .triggered }]
   | .obj _ =>
-    let t0 := jStr item "target" ""
-    let t1 := if t0.isEmpty then jStr item "kernel" "" else t0
-    let target := if t1.isEmpty then defaultTarget else t1
-    let aid := (jStr item "id" "").trimAscii.toString
+    let target := (jStrNE? item "target").orElse (fun _ => jStrNE? item "kernel") |>.getD defaultTarget
+    let aid := (jStr item "id").trimAscii.toString
     if aid.isEmpty then []
     else
       let st :=
-        match item.getObjVal? "violated" with
-        | .ok (.bool true) => TriggerState.violated
-        | _ =>
-          match item.getObjVal? "state" with
-          | .ok v => normalizeTriggerStateJson v
-          | .error _ =>
-            match item.getObjVal? "triggered" with
-            | .ok v => normalizeTriggerStateJson v
-            | .error _ => .unknown
+        if jBool item "violated" then TriggerState.violated
+        else match (jGet? item "state").orElse (fun _ => jGet? item "triggered") with
+          | some v => normalizeTriggerStateJson v
+          | none => .unknown
       [{ target, id := aid, state := st }]
   | _ => []
 
@@ -249,66 +238,38 @@ direct `{target: {assumption_id: state}}` footprint object. -/
 def extractFootprintEntries (doc : Json) : List AssumptionEntry :=
   match doc with
   | .obj _ =>
-    let hasFindings := (doc.getObjVal? "findings").isOk
-    let hasTopAssumptions := match doc.getObjVal? "assumptions" with
-      | .ok (.obj _) | .ok (.arr _) => true
+    let hasFindings := (jGet? doc "findings").isSome
+    let hasTopAssumptions := match jGet? doc "assumptions" with
+      | some (.obj _) | some (.arr _) => true
       | _ => false
     if hasFindings || hasTopAssumptions then
-      let fromFindings := match doc.getObjVal? "findings" with
-        | .ok (.arr arr) =>
-          arr.toList.flatMap fun f =>
-            let target :=
-              let k := jStr f "kernel" ""
-              if k.isEmpty then "<global>" else k
-            match f.getObjVal? "details" with
-            | .ok det =>
-              match det.getObjVal? "trust" with
-              | .ok trust =>
-                match trust.getObjVal? "assumption_states" with
-                | .ok (.arr stArr) => stArr.toList.flatMap (ingestItem target)
-                | .ok (.obj stObj) =>
-                  stObj.toList.filterMap fun (aid, rawSt) =>
-                    let clean := aid.trimAscii.toString
-                    if clean.isEmpty then none
-                    else some { target, id := clean, state := normalizeTriggerStateJson rawSt }
-                | _ =>
-                  match trust.getObjVal? "assumptions" with
-                  | .ok (.arr aArr) =>
-                    aArr.toList.filterMap fun v =>
-                      match v with
-                      | .str s =>
-                        let clean := s.trimAscii.toString
-                        if clean.isEmpty then none
-                        else some { target, id := clean, state := .triggered }
-                      | _ => none
-                  | _ => []
-              | .error _ => []
-            | .error _ => []
-        | _ => []
-      let fromTop := match doc.getObjVal? "assumptions" with
-        | .ok (.obj topObj) =>
+      let fromFindings := (jArr doc "findings").flatMap fun f =>
+        let target := (jStrNE? f "kernel").getD "<global>"
+        let trust := jGet (jGet f "details") "trust"
+        match jGet? trust "assumption_states" with
+        | some (.arr stArr) => stArr.toList.flatMap (ingestItem target)
+        | some (.obj stObj) => ingestObj target stObj.toList
+        | _ =>
+          (jStrList trust "assumptions").filterMap fun s =>
+            let clean := s.trimAscii.toString
+            if clean.isEmpty then none
+            else some { target, id := clean, state := .triggered }
+      let fromTop := match jGet? doc "assumptions" with
+        | some (.obj topObj) =>
           topObj.toList.flatMap fun (key, val) =>
             match val with
-            | .obj inner =>
-              inner.toList.filterMap fun (aid, rawSt) =>
-                let clean := aid.trimAscii.toString
-                if clean.isEmpty then none
-                else some { target := key, id := clean, state := normalizeTriggerStateJson rawSt }
+            | .obj inner => ingestObj key inner.toList
             | _ =>
               let clean := key.trimAscii.toString
               if clean.isEmpty then []
               else [{ target := "<global>", id := clean, state := normalizeTriggerStateJson val }]
-        | .ok (.arr topArr) => topArr.toList.flatMap (ingestItem "<global>")
+        | some (.arr topArr) => topArr.toList.flatMap (ingestItem "<global>")
         | _ => []
       normalizeLedger (fromFindings ++ fromTop)
     else
       let direct := (jObjEntries doc).flatMap fun (target, val) =>
         match val with
-        | .obj inner =>
-          inner.toList.filterMap fun (aid, rawSt) =>
-            let clean := aid.trimAscii.toString
-            if clean.isEmpty then none
-            else some { target, id := clean, state := normalizeTriggerStateJson rawSt }
+        | .obj inner => ingestObj target inner.toList
         | _ => []
       normalizeLedger direct
   | _ => []

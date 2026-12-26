@@ -1,3 +1,4 @@
+import AIRLean.JsonUtil
 import AIRLean.Verdict.Py
 import AIRLean.Verdict.RuleIds
 import AIRLean.Verdict.HwProfiles
@@ -269,21 +270,36 @@ def hazardWantRule (directions : Json) : String :=
     | _ => false
   if hasRaw then "dispatch-race" else "dispatch-race-war-waw"
 
+/-- Return the first error message whose guard condition fails (`false`). -/
+def firstFail : List (Bool × String) → Option String
+  | [] => none
+  | (ok, msg) :: rest => if ok then firstFail rest else some msg
+
+private theorem firstFail_eq_none {cs : List (Bool × String)} (h : firstFail cs = none) :
+    ∀ p ∈ cs, p.1 = true := by
+  induction cs with
+  | nil => intro _ hp; cases hp
+  | cons p rest ih =>
+    rcases p with ⟨ok, msg⟩
+    cases ok <;> simp [firstFail] at h
+    intro q hq
+    rcases List.mem_cons.mp hq with rfl | hmem
+    · rfl
+    · exact ih h q hmem
+
 def hazardRule (f : Finding) : Option String :=
-  if f.kind != "dispatch-race" then some s!"the ordering checker gives no {f.tier} {f.kind}"
-  else if !observedUnordered (f.d "relation") (f.d "directions") then
-    some s!"relation {pyStr (f.d "relation")} was never observed unordered on M4 in direction {pyStr (f.d "directions")}"
-  else if !pyEq (f.d "rule") (.str (hazardWantRule (f.d "directions"))) then
-    some s!"dispatch-race must name rule {hazardWantRule (f.d "directions")}"
-  else if !truthy (f.d "bytes") then some "no conflicting bytes"
-  else if pyEq (f.d "op_a") (f.d "op_b") && pyEq (f.d "seq_a") (f.d "seq_b") then
-    some "race partner is the operation itself"
-  else if f.tier == CONFIRMED then
-    let r := f.d "replay"
-    if !(pyEq (get r "status") (.str "ok") && truthy (get r "ref_stable") && truthy (get r "differs")) then
-      some "CONFIRMED without a pair replay that differs from the stable serialised run"
-    else none
-  else none
+  let dirs := f.d "directions"
+  let wantRule := hazardWantRule dirs
+  let r := f.d "replay"
+  firstFail [
+    (f.kind == "dispatch-race", s!"the ordering checker gives no {f.tier} {f.kind}"),
+    (observedUnordered (f.d "relation") dirs,
+      s!"relation {pyStr (f.d "relation")} was never observed unordered on M4 in direction {pyStr dirs}"),
+    (pyEq (f.d "rule") (.str wantRule), s!"dispatch-race must name rule {wantRule}"),
+    (truthy (f.d "bytes"), "no conflicting bytes"),
+    (!(pyEq (f.d "op_a") (f.d "op_b") && pyEq (f.d "seq_a") (f.d "seq_b")), "race partner is the operation itself"),
+    (f.tier != CONFIRMED || (pyEq (get r "status") (.str "ok") && truthy (get r "ref_stable") && truthy (get r "differs")),
+      "CONFIRMED without a pair replay that differs from the stable serialised run")]
 
 /-- `hazard.gpu_error._PROGRAM_ERROR_CODES`: the `MTLCommandBufferError` codes a program causes. -/
 def programErrorCodes : List Int := [3, 9, 10, 12]
@@ -295,47 +311,33 @@ def inInts (x : Json) (s : List Int) : Bool :=
   | .bool b => s.contains (if b then 1 else 0)
   | _ => false
 
-def hazardGpuErrorRule (f : Finding) : Option String :=
-  if f.kind != "gpu-error" || f.tier != CONFIRMED then
-    some s!"no rule gives {f.tier} {f.kind} from a failed command buffer"
-  else if !inInts (f.d "error_code") programErrorCodes then
-    some s!"error code {pyStr (f.d "error_code")} is not one the program causes"
-  else if !truthy (f.d "later_ops") then
-    some "no later GPU work used the failed command buffer's buffers"
-  else none
+def hazardGpuErrorRule (f : Finding) : Option String := firstFail [
+  (f.kind == "gpu-error" && f.tier == CONFIRMED, s!"no rule gives {f.tier} {f.kind} from a failed command buffer"),
+  (inInts (f.d "error_code") programErrorCodes, s!"error code {pyStr (f.d "error_code")} is not one the program causes"),
+  (truthy (f.d "later_ops"), "no later GPU work used the failed command buffer's buffers")]
 
 /-- `hazard.host.IN_FLIGHT`: `MTLCommandBufferStatus` committed (2) and scheduled (3). -/
 def inFlight : List Int := [2, 3]
 
-def hazardHostRule (f : Finding) : Option String :=
-  if f.kind != "host-race" || f.tier != DEFINITE then
-    some s!"the host-race check gives no {f.tier} {f.kind}"
-  else if !(pyEq (f.d "cpu") (.str "read") && pyEq (f.d "gpu") (.str "write")) then
-    some "only a CPU read of a byte the GPU writes is DEFINITE"
-  else if !inInts (f.d "status") inFlight then
-    some s!"command buffer status {pyStr (f.d "status")} is not in flight"
-  else none
+def hazardHostRule (f : Finding) : Option String := firstFail [
+  (f.kind == "host-race" && f.tier == DEFINITE, s!"the host-race check gives no {f.tier} {f.kind}"),
+  (pyEq (f.d "cpu") (.str "read") && pyEq (f.d "gpu") (.str "write"), "only a CPU read of a byte the GPU writes is DEFINITE"),
+  (inInts (f.d "status") inFlight, s!"command buffer status {pyStr (f.d "status")} is not in flight")]
 
-def hazardUnwrittenRule (f : Finding) : Option String :=
-  if f.kind != "unwritten-read" || f.tier != DEFINITE then
-    some s!"the unwritten-output check gives no {f.tier} {f.kind}"
-  else if !truthy (f.d "bytes") || !truthy (f.d "use") then some "no unwritten bytes or no use of them"
-  else if pyEq (f.d "seq_p") (f.d "seq_q") then some "the reader is the producer itself"
-  else none
+def hazardUnwrittenRule (f : Finding) : Option String := firstFail [
+  (f.kind == "unwritten-read" && f.tier == DEFINITE, s!"the unwritten-output check gives no {f.tier} {f.kind}"),
+  (truthy (f.d "bytes") && truthy (f.d "use"), "no unwritten bytes or no use of them"),
+  (!pyEq (f.d "seq_p") (f.d "seq_q"), "the reader is the producer itself")]
 
-def gpuValidationRule (f : Finding) : Option String :=
-  if !GPU_VALIDATION_KINDS.contains f.kind || f.tier != CONFIRMED then
-    some s!"validation gives only CONFIRMED oob-read/oob-write/stack-overflow/misaligned, not {f.tier} {f.kind}"
-  else if !isTrue (f.d "inputs_exact") then some "validation replay on inputs that were not exact"
-  else if !truthy (f.d "raw") then some "no validation message"
-  else none
+def gpuValidationRule (f : Finding) : Option String := firstFail [
+  (GPU_VALIDATION_KINDS.contains f.kind && f.tier == CONFIRMED,
+    s!"validation gives only CONFIRMED oob-read/oob-write/stack-overflow/misaligned, not {f.tier} {f.kind}"),
+  (isTrue (f.d "inputs_exact"), "validation replay on inputs that were not exact"),
+  (truthy (f.d "raw"), "no validation message")]
 
-def gpuNondeterminismRule (f : Finding) : Option String :=
-  if f.kind != "race" || f.tier != CONFIRMED then
-    some s!"repeated replays give only CONFIRMED race, not {f.tier} {f.kind}"
-  else if !isTrue (f.d "inputs_exact") || !truthy (f.d "buffers") then
-    some "no differing buffer across replays on exact inputs"
-  else none
+def gpuNondeterminismRule (f : Finding) : Option String := firstFail [
+  (f.kind == "race" && f.tier == CONFIRMED, s!"repeated replays give only CONFIRMED race, not {f.tier} {f.kind}"),
+  (isTrue (f.d "inputs_exact") && truthy (f.d "buffers"), "no differing buffer across replays on exact inputs")]
 
 /-- The caps that also block the format-confusion signature. -/
 def sigCapPrefixes : List String :=
@@ -386,12 +388,9 @@ def diffexecRule (f : Finding) : Option String :=
 /-- `recording.COMPLETED`: `MTLCommandBufferStatusCompleted`. -/
 def completed : Int := 4
 
-def apiResidencyRule (f : Finding) : Option String :=
-  if f.kind != "non-resident" || f.tier != DEFINITE then
-    some s!"the residency check gives no {f.tier} {f.kind}"
-  else if !isTrue (f.d "exact_address") || !isTrue (f.d "residency_complete") then
-    some "not an exact address with complete residency information"
-  else none
+def apiResidencyRule (f : Finding) : Option String := firstFail [
+  (f.kind == "non-resident" && f.tier == DEFINITE, s!"the residency check gives no {f.tier} {f.kind}"),
+  (isTrue (f.d "exact_address") && isTrue (f.d "residency_complete"), "not an exact address with complete residency information")]
 
 def apiLifetimeRule (f : Finding) : Option String :=
   if f.kind != "use-after-free" || f.tier != DEFINITE then
@@ -432,56 +431,44 @@ def apiConcurrentRule (f : Finding) : Option String :=
       else none
     | _ => malformed "tids is not a list"
 
-def liveRule (f : Finding) : Option String :=
-  if f.tier != CONFIRMED then some "live validation gives no DEFINITE"
-  else if !pyEq (f.d "order") (.num 0) || !OOB.contains f.kind then
-    some "only the first report of a live run is CONFIRMED"
-  else if truthy (f.d "apple_code") then some "Apple code is capped at SUSPECT"
-  else none
+def liveRule (f : Finding) : Option String := firstFail [
+  (f.tier == CONFIRMED, "live validation gives no DEFINITE"),
+  (pyEq (f.d "order") (.num 0) && OOB.contains f.kind, "only the first report of a live run is CONFIRMED"),
+  (!truthy (f.d "apple_code"), "Apple code is capped at SUSPECT")]
 
-def nonInterferenceRule (f : Finding) : Option String :=
-  if f.tier != CONFIRMED || f.kind != "outside-view-read" then
-    some s!"non-interference gives no {f.tier} {f.kind}"
-  else if !isTrue (f.d "inputs_exact") then some "inputs are not exact"
-  else if !isTrue (f.d "abab_stable") then some "A/B/A/B fills are not stable"
-  else if !pyEq (f.d "fresh") (.str "REPRODUCED") then some "not reproduced in a fresh process"
-  else none
+def nonInterferenceRule (f : Finding) : Option String := firstFail [
+  (f.tier == CONFIRMED && f.kind == "outside-view-read", s!"non-interference gives no {f.tier} {f.kind}"),
+  (isTrue (f.d "inputs_exact"), "inputs are not exact"),
+  (isTrue (f.d "abab_stable"), "A/B/A/B fills are not stable"),
+  (pyEq (f.d "fresh") (.str "REPRODUCED"), "not reproduced in a fresh process")]
 
-def layoutReplayRule (f : Finding) : Option String :=
-  if f.tier != CONFIRMED || f.kind != "layout-mismatch" then
-    some s!"layout-replay gives no {f.tier} {f.kind}"
-  else if !isTrue (f.d "exact_op") then some "op is not exact"
-  else if truthy (f.d "specials") then some "inputs contain NaN/Inf"
-  else if !isTrue (f.d "abab_stable") then some "A/B/A/B runs are not stable"
-  else if !pyEq (f.d "fresh") (.str "REPRODUCED") then some "not reproduced in a fresh process"
-  else none
+def layoutReplayRule (f : Finding) : Option String := firstFail [
+  (f.tier == CONFIRMED && f.kind == "layout-mismatch", s!"layout-replay gives no {f.tier} {f.kind}"),
+  (isTrue (f.d "exact_op"), "op is not exact"),
+  (!truthy (f.d "specials"), "inputs contain NaN/Inf"),
+  (isTrue (f.d "abab_stable"), "A/B/A/B runs are not stable"),
+  (pyEq (f.d "fresh") (.str "REPRODUCED"), "not reproduced in a fresh process")]
 
-def buildFailRule (f : Finding) : Option String :=
-  if f.tier != DEFINITE || f.kind != "kernel-build-failed" then
-    some s!"build-fail gives no {f.tier} {f.kind}"
-  else if truthy (f.d "apple") then some "Apple library or caller is capped at SUSPECT"
-  else if !isTrue (f.d "matched_exit") then some "program did not exit with the build failure error"
-  else none
+def buildFailRule (f : Finding) : Option String := firstFail [
+  (f.tier == DEFINITE && f.kind == "kernel-build-failed", s!"build-fail gives no {f.tier} {f.kind}"),
+  (!truthy (f.d "apple"), "Apple library or caller is capped at SUSPECT"),
+  (isTrue (f.d "matched_exit"), "program did not exit with the build failure error")]
 
-def opCpuCheckRule (f : Finding) : Option String :=
-  if f.tier != CONFIRMED || f.kind != "numeric" then
-    some s!"op-cpu-check gives no {f.tier} {f.kind}"
-  else if truthy (f.d "apple_code") then some "Apple code is capped at SUSPECT"
-  else if strictInt (f.d "dispatches_in_call") != some (1 : Int) then some "op did not bracket a single dispatch"
-  else if strictInt (f.d "reps") != some (3 : Int) then some "not reproduced 3/3 on GPU"
-  else if !isTrue (f.d "cpu_within") then some "CPU value not within Lean bound"
-  else if !isTrue (f.d "lean_confirmed") then some "GPU value not confirmed by fuzzcheck"
-  else if !pyEq (f.d "fresh") (.str "REPRODUCED") then some "not reproduced in a fresh process"
-  else none
+def opCpuCheckRule (f : Finding) : Option String := firstFail [
+  (f.tier == CONFIRMED && f.kind == "numeric", s!"op-cpu-check gives no {f.tier} {f.kind}"),
+  (!truthy (f.d "apple_code"), "Apple code is capped at SUSPECT"),
+  (strictInt (f.d "dispatches_in_call") == some (1 : Int), "op did not bracket a single dispatch"),
+  (strictInt (f.d "reps") == some (3 : Int), "not reproduced 3/3 on GPU"),
+  (isTrue (f.d "cpu_within"), "CPU value not within Lean bound"),
+  (isTrue (f.d "lean_confirmed"), "GPU value not confirmed by fuzzcheck"),
+  (pyEq (f.d "fresh") (.str "REPRODUCED"), "not reproduced in a fresh process")]
 
-def kernelIdentityRule (f : Finding) : Option String :=
-  if f.tier != DEFINITE || f.kind != "kernel-identity-mismatch" then
-    some s!"kernel-identity gives no {f.tier} {f.kind}"
-  else if truthy (f.d "apple_code") then some "Apple code is capped at SUSPECT"
-  else if truthy (f.d "lazy") then some "lazy evaluation is capped at SUSPECT"
-  else if truthy (f.d "ambiguous") then some "ambiguous mark bracket is capped at SUSPECT"
-  else if strictInt (f.d "dispatches_in_call") != some (1 : Int) then some "call did not bracket a single dispatch"
-  else none
+def kernelIdentityRule (f : Finding) : Option String := firstFail [
+  (f.tier == DEFINITE && f.kind == "kernel-identity-mismatch", s!"kernel-identity gives no {f.tier} {f.kind}"),
+  (!truthy (f.d "apple_code"), "Apple code is capped at SUSPECT"),
+  (!truthy (f.d "lazy"), "lazy evaluation is capped at SUSPECT"),
+  (!truthy (f.d "ambiguous"), "ambiguous mark bracket is capped at SUSPECT"),
+  (strictInt (f.d "dispatches_in_call") == some (1 : Int), "call did not bracket a single dispatch")]
 
 /-- The allow-rule of each producer (`details.source`). -/
 def rules : List (String × (Finding → Option String)) :=
@@ -764,10 +751,10 @@ def When.ofJson : Json → Except String When
 def When.toJson : When → Json
   | .always => .str "always"
   | .deviceOnly => .str "device_only"
-  | .named ns => Json.mkObj [("named", .arr (ns.map .str).toArray)]
-  | .namedOrGpu ns => Json.mkObj [("named_or_gpu", .arr (ns.map .str).toArray)]
+  | .named ns => Json.mkObj [("named", JsonUtil.jStrArr ns)]
+  | .namedOrGpu ns => Json.mkObj [("named_or_gpu", JsonUtil.jStrArr ns)]
   | .addressArg s => Json.mkObj [("address_arg", .str s)]
-  | .namedNumber p q => Json.mkObj [("named_number", .arr #[.str p, .str q])]
+  | .namedNumber p q => Json.mkObj [("named_number", JsonUtil.jStrArr [p, q])]
   | .namedKernelNumber n t m => Json.mkObj [("named_kernel_number", .arr #[.str n, .str t, .num m])]
   | .signature s => Json.mkObj [("signature", .str s)]
 
@@ -916,7 +903,7 @@ def whenHolds (f : Finding) : When → Bool
 /-- Whether finding `f` matches entry `kb`: `some` of the version checked (`none`: the
 recording does not tell it). `macos`: the macOS version of the analysis. -/
 def knownOne (f : Finding) (macos : String) (kb : KnownBug) : Option (Option String) :=
-  let owner := match get f.details "owner" with | .str s => s | _ => ""
+  let owner := JsonUtil.jStr f.details "owner"
   if !kb.kinds.contains f.kind || !kb.kernels.any (fnmatch f.kernel) then none
   else
     let (ok, version) :=
@@ -1053,18 +1040,10 @@ theorem gpu_validation_pass (f : Finding) (hs : source f = .str "gpu-validation"
     (h : violation f = none) :
     f.kind ∈ GPU_VALIDATION_KINDS ∧ f.tier = CONFIRMED ∧ isTrue (f.d "inputs_exact") = true ∧ truthy (f.d "raw") = true := by
   rw [violation_rule f "gpu-validation" gpuValidationRule ht ha hs (by simp [rules])] at h
-  unfold gpuValidationRule at h
-  split at h
-  · cases h
-  · rename_i h1
-    split at h
-    · cases h
-    · rename_i h2
-      split at h
-      · cases h
-      · rename_i h3
-        simp at h1 h2 h3
-        exact ⟨h1.1, h1.2, h2, h3⟩
+  have hall := firstFail_eq_none h
+  simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq,
+    Bool.and_eq_true, List.contains_iff_mem, beq_iff_eq] at hall
+  exact ⟨hall.1.1, hall.1.2, hall.2.1, hall.2.2⟩
 
 /-- Every loss `gridLosses` names comes from an axis of the launch (one of its first three)
 whose thread count is at least 2^32. -/
@@ -1124,11 +1103,10 @@ theorem gpu_nondeterminism_pass (f : Finding) (hs : source f = .str "gpu-nondete
     f.kind = "race" ∧ f.tier = CONFIRMED ∧ isTrue (f.d "inputs_exact") = true ∧
       truthy (f.d "buffers") = true := by
   rw [violation_rule f "gpu-nondeterminism" gpuNondeterminismRule ht ha hs (by simp [rules])] at h
-  by_cases h1 : (f.kind != "race" || f.tier != CONFIRMED) = true
-  · simp [gpuNondeterminismRule, h1] at h
-  · by_cases h2 : (!isTrue (f.d "inputs_exact") || !truthy (f.d "buffers")) = true
-    · simp [gpuNondeterminismRule, h1, h2] at h
-    · simp at h1 h2; exact ⟨h1.1, h1.2, h2.1, h2.2⟩
+  have hall := firstFail_eq_none h
+  simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq,
+    Bool.and_eq_true, beq_iff_eq] at hall
+  exact ⟨hall.1.1, hall.1.2, hall.2.1, hall.2.2⟩
 
 /-- An inter-dispatch race passes only for a relation observed unordered on M4 in one of its
 directions, with conflicting bytes. -/
@@ -1137,15 +1115,10 @@ theorem hazard_pass (f : Finding) (hs : source f = .str "hazard") (ha : appleCod
     f.kind = "dispatch-race" ∧ observedUnordered (f.d "relation") (f.d "directions") = true ∧
       truthy (f.d "bytes") = true := by
   rw [violation_rule f "hazard" hazardRule ht ha hs (by simp [rules])] at h
-  by_cases h1 : f.kind = "dispatch-race"
-  · by_cases h2 : observedUnordered (f.d "relation") (f.d "directions") = true
-    · by_cases h3 : truthy (f.d "bytes") = true
-      · exact ⟨h1, h2, h3⟩
-      · by_cases hrule : pyEq (f.d "rule") (.str (hazardWantRule (f.d "directions"))) = true
-        · simp [hazardRule, h1, h2, hrule, h3] at h
-        · simp [hazardRule, h1, h2, hrule] at h
-    · simp [hazardRule, h1, h2] at h
-  · simp [hazardRule, h1] at h
+  have hall := firstFail_eq_none h
+  simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq,
+    beq_iff_eq] at hall
+  exact ⟨hall.1, hall.2.1, hall.2.2.2.1⟩
 
 /-- Any specification-only finding (`usesMeasuredEvidence = false`) is supported by every profile. -/
 theorem HardwareProfile.supports_unmeasured (p : HardwareProfile) (f : Finding)
@@ -1214,18 +1187,6 @@ theorem hwGate_partial_caps_unverified (f : Finding) (fam mac bld chip : String)
     rcases ht with h | h <;> simp [h]
   simp [hwGate, hwGateWith, hp, hs, htier]
 
-/-- On an untested build every CONFIRMED/DEFINITE finding resting on a MEASURED rule becomes SUSPECT. -/
-theorem hwGate_untested_measured (f : Finding) (fam mac bld chip : String)
-    (hu : buildTested fam mac bld chip = false) (hm : usesMeasuredRule f = true)
-    (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
-    hwGate f fam mac bld chip = (true, SUSPECT) := by
-  have hnone : profileFor fam mac bld chip = none := by
-    unfold buildTested at hu
-    cases h : profileFor fam mac bld chip <;> simp [h] at hu ⊢
-  have htier : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
-    rcases ht with h | h <;> simp [h]
-  simp [hwGate, hwGateWith, usesMeasuredEvidence, hnone, hm, htier]
-
 /-- On an untested build every CONFIRMED/DEFINITE finding resting on measured hardware evidence
 (rule, source, or measurement tag) becomes SUSPECT. -/
 theorem hwGate_untested_measured_evidence (f : Finding) (fam mac bld chip : String)
@@ -1238,6 +1199,13 @@ theorem hwGate_untested_measured_evidence (f : Finding) (fam mac bld chip : Stri
   have htier : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
     rcases ht with h | h <;> simp [h]
   simp [hwGate, hwGateWith, hnone, hm, htier]
+
+/-- On an untested build every CONFIRMED/DEFINITE finding resting on a MEASURED rule becomes SUSPECT. -/
+theorem hwGate_untested_measured (f : Finding) (fam mac bld chip : String)
+    (hu : buildTested fam mac bld chip = false) (hm : usesMeasuredRule f = true)
+    (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
+    hwGate f fam mac bld chip = (true, SUSPECT) :=
+  hwGate_untested_measured_evidence f fam mac bld chip hu (by simp [usesMeasuredEvidence, hm]) ht
 
 /-- Findings that do not rest on measured hardware evidence are untouched by the hardware build gate. -/
 theorem hwGate_unmeasured (f : Finding) (fam mac bld chip : String)

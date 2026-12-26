@@ -1,7 +1,7 @@
 import Lean.Data.Json
 import AIRLean.Rec.Recording
 import AIRLean.Sem.Sparse
-import AIRLean.Check.Replay
+import AIRLean.Check.ReplayDefs
 
 /-!
 # The taint monitor's case, built from the launch

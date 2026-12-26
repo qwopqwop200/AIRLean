@@ -1,6 +1,7 @@
 import AIRLean.Taint.TaintNIFull
 import AIRLean.Sem.MonitorSound
 import AIRLean.Sem.Concrete
+import AIRLean.Sem.Mem
 import AIRLean.IR.CFG
 
 /-!

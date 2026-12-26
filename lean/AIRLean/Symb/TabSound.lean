@@ -1,7 +1,7 @@
 import AIRLean.Symb.Term
 import AIRLean.Symb.SVal
 import AIRLean.Symb.Exec
-import AIRLean.Symb.Solve
+import AIRLean.Symb.SolveProofs
 import AIRLean.Symb.Narrow
 import AIRLean.Sem.IntSpec
 import AIRLean.Sem.Eval

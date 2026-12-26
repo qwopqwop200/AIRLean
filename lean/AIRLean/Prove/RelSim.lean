@@ -1,3 +1,4 @@
+import AIRLean.Prove.RelSimDefs
 import AIRLean.Prove.LoopSummary
 import AIRLean.Prove.SweepDisjoint
 
@@ -779,22 +780,7 @@ end PairedLoops
 
 section MapFrameSec
 
-/-- Pointwise memory update at address `a`. -/
-def writeMem {A B : Type} [DecidableEq A] (m : A → B) (a : A) (v : B) : A → B :=
-  fun x => if x = a then v else m x
-
-/-- A pending store frame: an ordered log of `(address, value)` writes accumulated by a segment
-or loop iteration before rebasing onto a base memory. -/
-structure MapFrame (A B : Type) where
-  writes : List (A × B)
-  deriving Repr, BEq, Inhabited
-
 namespace MapFrame
-
-def empty {A B : Type} : MapFrame A B := ⟨[]⟩
-
-def append {A B : Type} (f1 f2 : MapFrame A B) : MapFrame A B :=
-  ⟨f1.writes ++ f2.writes⟩
 
 /-- Every address written by `frame` belongs to zone `Z`. -/
 def InZone {A B : Type} (frame : MapFrame A B) (Z : A → Prop) : Prop :=
@@ -811,10 +797,6 @@ theorem inZone_append {A B : Type} {f1 f2 : MapFrame A B} {Z : A → Prop}
   · exact h2 p hp2
 
 end MapFrame
-
-/-- Apply (rebase) a pending store frame onto a base memory `base`. -/
-def rebaseMem {A B : Type} [DecidableEq A] (frame : MapFrame A B) (base : A → B) : A → B :=
-  frame.writes.foldl (fun m kv => writeMem m kv.1 kv.2) base
 
 theorem rebaseMem_append {A B : Type} [DecidableEq A]
     (f1 f2 : MapFrame A B) (base : A → B) :
@@ -916,10 +898,6 @@ end MapFrameSec
 
 section ReorderSec
 
-/-- Run a list of unit effects `ks` sequentially on memory `m`. -/
-def runUnits {A B κ : Type} (eff : κ → (A → B) → (A → B)) (m : A → B) (ks : List κ) : A → B :=
-  ks.foldl (fun acc k => eff k acc) m
-
 /-- Unit `k` writes only its own `cells k` and scratch zone `Z`. -/
 def Writes {A B κ : Type} (eff : κ → (A → B) → (A → B))
     (cells : κ → A → Prop) (Z : A → Prop) : Prop :=
@@ -1003,33 +981,7 @@ theorem cover_nat (l : List Nat) (n : Nat) (hnd : l.Nodup) (hlt : ∀ a ∈ l, a
   rw [List.length_erase_of_mem (List.mem_range.mpr hm), List.length_range] at hle
   omega
 
-/-- A finite iteration-order bijection (`rank` / `count` permutation) on `Fin count`, mapping
-source iteration `i` to target execution order `rank i` with explicit inverse `inv`. -/
-structure IterBijection (count : Nat) where
-  rank : Fin count → Fin count
-  inv : Fin count → Fin count
-  left_inv : ∀ i, inv (rank i) = i
-  right_inv : ∀ j, rank (inv j) = j
-
 namespace IterBijection
-
-def id (count : Nat) : IterBijection count where
-  rank := fun i => i
-  inv := fun i => i
-  left_inv := fun _ => rfl
-  right_inv := fun _ => rfl
-
-def symm {count : Nat} (π : IterBijection count) : IterBijection count where
-  rank := π.inv
-  inv := π.rank
-  left_inv := π.right_inv
-  right_inv := π.left_inv
-
-def comp {count : Nat} (π2 π1 : IterBijection count) : IterBijection count where
-  rank := fun i => π2.rank (π1.rank i)
-  inv := fun j => π1.inv (π2.inv j)
-  left_inv := fun i => by simp [π2.left_inv, π1.left_inv]
-  right_inv := fun j => by simp [π1.right_inv, π2.right_inv]
 
 theorem rank_injective {count : Nat} (π : IterBijection count) {i j : Fin count}
     (h : π.rank i = π.rank j) : i = j := by
@@ -1071,10 +1023,6 @@ def ofRankInjective {count : Nat} (rank : Fin count → Fin count)
     right_inv := fun j => (findInv j).property }
 
 end IterBijection
-
-/-- Execute `n` indexed effects `0, 1, ..., n - 1` on initial state `m`. -/
-def runFin {M : Type} {n : Nat} (eff : Fin n → M → M) (m : M) : M :=
-  (List.finRange n).foldl (fun acc i => eff i acc) m
 
 private theorem finRange_map_nodup {n : Nat} (π : IterBijection n) :
     ((List.finRange n).map π.rank).Nodup := by
@@ -1204,10 +1152,6 @@ theorem iterBijection_mapFrame_equiv {A B : Type} [DecidableEq A] {n : Nat}
     (List.finRange n) ((List.finRange n).map π.rank)
     (List.nodup_finRange n) (finRange_map_nodup π) (finRange_map_mem_iff π) m
 
-/-- Additive reduction of `n` terms `term 0, ..., term (n - 1)` in a semiring `ops`. -/
-def reduceFin {α : Type} {n : Nat} (ops : SemiringOps α) (term : Fin n → α) (init : α) : α :=
-  (List.finRange n).foldl (fun acc i => ops.add acc (term i)) init
-
 /-- **Permutation invariance of commutative `SemiringLaw` reductions**: for any `SemiringLaw ops`
 with commutative `ops.add`, reducing `term : Fin n → α` in ANY bijective order `π : IterBijection n`
 yields the exact same accumulated value (both for `reduceFin` and for `LoopSummary.runAffineLoop`
@@ -1265,12 +1209,6 @@ end ReorderSec
 section LoopSummaryBridge
 
 /-! ### 7.1 Step-by-step affine loop vs closed-form `summarizeSteps` & chunked tiles -/
-
-/-- Execution state of a step-by-step affine recurrence loop (`pending` steps, `acc` value). -/
-structure AffineLoopState (α : Type) where
-  pending : List (α × α)
-  acc : α
-  deriving Repr, BEq
 
 /-- Domain predicate: the affine loop still has remaining steps. -/
 def affineLoopIn {α : Type} (s : AffineLoopState α) : Prop :=
@@ -1352,13 +1290,6 @@ theorem affineLoop_summary_regionRefines {α : Type} {ops : SemiringOps α} (law
         Rout := fun _ _ l r => l.pending = [] ∧ r.pending = [] ∧ l.acc = r.acc } :=
   RelSim.regionRefines (fun _ _ => affineLoop_summary_relSim law) (affineSummaryStep_det ops)
 
-/-- Execution state of a chunked/tiled affine loop: either a flat step list (baseline) or a list
-of tile chunks (candidate), sharing a uniform tagged state type for `RelSim` / `RegionRefines`. -/
-inductive TiledAffineState (α : Type) where
-  | flat (steps : List (α × α)) (acc : α)
-  | tiled (chunks : List (List (α × α))) (acc : α)
-  deriving Repr, BEq
-
 def tiledAffineIn {α : Type} : TiledAffineState α → Prop
   | .flat steps _ => steps ≠ []
   | .tiled chunks _ => chunks ≠ []
@@ -1422,11 +1353,6 @@ private theorem foldl_applySummary_chunks {α : Type} {ops : SemiringOps α} (la
     rw [← composeStep_apply law (summarizeSteps ops ch) s init]
     exact foldl_applySummary_chunks law rest (composeStep ops (summarizeSteps ops ch) s) init
 
-/-- Extract the accumulator value from a `TiledAffineState`. -/
-def TiledAffineState.getAcc {α : Type} : TiledAffineState α → α
-  | .flat _ x => x
-  | .tiled _ x => x
-
 /-- **Direct bridge (`LoopSummary.summarizeSteps_chunks` → `RegionRefines`)**:
 a flat affine loop over `chunks.flatten` refines to a tiled/chunked loop applying each tile's
 `summarizeSteps` summary, for ANY partition `chunks : List (List (α × α))`. -/
@@ -1450,21 +1376,9 @@ theorem affineLoop_chunks_regionRefines {α : Type} {ops : SemiringOps α} (law 
 
 /-! ### 7.2 Single-buffer sequential loop vs 2-slot double-buffered ping-pong pipeline -/
 
-/-- Tagged machine state comparing a single-buffer sequential tile loop (`seq`) against a
-2-slot double-buffered ping-pong pipeline (`pp` / `ppUnrolled2`). Notice the internal states
-differ completely (`PingPongState` carries `slot0`, `slot1`, `epoch`, `readSlot`, `writeSlot`). -/
-inductive PingPongMachineState (T Acc : Type) where
-  | seq (done : Bool) (n : Nat) (acc : Acc)
-  | pp (done : Bool) (n : Nat) (st : PingPongState T Acc)
-  deriving Repr, BEq
-
 def ppMachineIn {T Acc : Type} : PingPongMachineState T Acc → Prop
   | .seq done _ _ => done = false
   | .pp done _ _ => done = false
-
-def ppMachineAcc {T Acc : Type} : PingPongMachineState T Acc → Acc
-  | .seq _ _ a => a
-  | .pp _ _ st => st.acc
 
 /-- Sequential baseline region step: executes `runSequential loadTile consume acc n`. -/
 def ppSeqStep {T Acc : Type} (loadTile : Nat → T) (consume : Acc → T → Acc) :

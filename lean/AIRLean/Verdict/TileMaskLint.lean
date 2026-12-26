@@ -1,3 +1,4 @@
+import AIRLean.JsonUtil
 import AIRLean.IR.Syntax
 import AIRLean.IR.Parse
 import AIRLean.Verdict.Py
@@ -25,7 +26,7 @@ serves strictly as a lead for guard-band `NaN`/`Inf` replay or fuzzing to decide
 
 namespace AIRLean.Verdict.TileMaskLint
 
-open Lean AIRLean.IR
+open Lean AIRLean.IR AIRLean.JsonUtil
 
 /-- Canonical tier strings matching `AIRLean.Verdict.Guards`. -/
 def tierSuspect : String := "suspect"
@@ -75,12 +76,13 @@ def isFloatOrFloatVec : Ty → Bool
   | .vec _ (.float _) => true
   | _ => false
 
+private def tileLoadPrefixes : List String :=
+  ["air.simdgroup_matrix_load", "air.read_buffer", "air.load."]
+
 /-- True when `callee` is a Metal/AIR tile or matrix load intrinsic. -/
 def isTileLoadCallee (callee : String) : Bool :=
-  callee.startsWith "air.simdgroup_matrix_load" ||
-  (callee.startsWith "air.tensor." && Verdict.contains callee "load") ||
-  callee.startsWith "air.read_buffer" ||
-  callee.startsWith "air.load."
+  tileLoadPrefixes.any (fun p => callee.startsWith p) ||
+  (callee.startsWith "air.tensor." && Verdict.contains callee "load")
 
 /-- True when `i` is a tile load producing a local result `some r`:
 either a floating-point `load` instruction or a Metal tile/matrix load intrinsic call. -/
@@ -92,13 +94,13 @@ def isTileLoadInstr (i : Instr) : Option String :=
     if isTileLoadCallee callee then some r else none
   | _, _ => none
 
+private def fmaPrefixes : List String :=
+  ["llvm.fma.", "llvm.fmuladd.", "air.fma.",
+   "air.simdgroup_matrix_multiply_accumulate", "air.matmul2d"]
+
 /-- True when `callee` is an FMA / multiply-accumulate intrinsic. -/
 def isFmaCallee (callee : String) : Bool :=
-  callee.startsWith "llvm.fma." ||
-  callee.startsWith "llvm.fmuladd." ||
-  callee.startsWith "air.fma." ||
-  callee.startsWith "air.simdgroup_matrix_multiply_accumulate" ||
-  callee.startsWith "air.matmul2d"
+  fmaPrefixes.any (fun p => callee.startsWith p)
 
 /-- If `i` is an `fmul` or `fma` instruction producing a local result `some r`, return
 `(r, opKind, operands)`. -/
@@ -168,23 +170,26 @@ def passThroughOperands (op : Op) : List Value :=
   | .phi inc => inc.map (·.1)
   | _ => []
 
+private def collectOriginsStepOne (acc : List (String × LoadOrigin)) (i : Instr) :
+    List (String × LoadOrigin) :=
+  match isTileLoadInstr i with
+  | some r =>
+    if acc.any (fun p => p.1 == r) then acc
+    else (r, { loadRes := r, loadLine := i.line }) :: acc
+  | none =>
+    match i.res with
+    | some r =>
+      if acc.any (fun p => p.1 == r) then acc
+      else match firstOrigin acc (passThroughOperands i.op) with
+        | some orig => (r, orig) :: acc
+        | none => acc
+    | none => acc
+
 /-- Single forward pass collecting tile-load origins and propagating them through pass-through
 instructions. -/
 def collectOriginsStep (xs : List Instr) (env : List (String × LoadOrigin)) :
     List (String × LoadOrigin) :=
-  xs.foldl (fun acc i =>
-    match isTileLoadInstr i with
-    | some r =>
-      if acc.any (fun p => p.1 == r) then acc
-      else (r, { loadRes := r, loadLine := i.line }) :: acc
-    | none =>
-      match i.res with
-      | some r =>
-        if acc.any (fun p => p.1 == r) then acc
-        else match firstOrigin acc (passThroughOperands i.op) with
-          | some orig => (r, orig) :: acc
-          | none => acc
-      | none => acc) env
+  xs.foldl collectOriginsStepOne env
 
 /-- Bounded fixed-point dataflow provenance of tile-loaded values (2 passes handle forward defs
 plus loop-carried `phi` back-edges cleanly and totally). -/
@@ -263,19 +268,7 @@ private theorem collectOriginsStep_valid (xs : List Instr) :
     ∀ (ys : List Instr) (env : List (String × LoadOrigin)),
       (∀ y ∈ ys, y ∈ xs) →
       (∀ p ∈ env, ∃ ld ∈ xs, ld.line = p.2.loadLine ∧ isTileLoadInstr ld = some p.2.loadRes) →
-      ∀ p ∈ ys.foldl (fun acc i =>
-        match isTileLoadInstr i with
-        | some r =>
-          if acc.any (fun q => q.1 == r) then acc
-          else (r, { loadRes := r, loadLine := i.line }) :: acc
-        | none =>
-          match i.res with
-          | some r =>
-            if acc.any (fun q => q.1 == r) then acc
-            else match firstOrigin acc (passThroughOperands i.op) with
-              | some orig => (r, orig) :: acc
-              | none => acc
-          | none => acc) env,
+      ∀ p ∈ ys.foldl collectOriginsStepOne env,
         ∃ ld ∈ xs, ld.line = p.2.loadLine ∧ isTileLoadInstr ld = some p.2.loadRes := by
   intro ys
   induction ys with
@@ -289,6 +282,7 @@ private theorem collectOriginsStep_valid (xs : List Instr) :
     have hrest : ∀ z ∈ rest, z ∈ xs := fun z hz => hsub z (List.mem_cons_of_mem _ hz)
     apply ih _ hrest _ p hp
     intro q hq
+    unfold collectOriginsStepOne at hq
     cases hld : isTileLoadInstr y with
     | some r =>
       simp only [hld] at hq
@@ -392,12 +386,8 @@ def leadJson (x : TileMaskLead) : Json :=
   ]
 
 def answer (j : Json) : Except String Json := do
-  let text ← match Verdict.get j "text" with
-    | .str s => pure s
-    | _ => throw "tile-mask-leads: missing text"
-  let kernel : Option String := match Verdict.get j "kernel" with
-    | .str s => if s.isEmpty then none else some s
-    | _ => none
+  let text ← (reqStr j "text").mapError fun _ => "tile-mask-leads: missing text"
+  let kernel := jStrNE? j "kernel"
   match Parse.parseModule text.toUTF8 with
   | .error e => return Json.mkObj [("error", .str s!"line {e.line}: {e.msg}")]
   | .ok m =>

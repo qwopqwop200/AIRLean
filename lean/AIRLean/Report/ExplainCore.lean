@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 
 /-!
 # Pure Lean 4 Witness-Thread Backward Causal Slice & `explain-v1` Formatter
@@ -23,7 +23,7 @@ All definitions are total (zero `sorry`, zero `partial def`).
 
 namespace AIRLean.Report.ExplainCore
 
-open Lean
+open Lean AIRLean.JsonUtil
 
 /-! ## Core Trace & Slice Data Types -/
 
@@ -439,22 +439,18 @@ structure ExplainDoc where
   airPath : String := ""
   deriving Repr, BEq, DecidableEq
 
-private def optStrJson : Option String → Json
-  | some s => .str s
-  | none => .null
-
 def TraceStep.toJson (s : TraceStep) : Json :=
   Json.mkObj [
     ("pc", .num s.pc),
     ("line", .num s.line),
     ("op", .str s.op),
     ("instruction", .str s.instruction),
-    ("def_reg", optStrJson s.defReg),
-    ("use_regs", .arr (s.useRegs.map .str).toArray),
+    ("def_reg", jOptStr s.defReg),
+    ("use_regs", jStrArr s.useRegs),
     ("sync_kind", .str s.syncKind.toString),
-    ("addr", optStrJson s.addr),
-    ("value", optStrJson s.value),
-    ("src", optStrJson s.src)
+    ("addr", jOptStr s.addr),
+    ("value", jOptStr s.value),
+    ("src", jOptStr s.src)
   ]
 
 def SlicedStep.toJson (s : SlicedStep) : Json :=
@@ -463,12 +459,12 @@ def SlicedStep.toJson (s : SlicedStep) : Json :=
     ("line", .num s.step.line),
     ("op", .str s.step.op),
     ("instruction", .str s.step.instruction),
-    ("def_reg", optStrJson (effectiveDefReg s.step)),
-    ("use_regs", .arr ((effectiveUseRegs s.step).map .str).toArray),
+    ("def_reg", jOptStr (effectiveDefReg s.step)),
+    ("use_regs", jStrArr (effectiveUseRegs s.step)),
     ("sync_kind", .str (effectiveSyncKind s.step).toString),
-    ("addr", optStrJson s.step.addr),
-    ("value", optStrJson s.step.value),
-    ("src", optStrJson s.step.src),
+    ("addr", jOptStr s.step.addr),
+    ("value", jOptStr s.step.value),
+    ("src", jOptStr s.step.src),
     ("role", .str s.role.toString)
   ]
 
@@ -486,15 +482,13 @@ def FindingInfo.toJson (f : FindingInfo) : Json :=
 def renderExplainV1Json (doc : ExplainDoc) : Json :=
   let faultJson : Json :=
     if doc.hit then
-      match doc.target with
-      | some t =>
+      jOpt (fun t =>
         Json.mkObj [
           ("line", .num t.line),
           ("instruction", .str t.instruction),
           ("kind", .str (match doc.finding with | some f => f.kind | none => t.op)),
-          ("src", optStrJson t.src)
-        ]
-      | none => .null
+          ("src", jOptStr t.src)
+        ]) doc.target
     else .null
   Json.mkObj [
     ("schema", .str "airlean-explain"),
@@ -503,11 +497,11 @@ def renderExplainV1Json (doc : ExplainDoc) : Json :=
     ("recording", .str doc.recording),
     ("seq", .num doc.seq),
     ("kernel", .str doc.kernel),
-    ("finding", match doc.finding with | some f => f.toJson | none => .null),
+    ("finding", jOpt FindingInfo.toJson doc.finding),
     ("hit", .bool doc.hit),
     ("steps", .arr (doc.steps.map TraceStep.toJson).toArray),
     ("fault", faultJson),
-    ("notes", .arr (doc.notes.map .str).toArray),
+    ("notes", jStrArr doc.notes),
     ("air_path", .str doc.airPath),
     ("causal_slice", .arr (doc.causalSliceSteps.map SlicedStep.toJson).toArray)
   ]
@@ -541,35 +535,14 @@ def renderExplainPlainText (doc : ExplainDoc) : String :=
   let airLines := if doc.airPath.isEmpty then [] else [s!"AIR: {doc.airPath}"]
   "\n".intercalate (hdr ++ sliceLines ++ noteLines ++ airLines)
 
-/-! ## JSON Parsing Helpers -/
-
-private def jGet (j : Json) (k : String) : Json :=
-  (j.getObjVal? k).toOption.getD .null
-
-private def jStr (j : Json) (k : String) (d : String := "") : String :=
-  match jGet j k with | .str s => s | _ => d
-
-private def jOptStr (j : Json) (k : String) : Option String :=
-  match jGet j k with | .str s => some s | _ => none
-
-private def jNat (j : Json) (k : String) (d : Nat := 0) : Nat :=
-  match jGet j k with
-  | .num ⟨m, 0⟩ => if m ≥ 0 then m.toNat else d
-  | _ => d
-
-private def jStrList (j : Json) (k : String) : List String :=
-  match jGet j k with
-  | .arr xs => xs.toList.filterMap fun | .str s => some s | _ => none
-  | _ => []
+/-! ## JSON Parsing -/
 
 def TraceStep.fromJson (j : Json) : TraceStep :=
-  let defReg := match jOptStr j "defReg" with | some s => some s | none => jOptStr j "def_reg"
+  let defReg := (jStr? j "defReg").orElse fun _ => jStr? j "def_reg"
   let useRegs :=
     let u1 := jStrList j "useRegs"
     if !u1.isEmpty then u1 else jStrList j "use_regs"
-  let syncRaw :=
-    let s1 := jStr j "syncKind"
-    if !s1.isEmpty then s1 else jStr j "sync_kind"
+  let syncRaw := (jStrNE? j "syncKind").getD (jStr j "sync_kind")
   { pc := jNat j "pc"
     line := jNat j "line"
     op := jStr j "op"
@@ -577,8 +550,8 @@ def TraceStep.fromJson (j : Json) : TraceStep :=
     defReg
     useRegs
     syncKind := SyncKind.ofString syncRaw
-    addr := jOptStr j "addr"
-    value := jOptStr j "value"
-    src := jOptStr j "src" }
+    addr := jStr? j "addr"
+    value := jStr? j "value"
+    src := jStr? j "src" }
 
 end AIRLean.Report.ExplainCore

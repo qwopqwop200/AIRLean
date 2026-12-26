@@ -209,21 +209,7 @@ theorem sig_real {k : Option Fmt} {x : Elem} (h : (sigOf k x).isSome) : x.real k
   | some f =>
     cases f with
     | float => simp at h
-    | half =>
-      simp only at h
-      split at h
-      · rename_i hs
-        obtain ⟨s, hsig⟩ := Option.isSome_iff_exists.mp h
-        have hne := formatSignature_ne hsig
-        obtain ⟨w, y, hw, _, -⟩ := signature_near hsig
-        simp only [beq_iff_eq] at hs
-        simp only [Elem.real, isNanPair, hs]
-        simp only [scaled] at hw
-        split at hw
-        · cases hw
-        · simp_all <;> omega
-      · simp at h
-    | bfloat =>
+    | half | bfloat =>
       simp only at h
       split at h
       · rename_i hs

@@ -1,6 +1,6 @@
 import AIRLean.Symb.SymEvalAux
 import AIRLean.Symb.Simp
-import AIRLean.Symb.Solve
+import AIRLean.Symb.SolveProofs
 import AIRLean.Sem.IntVProof
 
 /-!

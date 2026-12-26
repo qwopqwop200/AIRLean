@@ -1,10 +1,10 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.IR.Parse
 import AIRLean.Verdict.Assumptions
 import AIRLean.Verdict.BarrierLint
 import AIRLean.Verdict.FeatureCheck
-import AIRLean.Verdict.PrecisionLint
-import AIRLean.Overflow.ShiftAlignCheck
+import AIRLean.Verdict.PrecisionLintDefs
+import AIRLean.Overflow.ShiftAlignCheckDefs
 
 namespace AIRLean.Verdict.OptGate
 
@@ -32,7 +32,7 @@ Key invariants proved below:
 * `decide_monotone_strict`: enabling `strict` never weakens a `reject`/`unverified` into `accept`.
 -/
 
-open Lean
+open Lean AIRLean.JsonUtil
 
 /-- Equivalence status reported by `proveCheck --equiv`. -/
 inductive EquivStatus where
@@ -154,16 +154,15 @@ def OptGateReq.tierAllowed (req : OptGateReq) : Bool :=
 
 /-- Explicit list of verification scope relaxations and bypass flags present in `req`. -/
 def disclosedGaps (req : OptGateReq) : List String :=
-  (if req.allowNoop then ["allow-noop"] else []) ++
-  (if req.uncomparedCount > 0 then ["uncompared-buffers"] else []) ++
-  (if req.fastMath then ["fast-math"] else []) ++
-  (match req.equivTier with
-   | .bitExact => []
-   | .idealReal => ["equiv-tier:ideal-real"]
-   | .boundedError => ["equiv-tier:bounded-error"]) ++
-  (if req.skipProve then ["skip-prove"] else []) ++
-  (if !req.strict then ["mode:fast"] else []) ++
-  (if !req.rejectSuspect && req.suspectSafety > 0 then ["suspect-ignored"] else [])
+  ([(req.allowNoop, "allow-noop"),
+    (req.uncomparedCount > 0, "uncompared-buffers"),
+    (req.fastMath, "fast-math"),
+    (req.equivTier == .idealReal, "equiv-tier:ideal-real"),
+    (req.equivTier == .boundedError, "equiv-tier:bounded-error"),
+    (req.skipProve, "skip-prove"),
+    (!req.strict, "mode:fast"),
+    (!req.rejectSuspect && req.suspectSafety > 0, "suspect-ignored")].filterMap
+      fun (c, lbl) => if c then some lbl else none)
 
 /-- True when a verification bypass or relaxation taints strict assurance (`allow_noop`,
 `skip_prove`, or non-strict `fast` mode). -/
@@ -296,79 +295,46 @@ theorem decide_strict_accept_requires_proved (req : OptGateReq)
     | unknown => simp [he, hstrict] at h
     | skipped => simp [he, hstrict] at h
 
+private theorem decide_reject_of_hard_ne {req : OptGateReq} (hne : hardRejectReasons req ≠ []) :
+    (decide req).verdict = .reject := by
+  unfold decide
+  cases hh : hardRejectReasons req with
+  | nil => exact absurd hh hne
+  | cons _ _ => rfl
+
 /-- A specification SHA-256 mismatch unconditionally produces `reject`. -/
 theorem decide_spec_digest_mismatch_rejects (req : OptGateReq)
     (h : req.specSha256Mismatch = true) :
-    (decide req).verdict = .reject := by
-  unfold decide
-  have hne : hardRejectReasons req ≠ [] := by
-    intro hnil
-    have := ((hardRejectReasons_nil_iff req).mp hnil).1
-    simp [h] at this
-  have his : (hardRejectReasons req).isEmpty = false := by
-    cases hh : hardRejectReasons req with
-    | nil => exact absurd hh hne
-    | cons _ _ => rfl
-  simp [his]
+    (decide req).verdict = .reject :=
+  decide_reject_of_hard_ne fun hnil => by
+    have := ((hardRejectReasons_nil_iff req).mp hnil).1; simp [h] at this
 
 /-- Compilation failure unconditionally produces `reject`. -/
 theorem decide_compile_fail_rejects (req : OptGateReq)
     (h : req.compileOk = false) :
-    (decide req).verdict = .reject := by
-  unfold decide
-  have hne : hardRejectReasons req ≠ [] := by
-    intro hnil
-    have := ((hardRejectReasons_nil_iff req).mp hnil).2.1
-    simp [h] at this
-  have his : (hardRejectReasons req).isEmpty = false := by
-    cases hh : hardRejectReasons req with
-    | nil => exact absurd hh hne
-    | cons _ _ => rfl
-  simp [his]
+    (decide req).verdict = .reject :=
+  decide_reject_of_hard_ne fun hnil => by
+    have := ((hardRejectReasons_nil_iff req).mp hnil).2.1; simp [h] at this
 
 /-- Any strong (`DEFINITE`/`CONFIRMED`) safety bug unconditionally produces `reject`. -/
 theorem decide_safety_bug_rejects (req : OptGateReq)
     (h : req.strongSafety > 0) :
-    (decide req).verdict = .reject := by
-  unfold decide
-  have hne : hardRejectReasons req ≠ [] := by
-    intro hnil
-    have := ((hardRejectReasons_nil_iff req).mp hnil).2.2.1
-    omega
-  have his : (hardRejectReasons req).isEmpty = false := by
-    cases hh : hardRejectReasons req with
-    | nil => exact absurd hh hne
-    | cons _ _ => rfl
-  simp [his]
+    (decide req).verdict = .reject :=
+  decide_reject_of_hard_ne fun hnil => by
+    have := ((hardRejectReasons_nil_iff req).mp hnil).2.2.1; omega
 
 /-- Any concrete differential mismatch unconditionally produces `reject`. -/
 theorem decide_diff_mismatch_rejects (req : OptGateReq)
     (h : req.diffMismatch = true) :
-    (decide req).verdict = .reject := by
-  unfold decide
-  have hne : hardRejectReasons req ≠ [] := by
-    intro hnil
-    have := ((hardRejectReasons_nil_iff req).mp hnil).2.2.2.2.1
-    simp [h] at this
-  have his : (hardRejectReasons req).isEmpty = false := by
-    cases hh : hardRejectReasons req with
-    | nil => exact absurd hh hne
-    | cons _ _ => rfl
-  simp [his]
+    (decide req).verdict = .reject :=
+  decide_reject_of_hard_ne fun hnil => by
+    have := ((hardRejectReasons_nil_iff req).mp hnil).2.2.2.2.1; simp [h] at this
 
 /-- Any Lean-refuted equivalence counterexample unconditionally produces `reject`. -/
 theorem decide_equiv_refuted_rejects (req : OptGateReq)
     (h : req.equivStatus = .refuted) :
-    (decide req).verdict = .reject := by
-  unfold decide
-  have hne : hardRejectReasons req ≠ [] := by
-    intro hnil
-    exact ((hardRejectReasons_nil_iff req).mp hnil).2.2.2.2.2.1 h
-  have his : (hardRejectReasons req).isEmpty = false := by
-    cases hh : hardRejectReasons req with
-    | nil => exact absurd hh hne
-    | cons _ _ => rfl
-  simp [his]
+    (decide req).verdict = .reject :=
+  decide_reject_of_hard_ne fun hnil => ((hardRejectReasons_nil_iff req).mp hnil).2.2.2.2.2.1 h
 
 /-- In `strict` mode, an unproved or skipped equivalence never yields `accept`. -/
 theorem decide_strict_unproved_never_accepts (req : OptGateReq)
@@ -461,35 +427,18 @@ theorem assumptions_all_known (req : OptGateReq) :
 
 /-! ## JSON codecs for `verdictcheck` (`opt_gate` and `opt_lint`) -/
 
-private def getBool (j : Json) (k : String) (d : Bool) : Except String Bool :=
-  match j.getObjVal? k with
-  | .error _ => pure d
-  | .ok .null => pure d
-  | .ok (.bool b) => pure b
-  | .ok v => throw s!"opt_gate: {k} is not a bool: {v.compress}"
+private def optVal {α} (p : Json → Option α) (ty : String) (j : Json) (k : String) (d : α) : Except String α :=
+  match jGet? j k with
+  | none | some .null => pure d
+  | some v => match p v with
+    | some x => pure x
+    | none => throw s!"opt_gate: {k} is not a {ty}: {v.compress}"
 
-private def getNat (j : Json) (k : String) (d : Nat) : Except String Nat :=
-  match j.getObjVal? k with
-  | .error _ => pure d
-  | .ok .null => pure d
-  | .ok v =>
-    match v.getInt? with
-    | .ok i => if i ≥ 0 then pure i.toNat else throw s!"opt_gate: {k} is negative"
-    | .error _ => throw s!"opt_gate: {k} is not an int: {v.compress}"
-
-private def getStr (j : Json) (k : String) (d : String) : Except String String :=
-  match j.getObjVal? k with
-  | .error _ => pure d
-  | .ok .null => pure d
-  | .ok (.str s) => pure s
-  | .ok v => throw s!"opt_gate: {k} is not a string: {v.compress}"
-
+private def getBool := optVal asBool? "bool"
+private def getNat := optVal asNat? "non-negative int"
+private def getStr := optVal asStr? "string"
 private def getOptStr (j : Json) (k : String) : Except String (Option String) :=
-  match j.getObjVal? k with
-  | .error _ => pure none
-  | .ok .null => pure none
-  | .ok (.str s) => pure (if s.isEmpty then none else some s)
-  | .ok v => throw s!"opt_gate: {k} is not a string: {v.compress}"
+  (getStr j k "").map fun s => if s.isEmpty then none else some s
 
 def OptGateReq.ofJson (j : Json) : Except String OptGateReq := do
   let compileOk ← getBool j "compile_ok" false
@@ -527,20 +476,19 @@ def OptGateReq.ofJson (j : Json) : Except String OptGateReq := do
 abbrev OptGateReq.fromJson? := OptGateReq.ofJson
 
 def OptGateRes.toJson (r : OptGateRes) : Json :=
-  let digestFields : List (String × Json) :=
-    (match r.baselineSha256 with | some h => [("baseline_sha256", .str h)] | none => []) ++
-    (match r.candidateSha256 with | some h => [("candidate_sha256", .str h)] | none => []) ++
-    (match r.specSha256 with | some h => [("spec_sha256", .str h)] | none => [])
-  let optDigest : List (String × Json) :=
-    if digestFields.isEmpty then [] else [("digests", Json.mkObj digestFields)]
+  let digestFields :=
+    jOptField "baseline_sha256" .str r.baselineSha256 ++
+    jOptField "candidate_sha256" .str r.candidateSha256 ++
+    jOptField "spec_sha256" .str r.specSha256
+  let optDigest := if digestFields.isEmpty then [] else [("digests", Json.mkObj digestFields)]
   Json.mkObj ([
     ("verdict", .str r.verdict.toString),
     ("accepted", .bool (r.verdict == .accept)),
     ("exit_code", .num r.verdict.exitCode),
-    ("reasons", .arr (r.reasons.map fun x => .str x.toString).toArray),
+    ("reasons", jStrArr (r.reasons.map RejectReason.toString)),
     ("tainted", .bool r.tainted),
-    ("disclosed_gaps", .arr (r.disclosedGaps.map .str).toArray),
-    ("assumptions", .arr (r.assumptions.map .str).toArray),
+    ("disclosed_gaps", jStrArr r.disclosedGaps),
+    ("assumptions", jStrArr r.assumptions),
     ("assurance_badge", .str r.badge.toString),
     ("decider", .str "verdictcheck:opt_gate")
   ] ++ optDigest)
@@ -558,12 +506,8 @@ private def shiftOpStr : AIRLean.IR.BinOp → String
 /-- Combined Lean static lint + feature-matrix query (`op = "opt_lint"`) on an AIR `.ll` module:
 runs `PrecisionLint`, `BarrierLint`, `ShiftAlignCheck`, and `FeatureCheck` in one call. -/
 def answerLint (j : Json) : Except String Json := do
-  let text ← match j.getObjVal? "text" with
-    | .ok (.str s) => pure s
-    | _ => throw "opt_lint: text is not a string"
-  let kernel? : Option String := match j.getObjVal? "kernel" with
-    | .ok (.str s) => if s.isEmpty then none else some s
-    | _ => none
+  let text ← (reqStr j "text").mapError ("opt_lint: " ++ ·)
+  let kernel? := jStrNE? j "kernel"
   let m ← match AIRLean.IR.Parse.parseModule text.toUTF8 with
     | .ok m => pure m
     | .error e => throw s!"opt_lint: parse failed at line {e.line}: {e.msg}"
@@ -587,7 +531,7 @@ def answerLint (j : Json) : Except String Json := do
   let barJson := barLeads.flatMap fun (kn, ls) => ls.map fun l => Json.mkObj [
     ("kernel", .str kn),
     ("line", .num l.line),
-    ("barriers", .arr (l.barriers.map (.num ·)).toArray)
+    ("barriers", jNatArr l.barriers)
   ]
   let shiftJson := shiftLeads.map fun s => Json.mkObj [
     ("function", .str s.func),

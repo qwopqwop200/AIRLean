@@ -1,4 +1,4 @@
-import AIRLean.Hazard.CmdOrderFast
+import AIRLean.Hazard.CmdOrderFastDefs
 
 /-!
 # Runtime hash-set well-formedness check (`Hazard/CmdOrderExactDefs`)

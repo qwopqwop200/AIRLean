@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.Rec.Sha256
 import AIRLean.Verdict.StopReasons
 import AIRLean.Engine.ShardMerge
@@ -22,6 +22,7 @@ All definitions are total (zero `sorry`, zero `partial def`, standard 3 axioms o
 namespace AIRLean.Engine.FindingsCore
 
 open Lean
+open AIRLean.JsonUtil
 open AIRLean.Engine.ShardMerge (Tier)
 
 /-! ## Core finding and suppression structures -/
@@ -629,29 +630,6 @@ def summarizeJournal (hdrValid : Bool) (entries : List JournalEntry) : JournalSu
 
 /-! ## JSON codecs for `EngineCmd` -/
 
-private def getF (j : Json) (k : String) : Json :=
-  (j.getObjVal? k).toOption.getD .null
-
-private def jStrD (j : Json) (d : String := "") : String :=
-  match j with
-  | .str s => s
-  | _ => d
-
-private def jOptStr (j : Json) : Option String :=
-  match j with
-  | .str s => if s.isEmpty then none else some s
-  | _ => none
-
-private def jNatD (j : Json) (d : Nat := 0) : Nat :=
-  match j with
-  | .num ⟨m, 0⟩ => if m ≥ 0 then m.toNat else d
-  | _ => d
-
-private def jBoolD (j : Json) (d : Bool := false) : Bool :=
-  match j with
-  | .bool b => b
-  | _ => d
-
 /-- Parse a JSON number representing milliseconds into integer microseconds (`ms * 1000`). -/
 def parseMsToUs (j : Json) : Nat :=
   match j with
@@ -668,24 +646,18 @@ def usToMsJson (us : Nat) : Json :=
   .num ⟨(us : Int), 3⟩
 
 def EngineFinding.fromJson (j : Json) : EngineFinding :=
-  let det := getF j "details"
-  let supReason :=
-    match getF j "suppressed_reason" with
-    | .str s => s
-    | _ =>
-      match getF det "suppressed" with
-      | .str s => s
-      | _ => ""
-  let sup := jBoolD (getF j "suppressed") false || !supReason.isEmpty
-  { tier := Tier.ofString (jStrD (getF j "tier") "suspect")
-    kind := jStrD (getF j "kind") ""
-    kernel := jStrD (getF j "kernel") ""
-    rule := jStrD (getF j "rule") (jStrD (getF det "rule") "")
-    line := jNatD (getF j "line") 0
-    src := jStrD (getF j "src") ""
-    airAnchor := jStrD (getF j "air_anchor") (jStrD (getF det "air_anchor") "")
-    message := jStrD (getF j "message") ""
-    owner := jStrD (getF j "owner") (jStrD (getF det "owner") "")
+  let det := jGet j "details"
+  let supReason := jStr j "suppressed_reason" (jStr det "suppressed")
+  let sup := jBool j "suppressed" || !supReason.isEmpty
+  { tier := Tier.ofString (jStr j "tier" "suspect")
+    kind := jStr j "kind"
+    kernel := jStr j "kernel"
+    rule := jStr j "rule" (jStr det "rule")
+    line := jNat j "line"
+    src := jStr j "src"
+    airAnchor := jStr j "air_anchor" (jStr det "air_anchor")
+    message := jStr j "message"
+    owner := jStr j "owner" (jStr det "owner")
     suppressed := sup
     suppressedReason := supReason }
 
@@ -706,12 +678,12 @@ def EngineFinding.toJson (f : EngineFinding) : Json :=
   ]
 
 def SuppressionRule.fromJson (j : Json) : SuppressionRule :=
-  { reason := jStrD (getF j "reason") ""
-    fingerprint := jOptStr (getF j "fingerprint")
-    kind := jOptStr (getF j "kind")
-    kernel := jOptStr (getF j "kernel")
-    rule := jOptStr (getF j "rule")
-    expired := jBoolD (getF j "expired") false }
+  { reason := jStr j "reason"
+    fingerprint := jStrNE? j "fingerprint"
+    kind := jStrNE? j "kind"
+    kernel := jStrNE? j "kernel"
+    rule := jStrNE? j "rule"
+    expired := jBool j "expired" }
 
 def FindingGroup.toJson (g : FindingGroup) : Json :=
   Json.mkObj [
@@ -727,14 +699,14 @@ def FindingGroup.toJson (g : FindingGroup) : Json :=
 
 def StageTiming.fromJson (j : Json) : StageTiming :=
   let durUs :=
-    match (j.getObjVal? "duration_us").toOption with
-    | some v => jNatD v 0
-    | none => parseMsToUs (getF j "duration_ms")
-  { stage := jStrD (getF j "stage") (jStrD (getF j "name") "unknown")
+    match jGet? j "duration_us" with
+    | some v => (asNat? v).getD 0
+    | none => parseMsToUs (jGet j "duration_ms")
+  { stage := jStr j "stage" (jStr j "name" "unknown")
     durationUs := durUs
-    rssBytes := jNatD (getF j "peak_rss_bytes") (jNatD (getF j "rss_bytes") 0)
-    calls := jNatD (getF j "calls") 1
-    stopReason := jStrD (getF j "stop_reason") "ok" }
+    rssBytes := jNat j "peak_rss_bytes" (jNat j "rss_bytes")
+    calls := jNat j "calls" 1
+    stopReason := jStr j "stop_reason" "ok" }
 
 def TimingStats.toJson (s : TimingStats) : Json :=
   Json.mkObj [

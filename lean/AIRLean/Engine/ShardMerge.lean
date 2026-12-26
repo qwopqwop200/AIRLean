@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 
 /-!
 # Pure Lean 4 Sharded Report Merger (`AIRLean.Engine.ShardMerge`)
@@ -18,6 +18,7 @@ All definitions are total (zero `sorry`, zero `partial def`, standard 3 axioms o
 namespace AIRLean.Engine.ShardMerge
 
 open Lean
+open AIRLean.JsonUtil
 
 /-! ## Tiers and canonical ordering -/
 
@@ -578,48 +579,25 @@ theorem shardComplete_range {total : Nat} (hpos : 0 < total) :
 
 /-! ## JSON codecs for `EngineCmd` -/
 
-private def getObjField (j : Json) (k : String) : Json :=
-  (j.getObjVal? k).toOption.getD .null
-
-private def jNat (j : Json) (default : Nat := 0) : Nat :=
-  match j with
-  | .num ⟨m, 0⟩ => if m ≥ 0 then m.toNat else default
-  | _ => default
-
-private def jStr (j : Json) (default : String := "") : String :=
-  match j with
-  | .str s => s
-  | _ => default
-
-private def jBool (j : Json) (default : Bool := false) : Bool :=
-  match j with
-  | .bool b => b
-  | _ => default
-
-private def jStrList (j : Json) : List String :=
-  match j with
-  | .arr a => a.toList.filterMap (fun x => match x with | .str s => some s | _ => none)
-  | _ => []
-
 def ShardFinding.fromJson (j : Json) : ShardFinding :=
-  let det := getObjField j "details"
-  let sup := jBool (getObjField j "suppressed") false ||
-    match getObjField det "suppressed" with
+  let det := jGet j "details"
+  let sup := jBool j "suppressed" ||
+    match jGet det "suppressed" with
     | .bool true => true
     | .str s => !s.isEmpty
     | _ => false
-  { kind := jStr (getObjField j "kind") "unknown"
-    tier := Tier.ofString (jStr (getObjField j "tier") "suspect")
-    kernel := jStr (getObjField j "kernel") ""
-    line := jNat (getObjField j "line") 0
-    message := jStr (getObjField j "message") ""
-    rule := jStr (getObjField j "rule") (jStr (getObjField det "rule") "")
-    code := jStr (getObjField j "code") (jStr (getObjField det "code") "")
-    src := jStr (getObjField j "src") ""
-    address := jStr (getObjField j "address") ""
-    dispatchOrigin := jStr (getObjField j "dispatch_origin") ""
+  { kind := jStr j "kind" "unknown"
+    tier := Tier.ofString (jStr j "tier" "suspect")
+    kernel := jStr j "kernel"
+    line := jNat j "line"
+    message := jStr j "message"
+    rule := jStr j "rule" (jStr det "rule")
+    code := jStr j "code" (jStr det "code")
+    src := jStr j "src"
+    address := jStr j "address"
+    dispatchOrigin := jStr j "dispatch_origin"
     suppressed := sup
-    group := jNat (getObjField j "group") 0 }
+    group := jNat j "group" }
 
 def ShardFinding.toJson (f : ShardFinding) : Json :=
   Json.mkObj [
@@ -637,23 +615,21 @@ def ShardFinding.toJson (f : ShardFinding) : Json :=
     ("group", .num f.group)
   ]
 
+private def countField (j : Json) (k fallback : String) : Nat :=
+  match jGet j k with
+  | .arr a => a.size
+  | .num n => (asNat? (.num n)).getD 0
+  | _ => jNat j fallback
+
 def CoverageCounters.fromJson (j : Json) : CoverageCounters :=
-  let sampledN := match getObjField j "sampled" with
-    | .arr a => a.size
-    | .num ⟨m, 0⟩ => if m ≥ 0 then m.toNat else 0
-    | _ => jNat (getObjField j "sampled_count") 0
-  let tlN := match getObjField j "time_limited" with
-    | .arr a => a.size
-    | .num ⟨m, 0⟩ => if m ≥ 0 then m.toNat else 0
-    | _ => jNat (getObjField j "time_limited_count") 0
-  { launches := jNat (getObjField j "launches") 0
-    full := jNat (getObjField j "full") 0
-    generatedInputs := jNat (getObjField j "generated_inputs") 0
-    represented := jNat (getObjField j "represented") 0
-    fromCache := jNat (getObjField j "from_cache") 0
-    appleReplayed := jNat (getObjField j "apple_replayed") 0
-    sampledCount := sampledN
-    timeLimitedCount := tlN }
+  { launches := jNat j "launches"
+    full := jNat j "full"
+    generatedInputs := jNat j "generated_inputs"
+    represented := jNat j "represented"
+    fromCache := jNat j "from_cache"
+    appleReplayed := jNat j "apple_replayed"
+    sampledCount := countField j "sampled" "sampled_count"
+    timeLimitedCount := countField j "time_limited" "time_limited_count" }
 
 def CoverageCounters.toJson (c : CoverageCounters) : Json :=
   Json.mkObj [
@@ -668,31 +644,25 @@ def CoverageCounters.toJson (c : CoverageCounters) : Json :=
   ]
 
 private def parseCountObj (j : Json) : List (String × Nat) :=
-  match j with
-  | .obj m => m.toList.map (fun (k, v) => (k, jNat v 0))
-  | _ => []
+  (jObjEntries j).map fun (k, v) => (k, (asNat? v).getD 0)
 
 def ShardReport.fromJson (j : Json) : ShardReport :=
-  let shardObj := getObjField j "shard"
-  let covObj := getObjField j "coverage"
-  let statusObj := getObjField j "status"
-  let findings := match getObjField j "findings" with
-    | .arr a => a.toList.map ShardFinding.fromJson
-    | _ => []
-  let stops :=
-    let s1 := parseCountObj (getObjField j "stop_reasons")
-    let s2 := parseCountObj (getObjField covObj "not_analysed")
-    mergeCountList s1 s2
-  { shardIndex := jNat (getObjField shardObj "index") (jNat (getObjField j "shard_index") 0)
-    shardTotal := jNat (getObjField shardObj "total") (jNat (getObjField j "shard_total") 1)
+  let shardObj := jGet j "shard"
+  let covObj := jGet j "coverage"
+  let statusObj := jGet j "status"
+  let findings := (jArr j "findings").map ShardFinding.fromJson
+  let stops := mergeCountList (parseCountObj (jGet j "stop_reasons"))
+    (parseCountObj (jGet covObj "not_analysed"))
+  { shardIndex := jNat shardObj "index" (jNat j "shard_index")
+    shardTotal := jNat shardObj "total" (jNat j "shard_total" 1)
     findings := findings
     coverage := CoverageCounters.fromJson covObj
     stopReasons := stops
-    notes := jStrList (getObjField j "notes")
-    toolFailures := jStrList (getObjField statusObj "tool_failures")
-    untrusted := jStrList (getObjField statusObj "untrusted")
-    interrupted := jBool (getObjField statusObj "interrupted") false
-    exitCode := jNat (getObjField j "exit_code") 0 }
+    notes := jStrList j "notes"
+    toolFailures := jStrList statusObj "tool_failures"
+    untrusted := jStrList statusObj "untrusted"
+    interrupted := jBool statusObj "interrupted"
+    exitCode := jNat j "exit_code" }
 
 def MergedReport.toJson (m : MergedReport) : Json :=
   Json.mkObj [
@@ -702,13 +672,13 @@ def MergedReport.toJson (m : MergedReport) : Json :=
     ("findings", .arr (m.findings.map ShardFinding.toJson).toArray),
     ("coverage", m.coverage.toJson),
     ("stop_reasons", Json.mkObj (m.stopReasons.map (fun (k, v) => (k, Json.num v)))),
-    ("notes", .arr (m.notes.map Json.str).toArray),
+    ("notes", jStrArr m.notes),
     ("shards", Json.mkObj [
       ("total", .num m.shardTotal),
-      ("indices", .arr (m.shardIndices.map (fun (n : Nat) => Json.num n)).toArray),
+      ("indices", jNatArr m.shardIndices),
       ("complete", .bool m.shardsComplete),
-      ("missing", .arr (m.missingShardIndices.map (fun (n : Nat) => Json.num n)).toArray),
-      ("duplicates", .arr (m.duplicateShardIndices.map (fun (n : Nat) => Json.num n)).toArray)
+      ("missing", jNatArr m.missingShardIndices),
+      ("duplicates", jNatArr m.duplicateShardIndices)
     ]),
     ("summary", Json.mkObj [
       ("total", .num m.findings.length),
@@ -718,8 +688,8 @@ def MergedReport.toJson (m : MergedReport) : Json :=
     ]),
     ("status", Json.mkObj [
       ("interrupted", .bool m.interrupted),
-      ("untrusted", .arr (m.untrusted.map Json.str).toArray),
-      ("tool_failures", .arr (m.toolFailures.map Json.str).toArray)
+      ("untrusted", jStrArr m.untrusted),
+      ("tool_failures", jStrArr m.toolFailures)
     ])
   ]
 

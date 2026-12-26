@@ -1,4 +1,4 @@
-import AIRLean.Model.Epoch
+import AIRLean.Model.BarriersDefs
 
 /-!
 # Barrier progress and barrier divergence (deadlock)
@@ -45,17 +45,7 @@ set_option linter.unusedSectionVars false
 
 universe u
 
-/-- An instruction: non-blocking step, or threadgroup barrier at call site `t`. -/
-inductive Instr (T : Type u) where
-  | op
-  | bar (t : T)
-
 variable {ι T : Type u}
-
-/-- Reflexive-transitive closure. -/
-inductive ReflTransGen {β : Type u} (r : β → β → Prop) (a : β) : β → Prop
-  | refl : ReflTransGen r a a
-  | tail {b c : β} : ReflTransGen r a b → r b c → ReflTransGen r a c
 
 theorem ReflTransGen.head {β : Type u} {r : β → β → Prop} {a b c : β} (hab : r a b)
     (hbc : ReflTransGen r b c) : ReflTransGen r a c := by
@@ -68,11 +58,6 @@ theorem ReflTransGen.trans {β : Type u} {r : β → β → Prop} {a b c : β}
   induction hbc with
   | refl => exact hab
   | tail _ h ih => exact ReflTransGen.tail ih h
-
-/-- A finite type: a list holding every element. -/
-class Enum (ι : Type u) where
-  elems : List ι
-  complete : ∀ i, i ∈ elems
 
 theorem sum_le_sum {β : Type u} (f g : β → Nat) :
     ∀ (l : List β), (∀ x ∈ l, f x ≤ g x) → (l.map f).sum ≤ (l.map g).sum
@@ -94,16 +79,6 @@ theorem sum_lt_sum {β : Type u} (f g : β → Nat) :
     · omega
     · have := sum_lt_sum f g l (fun x hx => h x (List.mem_cons_of_mem _ hx)) ⟨x, hx, hlt⟩
       omega
-
-def Instr.site : Instr T → Option T
-  | .op => none
-  | .bar t => some t
-
-/-- The barrier call sites of an instruction list, in order. -/
-def sites (l : List (Instr T)) : List T := l.filterMap Instr.site
-
-/-- Number of barriers among the first `k` instructions. -/
-def nb (l : List (Instr T)) (k : Nat) : Nat := (sites (l.take k)).length
 
 /-! ## Counting lemmas -/
 
@@ -169,38 +144,7 @@ theorem exists_stuck {β : Type u} {R : β → β → Prop} (μ : β → Nat)
 /-! ## The two schedulers -/
 
 section Sched
-variable [Enum ι] [DecidableEq ι] (prog : ι → List (Instr T))
-
-/-- The instruction thread `i` is at (`none`: returned). -/
-def cur (pc : ι → Nat) (i : ι) : Option (Instr T) := (prog i)[pc i]?
-
-/-- Metal-specification scheduler. -/
-inductive SStep : (ι → Nat) → (ι → Nat) → Prop
-  | op {pc : ι → Nat} {i : ι} : cur prog pc i = some .op → SStep pc (upd pc i (pc i + 1))
-  | bar {pc : ι → Nat} : (∀ i, ∃ t, cur prog pc i = some (.bar t)) → SStep pc (fun i => pc i + 1)
-
-/-- Apple-GPU / interpreter scheduler: returned threads do not block barriers. -/
-inductive AStep : (ι → Nat) → (ι → Nat) → Prop
-  | op {pc : ι → Nat} {i : ι} : cur prog pc i = some .op → AStep pc (upd pc i (pc i + 1))
-  | bar {pc : ι → Nat} : (∃ i t, cur prog pc i = some (.bar t)) →
-      (∀ i, cur prog pc i = none ∨ ∃ t, cur prog pc i = some (.bar t)) →
-      AStep pc (fun i => if cur prog pc i = none then pc i else pc i + 1)
-
-/-- All threads have returned. -/
-def Done (pc : ι → Nat) : Prop := ∀ i, cur prog pc i = none
-
-/-- No step is possible. -/
-def Stuck (R : (ι → Nat) → (ι → Nat) → Prop) (pc : ι → Nat) : Prop := ∀ pc', ¬ R pc pc'
-
-/-- Every thread has passed the same number of barriers. -/
-def Sync (pc : ι → Nat) : Prop := ∀ i j, nb (prog i) (pc i) = nb (prog j) (pc j)
-
-def start : ι → Nat := fun _ => 0
-
-/-- Remaining work: decreases with every step of either scheduler. -/
-def remaining (pc : ι → Nat) : Nat := (Enum.elems.map fun i => (prog i).length - pc i).sum
-
-variable {prog}
+variable [Enum ι] [DecidableEq ι] {prog : ι → List (Instr T)}
 
 theorem lt_of_cur {pc : ι → Nat} {i : ι} {x : Instr T} (h : cur prog pc i = some x) :
     pc i < (prog i).length :=

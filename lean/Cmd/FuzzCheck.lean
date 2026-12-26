@@ -1,5 +1,6 @@
 import AIRLean.Fuzz.More
 import AIRLean.Verdict.Seal
+import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.FuzzCheck
 
@@ -10,11 +11,10 @@ answers each with one line, `id verdict lo=.. hi=.. bound=.. why=..`, `verdict` 
 `confirmed`, `within`, `unchecked`. Batch: one process, many requests, output flushed per line.
 -/
 
-partial def loop (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
-  let line ← inp.getLine
-  if line.isEmpty then return
-  let l := line.trimAsciiEnd.toString
-  unless l.isEmpty do
+open AIRLean.Cmd.JsonRpc
+
+def main : IO Unit :=
+  runLinesUnitIO fun l => do
     let ans := AIRLean.Fuzz.answerAll l
     let ans ←
       if (ans.splitOn " ").getD 1 "" == "confirmed" then
@@ -29,11 +29,6 @@ partial def loop (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
           pure s!"{id} unchecked why=seal-error: {msg}"
       else
         pure ans
-    out.putStrLn ans
-    out.flush
-  loop inp out
-
-def main : IO Unit := do
-  loop (← IO.getStdin) (← IO.getStdout)
+    pure (some ans)
 
 end AIRLean.Cmd.FuzzCheck

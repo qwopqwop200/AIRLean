@@ -2,7 +2,7 @@ import AIRLean.IR.Syntax
 import AIRLean.IR.CFG
 import AIRLean.Sem.Value
 import Std.Data.HashMap
-import AIRLean.Sem.Paged
+import AIRLean.Sem.PagedDefs
 
 /-!
 # The taint monitor's shadows and transfer functions

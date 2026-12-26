@@ -1,85 +1,25 @@
+import AIRLean.Fuzz.NumDefs
 import AIRLean.Bounds.ErrorBounds
 
 /-!
 # Exact numbers for the fuzz check
 
-The fuzz check (`AIRLean.Fuzz.Check`, `lake exe airlean-bin fuzzcheck`) recomputes the exact reference of a
-failing output element from the input values. This file holds the numbers it computes with.
-
-* `decode` — a binary64 bit pattern as an exact `Rat` (or NaN, ±inf). The fuzzer sends every
-  input and output value as the bit pattern of its exact float64 conversion (binary16, bfloat16
-  and binary32 values are all exact in binary64).
-* `dn`, `up` — rounding a `Rat` down and up to a multiple of `2^-p` (`dn_le`, `le_up`), so that
-  interval endpoints stay short.
-* `term`, `psum`, `tail` — the Taylor series of the exponential. `exp x` is the limit of
-  `psum x m`; `tail` proves that once `2 |x| ≤ n + 2` every later partial sum is within
-  `2 |term x (n + 1)|` of `psum x n`. `expRun` encloses `term` and `psum` in rounded intervals
-  (`expRun_sound`), so `expEncl x` holds `psum x m` for every large `m`, hence the limit.
-* `sqrtEncl` — `lo, hi ≥ 0` with `lo² ≤ q ≤ hi²` (checked when computed), so `sqrt q ∈ [lo, hi]`.
-
-What links this to real numbers: `exp x` is defined as the limit of its partial sums, and `sqrt q`
-as the `y ≥ 0` with `y² = q`; Lean proves the statements about partial sums and squares above.
-Lean core has no real numbers, so these steps are the analysis facts the check rests on
-(docs/lean.md): a limit of a sequence that stays in a closed interval lies in it; `exp` is
-positive and increasing (`Check.logIv`, `Check.expFast` below `-128`); `exp (2y) = (exp y)²`
-(`Check.expHalve`); `exp y ≤ 1 + y + y²` for `0 ≤ y ≤ 1` (`Check.expHi`).
+Soundness proofs for the exact-number interval enclosures (`dn_le`, `le_up`, `tail`, `psum_near`,
+`Iv.mem_scale`, `Iv.mem_add`, `expRun_sound`, `expEncl_sound`, `sqrtCheck_sound`). Runtime
+definitions live in `AIRLean.Fuzz.NumDefs`.
 -/
 
 namespace AIRLean.Fuzz
 open AIRLean.ErrorBounds
 
-/-! ## Floats -/
-
-/-- A float value: a finite number (`-0` is `0`), NaN or an infinity. -/
-inductive FV where
-  | num (q : Rat)
-  | nan
-  | inf (neg : Bool)
-  deriving Inhabited
-
-/-- `2 ^ e` for an integer `e`. -/
-def pow2 (e : Int) : Rat :=
-  if 0 ≤ e then ((2 ^ e.toNat : Nat) : Rat) else mkRat 1 (2 ^ (-e).toNat)
-
-/-- The value of a binary64 bit pattern. -/
-def decode (b : UInt64) : FV :=
-  let e := ((b >>> 52) &&& 0x7ff).toNat
-  let m := (b &&& 0xfffffffffffff).toNat
-  let neg := b >>> 63 == 1
-  if e == 0x7ff then (if m == 0 then .inf neg else .nan)
-  else
-    let v : Rat := if e == 0 then (m : Rat) * pow2 (-1074) else ((m + 2 ^ 52 : Nat) : Rat) * pow2 ((e : Int) - 1075)
-    .num (if neg then -v else v)
-
 /-! ## Rounding to a grid -/
-
-/-- `q` rounded down to a multiple of `2^-p`. -/
-def dn (p : Nat) (q : Rat) : Rat := (q.toDyadic p).toRat
-
-/-- `q` rounded up to a multiple of `2^-p`. -/
-def up (p : Nat) (q : Rat) : Rat := -dn p (-q)
 
 theorem dn_le (p : Nat) (q : Rat) : dn p q ≤ q := Rat.toRat_toDyadic_le
 
 theorem le_up (p : Nat) (q : Rat) : q ≤ up p q := by
   have := dn_le p (-q); unfold up; grind
 
-/-- A closed interval `[lo, hi]`. -/
-structure Iv where
-  lo : Rat
-  hi : Rat
-  deriving Inhabited
-
-/-- `q ∈ I`. -/
-def Iv.Mem (I : Iv) (q : Rat) : Prop := I.lo ≤ q ∧ q ≤ I.hi
-
-/-- The interval of the exact `q`. -/
-def Iv.pt (q : Rat) : Iv := ⟨q, q⟩
-
 theorem Iv.mem_pt (q : Rat) : (Iv.pt q).Mem q := ⟨Rat.le_refl, Rat.le_refl⟩
-
-/-- An upper bound of `|q|` over the interval. -/
-def Iv.mag (I : Iv) : Rat := max (ab I.lo) (ab I.hi)
 
 theorem Iv.ab_le_mag {I : Iv} {q : Rat} (h : I.Mem q) : ab q ≤ I.mag := by
   have := le_ab I.hi; have := neg_le_ab I.lo; have := le_ab I.lo; have := neg_le_ab I.hi
@@ -87,16 +27,6 @@ theorem Iv.ab_le_mag {I : Iv} {q : Rat} (h : I.Mem q) : ab q ≤ I.mag := by
   exact ab_le (by grind) (by grind)
 
 /-! ## The exponential series -/
-
-/-- The Taylor terms of `exp` at `x`: `x^k / k!`. -/
-def term (x : Rat) : Nat → Rat
-  | 0 => 1
-  | k + 1 => term x k * (x / (k + 1))
-
-/-- The partial sums `Σ_{j ≤ k} x^j / j!`. -/
-def psum (x : Rat) : Nat → Rat
-  | 0 => 1
-  | k + 1 => psum x k + term x (k + 1)
 
 theorem ab_div_nat (x : Rat) (k : Nat) : ab (x / (k + 1)) = ab x / (k + 1) := by
   have hk : (0 : Rat) < k + 1 := by have := Rat.natCast_nonneg (a := k); grind
@@ -146,12 +76,6 @@ theorem psum_near {x : Rat} {n : Nat} (hx : 2 * ab x ≤ n + 2) (m : Nat) :
 
 /-! ## Interval evaluation of the series -/
 
-/-- `[lo, hi] * c` for a constant `c`, rounded outward to the `2^-p` grid. -/
-def Iv.scale (p : Nat) (I : Iv) (c : Rat) : Iv :=
-  let a := I.lo * c
-  let b := I.hi * c
-  ⟨dn p (min a b), up p (max a b)⟩
-
 theorem Iv.mem_scale {p : Nat} {I : Iv} {q : Rat} (c : Rat) (h : I.Mem q) :
     (I.scale p c).Mem (q * c) := by
   obtain ⟨h1, h2⟩ := h
@@ -164,25 +88,11 @@ theorem Iv.mem_scale {p : Nat} {I : Iv} {q : Rat} (c : Rat) (h : I.Mem q) :
     simp only [Rat.mul_neg] at *
     constructor <;> simp only [Iv.scale] <;> grind
 
-/-- `I + J`, rounded outward. -/
-def Iv.add (p : Nat) (I J : Iv) : Iv := ⟨dn p (I.lo + J.lo), up p (I.hi + J.hi)⟩
-
 theorem Iv.mem_add {p : Nat} {I J : Iv} {a b : Rat} (ha : I.Mem a) (hb : J.Mem b) :
     (I.add p J).Mem (a + b) := by
   have := dn_le p (I.lo + J.lo); have := le_up p (I.hi + J.hi)
   obtain ⟨_, _⟩ := ha; obtain ⟨_, _⟩ := hb
   constructor <;> simp only [Iv.add] <;> grind
-
-/-- Walk the series from `k` (enclosures `t ∋ term x k`, `s ∋ psum x k`) until `2 |x| ≤ k + 2`
-and the next term is below `tol`, at most `fuel` steps. Returns `k`, the enclosure of
-`psum x k` and that of `term x (k + 1)`. -/
-def expRun (p : Nat) (x tol : Rat) : Nat → Nat → Iv → Iv → Option (Nat × Iv × Iv)
-  | fuel, k, t, s =>
-    let t' := t.scale p (x / (k + 1))
-    if 2 * ab x ≤ k + 2 ∧ 2 * t'.mag ≤ tol then some (k, s, t')
-    else match fuel with
-      | 0 => none
-      | f + 1 => expRun p x tol f (k + 1) t' (s.add p t')
 
 theorem expRun_sound {p : Nat} {x tol : Rat} :
     ∀ (fuel k : Nat) (t s : Iv), t.Mem (term x k) → s.Mem (psum x k) →
@@ -204,12 +114,6 @@ theorem expRun_sound {p : Nat} {x tol : Rat} :
     · have ht' : (t.scale p (x / (k + 1))).Mem (term x (k + 1)) := Iv.mem_scale _ ht
       exact ih (k + 1) _ _ ht' (Iv.mem_add hs ht') h
 
-/-- An enclosure of `exp x`: computed at grid `2^-p` until the tail is below `tol`. -/
-def expEncl (p : Nat) (x tol : Rat) (fuel : Nat) : Option Iv :=
-  match expRun p x tol fuel 0 (Iv.pt 1) (Iv.pt 1) with
-  | some (_, s, t) => some ⟨s.lo - 2 * t.mag, s.hi + 2 * t.mag⟩
-  | none => none
-
 /-- **Exponential enclosure.** Every partial sum of the series of `exp x` from some index on
 lies in `expEncl`, so its limit `exp x` does. -/
 theorem expEncl_sound {p : Nat} {x tol : Rat} {fuel : Nat} {I : Iv}
@@ -228,15 +132,6 @@ theorem expEncl_sound {p : Nat} {x tol : Rat} {fuel : Nat} {I : Iv}
   · cases h
 
 /-! ## Square roots -/
-
-/-- `[lo, hi]` if `0 ≤ lo ≤ hi`, `lo² ≤ q ≤ hi²`: then `sqrt q ∈ [lo, hi]`. -/
-def sqrtCheck (q lo hi : Rat) : Option Iv :=
-  if 0 ≤ lo ∧ lo ≤ hi ∧ lo * lo ≤ q ∧ q ≤ hi * hi then some ⟨lo, hi⟩ else none
-
-/-- An enclosure of `sqrt q` on the `2^-p` grid (from the integer square root, then checked). -/
-def sqrtEncl (p : Nat) (q : Rat) : Option Iv :=
-  let s := Nat.sqrt (q * ((4 ^ p : Nat) : Rat)).floor.toNat
-  sqrtCheck q (mkRat s (2 ^ p)) (mkRat (s + 1) (2 ^ p))
 
 /-- Squaring is increasing on `[0, ∞)`: the enclosure holds the `y ≥ 0` with `y² = q`. -/
 theorem sqrtCheck_sound {q lo hi y : Rat} {I : Iv} (h : sqrtCheck q lo hi = some I) (hy : 0 ≤ y)

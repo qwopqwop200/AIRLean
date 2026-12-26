@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.Verdict.HwProfiles
 
 /-!
@@ -28,7 +28,7 @@ Evaluates a recorded `LaunchMeta` across all `HardwareProfile`s in `AIRLean.Verd
 
 namespace AIRLean.Verdict.PortabilityCheck
 
-open Lean
+open Lean AIRLean.JsonUtil
 open AIRLean.Verdict
 
 /-- Recorded launch metadata audited for cross-chip Apple Silicon portability. -/
@@ -241,40 +241,27 @@ theorem portabilityCheck_monotone_tg_fail (p : HardwareProfile) (m1 m2 : LaunchM
 
 /-! ## JSON Codecs -/
 
-private def getBoolD (j : Json) (k : String) (d : Bool) : Except String Bool :=
-  match j.getObjVal? k with
-  | .error _ | .ok .null => .ok d
-  | .ok (.bool b) => .ok b
-  | .ok v => .error s!"PortabilityCheck: {k} is not a bool: {v.compress}"
+private def optVal {α} (p : Json → Option α) (ty : String) (j : Json) (k : String) (d : α) : Except String α :=
+  match jGet? j k with
+  | none | some .null => .ok d
+  | some v => match p v with
+    | some x => .ok x
+    | none => .error s!"PortabilityCheck: {k} is not a {ty}: {v.compress}"
 
-private def getOptBool (j : Json) (k : String) : Except String (Option Bool) :=
-  match j.getObjVal? k with
-  | .error _ | .ok .null => .ok none
-  | .ok (.bool b) => .ok (some b)
-  | .ok v => .error s!"PortabilityCheck: {k} is not a bool: {v.compress}"
-
-private def getNatD (j : Json) (k : String) (d : Nat) : Except String Nat :=
-  match j.getObjVal? k with
-  | .error _ | .ok .null => .ok d
-  | .ok (.num n) =>
-    if n.exponent == 0 && n.mantissa ≥ 0 then .ok n.mantissa.toNat
-    else .error s!"PortabilityCheck: {k} is not a non-negative integer"
-  | .ok v => .error s!"PortabilityCheck: {k} is not an integer: {v.compress}"
+private def getBoolD := optVal asBool? "bool"
+private def getNatD := optVal asNat? "non-negative integer"
+private def getOptBool := optVal (fun v => (asBool? v).map some) "bool"
 
 def LaunchMeta.ofJson? (j : Json) : Except String LaunchMeta := do
-  let staticTgBytes ← getNatD j "static_tg_bytes" 0
-  let dynamicTgBytes ← getNatD j "dynamic_tg_bytes" 0
-  let usesBfloat16 ← getBoolD j "uses_bfloat16" false
-  let usesF32SubnormalSensitive ← getBoolD j "uses_f32_subnormal_sensitive" false
-  let usesTgLockstep ← getBoolD j "uses_tg_lockstep" false
-  let usesRelaxedMp ← getBoolD j "uses_relaxed_mp" false
-  let usesNax ← getBoolD j "uses_nax" false
-  let maxThreadsPerTg ← getNatD j "max_threads_per_tg" 1
-  let sourceFtz ← getOptBool j "source_ftz"
-  .ok {
-    staticTgBytes, dynamicTgBytes, usesBfloat16, usesF32SubnormalSensitive,
-    usesTgLockstep, usesRelaxedMp, usesNax, maxThreadsPerTg, sourceFtz
-  }
+  .ok { staticTgBytes := ← getNatD j "static_tg_bytes" 0,
+        dynamicTgBytes := ← getNatD j "dynamic_tg_bytes" 0,
+        usesBfloat16 := ← getBoolD j "uses_bfloat16" false,
+        usesF32SubnormalSensitive := ← getBoolD j "uses_f32_subnormal_sensitive" false,
+        usesTgLockstep := ← getBoolD j "uses_tg_lockstep" false,
+        usesRelaxedMp := ← getBoolD j "uses_relaxed_mp" false,
+        usesNax := ← getBoolD j "uses_nax" false,
+        maxThreadsPerTg := ← getNatD j "max_threads_per_tg" 1,
+        sourceFtz := ← getOptBool j "source_ftz" none }
 
 def ProfilePortabilityResult.toJson (r : ProfilePortabilityResult) : Json :=
   Json.mkObj [
@@ -282,14 +269,14 @@ def ProfilePortabilityResult.toJson (r : ProfilePortabilityResult) : Json :=
     ("chip", .str r.chip),
     ("family", .str r.family),
     ("compatible", .bool r.compatible),
-    ("hard_issues", .arr (r.hardIssues.map fun i => .str i.toString).toArray),
-    ("advisory_issues", .arr (r.advisoryIssues.map fun i => .str i.toString).toArray)
+    ("hard_issues", jStrArr (r.hardIssues.map PortabilityIssueKind.toString)),
+    ("advisory_issues", jStrArr (r.advisoryIssues.map PortabilityIssueKind.toString))
   ]
 
 def PortabilityReport.toJson (rep : PortabilityReport) : Json :=
   Json.mkObj [
     ("all_compatible", .bool rep.allCompatible),
-    ("incompatible_profiles", .arr (rep.incompatibleProfiles.map .str).toArray),
+    ("incompatible_profiles", jStrArr rep.incompatibleProfiles),
     ("results", .arr (rep.results.map ProfilePortabilityResult.toJson).toArray)
   ]
 

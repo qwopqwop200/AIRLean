@@ -1,16 +1,18 @@
 import Lean.Data.Json
+import AIRLean.JsonUtil
 import Std.Data.HashMap
 import Std.Data.HashSet
 import AIRLean.IR.Syntax
 import AIRLean.IR.CFG
-import AIRLean.Prove.SweepDisjoint
+import AIRLean.Prove.SweepDisjointDefs
 import AIRLean.Symb.DiffBound
-import AIRLean.Overflow.ShiftAlignCheck
+import AIRLean.Overflow.ShiftAlignCheckDefs
 import AIRLean.Verdict.BarrierLint
 import AIRLean.Check.Race
 
 namespace AIRLean.Prove.UniversalSafety
 open Lean (Json)
+open AIRLean.JsonUtil
 open AIRLean.IR
 open AIRLean.Prove.SweepDisjoint
 open AIRLean.Symb
@@ -797,51 +799,9 @@ def checkUniversalSafetyB (cert : UniversalSafetyCert) : Bool :=
   cert.loops.all checkLoopTerminatesB
 
 
-private def jGetField (j : Json) (k : String) : Except String Json :=
-  j.getObjVal? k
-
-
-private def jGetNat (j : Json) (k : String) : Except String Nat := do
-  let v ← jGetField j k
-  v.getNat?
-
-
-private def jGetNatD (j : Json) (k : String) (d : Nat) : Except String Nat :=
-  match j.getObjVal? k with
-  | .error _ => pure d
-  | .ok .null => pure d
-  | .ok v => v.getNat?
-
-
-private def jGetInt (j : Json) (k : String) : Except String Int := do
-  let v ← jGetField j k
-  v.getInt?
-
-
-private def jGetStr (j : Json) (k : String) : Except String String := do
-  let v ← jGetField j k
-  v.getStr?
-
-
-private def jGetStrD (j : Json) (k : String) (d : String) : Except String String :=
-  match j.getObjVal? k with
-  | .error _ => pure d
-  | .ok .null => pure d
-  | .ok v => v.getStr?
-
-
-private def jGetBoolD (j : Json) (k : String) (d : Bool) : Except String Bool :=
-  match j.getObjVal? k with
-  | .error _ => pure d
-  | .ok .null => pure d
-  | .ok v => v.getBool?
-
-
-private def jGetArrD (j : Json) (k : String) : Except String (Array Json) :=
-  match j.getObjVal? k with
-  | .error _ => pure #[]
-  | .ok .null => pure #[]
-  | .ok v => v.getArr?
+private def optD {α : Type} (j : Json) (k : String) (d : α) (req : Json → String → Except String α) :
+    Except String α :=
+  if (jFirst? j [k]).isNone then .ok d else req j k
 
 
 def AffineAccess.toJson (a : AffineAccess) : Json :=
@@ -859,15 +819,15 @@ def AffineAccess.toJson (a : AffineAccess) : Json :=
 
 def AffineAccess.ofJson? (j : Json) : Except String AffineAccess := do
   pure
-    { bufSlot := ← jGetNatD j "bufSlot" 0
-      base := ← jGetNatD j "base" 0
-      strideTid := ← jGetNat j "strideTid"
-      strideIter := ← jGetNatD j "strideIter" 0
-      offset := ← jGetNatD j "offset" 0
-      elemBytes := ← jGetNat j "elemBytes"
-      bufBytes := ← jGetNat j "bufBytes"
-      isWrite := ← jGetBoolD j "isWrite" false
-      alignBytes := ← jGetNatD j "alignBytes" 1 }
+    { bufSlot := ← optD j "bufSlot" 0 reqNat
+      base := ← optD j "base" 0 reqNat
+      strideTid := ← reqNat j "strideTid"
+      strideIter := ← optD j "strideIter" 0 reqNat
+      offset := ← optD j "offset" 0 reqNat
+      elemBytes := ← reqNat j "elemBytes"
+      bufBytes := ← reqNat j "bufBytes"
+      isWrite := ← optD j "isWrite" false reqBool
+      alignBytes := ← optD j "alignBytes" 1 reqNat }
 
 
 def DiffConstraint.toJson (c : DiffConstraint) : Json :=
@@ -875,7 +835,7 @@ def DiffConstraint.toJson (c : DiffConstraint) : Json :=
 
 
 def DiffConstraint.ofJson? (j : Json) : Except String DiffConstraint := do
-  pure { lhs := ← jGetNat j "lhs", rhs := ← jGetNat j "rhs", bound := ← jGetInt j "bound" }
+  pure { lhs := ← reqNat j "lhs", rhs := ← reqNat j "rhs", bound := ← reqInt j "bound" }
 
 
 def DiffBoundOobCert.toJson (c : DiffBoundOobCert) : Json :=
@@ -883,18 +843,19 @@ def DiffBoundOobCert.toJson (c : DiffBoundOobCert) : Json :=
     [ ("guardCs", .arr (c.guardCs.map DiffConstraint.toJson))
     , ("addrVar", .num c.addrVar)
     , ("boundVar", .num c.boundVar)
-    , ("cycle", .arr (c.cycle.map fun (i : Nat) => Json.num i).toArray) ]
+    , ("cycle", jNatArr c.cycle) ]
 
 
 def DiffBoundOobCert.ofJson? (j : Json) : Except String DiffBoundOobCert := do
-  let gArr ← jGetArrD j "guardCs"
-  let gs ← gArr.mapM DiffConstraint.ofJson?
-  let cycArr ← jGetArrD j "cycle"
-  let cyc ← cycArr.toList.mapM Json.getNat?
+  let gs ← (← optD j "guardCs" [] reqArr).mapM DiffConstraint.ofJson?
+  let cyc ← (← optD j "cycle" [] reqArr).mapM fun v =>
+    match asNat? v with
+    | some n => .ok n
+    | none => .error s!"'cycle': expected non-negative integer, got {v.compress}"
   pure
-    { guardCs := gs
-      addrVar := ← jGetNat j "addrVar"
-      boundVar := ← jGetNat j "boundVar"
+    { guardCs := gs.toArray
+      addrVar := ← reqNat j "addrVar"
+      boundVar := ← reqNat j "boundVar"
       cycle := cyc }
 
 
@@ -911,13 +872,13 @@ def ThreadWriteSpec.toJson (w : ThreadWriteSpec) : Json :=
 
 def ThreadWriteSpec.ofJson? (j : Json) : Except String ThreadWriteSpec := do
   pure
-    { alloc := ← jGetNat j "alloc"
-      addrSpace := ← jGetNatD j "addrSpace" 1
-      base := ← jGetNatD j "base" 0
-      strideTid := ← jGetNat j "strideTid"
-      spanBytes := ← jGetNat j "spanBytes"
-      isWrite := ← jGetBoolD j "isWrite" true
-      epoch := ← jGetNatD j "epoch" 0 }
+    { alloc := ← reqNat j "alloc"
+      addrSpace := ← optD j "addrSpace" 1 reqNat
+      base := ← optD j "base" 0 reqNat
+      strideTid := ← reqNat j "strideTid"
+      spanBytes := ← reqNat j "spanBytes"
+      isWrite := ← optD j "isWrite" true reqBool
+      epoch := ← optD j "epoch" 0 reqNat }
 
 
 def BarrierEpochSpec.toJson (b : BarrierEpochSpec) : Json :=
@@ -925,7 +886,7 @@ def BarrierEpochSpec.toJson (b : BarrierEpochSpec) : Json :=
 
 
 def BarrierEpochSpec.ofJson? (j : Json) : Except String BarrierEpochSpec := do
-  pure { epoch := ← jGetNat j "epoch", memFlags := ← jGetNat j "memFlags" }
+  pure { epoch := ← reqNat j "epoch", memFlags := ← reqNat j "memFlags" }
 
 
 def LoopDir.toJson : LoopDir → Json
@@ -950,17 +911,16 @@ def LoopMeasureCert.toJson (c : LoopMeasureCert) : Json :=
 
 
 def LoopMeasureCert.ofJson? (j : Json) : Except String LoopMeasureCert := do
-  let dir ← match j.getObjVal? "dir" with
-    | .error _ => pure LoopDir.ascending
-    | .ok .null => pure LoopDir.ascending
-    | .ok v => LoopDir.ofJson? v
+  let dir ← match jFirst? j ["dir"] with
+    | none => pure LoopDir.ascending
+    | some v => LoopDir.ofJson? v
   pure
-    { loopName := ← jGetStrD j "loopName" ""
+    { loopName := ← optD j "loopName" "" reqStr
       dir := dir
-      initBound := ← jGetInt j "initBound"
-      stepDelta := ← jGetInt j "stepDelta"
-      exitBound := ← jGetInt j "exitBound"
-      bitWidth := ← jGetNatD j "bitWidth" 64 }
+      initBound := ← reqInt j "initBound"
+      stepDelta := ← reqInt j "stepDelta"
+      exitBound := ← reqInt j "exitBound"
+      bitWidth := ← optD j "bitWidth" 64 reqNat }
 
 
 def UniversalSafetyCert.toJson (cert : UniversalSafetyCert) : Json :=
@@ -977,25 +937,20 @@ def UniversalSafetyCert.toJson (cert : UniversalSafetyCert) : Json :=
 
 
 def UniversalSafetyCert.ofJson? (j : Json) : Except String UniversalSafetyCert := do
-  let accArr ← jGetArrD j "accesses"
-  let accs ← accArr.toList.mapM AffineAccess.ofJson?
-  let dbArr ← jGetArrD j "diffBounds"
-  let dbs ← dbArr.toList.mapM DiffBoundOobCert.ofJson?
-  let wrArr ← jGetArrD j "writes"
-  let wrs ← wrArr.toList.mapM ThreadWriteSpec.ofJson?
-  let barArr ← jGetArrD j "barriers"
-  let bars ← barArr.toList.mapM BarrierEpochSpec.ofJson?
-  let lpArr ← jGetArrD j "loops"
-  let lps ← lpArr.toList.mapM LoopMeasureCert.ofJson?
+  let accs ← (← optD j "accesses" [] reqArr).mapM AffineAccess.ofJson?
+  let dbs ← (← optD j "diffBounds" [] reqArr).mapM DiffBoundOobCert.ofJson?
+  let wrs ← (← optD j "writes" [] reqArr).mapM ThreadWriteSpec.ofJson?
+  let bars ← (← optD j "barriers" [] reqArr).mapM BarrierEpochSpec.ofJson?
+  let lps ← (← optD j "loops" [] reqArr).mapM LoopMeasureCert.ofJson?
   pure
-    { kernel := ← jGetStr j "kernel"
-      gridDim := ← jGetNat j "gridDim"
-      maxIter := ← jGetNatD j "maxIter" 1
+    { kernel := ← reqStr j "kernel"
+      gridDim := ← reqNat j "gridDim"
+      maxIter := ← optD j "maxIter" 1 reqNat
       accesses := accs
       diffBounds := dbs
       writes := wrs
       barriers := bars
-      useEpochDrf := ← jGetBoolD j "useEpochDrf" false
+      useEpochDrf := ← optD j "useEpochDrf" false reqBool
       loops := lps }
 
 
@@ -1032,8 +987,8 @@ def UniversalSafetyReport.toJson (r : UniversalSafetyReport) : Json :=
     , ("accessCount", .num r.accessCount)
     , ("writeCount", .num r.writeCount)
     , ("loopCount", .num r.loopCount)
-    , ("unresolvedReasons", .arr (r.unresolvedReasons.map Json.str).toArray)
-    , ("cert", match r.cert with | some c => c.toJson | none => .null) ]
+    , ("unresolvedReasons", jStrArr r.unresolvedReasons)
+    , ("cert", jOpt UniversalSafetyCert.toJson r.cert) ]
 
 
 /-- Build a `UniversalSafetyReport` from a pre-validated certificate and pillar flags. -/

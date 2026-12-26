@@ -1,6 +1,8 @@
 import AIRLean.Symb.SymEval
 import AIRLean.Symb.Simp
 import AIRLean.Sem.IntVProof
+import AIRLean.Sem.Int
+import AIRLean.Sem.Mem
 
 /-!
 # Auxiliary soundness lemmas for `SymEval`

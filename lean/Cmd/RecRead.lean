@@ -4,6 +4,7 @@ import AIRLean.Rec.Launches
 import AIRLean.Rec.Signature
 import AIRLean.Rec.Api
 import AIRLean.Rec.Observe
+import AIRLean.JsonUtil
 
 namespace AIRLean.Cmd.RecRead
 
@@ -38,7 +39,7 @@ namespace AIRLean.Cmd.RecRead
   or `error MESSAGE`.
 -/
 
-open Lean AIRLean.Rec
+open Lean AIRLean.Rec AIRLean.JsonUtil
 
 def bytesJson (r : Recording) : Option Src → IO Json
   | none => pure .null
@@ -46,26 +47,21 @@ def bytesJson (r : Recording) : Option Src → IO Json
     let b ← r.bytes s
     return .arr #[(b.size : Json), .str (Sha256.hex (Sha256.hash b))]
 
-def optJson {α} (f : α → Json) : Option α → Json
-  | some a => f a
-  | none => .null
-
 def bindingJson (r : Recording) (b : Binding) : IO Json := do
   return Json.mkObj [
     ("index", (b.index : Json)), ("offset", (b.offset : Json)), ("length", (b.length : Json)),
-    ("buffer_id", .str b.bufferId), ("alloc_length", optJson (fun n => (n : Json)) b.allocLength),
-    ("gpu_address", optJson (fun n => (n : Json)) b.gpuAddress), ("valid", .bool b.valid),
+    ("buffer_id", .str b.bufferId), ("alloc_length", jOptNat b.allocLength),
+    ("gpu_address", jOptNat b.gpuAddress), ("valid", .bool b.valid),
     ("data", ← bytesJson r b.data), ("before", ← bytesJson r b.before),
-    ("unordered", optJson (fun u => .arr (u.map fun (i : Int) => Json.num i)) b.unordered),
-    ("extent", optJson (fun (lo, hi) => .arr #[Json.num lo, Json.num hi, optJson .str b.extentSrc]) b.extent)]
+    ("unordered", jOpt (fun u => .arr (u.map fun (i : Int) => Json.num i)) b.unordered),
+    ("extent", jOpt (fun (lo, hi) => .arr #[Json.num lo, Json.num hi, jOptStr b.extentSrc]) b.extent)]
 
 def dispatchJson (r : Recording) (d : Dispatch) : IO Json := do
-  let nats (a : Array Nat) : Json := .arr (a.map fun (n : Nat) => Json.num n)
   return Json.mkObj [
-    ("key", nats #[d.pid, d.epoch, d.seq]), ("kernel", .str d.kernel), ("kind", .str d.dispatchKind),
-    ("grid", nats d.grid), ("tpt", nats d.tpt), ("library_kind", .str d.libraryKind),
-    ("library_path", optJson .str d.libraryPath),
-    ("source", optJson (fun s => .str (Sha256.hex (Sha256.hash s.toUTF8))) d.source),
+    ("key", jNatArr [d.pid, d.epoch, d.seq]), ("kernel", .str d.kernel), ("kind", .str d.dispatchKind),
+    ("grid", jNatArr d.grid.toList), ("tpt", jNatArr d.tpt.toList), ("library_kind", .str d.libraryKind),
+    ("library_path", jOptStr d.libraryPath),
+    ("source", jOpt (fun s => .str (Sha256.hex (Sha256.hash s.toUTF8))) d.source),
     ("cb", (d.commandBuffer : Json)), ("origin", .str d.origin),
     ("buffers", .arr (← d.buffers.mapM (bindingJson r))),
     ("resources", .arr (← d.resources.mapM (bindingJson r))),
@@ -120,12 +116,12 @@ def piecewise (b : ByteArray) : ByteArray := Id.run do
     k := k + 1
   return s.finish
 
-partial def eachLine (f : String → IO Unit) : IO Unit := do
+def eachLine (f : String → IO Unit) : IO Unit := do
   let stdin ← IO.getStdin
-  let line ← stdin.getLine
-  if line.isEmpty then return
-  f line.trimAsciiEnd.toString
-  eachLine f
+  while true do
+    let line ← stdin.getLine
+    if line.isEmpty then break
+    f line.trimAsciiEnd.toString
 
 def obs (rec : String) : IO Unit := do
   let out ← IO.getStdout
@@ -138,7 +134,7 @@ def obs (rec : String) : IO Unit := do
       let api ← IO.ofExcept (apiTable s!"{rec}.events.jsonl" t im.validation {} {})
       let ids := (t.cbIds.foldl (fun (l : Array Nat) c => if l.contains c then l else l.push c) #[])
       let errs := ids.filterMap fun cb => match cbError t cb with
-        | .ok (code, dom) => some (Json.arr #[(cb : Json), optJson (fun (n : Nat) => (n : Json)) code, .bool dom])
+        | .ok (code, dom) => some (Json.arr #[(cb : Json), jOptNat code, .bool dom])
         | .error _ => none
       let traps := t.traps.map fun (n, e) =>
         Json.arr #[(n : Json), field e "uid", field e "off", .bool (truthy (field e "write")),

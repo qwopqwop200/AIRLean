@@ -1,5 +1,7 @@
 import AIRLean.Prove.GroupSem
 import AIRLean.Prove.Goal
+import AIRLean.Symb.DivFact
+import AIRLean.Prove.Prune
 
 /-!
 # Lemmas for `Prove.Sound`

@@ -1,14 +1,14 @@
 import AIRLean.Prove.Goal
 import AIRLean.Prove.Equiv
-import AIRLean.Prove.PrecisionGate
+import AIRLean.Prove.PrecisionGateDefs
 import AIRLean.Prove.RealBridgeDefs
-import AIRLean.Prove.Prune
+import AIRLean.Prove.PruneDefs
 import AIRLean.Prove.FpCertDefs
 import AIRLean.Prove.RelSimCheckDefs
 import AIRLean.Prove.UniversalSafetyDefs
 import AIRLean.Prove.VerifiedRewritesDefs
 import AIRLean.Rec.Sha256
-import AIRLean.Symb.DivFact
+import AIRLean.Symb.DivFactDefs
 import AIRLean.IR.Parse
 import Std.Tactic.BVDecide.LRAT.Parser
 import Std.Sat.CNF.Dimacs
@@ -333,12 +333,6 @@ def certified (s : Sym) (proof : ByteArray) : Bool :=
   | some steps => proveOKSym s steps
   | none => false
 
-/-- Check one slice proof (`checkGoalArg`, used inside `Prove.proveOKSliced`). -/
-def certifiedSlice (nodes : Array Node) (g : Arg) (proof : ByteArray) : Option (Array LRAT.IntAction) :=
-  match proofSteps proof with
-  | some steps => if checkGoalArg nodes g steps then some steps else none
-  | none => none
-
 inductive Sat where
   | constTrue (blastMs : Nat)
   | valid (cnf : String) (proof : ByteArray) (steps : Array LRAT.IntAction)
@@ -488,12 +482,6 @@ def solveOnePruned (o : Opts) (pk : Prog) (oldk : Array Nat) : IO SliceOut := do
     let t1 ← IO.monoMsNow
     return .unknown why (t1 - t0)
 
-/-- Solve and verify one pruned slice goal once (with `withDivFacts`, `simp` `.imm 1` short-circuit,
-and optional untrusted LRAT cache), returning a checked LRAT step array or a counterexample model. -/
-def solveOneSlice (o : Opts) (nodes : Array Node) (g : Arg) : IO SliceOut := do
-  let (pk, oldk) := prune nodes g
-  solveOnePruned o pk oldk
-
 /-- Adapt a solved `SliceOut` for an alpha-equivalent sibling slice with its own `oldk` mapping.
 Disk cache hits are NOT double-counted (`cached := false`). -/
 def adaptDupSliceOut (oldk : Array Nat) : SliceOut → SliceOut
@@ -560,8 +548,10 @@ def solveSliceIndices (o : Opts) (s : Sym) (idxs : Array Nat) : IO (Array (Nat �
 def sliceLabelRaw (labels : Array String) (k : Nat) : String :=
   labels.getD k s!"slice[{k}]"
 
-def sliceLabel (s : Sym) (k : Nat) : String :=
-  sliceLabelRaw s.sliceLabels k
+def sliceStats (outs : Array (Nat × SliceOut)) : Nat × Nat × Nat :=
+  outs.foldl (fun (cl, pb, ch) (_, x) => match x with
+    | .valid _ _ _ c b cached _ => (cl + c, pb + b, ch + if cached then 1 else 0)
+    | _ => (cl, pb, ch)) (0, 0, 0)
 
 def sliceDetailJsonRaw (labels : Array String) (k : Nat) (out : SliceOut) : Json :=
   let lbl := sliceLabelRaw labels k
@@ -1486,9 +1476,7 @@ def runEquiv (o : Opts) (air2 : String) : M Json := do
       | .model oldk env _ => return ← modelCheckEquiv c1 c2 o.uncompared s oldk env withDet times
       | .unknown why _ => unknown why withDet
       | _ => pure ()
-    let totalClauses : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ cl _ _ _ => acc + cl | _ => acc) 0
-    let totalBytes : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ _ pb _ _ => acc + pb | _ => acc) 0
-    let cacheHits : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ _ _ true _ => acc + 1 | _ => acc) 0
+    let (totalClauses, totalBytes, cacheHits) := sliceStats outs
     return result "partial" (withDet ++ [("mode", Json.str "only"),
       ("reason", Json.str s!"checked {sel.size} of {s.sliceGoals.size} slices (--only); not a full proof"),
       ("times", times [("sat_ms", ((tS1 - tS0 : Nat) : Json)),
@@ -1525,9 +1513,7 @@ def runEquiv (o : Opts) (air2 : String) : M Json := do
           | _ => pure ()
         pure (Json.str dir)
       | none => pure Json.null
-    let totalClauses : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ cl _ _ _ => acc + cl | _ => acc) 0
-    let totalBytes : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ _ pb _ _ => acc + pb | _ => acc) 0
-    let cacheHits : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ _ _ true _ => acc + 1 | _ => acc) 0
+    let (totalClauses, totalBytes, cacheHits) := sliceStats outs
     return result "proved" (withDet ++ vac ++ [("mode", Json.str "sliced"),
       ("slices", (s.sliceGoals.size : Json)), ("certificate", cert),
       ("times", times [("sat_ms", ((tS1 - tS0 : Nat) : Json)),
@@ -1721,8 +1707,6 @@ def run (o : Opts) : M Json := do
     if sel.isEmpty then
       unknown "no slices matched --only" (base ++ [("total_slices", (s.sliceGoals.size : Json)),
         ("slice_labels", Json.arr (s.sliceLabels.map Json.str))])
-    unless proveHeaderOK s do
-      unknown "internal: symbolic DAG or spec typing check failed" base
     let tS0 ← IO.monoMsNow
     let outs ← solveSliceIndices o s sel
     let tS1 ← IO.monoMsNow
@@ -1734,9 +1718,7 @@ def run (o : Opts) : M Json := do
       | .model oldk env _ => return ← modelCheck c s oldk env withDet times
       | .unknown why _ => unknown why withDet
       | _ => pure ()
-    let totalClauses : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ cl _ _ _ => acc + cl | _ => acc) 0
-    let totalBytes : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ _ pb _ _ => acc + pb | _ => acc) 0
-    let cacheHits : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ _ _ true _ => acc + 1 | _ => acc) 0
+    let (totalClauses, totalBytes, cacheHits) := sliceStats outs
     return result "partial" (withDet ++ [("mode", Json.str "only"),
       ("reason", Json.str s!"checked {sel.size} of {s.sliceGoals.size} slices (--only); not a full proof"),
       ("times", times [("sat_ms", ((tS1 - tS0 : Nat) : Json)),
@@ -1775,9 +1757,7 @@ def run (o : Opts) : M Json := do
           | _ => pure ()
         pure (Json.str dir)
       | none => pure Json.null
-    let totalClauses : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ cl _ _ _ => acc + cl | _ => acc) 0
-    let totalBytes : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ _ pb _ _ => acc + pb | _ => acc) 0
-    let cacheHits : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ _ _ true _ => acc + 1 | _ => acc) 0
+    let (totalClauses, totalBytes, cacheHits) := sliceStats outs
     let tight ← checkSpecTightnessRaw o c s zeroFalsified
     return result "proved" (withDet ++ vac ++ tight ++ [("mode", Json.str "sliced"),
       ("slices", (s.sliceGoals.size : Json)), ("certificate", cert),

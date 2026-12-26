@@ -1,8 +1,8 @@
 import AIRLean.Sem.Eval
-import AIRLean.Sem.Int
+import AIRLean.Sem.IntDefs
 import AIRLean.Sem.Float
 import AIRLean.Sem.PackedFloat
-import AIRLean.Sem.Mem
+import AIRLean.Sem.MemDefs
 import AIRLean.Sem.GroupEval
 import AIRLean.Sem.Raytracing
 

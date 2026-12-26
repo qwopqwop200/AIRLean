@@ -1,4 +1,5 @@
 import AIRLean.Sem.Float
+import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.FloatCheck
 
@@ -23,7 +24,7 @@ binary operation and format; it prints the mismatches and exits 1 if there is on
 
 open AIRLean.IR (FKind FCmp fkind? fcmp?)
 open AIRLean.Sem
-open AIRLean.Sem.Float
+open AIRLean.Sem.Float AIRLean.Cmd.JsonRpc
 
 def parseHex (s : String) : Option UInt64 :=
   if s.isEmpty then none else
@@ -203,16 +204,9 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln "usage: floatcheck --self N SEED"
       return 2
   | [] =>
-    let stdin ← IO.getStdin
-    let stdout ← IO.getStdout
-    repeat
-      let line ← stdin.getLine
-      if line.isEmpty then break
-      let ws := (line.trimAscii.toString.splitOn " ").filter (· != "")
-      if ws.isEmpty then continue
-      stdout.putStrLn ((answer ws).getD s!"ERR {line.trimAscii}")
-      stdout.flush
-    return 0
+    runLinesIO fun line =>
+      let ws := (line.splitOn " ").filter (· != "")
+      pure (some ((answer ws).getD s!"ERR {line}"))
   | _ =>
     IO.eprintln "usage: floatcheck  (questions on stdin)  |  floatcheck --self N SEED"
     return 2

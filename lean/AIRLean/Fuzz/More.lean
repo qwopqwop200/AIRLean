@@ -1,6 +1,6 @@
 import AIRLean.Fuzz.Special
 import AIRLean.Fuzz.SpecialVal
-import AIRLean.Fuzz.OpsExt
+import AIRLean.Fuzz.OpsExtDefs
 import AIRLean.Bounds.Fuzz
 
 /-!

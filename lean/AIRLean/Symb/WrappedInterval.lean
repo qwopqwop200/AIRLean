@@ -1,12 +1,9 @@
+import AIRLean.Symb.WrappedIntervalDefs
+
 /-!
 # Wrapped Intervals over Modular Bit-Vectors (`Symb/WrappedInterval.lean`)
 
-Formalization of Crab's `wrapped_interval.hpp` / Navas et al. (APLAS'12, *Signedness-Agnostic
-Program Analysis: Precise Integer Bounds for Low-Level Code*) over `BitVec w`.
-
-A wrapped interval `iv : WInt w` represents a clockwise modular arc `[iv.start, iv.stop]` on the
-circle `ℤ / 2^w ℤ`, with explicit `isBot` and `isTop` flags. Membership `iv.mem x` is defined as
-`(x - iv.start).toNat ≤ (iv.stop - iv.start).toNat` when neither `isBot` nor `isTop`.
+Soundness proofs for `WInt` (runtime definitions live in `AIRLean.Symb.WrappedIntervalDefs`).
 
 ## Main results
 * Lattice & constant soundness: `WInt.mem_top`, `WInt.not_mem_bot`, `WInt.mem_const`
@@ -19,39 +16,7 @@ circle `ℤ / 2^w ℤ`, with explicit `isBot` and `isTop` flags. Membership `iv.
 
 namespace AIRLean.Symb
 
-/-- Wrapped interval (clockwise modular arc) over `BitVec w`. -/
-structure WInt (w : Nat) where
-  start : BitVec w
-  stop : BitVec w
-  isBot : Bool := false
-  isTop : Bool := false
-  deriving DecidableEq, Repr, BEq
-
 namespace WInt
-
-/-- Top element covering every `x : BitVec w`. -/
-def top (w : Nat) : WInt w := ⟨0#w, 0#w, false, true⟩
-
-/-- Bottom (empty) element containing no `x : BitVec w`. -/
-def bot (w : Nat) : WInt w := ⟨0#w, 0#w, true, false⟩
-
-/-- Exact singleton wrapped interval `[c, c]`. -/
-def const {w : Nat} (c : BitVec w) : WInt w := ⟨c, c, false, false⟩
-
-/-- Non-empty clockwise arc `[a, b]` on `BitVec w`. -/
-def mkArc {w : Nat} (a b : BitVec w) : WInt w := ⟨a, b, false, false⟩
-
-/-- Clockwise modular arc containment predicate. -/
-def mem {w : Nat} (iv : WInt w) (x : BitVec w) : Prop :=
-  if iv.isBot then False
-  else if iv.isTop then True
-  else (x - iv.start).toNat ≤ (iv.stop - iv.start).toNat
-
-/-- Decidable boolean membership check for `WInt`. -/
-def memB {w : Nat} (iv : WInt w) (x : BitVec w) : Bool :=
-  if iv.isBot then false
-  else if iv.isTop then true
-  else decide ((x - iv.start).toNat ≤ (iv.stop - iv.start).toNat)
 
 theorem memB_iff {w : Nat} (iv : WInt w) (x : BitVec w) :
     iv.memB x = true ↔ iv.mem x := by
@@ -61,16 +26,6 @@ theorem memB_iff {w : Nat} (iv : WInt w) (x : BitVec w) :
   · by_cases ht : iv.isTop = true
     · simp [hb, ht]
     · simp [hb, ht]
-
-/-- Span `(stop - start).toNat` of a non-bot, non-top arc (`0` for singleton, `2^w - 1` for full). -/
-def span {w : Nat} (iv : WInt w) : Nat :=
-  (iv.stop - iv.start).toNat
-
-/-- Exact cardinality (number of elements) of a wrapped interval. -/
-def card {w : Nat} (iv : WInt w) : Nat :=
-  if iv.isBot then 0
-  else if iv.isTop then 2 ^ w
-  else iv.span + 1
 
 theorem mem_top {w : Nat} (x : BitVec w) : (WInt.top w).mem x := by
   simp [WInt.top, WInt.mem]
@@ -143,12 +98,6 @@ private theorem toNat_sub_of_le' {w : Nat} {u v : BitVec w} (h : v.toNat ≤ u.t
   have hEq : 2 ^ w - v.toNat + u.toNat = 2 ^ w + (u.toNat - v.toNat) := by omega
   rw [hEq, Nat.add_mod_left, Nat.mod_eq_of_lt (by omega)]
 
-/-- Exact arc-containment condition: if `(inner.start - outer.start).toNat + inner.span ≤ outer.span`,
-    then every element of `inner` belongs to `outer`. -/
-def arcCoversB {w : Nat} (outer inner : WInt w) : Bool :=
-  decide ((inner.start - outer.start).toNat + (inner.stop - inner.start).toNat ≤
-          (outer.stop - outer.start).toNat)
-
 theorem arcCoversB_sound {w : Nat} {outer inner : WInt w}
     (hoBot : outer.isBot = false) (hoTop : outer.isTop = false)
     (hiBot : inner.isBot = false) (hiTop : inner.isTop = false)
@@ -162,19 +111,6 @@ theorem arcCoversB_sound {w : Nat} {outer inner : WInt w}
   omega
 
 /-! ### Modular arithmetic: `add`, `neg`, `sub` -/
-
-/-- Sound wrapped-interval addition (`[a1, a2] + [b1, b2] = [a1 + b1, a2 + b2]` when spans do not
-    overflow the circle, otherwise `top`). -/
-def add {w : Nat} (a b : WInt w) : WInt w :=
-  if a.isBot || b.isBot then bot w
-  else if a.isTop || b.isTop then top w
-  else
-    let la := (a.stop - a.start).toNat
-    let lb := (b.stop - b.start).toNat
-    if la + lb + 1 < 2 ^ w then
-      mkArc (a.start + b.start) (a.stop + b.stop)
-    else
-      top w
 
 theorem mem_add {w : Nat} {a b : WInt w} {x y : BitVec w}
     (hx : a.mem x) (hy : b.mem y) : (a.add b).mem (x + y) := by
@@ -202,12 +138,6 @@ theorem mem_add {w : Nat} {a b : WInt w} {x y : BitVec w}
           omega
         · exact mem_top (x + y)
 
-/-- Sound wrapped-interval unary negation (`-[a1, a2] = [-a2, -a1]`). -/
-def neg {w : Nat} (a : WInt w) : WInt w :=
-  if a.isBot then bot w
-  else if a.isTop then top w
-  else mkArc (-a.stop) (-a.start)
-
 theorem mem_neg {w : Nat} {a : WInt w} {x : BitVec w}
     (hx : a.mem x) : a.neg.mem (-x) := by
   unfold neg
@@ -228,40 +158,12 @@ theorem mem_neg {w : Nat} {a : WInt w} {x : BitVec w}
       rw [h1, h2, toNat_sub_of_le' hx]
       omega
 
-/-- Sound wrapped-interval subtraction (`a - b = a + (-b)`). -/
-def sub {w : Nat} (a b : WInt w) : WInt w :=
-  a.add b.neg
-
 theorem mem_sub {w : Nat} {a b : WInt w} {x y : BitVec w}
     (hx : a.mem x) (hy : b.mem y) : (a.sub b).mem (x - y) := by
   rw [BitVec.sub_eq_add_neg]
   exact mem_add hx (mem_neg hy)
 
 /-! ### Optimal wrapped join -/
-
-private def pickShorter {w : Nat} (a b : WInt w) (cand best : WInt w) : WInt w :=
-  if arcCoversB cand a && arcCoversB cand b then
-    if best.isTop || cand.span < best.span then cand else best
-  else
-    best
-
-/-- Sound wrapped-interval join: selects the minimum-span clockwise arc among
-    `{a, b, [a.start, b.stop], [b.start, a.stop]}` covering both `a` and `b`,
-    falling back to `top w` if no proper arc covers both. -/
-def join {w : Nat} (a b : WInt w) : WInt w :=
-  if a.isBot then b
-  else if b.isBot then a
-  else if a.isTop || b.isTop then top w
-  else
-    let c1 := a
-    let c2 := b
-    let c3 := mkArc a.start b.stop
-    let c4 := mkArc b.start a.stop
-    let r1 := pickShorter a b c1 (top w)
-    let r2 := pickShorter a b c2 r1
-    let r3 := pickShorter a b c3 r2
-    let r4 := pickShorter a b c4 r3
-    if !r4.isTop && r4.span + 1 == 2 ^ w then top w else r4
 
 private theorem pickShorter_sound_left {w : Nat} {a b cand best : WInt w}
     (haBot : a.isBot = false) (haTop : a.isTop = false)
@@ -353,13 +255,6 @@ theorem mem_join_right {w : Nat} {a b : WInt w} {x : BitVec w}
 
 /-! ### Disjointness, `exactMeet`, and sound single-arc `meet` -/
 
-/-- Decidable disjointness test for wrapped intervals.
-    Two non-empty, non-top arcs are disjoint iff neither contains the other's start point. -/
-def disjointB {w : Nat} (a b : WInt w) : Bool :=
-  if a.isBot || b.isBot then true
-  else if a.isTop || b.isTop then false
-  else !(a.memB b.start) && !(b.memB a.start)
-
 private theorem inter_implies_start_in {w : Nat} {a1 a2 b1 b2 x : BitVec w}
     (ha : (x - a1).toNat ≤ (a2 - a1).toNat)
     (hb : (x - b1).toNat ≤ (b2 - b1).toNat) :
@@ -409,26 +304,6 @@ theorem disjointB_sound {w : Nat} {a b : WInt w}
         rcases inter_implies_start_in hxa hxb with ⟨h1, _⟩ | ⟨h2, _⟩
         · exact hNotAStart h1
         · exact hNotBStart h2
-
-/-- Exact intersection of two wrapped intervals, returning 0, 1, or 2 disjoint clockwise arcs
-    whose union equals `a ∩ b`. -/
-def exactMeet {w : Nat} (a b : WInt w) : List (WInt w) :=
-  if a.isBot || b.isBot then []
-  else if a.isTop then [b]
-  else if b.isTop then [a]
-  else if arcCoversB b a then [a]
-  else if arcCoversB a b then [b]
-  else
-    let bInA := a.memB b.start
-    let aInB := b.memB a.start
-    if bInA && aInB then
-      [mkArc a.start b.stop, mkArc b.start a.stop]
-    else if aInB then
-      [mkArc a.start b.stop]
-    else if bInA then
-      [mkArc b.start a.stop]
-    else
-      []
 
 private theorem mem_subarc_left {w : Nat} {a b : WInt w}
     (haBot : a.isBot = false) (haTop : a.isTop = false)
@@ -540,14 +415,6 @@ theorem mem_exactMeet_iff {w : Nat} (a b : WInt w) (x : BitVec w) :
                   · exact Or.inl (by simp only [mkArc, mem, Bool.false_eq_true, ↓reduceIte]; exact h1)
                   · exact Or.inr (by simp only [mkArc, mem, Bool.false_eq_true, ↓reduceIte]; exact h2)
 
-/-- Sound single-interval meet over-approximating `a ∩ b` (exact in all cases except 2-arc
-    overlap, where it picks the smaller of `a` and `b`). -/
-def meet {w : Nat} (a b : WInt w) : WInt w :=
-  match a.exactMeet b with
-  | [] => bot w
-  | [iv] => iv
-  | _ => if a.span ≤ b.span then a else b
-
 theorem mem_meet {w : Nat} {a b : WInt w} {x : BitVec w}
     (ha : a.mem x) (hb : b.mem x) : (a.meet b).mem x := by
   have hEx : ∃ iv ∈ a.exactMeet b, iv.mem x := (mem_exactMeet_iff a b x).mpr ⟨ha, hb⟩
@@ -572,20 +439,6 @@ theorem mem_meet {w : Nat} {a b : WInt w} {x : BitVec w}
       · exact hb
 
 /-! ### Unsigned and signed limit-crossing predicates -/
-
-/-- Returns `true` iff `iv` crosses the unsigned wrap boundary `2^w - 1 -> 0` (or is `top`).
-    When `false` and `!iv.isBot`, `iv` is a contiguous unsigned interval `[start.toNat, stop.toNat]`. -/
-def crossUnsignedLimitB {w : Nat} (iv : WInt w) : Bool :=
-  if iv.isBot then false
-  else if iv.isTop then true
-  else decide (iv.stop.toNat < iv.start.toNat)
-
-/-- Returns `true` iff `iv` crosses the signed wrap boundary `2^(w-1) - 1 -> -2^(w-1)` (or is `top`).
-    When `false` and `!iv.isBot`, `iv` is a contiguous signed interval `[start.toInt, stop.toInt]`. -/
-def crossSignedLimitB {w : Nat} (iv : WInt w) : Bool :=
-  if iv.isBot then false
-  else if iv.isTop then true
-  else decide (iv.stop.toInt < iv.start.toInt)
 
 /-- When a non-bot wrapped interval does not cross the unsigned limit, modular containment is
     exact unsigned interval containment `start.toNat ≤ x.toNat ≤ stop.toNat`. -/

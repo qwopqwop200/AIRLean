@@ -1,3 +1,5 @@
+import AIRLean.Bounds.ErrorBoundsDefs
+
 /-!
 # Error bounds behind the fuzzer's tolerances
 
@@ -50,9 +52,6 @@ hypotheses: `Rat` has no `exp`), Welford variance, products, and the elementwise
 -/
 
 namespace AIRLean.ErrorBounds
-
-/-- Absolute value (core `Rat.abs` has few lemmas). -/
-def ab (x : Rat) : Rat := if x < 0 then -x else x
 
 theorem le_ab (x : Rat) : x ≤ ab x := by unfold ab; split <;> grind
 theorem neg_le_ab (x : Rat) : -x ≤ ab x := by unfold ab; split <;> grind
@@ -267,9 +266,6 @@ theorem dot_python {u uo n v p P s A r ρ : Rat} (hu : 0 ≤ u) (huo : u ≤ uo)
     grind
 
 /-! ## Variance and standard deviation -/
-
-/-- `Σ (x - c)²`. -/
-def sq (c : Rat) (xs : List Rat) : Rat := (xs.map fun x => (x - c) * (x - c)).sum
 
 theorem sq_expand (c : Rat) (xs : List Rat) :
     sq c xs = sq 0 xs - 2 * c * xs.sum + xs.length * (c * c) := by

@@ -3,6 +3,8 @@ import AIRLean.Api.ApiRulesCheck
 import AIRLean.Hazard.HeapAlias
 import AIRLean.Rec.Api
 import AIRLean.Verdict.Seal
+import AIRLean.JsonUtil
+import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.ApiCheck
 
@@ -29,7 +31,7 @@ Output: `uaf [[release, pending, tier, seen, sig]]` (`uafRows`; tier "-", "s" or
 `residency [[why, [selector index, ...]]]` (`resWhy`). Exit code 2 on malformed input.
 -/
 
-open Lean AIRLean.ApiRules
+open Lean AIRLean.ApiRules AIRLean.JsonUtil AIRLean.Cmd.JsonRpc
 open AIRLean.Rec (natAt boolAt optAt)
 
 def rows (j : Json) (k : String) : Except String (List Json) :=
@@ -65,7 +67,7 @@ def whyJson : ResWhy → Json
   | .complete => Json.arr #["complete", Json.arr #[]]
   | .noCensus => Json.arr #["no-census", Json.arr #[]]
   | .incomplete => Json.arr #["incomplete", Json.arr #[]]
-  | .unhooked idx => Json.arr #["unhooked", Json.arr (idx.map fun (i : Nat) => toJson i).toArray]
+  | .unhooked idx => Json.arr #["unhooked", jNatArr idx]
   | .late => Json.arr #["late", Json.arr #[]]
 
 def decideLine (j : Json) : Except String Json := do
@@ -105,10 +107,10 @@ def readBufFirstN (eventsPath : String) (pid epoch : Nat) : IO (Std.HashMap Nat 
   for line in raw.splitOn "\n" do
     if line.trimAscii.isEmpty then continue
     let .ok j := Json.parse line | continue
-    let lpid := (j.getObjValD "pid").getNat?.toOption.getD 0
-    let lepoch := (j.getObjValD "epoch").getNat?.toOption.getD 0
+    let lpid := jNat j "pid"
+    let lepoch := jNat j "epoch"
     if lpid != pid || lepoch != epoch then continue
-    if j.getObjValD "ev" != .str "buffer" then continue
+    if jGet j "ev" != .str "buffer" then continue
     let (.ok uid, .ok n) := ((j.getObjValD "uid").getNat?, (j.getObjValD "n").getNat?) | continue
     if !out.contains uid then
       out := out.insert uid n
@@ -210,41 +212,37 @@ def validationKernel (msg : String) : String :=
     | _ => "<command buffer>"
 
 def sealAnswer (req a : Json) : IO Unit := do
-  for r in (a.getObjValD "uaf").getArr?.toOption.getD #[] do
+  for r in jArr a "uaf" do
     if r.getArrVal? 2 matches .ok (Json.str "d") then
       AIRLean.Verdict.Seal.appendRecord
         { decider := "apicheck", source := "api-lifetime", kind := "use-after-free", tier := "definite" }
-  for r in (a.getObjValD "concurrent").getArr?.toOption.getD #[] do
+  for r in jArr a "concurrent" do
     if r == Json.str "d" then
       AIRLean.Verdict.Seal.appendRecord
         { decider := "apicheck", source := "api-concurrent", kind := "api-concurrent-use", tier := "definite" }
   let rawMsgs := match (a.getObjValD "table").getObjValD "validation" with
     | Json.arr arr => arr
-    | _ => (req.getObjValD "validation").getArr?.toOption.getD #[]
-  for r in (a.getObjValD "validation").getArr?.toOption.getD #[] do
+    | _ => (jArr req "validation").toArray
+  for r in jArr a "validation" do
     if let .ok (.str kind) := r.getArrVal? 1 then
       let msg := match r.getArrVal? 0 with
         | .ok (.str s) => s
         | .ok v => match v.getNat? with
-          | .ok idx => (rawMsgs[idx]?.bind fun m => m.getStr?.toOption).getD ""
+          | .ok idx => (rawMsgs[idx]?.bind asStr?).getD ""
           | .error _ => ""
         | _ => ""
       AIRLean.Verdict.Seal.appendRecord
         { decider := "apicheck", source := "api-validation", kind, tier := "definite",
           kernel := validationKernel msg }
 
-partial def loop (inp out : IO.FS.Stream) : IO UInt32 := do
-  let line ← inp.getLine
-  if line.isEmpty then return 0
-  if line.trimAscii.isEmpty then return ← loop inp out
-  match ← (do
-      let req ← IO.ofExcept (Json.parse line)
-      let v ← answer req
-      sealAnswer req v
-      pure v).toBaseIO with
-  | .ok v => out.putStrLn v.compress; out.flush; loop inp out
-  | .error e => IO.eprintln s!"apicheck: {e}"; return 2
-
-def main : IO UInt32 := do loop (← IO.getStdin) (← IO.getStdout)
+def main : IO UInt32 :=
+  runLinesExitIO fun line => do
+    match ← (do
+        let req ← IO.ofExcept (Json.parse line)
+        let v ← answer req
+        sealAnswer req v
+        pure v).toBaseIO with
+    | .ok v => pure (.ok (some v.compress))
+    | .error e => IO.eprintln s!"apicheck: {e}"; pure (.error 2)
 
 end AIRLean.Cmd.ApiCheck

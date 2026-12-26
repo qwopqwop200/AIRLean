@@ -1,3 +1,4 @@
+import AIRLean.Model.ProgressDefs
 import AIRLean.Model.Barriers
 
 /-!
@@ -48,22 +49,6 @@ open Classical
 
 set_option linter.unusedSectionVars false
 
-/-- A cross-threadgroup action of one thread. -/
-inductive Act (F : Type) where
-  | sig (f : F)
-  | wait (f : F)
-
-/-- Threadgroups `0 .. launched-1` have been launched; `pc i t` is the next action of thread
-`t` of threadgroup `i`. -/
-structure St where
-  launched : Nat
-  pc : Nat → Nat → Nat
-
-/-- Number of `i < N` with `p i`. -/
-noncomputable def cnt (p : Nat → Prop) : Nat → Nat
-  | 0 => 0
-  | N + 1 => cnt p N + if p N then 1 else 0
-
 theorem cnt_pos {p : Nat → Prop} : ∀ {N}, 0 < cnt p N → ∃ i < N, p i
   | 0, h => by simp [cnt] at h
   | N + 1, h => by
@@ -82,11 +67,6 @@ theorem cnt_ge {p : Nat → Prop} (a : Nat) :
     show b + 1 ≤ cnt p (a + b) + if p (a + b) then 1 else 0
     simp only [hp, ite_true]
     omega
-
-/-- Sum of `f k` for `k < N`. -/
-def sumTo (f : Nat → Nat) : Nat → Nat
-  | 0 => 0
-  | N + 1 => sumTo f N + f N
 
 theorem sumTo_le {f g : Nat → Nat} : ∀ {N}, (∀ k < N, g k ≤ f k) → sumTo g N ≤ sumTo f N
   | 0, _ => Nat.le_refl _
@@ -123,43 +103,7 @@ theorem lt_of_get {α : Type} {l : List α} {k : Nat} {x : α} (h : l[k]? = some
 section Model
 variable {F : Type} (n m : Nat) (prog : Nat → Nat → List (Act F))
 
-/-- The next action of thread `t` of threadgroup `i` (`none`: returned). -/
-def cur (s : St) (i t : Nat) : Option (Act F) := (prog i t)[s.pc i t]?
-
-def Finished (s : St) (i : Nat) : Prop := ∀ t < m, (prog i t).length ≤ s.pc i t
-
-/-- Flag `f` has been set: some thread has executed a `sig f`. -/
-def IsSet (s : St) (f : F) : Prop :=
-  ∃ i t k : Nat, t < m ∧ k < s.pc i t ∧ (prog i t)[k]? = some (.sig f)
-
-/-- Launched threadgroups that have not finished. -/
-noncomputable def resident (s : St) : Nat := cnt (fun i => ¬ Finished m prog s i) s.launched
-
-def adv (s : St) (i t : Nat) : St :=
-  { s with pc := fun i' t' => if i' = i ∧ t' = t then s.pc i t + 1 else s.pc i' t' }
-
-/-- The occupancy-bound scheduler with capacity `C`. -/
-inductive Step (C : Nat) : St → St → Prop
-  | launch {s : St} : s.launched < n → resident m prog s < C →
-      Step C s { s with launched := s.launched + 1 }
-  | sig {s : St} {i t : Nat} {f : F} : i < s.launched → i < n → t < m →
-      cur prog s i t = some (.sig f) → Step C s (adv s i t)
-  | wait {s : St} {i t : Nat} {f : F} : i < s.launched → i < n → t < m →
-      cur prog s i t = some (.wait f) → IsSet m prog s f → Step C s (adv s i t)
-
-def start : St := ⟨0, fun _ _ => 0⟩
-
-def Done (s : St) : Prop := s.launched = n ∧ ∀ i < n, Finished m prog s i
-
-def Stuck (C : Nat) (s : St) : Prop := ∀ s', ¬ Step n m prog C s s'
-
-abbrev Reach (C : Nat) (s : St) : Prop := ReflTransGen (Step n m prog C) start s
-
 /-! ## Every execution is finite -/
-
-/-- Unlaunched threadgroups plus the actions every thread has left. -/
-def remaining (s : St) : Nat :=
-  (n - s.launched) + sumTo (fun i => sumTo (fun t => (prog i t).length - s.pc i t) m) n
 
 theorem adv_measure {s : St} {i t : Nat} (hi : i < n) (ht : t < m)
     (hlt : s.pc i t < (prog i t).length) : remaining n m prog (adv s i t) < remaining n m prog s := by
@@ -190,9 +134,6 @@ theorem no_infinite_exec (C : Nat) : ¬ ∃ f : Nat → St, ∀ k, Step n m prog
 
 /-! ## Invariant of reachable states -/
 
-/-- At most `n` launched; unlaunched threadgroups have not moved. -/
-def Inv (s : St) : Prop := s.launched ≤ n ∧ ∀ i, s.launched ≤ i → ∀ t, s.pc i t = 0
-
 theorem inv_step {C : Nat} {s s' : St} (hs : Inv n s) (h : Step n m prog C s s') : Inv n s' := by
   obtain ⟨hl, hz⟩ := hs
   cases h with
@@ -215,16 +156,6 @@ theorem inv_reach {C : Nat} {s : St} (h : Reach n m prog C s) : Inv n s := by
   | tail _ hst ih => exact inv_step n m prog ih hst
 
 /-! ## Termination when every wait is released by an earlier threadgroup -/
-
-/-- Every `wait` is released by a `sig` of an earlier threadgroup, or by a `sig` of its own
-threadgroup that comes earlier in time `τ`, where `τ` orders each thread's actions (program
-order). The interpreter's sequential run (threadgroups one after another in index order, none
-parked) provides `τ`: its step counter. -/
-structure Released (τ : Nat → Nat → Nat → Nat) : Prop where
-  mono : ∀ i t k, k + 1 < (prog i t).length → τ i t k < τ i t (k + 1)
-  rel : ∀ i t k f, i < n → t < m → (prog i t)[k]? = some (.wait f) →
-    ∃ j t' q : Nat, t' < m ∧ (prog j t')[q]? = some (.sig f) ∧
-      (j < i ∨ (j = i ∧ τ j t' q < τ i t k))
 
 theorem Released.mono_le {n m : Nat} {prog : Nat → Nat → List (Act F)}
     {τ : Nat → Nat → Nat → Nat} (hR : Released n m prog τ) {i t a b : Nat} (hab : a ≤ b)
@@ -387,12 +318,6 @@ theorem obe_hang {C i : Nat} (hC : 1 ≤ C) (hn : i + C ≤ n) (tw qw : Nat → 
 end Model
 
 /-! ## One wait for a later threadgroup is not enough -/
-
-/-- Threadgroup 0 waits for flag 0, threadgroup 1 does nothing, threadgroup 2 sets flag 0. -/
-def exProg : Nat → Nat → List (Act Nat)
-  | 0, 0 => [.wait 0]
-  | 2, 0 => [.sig 0]
-  | _, _ => []
 
 /-- With capacity 2, threadgroup 0 waits for threadgroup `2 = 0 + C`, which only threadgroup 2
 releases, yet every execution finishes: threadgroup 1 finishes and frees its slot. So

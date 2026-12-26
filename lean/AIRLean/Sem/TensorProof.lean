@@ -1,4 +1,5 @@
 import AIRLean.Sem.Tensor
+import AIRLean.Sem.Mem
 
 /-!
 # Tensor layout injectivity proofs (`V54b`)

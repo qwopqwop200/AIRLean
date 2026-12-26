@@ -1,7 +1,7 @@
-import Lean.Data.Json
-import AIRLean.Hazard.Ivs
+import AIRLean.JsonUtil
+import AIRLean.Hazard.IvsDefs
 import AIRLean.Hazard.HeapAlias
-import AIRLean.Hazard.Remanence
+import AIRLean.Hazard.RemanenceDefs
 import AIRLean.Hazard.FrameRing
 import AIRLean.Hazard.HazardRules
 import AIRLean.Verdict.Assumptions
@@ -32,12 +32,13 @@ Headline theorems:
 namespace AIRLean.Hazard.TraceExtract
 
 open Lean
+open AIRLean.JsonUtil
 open AIRLean.Hazard.Ivs
 open AIRLean.HeapAlias
 open AIRLean.Hazard.Remanence
 open AIRLean.Hazard.FrameRing
 open AIRLean.HazardRules
-open AIRLean.Verdict (get get? int? truthy)
+open AIRLean.Verdict (truthy)
 
 /-! ## Interval & JSON helpers -/
 
@@ -66,66 +67,36 @@ def tierStr : Tier → String
   | .definite => "definite"
   | .confirmed => "confirmed"
 
-private def jNat? (j : Json) : Option Nat :=
-  match int? j with
-  | some i => if i ≥ 0 then some i.toNat else none
-  | none => none
-
-private def jNatD (j : Json) (k : String) (d : Nat) : Nat :=
-  (jNat? (get j k)).getD d
-
-private def jOptNat (j : Json) (k : String) : Option Nat :=
-  jNat? (get j k)
-
-private def jStrD (j : Json) (k : String) (d : String) : String :=
-  match get j k with
-  | .str s => s
-  | _ => d
-
-private def jBoolD (j : Json) (k : String) (d : Bool) : Bool :=
-  match get j k with
-  | .bool b => b
+/-- Truthy boolean field extractor (accepts JSON booleans and `interpose.m` `0`/`1` integers). -/
+private def jTruthy (j : Json) (k : String) (d : Bool := false) : Bool :=
+  match jGet j k with
   | .null => d
   | v => truthy v
 
 private def jIvsToJson (xs : Ivs) : Json :=
   .arr (xs.map fun (lo, hi) => Json.arr #[.num lo, .num hi]).toArray
 
-private def jOptNatToJson : Option Nat → Json
-  | some n => .num n
-  | none => .null
-
-private def jOptStrToJson : Option String → Json
-  | some s => .str s
-  | none => .null
-
 private def parseIvJson (j : Json) : Option Iv :=
   match j with
   | .arr #[a, b] => do
-    let lo ← jNat? a
-    let hi ← jNat? b
+    let lo ← asNat? a
+    let hi ← asNat? b
     some (lo, hi)
   | .obj _ => do
-    let lo ← jOptNat j "lo"
-    let hi ← jOptNat j "hi"
+    let lo ← jNat? j "lo"
+    let hi ← jNat? j "hi"
     some (lo, hi)
   | _ => none
 
 private def parseIvsJson (j : Json) : Ivs :=
-  match j with
-  | .arr a => ivsFromRuns (a.toList.filterMap parseIvJson)
-  | _ => []
+  ivsFromRuns ((asArr? j).getD [] |>.filterMap parseIvJson)
 
 private def parseDim3 (j : Json) (d : Nat × Nat × Nat) : Nat × Nat × Nat :=
-  match j with
-  | .arr a =>
-    let xs := a.toList.filterMap jNat?
-    match xs with
-    | [x] => (x, 1, 1)
-    | [x, y] => (x, y, 1)
-    | x :: y :: z :: _ => (x, y, z)
-    | [] => d
-  | _ => d
+  match asNatList j with
+  | [x] => (x, 1, 1)
+  | [x, y] => (x, y, 1)
+  | x :: y :: z :: _ => (x, y, z)
+  | [] => d
 
 /-! ## Parsed trace representation (`Cmd.WaveCheck` / `Cmd.HazardExtCmd`) -/
 
@@ -297,7 +268,7 @@ private def upsertCb (cbs : List CbInfo) (cbId : Nat) (f : Option CbInfo → CbI
 private def parsePairUidBid (j : Json) : Option (Nat × String) :=
   match j with
   | .arr #[bidJ, uidJ] => do
-    let uid ← jNat? uidJ
+    let uid ← asNat? uidJ
     if uid == 0 then none
     else
       let bid := match bidJ with
@@ -308,120 +279,94 @@ private def parsePairUidBid (j : Json) : Option (Nat × String) :=
   | _ => none
 
 private def parseEncoderInfoList (j : Json) : List EncoderErrorInfo :=
-  match j with
-  | .arr a => a.toList.filterMap fun item =>
-    match jOptNat item "state" with
-    | some st =>
-      let label := jStrD item "label" ""
-      let signposts := match get item "signposts" with
-        | .arr sp => sp.toList.filterMap fun | .str s => some s | _ => none
-        | _ => []
-      some { state := st, label, signposts }
-    | none => none
-  | _ => []
+  (asArr? j).getD [] |>.filterMap fun item =>
+    (jNat? item "state").map fun st =>
+      { state := st, label := jStr item "label", signposts := jStrList item "signposts" }
 
 private def parseTgMemSum (j : Json) : Option Nat :=
   match j with
-  | .num _ => jNat? j
-  | .obj o =>
-    some (o.toList.foldl (fun acc (_, v) => acc + (jNat? v).getD 0) 0)
+  | .num _ => asNat? j
+  | .obj o => some (o.toList.foldl (fun acc (_, v) => acc + (asNat? v).getD 0) 0)
   | _ => none
 
 /-- Ingest one parsed JSON event object into `ParsedTrace` (mirrors `trace._load_traces`). -/
 def ingestEvent (t : ParsedTrace) (e : Json) : ParsedTrace :=
-  let n := jNatD e "n" t.eventCount
-  let pid := jNatD e "pid" t.pid
-  let epoch := jNatD e "epoch" t.epoch
+  let n := jNat e "n" t.eventCount
+  let pid := jNat e "pid" t.pid
+  let epoch := jNat e "epoch" t.epoch
   let t := { t with pid := if t.eventCount == 0 then pid else t.pid,
                     epoch := if t.eventCount == 0 then epoch else t.epoch,
                     eventCount := t.eventCount + 1 }
-  match jStrD e "ev" "" with
+  match jStr e "ev" with
   | "cb" =>
-    match jOptNat e "cb" with
+    match jNat? e "cb" with
     | some cbId =>
-      let q := jNatD e "q" 0
-      let unret := jBoolD e "unretained" false
-      let m4 := jBoolD e "mtl4" false
+      let q := jNat e "q"
+      let unret := jTruthy e "unretained"
+      let m4 := jTruthy e "mtl4"
       { t with cbs := upsertCb t.cbs cbId fun _ =>
           { cb := cbId, q, n, unretained := unret, mtl4 := m4 } }
     | none => t
   | "enc" =>
-    let cbId := jNatD e "cb" 0
-    let m4 := jBoolD e "mtl4" false
+    let cbId := jNat e "cb"
+    let m4 := jTruthy e "mtl4"
     let cbs := if t.cbs.any (·.cb == cbId) then t.cbs
       else t.cbs ++ [{ cb := cbId, n, mtl4 := m4 }]
     { t with cbs }
   | "buffer" =>
-    match jOptNat e "uid" with
+    match jNat? e "uid" with
     | some uid =>
-      let blen := match jOptNat e "len" with
-        | some l => l
-        | none => jNatD e "length" 0
       let b : BufferInfo := {
         uid
         n
-        heapUid := jNatD e "heap_uid" 0
-        heapType := jNatD e "heap_type" 0
-        gpuAddr := jNatD e "gpu_addr" 0
-        heapOffset := jNatD e "heap_offset" 0
-        len := blen
-        aliasable := jBoolD e "aliasable" false
-        untracked := jStrD e "hazard" "" == "untracked"
-        uninit := jBoolD e "uninit" false
-        tex := jBoolD e "tex" false
+        heapUid := jNat e "heap_uid"
+        heapType := jNat e "heap_type"
+        gpuAddr := jNat e "gpu_addr"
+        heapOffset := jNat e "heap_offset"
+        len := jNat e "len" (jNat e "length")
+        aliasable := jTruthy e "aliasable"
+        untracked := jStr e "hazard" == "untracked"
+        uninit := jTruthy e "uninit"
+        tex := jTruthy e "tex"
       }
       { t with buffers := upsertBuffer t.buffers b }
     | none => t
   | "aliasable" =>
-    match jOptNat e "uid" with
+    match jNat? e "uid" with
     | some uid =>
-      let huid := jNatD e "heap_uid" 0
+      let huid := jNat e "heap_uid"
       { t with buffers := markAliasable t.buffers uid huid n }
     | none => t
   | "dispatch" =>
-    let bufs := match get e "bufs" with
-      | .arr a => a.toList.filterMap parsePairUidBid
-      | _ => []
-    let pso := get e "pso"
-    let maxThreads := match jOptNat pso "max_threads" with
-      | some m => m
-      | none => jNatD e "max_threads" 0
-    let staticTg := match jOptNat pso "static_tg" with
-      | some s => s
-      | none => jNatD e "static_tg" 0
-    let dynamicTg := match get e "dynamic_tg" with
-      | .null => parseTgMemSum (get e "threadgroup_memory")
-      | v => jNat? v
-    let tpt := match get e "threads_per_threadgroup" with
-      | .null => match get e "threadgroup" with
-        | .null => match get e "tpt" with
-          | .null => none
-          | v => some (parseDim3 v (1, 1, 1))
-        | v => some (parseDim3 v (1, 1, 1))
-      | v => some (parseDim3 v (1, 1, 1))
-    let grid := match get e "grid" with
-      | .null => none
-      | v => some (parseDim3 v (1, 1, 1))
+    let bufs := (jArr e "bufs").filterMap parsePairUidBid
+    let pso := jGet e "pso"
+    let maxThreads := jNat pso "max_threads" (jNat e "max_threads")
+    let staticTg := jNat pso "static_tg" (jNat e "static_tg")
+    let dynamicTg := match jGet e "dynamic_tg" with
+      | .null => parseTgMemSum (jGet e "threadgroup_memory")
+      | v => asNat? v
+    let tpt := (jFirst? e ["threads_per_threadgroup", "threadgroup", "tpt"]).map (parseDim3 · (1, 1, 1))
+    let grid := (jFirst? e ["grid"]).map (parseDim3 · (1, 1, 1))
     let op : TraceOp := {
       n, pid
-      enc := jNatD e "enc" 0
-      cb := jNatD e "cb" 0
+      enc := jNat e "enc"
+      cb := jNat e "cb"
       kind := "dispatch"
-      seq := jOptNat e "seq"
-      kernel := jStrD e "kernel" ""
+      seq := jNat? e "seq"
+      kernel := jStr e "kernel"
       bufs
       maxThreads, staticTg, dynamicTg, tpt, grid
-      dispatchKind := jStrD e "dispatch_kind" "threads"
-      icbCall := jOptNat e "icb_call"
+      dispatchKind := jStr e "dispatch_kind" "threads"
+      icbCall := jNat? e "icb_call"
     }
     { t with ops := t.ops ++ [op] }
   | "blit" =>
-    let opKind := jStrD e "op" "copy"
-    let sz := jNatD e "size" 0
-    let dstOff := jNatD e "dst_off" 0
-    let srcOff := jNatD e "src_off" 0
-    let dstPair := parsePairUidBid (get e "dst")
-    let srcPair := parsePairUidBid (get e "src")
+    let opKind := jStr e "op" "copy"
+    let sz := jNat e "size"
+    let dstOff := jNat e "dst_off"
+    let srcOff := jNat e "src_off"
+    let dstPair := parsePairUidBid (jGet e "dst")
+    let srcPair := parsePairUidBid (jGet e "src")
     let bufs := (dstPair.toList) ++ (srcPair.toList)
     let writes := match dstPair with
       | some (uid, _) => [(uid, [(dstOff, dstOff + sz)])]
@@ -431,43 +376,43 @@ def ingestEvent (t : ParsedTrace) (e : Json) : ParsedTrace :=
       | none => []
     let op : TraceOp := {
       n, pid
-      enc := jNatD e "enc" 0
-      cb := jNatD e "cb" 0
+      enc := jNat e "enc"
+      cb := jNat e "cb"
       kind := opKind
       bufs, reads, writes
     }
     { t with ops := t.ops ++ [op] }
   | "indirect_read" =>
-    let opKind := jStrD e "op" "indirect_args"
-    let sz := jNatD e "size" 0
-    let srcOff := jNatD e "src_off" 0
-    let srcPair := parsePairUidBid (get e "src")
+    let opKind := jStr e "op" "indirect_args"
+    let sz := jNat e "size"
+    let srcOff := jNat e "src_off"
+    let srcPair := parsePairUidBid (jGet e "src")
     let bufs := srcPair.toList
     let reads := match srcPair with
       | some (uid, _) => [(uid, [(srcOff, srcOff + sz)])]
       | none => []
     let op : TraceOp := {
       n, pid
-      enc := jNatD e "enc" 0
-      cb := jNatD e "cb" 0
+      enc := jNat e "enc"
+      cb := jNat e "cb"
       kind := opKind
       bufs, reads
     }
     { t with ops := t.ops ++ [op] }
   | "signal" =>
     let rec_ : EventSyncRec := {
-      n, cb := jOptNat e "cb", event := jNatD e "event" 0, value := jNatD e "value" 0
+      n, cb := jNat? e "cb", event := jNat e "event", value := jNat e "value"
     }
     { t with signals := t.signals ++ [rec_] }
   | "wait" =>
     let rec_ : EventSyncRec := {
-      n, cb := jOptNat e "cb", event := jNatD e "event" 0, value := jNatD e "value" 0
+      n, cb := jNat? e "cb", event := jNat e "event", value := jNat e "value"
     }
     { t with waits := t.waits ++ [rec_] }
   | "commit" =>
-    match jOptNat e "cb" with
+    match jNat? e "cb" with
     | some cbId =>
-      let qOpt := jOptNat e "q"
+      let qOpt := jNat? e "q"
       { t with cbs := upsertCb t.cbs cbId fun prev =>
           let cur := prev.getD { cb := cbId, n }
           let q' := match qOpt with
@@ -476,21 +421,21 @@ def ingestEvent (t : ParsedTrace) (e : Json) : ParsedTrace :=
           { cur with commit := cur.commit.orElse (fun _ => some n), q := q' } }
     | none => t
   | "enqueue" =>
-    match jOptNat e "cb" with
+    match jNat? e "cb" with
     | some cbId =>
       { t with cbs := upsertCb t.cbs cbId fun prev =>
           let cur := prev.getD { cb := cbId, n }
           { cur with enqueue := cur.enqueue.orElse (fun _ => some n) } }
     | none => t
   | "complete" | "host_wait" =>
-    let isComplete := jStrD e "ev" "" == "complete"
-    match jOptNat e "cb" with
+    let isComplete := jStr e "ev" == "complete"
+    match jNat? e "cb" with
     | some cbId =>
-      let stOpt := jOptNat e "status"
-      let errStr := jStrD e "error" ""
-      let domStr := jStrD e "domain" ""
-      let codeOpt := jOptNat e "code"
-      let encInfo := parseEncoderInfoList (get e "encoder_info")
+      let stOpt := jNat? e "status"
+      let errStr := jStr e "error"
+      let domStr := jStr e "domain"
+      let codeOpt := jNat? e "code"
+      let encInfo := parseEncoderInfoList (jGet e "encoder_info")
       { t with cbs := upsertCb t.cbs cbId fun prev =>
           let cur := prev.getD { cb := cbId, n }
           let updateErr := cur.status.isNone || stOpt == some 5
@@ -508,18 +453,15 @@ def ingestEvent (t : ParsedTrace) (e : Json) : ParsedTrace :=
             { cur with host := cur.host.orElse (fun _ => some n) } }
     | none => t
   | "host_access" =>
-    match jOptNat e "uid", jOptNat e "off" with
+    match jNat? e "uid", jNat? e "off" with
     | some uid, some off =>
-      let cbs := match get e "cbs" with
-        | .arr a => a.toList.filterMap fun item =>
-          match item with
-          | .arr #[cbJ, stJ] => (jNat? cbJ).map fun cbId => (cbId, jNat? stJ)
-          | _ => none
-        | _ => []
+      let cbs := (jArr e "cbs").filterMap fun
+        | .arr #[cbJ, stJ] => (asNat? cbJ).map fun cbId => (cbId, asNat? stJ)
+        | _ => none
       let h : HostAccessRec := {
         n, uid, off
-        write := jBoolD e "write" false
-        tid := jOptNat e "tid"
+        write := jTruthy e "write"
+        tid := jNat? e "tid"
         cbs
       }
       { t with hostAccesses := t.hostAccesses ++ [h] }
@@ -529,17 +471,17 @@ def ingestEvent (t : ParsedTrace) (e : Json) : ParsedTrace :=
   | "mtl4" =>
     { t with mtl4 := true }
   | "opaque_pass" =>
-    { t with opaquePasses := t.opaquePasses ++ [(n, jNatD e "cb" 0, jStrD e "kind" "unknown")] }
+    { t with opaquePasses := t.opaquePasses ++ [(n, jNat e "cb", jStr e "kind" "unknown")] }
   | "frame_slot" =>
     let slot : FrameSlotUse := {
-      frameIdx := jNatD e "frame_idx" 0
-      ringSize := jNatD e "ring_size" 0
-      cbId := jNatD e "cb_id" (jNatD e "cb" 0)
-      bufUid := jNatD e "buf_uid" (jNatD e "uid" 0)
-      presentEpoch := jNatD e "present_epoch" 0
-      gpuReadIvs := parseIvsJson (get e "gpu_read_ivs")
-      cpuWriteIvs := parseIvsJson (get e "cpu_write_ivs")
-      isCpuWrite := jBoolD e "is_cpu_write" false
+      frameIdx := jNat e "frame_idx"
+      ringSize := jNat e "ring_size"
+      cbId := jNat e "cb_id" (jNat e "cb")
+      bufUid := jNat e "buf_uid" (jNat e "uid")
+      presentEpoch := jNat e "present_epoch"
+      gpuReadIvs := parseIvsJson (jGet e "gpu_read_ivs")
+      cpuWriteIvs := parseIvsJson (jGet e "cpu_write_ivs")
+      isCpuWrite := jTruthy e "is_cpu_write"
     }
     { t with frameSlots := t.frameSlots ++ [slot] }
   | _ => t
@@ -548,8 +490,8 @@ def ingestEvent (t : ParsedTrace) (e : Json) : ParsedTrace :=
 def parseTraceEvents (events : List Json) : ParsedTrace :=
   let indexed := events.zipIdx
   let sorted := indexed.mergeSort fun (e1, i1) (e2, i2) =>
-    let n1 := jNatD e1 "n" i1
-    let n2 := jNatD e2 "n" i2
+    let n1 := jNat e1 "n" i1
+    let n2 := jNat e2 "n" i2
     n1 < n2 || (n1 == n2 && i1 ≤ i2)
   sorted.foldl (fun acc (e, _) => ingestEvent acc e) ParsedTrace.empty
 
@@ -612,7 +554,7 @@ def remanenceObligationToJson (ob : RemanenceObligation) : Json :=
     ("dirty_bytes", .num (ivsByteCount ob.remainingDirty)),
     ("exact_chain", .bool ob.exactChain),
     ("proven_origin", .bool ob.provenOrigin),
-    ("indirect_size", jOptNatToJson ob.indirectSize),
+    ("indirect_size", jOptNat ob.indirectSize),
     ("chain", .arr (ob.chain.map hopStepToJson).toArray)
   ]
 
@@ -1178,7 +1120,7 @@ def extractGpuErrors (trace : ParsedTrace) (kernelBySeq : List (Nat × String) :
 def gpuErrorClassToJson (c : GpuErrorClassification) : Json :=
   Json.mkObj [
     ("cb", .num c.cb),
-    ("code", jOptNatToJson c.code),
+    ("code", jOptNat c.code),
     ("domain", .str c.domain),
     ("domain_ok", .bool c.domainOk),
     ("program_caused", .bool c.programCaused),
@@ -1202,14 +1144,14 @@ def gpuErrorRecordToJson (r : GpuErrorRecord) : Json :=
     ("epoch", .num r.epoch),
     ("kernel", .str r.kernel),
     ("error", .str r.error),
-    ("error_code", jOptNatToJson r.classification.code),
+    ("error_code", jOptNat r.classification.code),
     ("domain", .str r.classification.domain),
     ("domain_ok", .bool r.classification.domainOk),
     ("program_caused", .bool r.classification.programCaused),
     ("error_class", .str r.classification.errorClass),
     ("later_ops", .num r.classification.laterOps),
     ("dispatch_count", .num r.dispatchCount),
-    ("kernels", .arr (r.kernels.map Json.str).toArray),
+    ("kernels", jStrArr r.kernels),
     ("attributed_dispatches", .arr attribJson.toArray)
   ]
 
@@ -1386,7 +1328,7 @@ def launchViolationToJson (v : LaunchViolation) : Json :=
     ("op_n", .num v.opN),
     ("observed", .num v.observed),
     ("limit", .num v.limit),
-    ("api_limit", jOptNatToJson v.apiLimit)
+    ("api_limit", jOptNat v.apiLimit)
   ]
 
 /-! ## 5. Recording-Level Hazard Assumptions Summary (`assumptions`) -/
@@ -1480,7 +1422,7 @@ def buildHazardAssumptions (trace : ParsedTrace)
 /-- Serialize `HazardAssumptionsSummary` to JSON. -/
 def hazardAssumptionsToJson (s : HazardAssumptionsSummary) : Json :=
   Json.mkObj [
-    ("profile_id", jOptStrToJson s.profileId),
+    ("profile_id", jOptStr s.profileId),
     ("simd_width", .num s.simdWidth),
     ("max_threads_per_threadgroup", .num s.maxThreads),
     ("tg_memory_api_limit", .num s.tgMemoryApiLimit),

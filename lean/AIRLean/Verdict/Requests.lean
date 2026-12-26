@@ -1,3 +1,4 @@
+import AIRLean.JsonUtil
 import AIRLean.IR.Parse
 import AIRLean.Verdict.StageD
 import AIRLean.Verdict.Replays
@@ -18,12 +19,11 @@ path, size and modification time.
 -/
 
 namespace AIRLean.Verdict.Requests
-open Lean AIRLean.Verdict AIRLean.Verdict.AirFacts AIRLean.Verdict.StageD
+open Lean AIRLean.JsonUtil AIRLean.Verdict AIRLean.Verdict.AirFacts AIRLean.Verdict.StageD
 
 /-! ## JSON fields -/
 
-def str? (j : Json) (k : String) : Option String :=
-  match get j k with | .str s => some s | _ => none
+def str? (j : Json) (k : String) : Option String := jStr? j k
 
 def nat? (j : Json) (k : String) : Option Nat :=
   (strictInt (get j k)).bind fun i => if i ≥ 0 then some i.toNat else none
@@ -33,22 +33,15 @@ def natD (j : Json) (k : String) (d : Nat := 0) : Nat := (nat? j k).getD d
 def intOpt (j : Json) (k : String) : Option Int :=
   match get j k with | .null => none | v => strictInt v
 
-def arr (j : Json) (k : String) : List Json :=
-  match get j k with | .arr a => a.toList | _ => []
-
-def strList (j : Json) (k : String) : List String :=
-  (arr j k).filterMap fun | .str s => some s | _ => none
+def arr (j : Json) (k : String) : List Json := jArr j k
+def strList (j : Json) (k : String) : List String := jStrList j k
 
 def natList (j : Json) (k : String) : List Nat :=
   (arr j k).filterMap fun v => (strictInt v).bind fun i => if i ≥ 0 then some i.toNat else none
 
 def at? (a : Array Json) (i : Nat) : Json := a[i]?.getD .null
-
 def jsonNat (n : Nat) : Json := .num (n : Int)
-
-def jsonOpt {α} (f : α → Json) : Option α → Json
-  | some x => f x
-  | none => .null
+def jsonOpt {α} (f : α → Json) : Option α → Json := jOpt f
 
 /-- A float as its IEEE 754 binary64 bit pattern (exact both ways). -/
 def floatBits (x : Float) : Json := jsonNat x.toBits.toNat
@@ -58,23 +51,21 @@ def bitsFloat (j : Json) : Float :=
   | some i => if 0 ≤ i && i < (2 ^ 64 : Int) then Float.ofBits i.toNat.toUInt64 else 0.0 / 0.0
   | none => 0.0 / 0.0
 
+private def parseNatIO (what : String) (v : Json) : IO Nat :=
+  match strictInt v with
+  | some i => if i ≥ 0 then pure i.toNat else throw (IO.userError s!"{what} is negative: {i}")
+  | none => throw (IO.userError s!"{what} is not a non-negative integer: {v.compress}")
+
 def optNatIO (what : String) : Json → IO Nat
   | .null => pure 0
-  | v => match strictInt v with
-    | some i => if i ≥ 0 then pure i.toNat else throw (IO.userError s!"{what} is negative: {i}")
-    | none => throw (IO.userError s!"{what} is not a non-negative integer: {v.compress}")
+  | v => parseNatIO what v
 
 def optNatFieldIO (j : Json) (k : String) : IO (Option Nat) :=
   match get j k with
   | .null => pure none
-  | v => match strictInt v with
-    | some i => if i ≥ 0 then pure (some i.toNat) else throw (IO.userError s!"{k} is negative: {i}")
-    | none => throw (IO.userError s!"{k} is not a non-negative integer: {v.compress}")
+  | v => some <$> parseNatIO k v
 
-def reqNatIO (j : Json) (k : String) : IO Nat :=
-  match strictInt (get j k) with
-  | some i => if i ≥ 0 then pure i.toNat else throw (IO.userError s!"{k} is negative: {i}")
-  | none => throw (IO.userError s!"{k} is not a non-negative integer: {(get j k).compress}")
+def reqNatIO (j : Json) (k : String) : IO Nat := parseNatIO k (get j k)
 
 def optArr (j : Json) (k : String) : IO (List Json) :=
   match get j k with
@@ -83,21 +74,12 @@ def optArr (j : Json) (k : String) : IO (List Json) :=
   | v => throw (IO.userError s!"{k} is not a list: {v.compress}")
 
 def natListIO (j : Json) (k : String) : IO (List Nat) := do
-  (← optArr j k).mapM fun v => match strictInt v with
-    | some i => if i ≥ 0 then pure i.toNat else throw (IO.userError s!"{k} contains negative integer: {i}")
-    | none => throw (IO.userError s!"{k} contains non-integer: {v.compress}")
+  (← optArr j k).mapM (parseNatIO k)
 
 def reqNatArr (j : Json) (k : String) : IO (Array Nat) := do
   let .arr a := get j k | throw (IO.userError s!"{k} must be a non-empty array of non-negative integers")
   if a.isEmpty then throw (IO.userError s!"{k} must be a non-empty array of non-negative integers")
-  let mut out : Array Nat := Array.mkEmpty a.size
-  for v in a do
-    match strictInt v with
-    | some i =>
-      if i ≥ 0 then out := out.push i.toNat
-      else throw (IO.userError s!"{k} contains negative integer: {i}")
-    | none => throw (IO.userError s!"{k} contains non-integer: {v.compress}")
-  return out
+  a.mapM (parseNatIO k)
 
 /-! ## `.ll` facts, cached -/
 
@@ -180,7 +162,7 @@ def elemsJson (es : List (Nat × Nat × Bool)) : Json :=
 def badJson (bs : List ApproxBad) : Json :=
   .arr (bs.map fun b => Json.arr #[jsonNat b.e0, floatBits b.spread, floatBits b.tol]).toArray
 
-def strsJson (xs : List String) : Json := .arr (xs.map .str).toArray
+def strsJson (xs : List String) : Json := jStrArr xs
 
 def stageD (c : Cache) (j : Json) : IO Json := do
   let kernel := (str? j "kernel").getD ""

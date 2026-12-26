@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import AIRLean.Verdict.JsonLax
+import AIRLean.JsonUtil
 import AIRLean.Verdict.OptGate
 import AIRLean.Verdict.ReportLint
 import AIRLean.Verdict.DiffCheck
@@ -16,6 +16,7 @@ import AIRLean.Sem.EvalDriver
 import AIRLean.Native.MetalHost
 import AIRLean.Native.MetalToolchain
 import AIRLean.Native.Pipeline
+import Cmd.JsonRpc
 import Cmd.WaveCheck
 import Cmd.ReportCmd
 import Cmd.EngineCmd
@@ -50,6 +51,8 @@ Direct in-process Lean 4 handlers for every specialized AIRLean CLI subcommand, 
 namespace AIRLean.Cmd.NativeChecks
 
 open Lean
+open AIRLean.JsonUtil
+open AIRLean.Cmd.JsonRpc (errJson okJson parseJson)
 open AIRLean.Native.Pipeline
 
 /-! ## Canonical exit-code clamping, demo kernels, env & shell completions + proofs -/
@@ -218,44 +221,8 @@ theorem completionScript_supported_shells :
 
 /-! ## Shared JSON and file helpers -/
 
-private def jGet (j : Json) (k : String) : Json :=
-  (j.getObjVal? k).toOption.getD .null
-
-private def jStr? (j : Json) (k : String) : Option String :=
-  match j.getObjVal? k with
-  | .ok (.str s) => if s.isEmpty then none else some s
-  | _ => none
-
 private def jStrD (j : Json) (k : String) (d : String := "") : String :=
-  (jStr? j k).getD d
-
-private def jBoolD (j : Json) (k : String) (d : Bool := false) : Bool :=
-  match j.getObjVal? k with
-  | .ok (.bool b) => b
-  | _ => d
-
-private def jNat? (j : Json) (k : String) : Option Nat :=
-  match j.getObjVal? k with
-  | .ok (.num ⟨m, 0⟩) => if m ≥ 0 then some m.toNat else none
-  | _ => none
-
-private def jNatList (j : Json) (k : String) : List Nat :=
-  match j.getObjVal? k with
-  | .ok (.arr a) =>
-    a.toList.filterMap fun x =>
-      match x with
-      | .num ⟨m, 0⟩ => if m ≥ 0 then some m.toNat else none
-      | _ => none
-  | _ => []
-
-private def jStrList (j : Json) (k : String) : List String :=
-  match j.getObjVal? k with
-  | .ok (.arr a) =>
-    a.toList.filterMap fun x =>
-      match x with
-      | .str s => some s
-      | _ => none
-  | _ => []
+  (jStrNE? j k).getD d
 
 private def withOp (op : String) (j : Json) : Json :=
   match j with
@@ -263,22 +230,16 @@ private def withOp (op : String) (j : Json) : Json :=
   | _ => Json.mkObj [("op", .str op)]
 
 private def readJsonFile (path : String) : IO (Except String Json) := do
-  try
-    let txt ← IO.FS.readFile path
-    pure (AIRLean.Verdict.JsonLax.parse txt)
-  catch e =>
-    pure (.error s!"cannot read '{path}': {e}")
+  try pure (parseJson (← IO.FS.readFile path))
+  catch e => pure (.error s!"cannot read '{path}': {e}")
 
 private def exitFromRespJson (res : Json) : UInt32 :=
-  match res.getObjVal? "exit_code" with
-  | .ok (.num ⟨m, 0⟩) => if m ≥ 0 then clampCheckExitCode m.toNat else 4
-  | _ =>
-    match res.getObjVal? "error" with
-    | .ok (.str _) => 4
-    | _ =>
-      match res.getObjVal? "ok" with
-      | .ok (.bool false) => 1
-      | _ => 0
+  match jNat? res "exit_code" with
+  | some n => clampCheckExitCode n
+  | none =>
+    if (jStr? res "error").isSome then 4
+    else if jBool? res "ok" == some false then 1
+    else 0
 
 private def callWaveCheck (op : String) (argsJson : Json) : IO (UInt32 × Json) := do
   let req := withOp op argsJson
@@ -357,23 +318,23 @@ def runDemoIO : IO (UInt32 × String) := do
     `--abi-schema`, `--tg-sweep`, `--auto`, `--msl-matrix`, `--no-gpu`, and `--no-sem`. -/
 def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
     (grid tg : List Nat) (opts : Json) : IO (UInt32 × Json) := do
-  let listKernels := jBoolD opts "list_kernels" false
-  let abiSchema? := jStr? opts "abi_schema"
-  let tgSweep := jBoolD opts "tg_sweep" false
-  let autoHarness := jBoolD opts "auto" false
-  let mslMatrix := jBoolD opts "msl_matrix" false
-  let noGpu := jBoolD opts "no_gpu" false
-  let noSem := jBoolD opts "no_sem" false
-  let symbolic := jBoolD opts "symbolic" false
-  let strictComplete := jBoolD opts "strict_complete" (jBoolD opts "strict-complete" false)
+  let listKernels := jBool opts "list_kernels"
+  let abiSchema? := jStrNE? opts "abi_schema"
+  let tgSweep := jBool opts "tg_sweep"
+  let autoHarness := jBool opts "auto"
+  let mslMatrix := jBool opts "msl_matrix"
+  let noGpu := jBool opts "no_gpu"
+  let noSem := jBool opts "no_sem"
+  let symbolic := jBool opts "symbolic"
+  let strictComplete := jBool opts "strict_complete" (jBool opts "strict-complete")
   let bufSizes := jNatList opts "buffer_sizes"
-  let maxTgs := (jNat? opts "max_tgs").getD 16
-  let maxSteps := (jNat? opts "max_steps").getD 100000
-  let seed := (jNat? opts "seed").getD 1
+  let maxTgs := jNat opts "max_tgs" 16
+  let maxSteps := jNat opts "max_steps" 100000
+  let seed := jNat opts "seed" 1
   let defineFlags : List String := (jStrList opts "define").map fun d =>
     if d.startsWith "-D" then d else "-D" ++ d
   let failOn : List AIRLean.Engine.ShardMerge.Tier :=
-    match jStr? opts "fail_on" with
+    match jStrNE? opts "fail_on" with
     | some raw =>
       let ts := (raw.splitOn ",").filterMap fun p =>
         let t := p.trimAscii.toString
@@ -386,17 +347,12 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
     try
       let bytes ← IO.FS.readBinFile metalOrLibPath
       match AIRLean.IR.Metallib.parseMetallib bytes with
-      | .error e =>
-        return (4, Json.mkObj [("ok", .bool false), ("error", .str e)])
+      | .error e => return (4, errJson e)
       | .ok mlib =>
         let ks := mlib.functions.filter (·.kind == .kernel) |>.map (·.name)
-        return (0, Json.mkObj [
-          ("ok", .bool true),
-          ("path", .str metalOrLibPath),
-          ("kernels", .arr (ks.map .str).toArray)
-        ])
+        return (0, okJson [("path", .str metalOrLibPath), ("kernels", jStrArr ks)])
     catch e =>
-      return (4, Json.mkObj [("ok", .bool false), ("error", .str (toString e))])
+      return (4, errJson (toString e))
 
   let tag ← IO.monoMsNow
   let workDir := s!"/tmp/airlean-kernel-{tag}"
@@ -406,26 +362,22 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
     | .ok p => pure p
     | .error e =>
       try IO.FS.removeDirAll workDir catch _ => pure ()
-      return (4, Json.mkObj [("ok", .bool false), ("error", .str e)])
+      return (4, errJson e)
 
   let airBytes ← try IO.FS.readBinFile llPath catch e =>
     try IO.FS.removeDirAll workDir catch _ => pure ()
-    return (4, Json.mkObj [("ok", .bool false), ("error", .str (toString e))])
+    return (4, errJson (toString e))
 
   let mod ← match AIRLean.IR.Parse.parseModule airBytes with
     | .ok m => pure m
     | .error e =>
       try IO.FS.removeDirAll workDir catch _ => pure ()
-      return (4, Json.mkObj [("ok", .bool false), ("error", .str s!"AIR parse error at line {e.line}: {e.msg}")])
+      return (4, errJson s!"AIR parse error at line {e.line}: {e.msg}")
 
   let allKernels := mod.kernels.map (·.name)
   if listKernels then
     try IO.FS.removeDirAll workDir catch _ => pure ()
-    return (0, Json.mkObj [
-      ("ok", .bool true),
-      ("path", .str metalOrLibPath),
-      ("kernels", .arr (allKernels.map .str).toArray)
-    ])
+    return (0, okJson [("path", .str metalOrLibPath), ("kernels", jStrArr allKernels)])
 
   let targetKernel ← match kernel? with
     | some k => pure k
@@ -434,7 +386,7 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
       | some k => pure k
       | none =>
         try IO.FS.removeDirAll workDir catch _ => pure ()
-        return (2, Json.mkObj [("ok", .bool false), ("error", .str "no kernels found in module")])
+        return (2, errJson "no kernels found in module")
 
   let mut findings : List PipelineFinding := []
   let mut extras : List (String × Json) := []
@@ -520,7 +472,7 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
           if evStatus != "ok" && evFindings.isEmpty then
             stageBIncomplete := true
           if symbolic then
-            match ← runStageCOnCaseDir caseDir (jStr? opts "cadical") with
+            match ← runStageCOnCaseDir caseDir (jStrNE? opts "cadical") with
             | .ok symJson =>
               stageCRan := true
               let symFindings := parseEvalFindings symJson targetKernel none "symb"
@@ -536,7 +488,7 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
   let mut gpuHostOk : Bool := false
   let noGpuEnv ← IO.getEnv "AIRLEAN_NO_GPU"
   if !noGpu && noGpuEnv != some "1" then
-    match ← runMetalHostInfo (jStr? opts "host_bin") with
+    match ← runMetalHostInfo (jStrNE? opts "host_bin") with
     | .ok j =>
       gpuHostOk := true
       extras := extras ++ [("gpu_host", j)]
@@ -582,8 +534,8 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
     ("exit_code", .num exitNat),
     ("findings", .arr (finalFindings.map PipelineFinding.toJson).toArray),
     ("groups", .arr (groups.map AIRLean.Engine.FindingsCore.FindingGroup.toJson).toArray),
-    ("tool_failures", .arr (toolFailures.map .str).toArray),
-    ("untrusted", .arr (untrusted.map .str).toArray),
+    ("tool_failures", jStrArr toolFailures),
+    ("untrusted", jStrArr untrusted),
     ("checks", checks.toJson)
   ] ++ extras)
   pure (exitCode, doc)
@@ -607,8 +559,7 @@ def runMetallibAuditIO (path : String) (kernel? : Option String := none)
       let kv2 := if noLints then kv1.insert "lints" (.arr #[]) else kv1
       .obj kv2
     | other => other
-  let ok := match filtered.getObjVal? "ok" with | .ok (.bool true) => true | _ => false
-  pure (if ok then 0 else 1, filtered)
+  pure (if jBool filtered "ok" then 0 else 1, filtered)
 
 /-! ## 4. `runHwLitmusIO` -/
 
@@ -659,12 +610,12 @@ def runHwLitmusIO (argsJson : Json) : IO (UInt32 × Json) := do
     return ← callWaveCheck "litmus_kernel" argsJson
   if op == "litmus_gate" then
     return ← callWaveCheck "litmus_gate" argsJson
-  let kind := firstCsvToken ((jStr? argsJson "kind").getD ((jStr? argsJson "kinds").getD "MP")) "MP"
-  let scope := firstCsvToken ((jStr? argsJson "scope").getD ((jStr? argsJson "scopes").getD "device")) "device"
-  let order := firstCsvToken ((jStr? argsJson "order").getD ((jStr? argsJson "orders").getD "relaxed")) "relaxed"
-  let fence := firstCsvToken ((jStr? argsJson "fence").getD ((jStr? argsJson "fences").getD "none")) "none"
-  let cacheThrash := !jBoolD argsJson "no_cache_thrash" false
-  let stride := max 1 ((jNat? argsJson "stride").getD 64)
+  let kind := firstCsvToken ((jStrNE? argsJson "kind").getD ((jStrNE? argsJson "kinds").getD "MP")) "MP"
+  let scope := firstCsvToken ((jStrNE? argsJson "scope").getD ((jStrNE? argsJson "scopes").getD "device")) "device"
+  let order := firstCsvToken ((jStrNE? argsJson "order").getD ((jStrNE? argsJson "orders").getD "relaxed")) "relaxed"
+  let fence := firstCsvToken ((jStrNE? argsJson "fence").getD ((jStrNE? argsJson "fences").getD "none")) "none"
+  let cacheThrash := !jBool argsJson "no_cache_thrash"
+  let stride := max 1 (jNat argsJson "stride" 64)
   let kernelReq := Json.mkObj [
     ("kind", .str kind),
     ("scope", .str scope),
@@ -673,15 +624,15 @@ def runHwLitmusIO (argsJson : Json) : IO (UInt32 × Json) := do
     ("cache_thrash", .bool cacheThrash),
     ("stride", .num stride)
   ]
-  let live := jBoolD argsJson "live" false || jBoolD argsJson "gpu" false
+  let live := jBool argsJson "live" || jBool argsJson "gpu"
   let noGpuEnv ← IO.getEnv "AIRLEAN_NO_GPU"
   if live && noGpuEnv != some "1" then
     let kernelRes ← AIRLean.Cmd.WaveCheck.answerIO (withOp "litmus_kernel" kernelReq)
-    if !jBoolD kernelRes "ok" false then
+    if !jBool kernelRes "ok" then
       return (2, kernelRes)
     let some kindVal := parseLitmusKindOpt kind
       | return (2, Json.mkObj [("ok", .bool false), ("error", .str s!"litmus: unknown kind '{kind}'"), ("litmus_kernel", kernelRes)])
-    let hostBin? := jStr? argsJson "host_bin"
+    let hostBin? := jStrNE? argsJson "host_bin"
     match ← AIRLean.Native.MetalHost.locateMetalHost hostBin? with
     | none =>
       return (3, Json.mkObj [
@@ -692,11 +643,11 @@ def runHwLitmusIO (argsJson : Json) : IO (UInt32 × Json) := do
     | some _ =>
       let src := jStrD kernelRes "source"
       let kname := jStrD kernelRes "kernel_name"
-      let nActors := max 1 ((jNat? kernelRes "num_actors").getD 2)
-      let usesScratch := jBoolD kernelRes "uses_scratch" cacheThrash
-      let trials := max 1 ((jNat? argsJson "iterations").getD ((jNat? argsJson "trials").getD 1024))
-      let numRuns := max 1 ((jNat? argsJson "runs").getD 3)
-      let seedBase := (jNat? argsJson "seed").getD 1
+      let nActors := max 1 (jNat kernelRes "num_actors" 2)
+      let usesScratch := jBool kernelRes "uses_scratch" cacheThrash
+      let trials := max 1 ((jNat? argsJson "iterations").getD (jNat argsJson "trials" 1024))
+      let numRuns := max 1 (jNat argsJson "runs" 3)
+      let seedBase := jNat argsJson "seed" 1
       let isTgScope := scope == "threadgroup"
       let grid := if isTgScope then (trials, 1, 1) else (trials * nActors, 1, 1)
       let tg := if isTgScope then (nActors * 32, 1, 1) else (32, 1, 1)
@@ -757,12 +708,9 @@ def runHwLitmusIO (argsJson : Json) : IO (UInt32 × Json) := do
           lastDevice := res.device
           lastGpuFamily := res.gpuFamily
       let profileFields : List (String × Json) :=
-        match argsJson.getObjVal? "profile" with
-        | .ok (.obj kv) => [("profile", .obj kv)]
-        | _ =>
-          match jStr? argsJson "profile_id" <|> jStr? argsJson "profile" with
-          | some pid => [("profile_id", .str pid)]
-          | none => []
+        match jGet? argsJson "profile" with
+        | some (.obj kv) => [("profile", .obj kv)]
+        | _ => jOptField "profile_id" .str (jStrNE? argsJson "profile_id" <|> jStrNE? argsJson "profile")
       let gateReq := Json.mkObj ([
         ("op", .str "litmus_gate"),
         ("kind", .str kind),
@@ -776,11 +724,10 @@ def runHwLitmusIO (argsJson : Json) : IO (UInt32 × Json) := do
       ] ++ profileFields)
       let gateRes ← AIRLean.Cmd.WaveCheck.answerIO gateReq
       let ec : UInt32 :=
-        if (gateRes.getObjVal? "error").isOk then 4
+        if (jGet? gateRes "error").isSome then 4
         else if jStrD gateRes "tier" == "confirmed" then 1
         else 0
-      let obsSummary := Json.mkObj [
-        ("ok", .bool true),
+      let obsSummary := okJson [
         ("device", .str lastDevice),
         ("gpu_family", .str lastGpuFamily),
         ("kernel", .str kname),
@@ -798,7 +745,7 @@ def runHwLitmusIO (argsJson : Json) : IO (UInt32 × Json) := do
         ("gpu_observations", obsSummary),
         ("gate", gateRes)
       ])
-  else if (argsJson.getObjVal? "observations").isOk || (argsJson.getObjVal? "trials").isOk then
+  else if (jGet? argsJson "observations").isSome || (jGet? argsJson "trials").isSome then
     callWaveCheck "litmus_gate" argsJson
   else
     callWaveCheck "litmus_kernel" kernelReq
@@ -811,13 +758,10 @@ def runHwLitmusIO (argsJson : Json) : IO (UInt32 × Json) := do
 def runVerifyOptIO (refPath optPath : String) (optsJson : Json := Json.mkObj []) :
     IO (UInt32 × Json) := do
   -- Direct gate / lint pass-through when structured summary JSON is supplied
-  if (optsJson.getObjVal? "compile_ok").isOk then
+  if (jGet? optsJson "compile_ok").isSome then
     match AIRLean.Verdict.OptGate.answerGate optsJson with
-    | .ok j =>
-      let ec := (jNat? j "exit_code").getD 1
-      return (clampCheckExitCode ec, j)
-    | .error e =>
-      return (2, Json.mkObj [("ok", .bool false), ("error", .str e)])
+    | .ok j => return (clampCheckExitCode (jNat j "exit_code" 1), j)
+    | .error e => return (2, errJson e)
 
   let tag ← IO.monoMsNow
   let workDir := s!"/tmp/airlean-verify-opt-{tag}"
@@ -828,8 +772,8 @@ def runVerifyOptIO (refPath optPath : String) (optsJson : Json := Json.mkObj [])
     IO.FS.createDirAll optDir
   catch _ => pure ()
 
-  let refLlRes ← extractAirFromPath refPath refDir (jStr? optsJson "kernel")
-  let optLlRes ← extractAirFromPath optPath optDir (jStr? optsJson "kernel2" <|> jStr? optsJson "kernel")
+  let refLlRes ← extractAirFromPath refPath refDir (jStrNE? optsJson "kernel")
+  let optLlRes ← extractAirFromPath optPath optDir (jStrNE? optsJson "kernel2" <|> jStrNE? optsJson "kernel")
   let compileOk := refLlRes.isOk && optLlRes.isOk
 
   let mut strongSafetyBugs : Nat := 0
@@ -842,7 +786,7 @@ def runVerifyOptIO (refPath optPath : String) (optsJson : Json := Json.mkObj [])
     let refLl := refLlRes.toOption.getD ""
     let optLl := optLlRes.toOption.getD ""
     let optAirBytes ← try IO.FS.readBinFile optLl catch _ => pure .empty
-    let kname? := jStr? optsJson "kernel2" <|> jStr? optsJson "kernel" <|>
+    let kname? := jStrNE? optsJson "kernel2" <|> jStrNE? optsJson "kernel" <|>
       match AIRLean.IR.Parse.parseModule optAirBytes with
       | .ok m => m.kernels.head?.map (·.name)
       | .error _ => none
@@ -856,7 +800,7 @@ def runVerifyOptIO (refPath optPath : String) (optsJson : Json := Json.mkObj [])
           strongSafetyBugs := (safetyFindings.filter fun f => f.tier == .confirmed || f.tier == .definite).length
           suspectSafetyBugs := (safetyFindings.filter fun f => f.tier == .suspect).length
     -- Optional FP error certificate check
-    if let some fpCertPath := jStr? optsJson "fp_cert" then
+    if let some fpCertPath := jStrNE? optsJson "fp_cert" then
       let txt ← try IO.FS.readFile fpCertPath catch _ => pure ""
       let fpRes := AIRLean.Prove.FpCert.verifyFpCertJson txt
       extraChecks := extraChecks ++ [("fp_cert", fpRes)]
@@ -865,19 +809,19 @@ def runVerifyOptIO (refPath optPath : String) (optsJson : Json := Json.mkObj [])
       else if jStrD fpRes "status" == "refuted" then
         equivStatusStr := "refuted"
     -- Optional ProveCheck equivalence if `spec` is supplied
-    if let some specPath := jStr? optsJson "spec" then
-      let cad ← match jStr? optsJson "cadical" with
+    if let some specPath := jStrNE? optsJson "spec" then
+      let cad ← match jStrNE? optsJson "cadical" with
         | some c => pure c
         | none => LeanEval.cadicalPath
       let po : AIRLean.Cmd.ProveCheck.ProveCheck.Opts := {
         spec := specPath
         air := refLl
         equiv := some optLl
-        kernel2 := jStr? optsJson "kernel2"
+        kernel2 := jStrNE? optsJson "kernel2"
         equivTier := jStrD optsJson "equiv_tier" "bit-exact"
         cadical := cad
-        timeout := (jNat? optsJson "timeout").getD 60
-        samples := (jNat? optsJson "samples").getD 16
+        timeout := jNat optsJson "timeout" 60
+        samples := jNat optsJson "samples" 16
       }
       let pr ← try (AIRLean.Cmd.ProveCheck.ProveCheck.runEquiv po optLl).run catch e =>
         pure (.error (Json.mkObj [("status", .str "error"), ("reason", .str (toString e))]))
@@ -887,13 +831,13 @@ def runVerifyOptIO (refPath optPath : String) (optsJson : Json := Json.mkObj [])
       if st == "proved" || st == "refuted" || st == "unknown" then
         equivStatusStr := st
     -- Optional WaveCheck sub-gates (`opt_trace`, `cpu_ref`, `dual_ad`)
-    if let .ok ot := optsJson.getObjVal? "opt_trace" then
+    if let some ot := jGet? optsJson "opt_trace" then
       let r ← AIRLean.Cmd.WaveCheck.answerIO (withOp "opt_trace_gate" ot)
       extraChecks := extraChecks ++ [("opt_trace_gate", r)]
-    if let .ok cr := optsJson.getObjVal? "cpu_ref" then
+    if let some cr := jGet? optsJson "cpu_ref" then
       let r ← AIRLean.Cmd.WaveCheck.answerIO (withOp "cpu_ref_gate" cr)
       extraChecks := extraChecks ++ [("cpu_ref_gate", r)]
-    if let .ok da := optsJson.getObjVal? "dual_ad" then
+    if let some da := jGet? optsJson "dual_ad" then
       let r ← AIRLean.Cmd.WaveCheck.answerIO (withOp "dual_ad" da)
       extraChecks := extraChecks ++ [("dual_ad", r)]
 
@@ -903,12 +847,12 @@ def runVerifyOptIO (refPath optPath : String) (optsJson : Json := Json.mkObj [])
     compileOk
     strongSafety := strongSafetyBugs
     suspectSafety := suspectSafetyBugs
-    diffMismatch := jBoolD optsJson "diff_mismatch" ((jNat? optsJson "diff_mismatches").getD 0 > 0)
+    diffMismatch := jBool optsJson "diff_mismatch" (jNat optsJson "diff_mismatches" > 0)
     equivStatus := (AIRLean.Verdict.OptGate.EquivStatus.ofString equivStatusStr).getD .skipped
     equivTier := (AIRLean.Verdict.OptGate.EquivTierKind.ofString (jStrD optsJson "equiv_tier" "bit-exact")).getD .bitExact
-    strict := jBoolD optsJson "strict" false
-    allowIdealReal := jBoolD optsJson "allow_ideal_real" (jBoolD optsJson "allow_approx" false)
-    allowBoundedError := jBoolD optsJson "allow_bounded_error" (jBoolD optsJson "allow_approx" false)
+    strict := jBool optsJson "strict"
+    allowIdealReal := jBool optsJson "allow_ideal_real" (jBool optsJson "allow_approx")
+    allowBoundedError := jBool optsJson "allow_bounded_error" (jBool optsJson "allow_approx")
   }
   let gateRes := AIRLean.Verdict.OptGate.decide gateReq
   let ec := clampCheckExitCode gateRes.verdict.exitCode
@@ -1010,22 +954,20 @@ private def compileProveInputToLl (inputPath workDir : String)
 /-- Direct in-process Lean proof engine handler (`AIRLean.Cmd.ProveCheck`). -/
 def runProveIO (argsJson : Json) : IO (UInt32 × Json) := do
   -- Proof-carrying certificate & universal safety direct paths (zero SAT)
-  if let some fpPath := jStr? argsJson "fp_cert" then
-    let text ← try IO.FS.readFile fpPath catch e =>
-      return (4, Json.mkObj [("ok", .bool false), ("error", .str (toString e))])
+  if let some fpPath := jStrNE? argsJson "fp_cert" then
+    let text ← try IO.FS.readFile fpPath catch e => return (4, errJson (toString e))
     let out := AIRLean.Prove.FpCert.verifyFpCertJson text
     return (if jStrD out "status" == "proved" then 0 else 1, out)
-  if let some symPath := jStr? argsJson "symbolic_n" then
-    let text ← try IO.FS.readFile symPath catch e =>
-      return (4, Json.mkObj [("ok", .bool false), ("error", .str (toString e))])
+  if let some symPath := jStrNE? argsJson "symbolic_n" then
+    let text ← try IO.FS.readFile symPath catch e => return (4, errJson (toString e))
     let out := AIRLean.Prove.RelSimCheck.verifyParamNCertJson text
     return (if jStrD out "status" == "proved" then 0 else 1, out)
-  if let some rwPath := jStr? argsJson "verify_rewrite" then
+  if let some rwPath := jStrNE? argsJson "verify_rewrite" then
     match ← readJsonFile rwPath with
-    | .error e => return (4, Json.mkObj [("ok", .bool false), ("error", .str e)])
+    | .error e => return (4, errJson e)
     | .ok j =>
       match AIRLean.Prove.VerifiedRewrites.RewriteCert.ofJson? j with
-      | .error e => return (2, Json.mkObj [("ok", .bool false), ("error", .str e)])
+      | .error e => return (2, errJson e)
       | .ok cert =>
         let ok := AIRLean.Prove.VerifiedRewrites.checkRewriteCertB cert
         let errB := AIRLean.Prove.VerifiedRewrites.totalErrorBound cert
@@ -1035,12 +977,12 @@ def runProveIO (argsJson : Json) : IO (UInt32 × Json) := do
           ("steps", .num cert.steps.length),
           ("exact", .bool (errB.m == 0))
         ])
-  if let some scPath := jStr? argsJson "safety_cert" then
+  if let some scPath := jStrNE? argsJson "safety_cert" then
     match ← readJsonFile scPath with
-    | .error e => return (4, Json.mkObj [("ok", .bool false), ("error", .str e)])
+    | .error e => return (4, errJson e)
     | .ok j =>
       match AIRLean.Prove.UniversalSafety.UniversalSafetyCert.ofJson? j with
-      | .error e => return (2, Json.mkObj [("ok", .bool false), ("error", .str e)])
+      | .error e => return (2, errJson e)
       | .ok cert =>
         let ok := AIRLean.Prove.UniversalSafety.checkUniversalSafetyB cert
         return (if ok then 0 else 1, Json.mkObj [
@@ -1048,89 +990,76 @@ def runProveIO (argsJson : Json) : IO (UInt32 × Json) := do
           ("mode", .str "universal-safety-cert"),
           ("grid_dim", .num cert.gridDim)
         ])
-  if let some airPath := jStr? argsJson "safety_all" then
-    let text ← try IO.FS.readFile airPath catch e =>
-      return (4, Json.mkObj [("ok", .bool false), ("error", .str (toString e))])
+  if let some airPath := jStrNE? argsJson "safety_all" then
+    let text ← try IO.FS.readFile airPath catch e => return (4, errJson (toString e))
     match AIRLean.IR.Parse.parseModule text.toUTF8 with
     | .error e =>
       return (4, Json.mkObj [("status", .str "error"), ("reason", .str s!"AIR parse failed: {e.msg}")])
     | .ok m =>
-      let kname := jStrD argsJson "kernel"
-      let grid := (jNat? argsJson "grid").getD 1
-      let rep := AIRLean.Prove.UniversalSafety.analyzeModuleUniversalSafety m kname grid []
-      let j := rep.toJson
+      let j := (AIRLean.Prove.UniversalSafety.analyzeModuleUniversalSafety m (jStrD argsJson "kernel") (jNat argsJson "grid" 1) []).toJson
       return (if jStrD j "status" == "proved" then 0 else 1, j)
 
   -- Full SAT-backed ProveCheck (`spec` + `air` + optional `equiv`)
   -- Supports both explicit JSON keys (`air`, `spec`) and CLI positionals (`[FILE.metal|.metallib|.ll, SPEC]`).
   let pos := jStrList argsJson "positionals"
-  let airRaw := match jStr? argsJson "air" with
-    | some s => s
-    | none => pos[0]?.getD ""
-  let spec := match jStr? argsJson "spec" with
-    | some s => s
-    | none => pos[1]?.getD ""
+  let airRaw := (jStrNE? argsJson "air").getD (pos[0]?.getD "")
+  let spec := (jStrNE? argsJson "spec").getD (pos[1]?.getD "")
   if spec.isEmpty || airRaw.isEmpty then
-    return (2, Json.mkObj [("ok", .bool false), ("error", .str "prove: requires 'spec' and 'air' (or a certificate mode)")])
+    return (2, errJson "prove: requires 'spec' and 'air' (or a certificate mode)")
   let onlyList := jStrList argsJson "only"
-  let cert? := jStr? argsJson "cert"
-  let checkCert? := jStr? argsJson "check_cert"
+  let cert? := jStrNE? argsJson "cert"
+  let checkCert? := jStrNE? argsJson "check_cert"
   if !onlyList.isEmpty && (cert?.isSome || checkCert?.isSome) then
     return (2, Json.mkObj [("status", .str "error"), ("reason", .str "--only cannot be combined with --cert or --check-cert")])
   let fcs ← match translateProveFcs (jStrList argsJson "fc") with
     | .ok xs => pure xs
-    | .error e => return (2, Json.mkObj [("ok", .bool false), ("error", .str e)])
+    | .error e => return (2, errJson e)
   let defines := (jStrList argsJson "define").filterMap fun raw =>
     let (k, v) := parseDefinePair raw
     if k.isEmpty then none else some (k, v)
-  let equivRaw? := jStr? argsJson "equiv"
+  let equivRaw? := jStrNE? argsJson "equiv"
   let needsCompile := !airRaw.endsWith ".ll" ||
     (match equivRaw? with | some ep => !ep.endsWith ".ll" | none => false)
   let tmpDir? : Option System.FilePath ←
-    if needsCompile then
-      let d ← IO.FS.createTempDir
-      pure (some d)
-    else pure none
+    if needsCompile then some <$> IO.FS.createTempDir else pure none
   try
     let airWorkDir := match tmpDir? with | some d => (d / "main").toString | none => ""
     let airLl ← match ← compileProveInputToLl airRaw airWorkDir defines with
       | .ok p => pure p
-      | .error (ec, e) =>
-        return (ec, Json.mkObj [("ok", .bool false), ("error", .str e)])
+      | .error (ec, e) => return (ec, errJson e)
     let equivLl? : Option String ← match equivRaw? with
       | none => pure none
       | some ep =>
         let eqWorkDir := match tmpDir? with | some d => (d / "equiv").toString | none => ""
         match ← compileProveInputToLl ep eqWorkDir defines with
         | .ok p => pure (some p)
-        | .error (ec, e) =>
-          return (ec, Json.mkObj [("ok", .bool false), ("error", .str e)])
-    let cad ← match jStr? argsJson "cadical" with
+        | .error (ec, e) => return (ec, errJson e)
+    let cad ← match jStrNE? argsJson "cadical" with
       | some c => pure c
       | none => LeanEval.cadicalPath
     let sliceOpt : Option Bool :=
-      if jBoolD argsJson "slice" false then some true
-      else if jBoolD argsJson "no_slice" false then some false
+      if jBool argsJson "slice" then some true
+      else if jBool argsJson "no_slice" then some false
       else none
     let o : AIRLean.Cmd.ProveCheck.ProveCheck.Opts := {
       spec, air := airLl, cadical := cad
-      timeout := (jNat? argsJson "timeout").getD 60
+      timeout := jNat argsJson "timeout" 60
       conflicts := jNat? argsJson "conflicts"
-      samples := (jNat? argsJson "samples").getD 16
-      seed := (jNat? argsJson "seed").getD 1
-      maxSteps := (jNat? argsJson "max_steps").getD 100000
-      maxUnroll := (jNat? argsJson "max_unroll").getD 32
-      jobs := (jNat? argsJson "jobs").getD 4
+      samples := jNat argsJson "samples" 16
+      seed := jNat argsJson "seed" 1
+      maxSteps := jNat argsJson "max_steps" 100000
+      maxUnroll := jNat argsJson "max_unroll" 32
+      jobs := jNat argsJson "jobs" 4
       slice := sliceOpt
       only := onlyList
       fcs := fcs
       equiv := equivLl?
-      kernel2 := jStr? argsJson "kernel2"
+      kernel2 := jStrNE? argsJson "kernel2"
       uncompared := jStrList argsJson "uncompared"
       equivTier := jStrD argsJson "equiv_tier" "bit-exact"
       cert := cert?
       checkCert := checkCert?
-      allowUnprovenSat := jBoolD argsJson "allow_unproven_sat" false
+      allowUnprovenSat := jBool argsJson "allow_unproven_sat"
     }
     let r ← try
         (match o.equiv with
@@ -1142,8 +1071,7 @@ def runProveIO (argsJson : Json) : IO (UInt32 × Json) := do
     let ec : UInt32 := match jStrD outJson "status" with
       | "proved" => 0
       | "refuted" => 1
-      | "unknown" => 3
-      | "partial" => 3
+      | "unknown" | "partial" => 3
       | _ => 4
     pure (ec, outJson)
   finally
@@ -1159,8 +1087,7 @@ def runVerifyDetIO (argsJson : Json) : IO (UInt32 × Json) :=
 
 /-- Run WebGPU/Naga/Tint portability & UB gate via `WaveCheck` (`portability_check`, or `op` override). -/
 def runWebgpuGateIO (argsJson : Json) : IO (UInt32 × Json) :=
-  let op := jStrD argsJson "op" "portability_check"
-  callWaveCheck op argsJson
+  callWaveCheck (jStrD argsJson "op" "portability_check") argsJson
 
 /-- Run constant-time cryptographic taint checker via `WaveCheck` (`const_time`). -/
 def runConstTimeIO (argsJson : Json) : IO (UInt32 × Json) :=
@@ -1180,22 +1107,22 @@ def runCheckBatchInvariantIO (argsJson : Json) : IO (UInt32 × Json) :=
 def runDiffIO (oldPath newPath : String) (optsJson : Json := Json.mkObj []) :
     IO (UInt32 × Json) := do
   match ← readJsonFile oldPath with
-  | .error e => return (2, Json.mkObj [("ok", .bool false), ("error", .str e)])
+  | .error e => return (2, errJson e)
   | .ok oldJson =>
     match ← readJsonFile newPath with
-    | .error e => return (2, Json.mkObj [("ok", .bool false), ("error", .str e)])
+    | .error e => return (2, errJson e)
     | .ok newJson =>
       match AIRLean.Verdict.DiffCheck.FindingsDoc.ofJson oldJson,
             AIRLean.Verdict.DiffCheck.FindingsDoc.ofJson newJson with
-      | .error e, _ => return (2, Json.mkObj [("ok", .bool false), ("error", .str s!"{oldPath}: {e}")])
-      | _, .error e => return (2, Json.mkObj [("ok", .bool false), ("error", .str s!"{newPath}: {e}")])
+      | .error e, _ => return (2, errJson s!"{oldPath}: {e}")
+      | _, .error e => return (2, errJson s!"{newPath}: {e}")
       | .ok oldDoc, .ok newDoc =>
-        let includeSuppressed := jBoolD optsJson "include_suppressed" false
-        let failOnCoverageDrop := jBoolD optsJson "fail_on_coverage_drop" false
+        let includeSuppressed := jBool optsJson "include_suppressed"
+        let failOnCoverageDrop := jBool optsJson "fail_on_coverage_drop"
         let rawTiers :=
           let arr := jStrList optsJson "fail_on"
           if !arr.isEmpty then arr
-          else match jStr? optsJson "fail_on" with
+          else match jStrNE? optsJson "fail_on" with
             | some s => (s.splitOn ",").filterMap fun p =>
               let t := p.trimAscii.toString
               if t.isEmpty then none else some t
@@ -1212,29 +1139,28 @@ def runDiffIO (oldPath newPath : String) (optsJson : Json := Json.mkObj []) :
 def runReportIO (argsJson : Json) : IO (UInt32 × Json) := do
   let op := jStrD argsJson "op" "render_markdown"
   if op == "report_lint" then
-    if let (some fp, some rp) := (jStr? argsJson "findings_path", jStr? argsJson "report_path") then
+    if let (some fp, some rp) := (jStrNE? argsJson "findings_path", jStrNE? argsJson "report_path") then
       match ← readJsonFile fp with
-      | .error e => return (2, Json.mkObj [("ok", .bool false), ("error", .str e)])
+      | .error e => return (2, errJson e)
       | .ok doc =>
-        let reportText ← try IO.FS.readFile rp catch e =>
-          return (2, Json.mkObj [("ok", .bool false), ("error", .str (toString e))])
+        let reportText ← try IO.FS.readFile rp catch e => return (2, errJson (toString e))
         let res ← AIRLean.Cmd.ReportCmd.handleRequest (Json.mkObj [
           ("op", .str "report_lint"), ("doc", doc), ("report", .str reportText)
         ])
         return (exitFromRespJson res, res)
   if op == "verify_receipt" then
-    if let some rp := jStr? argsJson "receipt_path" then
+    if let some rp := jStrNE? argsJson "receipt_path" then
       match ← readJsonFile rp with
-      | .error e => return (2, Json.mkObj [("ok", .bool false), ("error", .str e)])
+      | .error e => return (2, errJson e)
       | .ok receipt =>
         let res ← AIRLean.Cmd.ReportCmd.handleRequest (Json.mkObj [
           ("op", .str "verify_receipt"), ("receipt", receipt)
         ])
         return (exitFromRespJson res, res)
-  let req ← match jStr? argsJson "doc_path" with
+  let req ← match jStrNE? argsJson "doc_path" with
     | some dp =>
       match ← readJsonFile dp with
-      | .error e => return (2, Json.mkObj [("ok", .bool false), ("error", .str e)])
+      | .error e => return (2, errJson e)
       | .ok doc =>
         match withOp op argsJson with
         | .obj kv => pure (.obj (kv.insert "doc" doc))
@@ -1245,21 +1171,19 @@ def runReportIO (argsJson : Json) : IO (UInt32 × Json) := do
 
 /-- OSV 1.6.0 export & installed-version check directly via `AIRLean.Cmd.ReportCmd`. -/
 def runOsvIO (argsJson : Json) : IO (UInt32 × Json) := do
-  let op := jStrD argsJson "op" (if (argsJson.getObjVal? "installed").isOk then "osv_check" else "osv_export")
+  let op := jStrD argsJson "op" (if (jGet? argsJson "installed").isSome then "osv_check" else "osv_export")
   let res ← AIRLean.Cmd.ReportCmd.handleRequest (withOp op argsJson)
   pure (exitFromRespJson res, res)
 
 /-- Recording validate/info/kernels/redact/stream-plan directly via `AIRLean.Cmd.RecCmd`. -/
 def runRecIO (argsJson : Json) : IO (UInt32 × Json) := do
-  let op := jStrD argsJson "op" "rec_info_file"
-  let res ← AIRLean.Cmd.RecCmd.handleRequest (withOp op argsJson)
+  let res ← AIRLean.Cmd.RecCmd.handleRequest (withOp (jStrD argsJson "op" "rec_info_file") argsJson)
   pure (exitFromRespJson res, res)
 
 /-- Witness causal slicing, advisory patch generation, CPU-IR normalization, and perf diff
     directly via `AIRLean.Cmd.ExplainPerfCmd`. -/
 def runExplainIO (argsJson : Json) : IO (UInt32 × Json) := do
-  let op := jStrD argsJson "op" "explain_slice"
-  let res ← AIRLean.Cmd.ExplainPerfCmd.handleRequest (withOp op argsJson)
+  let res ← AIRLean.Cmd.ExplainPerfCmd.handleRequest (withOp (jStrD argsJson "op" "explain_slice") argsJson)
   pure (exitFromRespJson res, res)
 
 /-- Merge sharded `findings-v1` reports directly via `AIRLean.Cmd.EngineCmd` (`shard_merge`). -/
@@ -1271,9 +1195,8 @@ def runMergeIO (argsJson : Json) : IO (UInt32 × Json) := do
       for p in paths do
         match ← readJsonFile p with
         | .ok j => loaded := loaded.push j
-        | .error e => return (2, Json.mkObj [("ok", .bool false), ("error", .str e)])
-      let failOn := jGet argsJson "fail_on"
-      pure (Json.mkObj [("op", .str "shard_merge"), ("reports", .arr loaded), ("fail_on", failOn)])
+        | .error e => return (2, errJson e)
+      pure (Json.mkObj [("op", .str "shard_merge"), ("reports", .arr loaded), ("fail_on", jGet argsJson "fail_on")])
   let res ← AIRLean.Cmd.EngineCmd.handleRequest req
   pure (exitFromRespJson res, res)
 
@@ -1281,16 +1204,14 @@ def runMergeIO (argsJson : Json) : IO (UInt32 × Json) := do
     `AIRLean.Cmd.UtilCmd` (`init_detect`, `init_toml`, `init_ci`). -/
 def runInitIO (argsJson : Json) : IO (UInt32 × Json) := do
   let op := jStrD argsJson "op" "init_detect"
-  let req ← match jStr? argsJson "dir" with
+  let req ← match jStrNE? argsJson "dir" with
     | none => pure (withOp op argsJson)
     | some dirPath =>
       try
         let entries ← (System.FilePath.mk dirPath).readDir
         let names := entries.toList.map (·.fileName)
         let base := withOp op argsJson
-        pure (match base with
-          | .obj kv => .obj (kv.insert "files" (.arr (names.map .str).toArray))
-          | _ => base)
+        pure (match base with | .obj kv => .obj (kv.insert "files" (jStrArr names)) | _ => base)
       catch _ => pure (withOp op argsJson)
   let res ← AIRLean.Cmd.UtilCmd.handleRequest req
   pure (exitFromRespJson res, res)
@@ -1301,34 +1222,32 @@ def runDoctorIO (argsJson : Json := Json.mkObj []) : IO (UInt32 × Json) := do
       let out ← IO.Process.output { cmd := "xcrun", args := #["-sdk", "macosx", "metal", "--version"] }
       pure (out.exitCode == 0, out.stdout.trimAscii.toString)
     catch e => pure (false, toString e)
-  let hostRes ← runMetalHostInfo (jStr? argsJson "host_bin")
-  let hostOk := hostRes.isOk
+  let hostRes ← runMetalHostInfo (jStrNE? argsJson "host_bin")
   let cad ← LeanEval.cadicalPath
   let cadOk ← try
       let out ← IO.Process.output { cmd := cad, args := #["--version"] }
       pure (out.exitCode == 0, out.stdout.trimAscii.toString)
     catch e => pure (false, toString e)
-  let allOk := xcrunOk.1
   let doc := Json.mkObj [
-    ("ok", .bool allOk),
+    ("ok", .bool xcrunOk.1),
     ("runtime", .str "pure-lean4-native"),
     ("checks", Json.mkObj [
       ("metal_compiler", Json.mkObj [("ok", .bool xcrunOk.1), ("detail", .str xcrunOk.2)]),
       ("metal_host", Json.mkObj [
-        ("ok", .bool hostOk),
+        ("ok", .bool hostRes.isOk),
         ("detail", match hostRes with | .ok j => j | .error e => .str e)
       ]),
       ("cadical", Json.mkObj [("ok", .bool cadOk.1), ("path", .str cad), ("detail", .str cadOk.2)])
     ])
   ]
-  pure (if allOk then 0 else 1, doc)
+  pure (if xcrunOk.1 then 0 else 1, doc)
 
 /-- Cache eviction planner & artifact cleaner directly via `AIRLean.Cmd.UtilCmd` (`cache_evict_plan`). -/
 def runCleanIO (argsJson : Json) : IO (UInt32 × Json) := do
-  if (argsJson.getObjVal? "entries").isOk then
+  if (jGet? argsJson "entries").isSome then
     let res ← AIRLean.Cmd.UtilCmd.handleRequest (withOp "cache_evict_plan" argsJson)
     return (exitFromRespJson res, res)
-  let doDelete := jBoolD argsJson "yes" false
+  let doDelete := jBool argsJson "yes"
   let targetDirs :=
     let explicit := jStrList argsJson "dirs"
     if !explicit.isEmpty then explicit
@@ -1344,8 +1263,7 @@ def runCleanIO (argsJson : Json) : IO (UInt32 × Json) := do
           IO.FS.removeDirAll fp
           removed := removed.push (.str d)
         catch _ => pure ()
-  pure (0, Json.mkObj [
-    ("ok", .bool true),
+  pure (0, okJson [
     ("dry_run", .bool (!doDelete)),
     ("existing", .arr existing),
     ("removed", .arr removed)
@@ -1390,25 +1308,23 @@ def runEnvIO (outPath? : Option String := none) (dylibPath? : Option String := n
 def runCompletionIO (shell : String) : IO (UInt32 × String) := do
   match generateCompletionScript shell with
   | some script => pure (0, script)
-  | none =>
-    pure (2, s!"unsupported shell '{shell}' (expected one of: bash, zsh, fish)\n")
+  | none => pure (2, s!"unsupported shell '{shell}' (expected one of: bash, zsh, fish)\n")
 
 /-- Verify native binary setup (`airlean-bin`, `airlean-metal-host`, `libmtlrec.dylib`, `xcrun metal`). -/
 def runSetupIO (argsJson : Json := Json.mkObj []) : IO (UInt32 × Json) := do
   let appPath ← IO.appPath
-  let host? ← locateMetalHost (jStr? argsJson "host_bin")
-  let dylibPath : System.FilePath := System.FilePath.mk (← locateRecorderDylib (jStr? argsJson "dylib"))
+  let host? ← locateMetalHost (jStrNE? argsJson "host_bin")
+  let dylibPath : System.FilePath := System.FilePath.mk (← locateRecorderDylib (jStrNE? argsJson "dylib"))
   let dylibExists ← dylibPath.pathExists
   let xcrunOk ← try
       let out ← IO.Process.output { cmd := "xcrun", args := #["-sdk", "macosx", "metal", "--version"] }
       pure (out.exitCode == 0)
     catch _ => pure false
-  let ready := xcrunOk
-  pure (if ready then 0 else 1, Json.mkObj [
-    ("ok", .bool ready),
+  pure (if xcrunOk then 0 else 1, Json.mkObj [
+    ("ok", .bool xcrunOk),
     ("binary", .str appPath.toString),
     ("metal_compiler", .bool xcrunOk),
-    ("metal_host", match host? with | some p => .str p.toString | none => .null),
+    ("metal_host", jOptStr (host?.map (·.toString))),
     ("recorder_dylib", .bool dylibExists)
   ])
 
@@ -1418,28 +1334,25 @@ def runNanOriginIO (argsJson : Json) : IO (UInt32 × Json) := do
   let op := jStrD argsJson "op" "origin"
   let req := withOp op argsJson
   if op == "nonfinite" then
-    try
-      let res ← AIRLean.Cmd.NanCheck.nonfiniteAnswer req
-      return (0, res)
-    catch e =>
-      return (4, Json.mkObj [("ok", .bool false), ("error", .str (toString e))])
+    try return (0, ← AIRLean.Cmd.NanCheck.nonfiniteAnswer req)
+    catch e => return (4, errJson (toString e))
   match AIRLean.Cmd.NanCheck.answer req with
   | .ok res => pure (0, res)
-  | .error e => pure (2, Json.mkObj [("ok", .bool false), ("error", .str e)])
+  | .error e => pure (2, errJson e)
 
 /-- Direct in-process witness certificate verifier via `AIRLean.Cmd.AirCheck.checkCertPath`. -/
 def runVerifyCertIO (certPath : String) (recPath? : Option String := none)
     (optsJson : Json := Json.mkObj []) : IO (UInt32 × Json) := do
+  let d : AIRLean.Check.Replay.Limits := {}
   let lim : AIRLean.Check.Replay.Limits := {
-    maxBytes := (jNat? optsJson "max_bytes").getD ({} : AIRLean.Check.Replay.Limits).maxBytes
-    stepCap := (jNat? optsJson "max_steps").getD ({} : AIRLean.Check.Replay.Limits).stepCap
-    moveCap := (jNat? optsJson "max_moves").getD ({} : AIRLean.Check.Replay.Limits).moveCap
-    traceCap := (jNat? optsJson "max_trace").getD ({} : AIRLean.Check.Replay.Limits).traceCap
-    releaseCap := (jNat? optsJson "max_releases").getD ({} : AIRLean.Check.Replay.Limits).releaseCap
+    maxBytes := jNat optsJson "max_bytes" d.maxBytes
+    stepCap := jNat optsJson "max_steps" d.stepCap
+    moveCap := jNat optsJson "max_moves" d.moveCap
+    traceCap := jNat optsJson "max_trace" d.traceCap
+    releaseCap := jNat optsJson "max_releases" d.releaseCap
   }
   let (verdict, reason, seal?) ← AIRLean.Cmd.AirCheck.checkCertPath none none certPath recPath? lim
-  let ec := clampCheckExitCode verdict.exit.toNat
-  pure (ec, Json.mkObj [
+  pure (clampCheckExitCode verdict.exit.toNat, Json.mkObj [
     ("ok", .bool (verdict == .verified)),
     ("verdict", .str verdict.text),
     ("exit_code", .num verdict.exit.toNat),

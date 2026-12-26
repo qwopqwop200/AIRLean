@@ -1,6 +1,7 @@
 import AIRLean.IR.Syntax
 import AIRLean.IR.Dump
 import AIRLean.IR.Parse
+import AIRLean.JsonUtil
 import AIRLean.Verdict.Py
 import AIRLean.Verdict.Seal
 
@@ -124,18 +125,10 @@ Never a self-comparison (`other` = `%c`, e.g. `fcmp une %r, %r` / `isnan`). Requ
 link in the same basic block: `other` must either match the value stored into `expected*` before
 the CAS (`info.expVal`) or be a local loaded from `expected*` before the CAS (`info.expLoads`). -/
 def matchesExpected (c : String) (info : CasInfo) (other : Value) : Bool :=
+  let eqExp := info.expVal.any (sameFloatVal other)
   match other with
-  | .local m _ =>
-    if m == c then false
-    else
-      (match info.expVal with
-       | some ev => sameFloatVal other ev
-       | none => false) ||
-      info.expLoads.contains m
-  | _ =>
-    match info.expVal with
-    | some ev => sameFloatVal other ev
-    | none => false
+  | .local m _ => m != c && (eqExp || info.expLoads.contains m)
+  | _ => eqExp
 
 structure St where
   /-- Last value stored into each pointer local name (within the current basic block). -/
@@ -445,14 +438,12 @@ def predName : FCmp → String
 
 /-- `lint` `{text, kernel?}` -> `(json, sealRecords)` (each DEFINITE: `findings_sound`). -/
 def answerWithSeals (j : Lean.Json) : Except String (Lean.Json × List Seal.Record) := do
-  let .str text := get j "text" | throw "text is not a string"
+  let .str text := AIRLean.JsonUtil.jGet j "text" | throw "text is not a string"
   match AIRLean.IR.Parse.parseModule text.toUTF8 with
   | .error e => throw s!"the Lean parser rejects the module: line {e.line}: {e.msg}"
   | .ok m =>
     let fs := findings m
-    let reqKern := match get j "kernel" with
-      | .str k => if (m.function? k).isSome then some k else none
-      | _ => none
+    let reqKern := (AIRLean.JsonUtil.jStr? j "kernel").filter fun k => (m.function? k).isSome
     let seals := fs.map fun x =>
       { decider := "verdictcheck", source := "lint", kind := "float-cas-compare",
         tier := Seal.DEFINITE, kernel := reqKern.getD x.function, line := some x.line : Seal.Record }

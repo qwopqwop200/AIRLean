@@ -1,4 +1,5 @@
 import AIRLean.Sem.Int
+import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.IntCheck
 
@@ -16,7 +17,7 @@ Output: one line per case: the value (decimal bits; `p` for poison; lanes `<a,b>
 `{a,b}`), or `F KIND` for a fault (`divByZero`, `divOverflow`, `poisonUse`, `unsupported`).
 -/
 
-open AIRLean.Sem AIRLean.IR
+open AIRLean.Sem AIRLean.IR AIRLean.Cmd.JsonRpc
 
 def scalar (w : Nat) (t : String) : Option Val :=
   match t with
@@ -104,16 +105,7 @@ def line (l : String) : String :=
         | .ok (.error f) => "F " ++ fault f
   | _ => "E bad line"
 
-partial def loop (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
-  let l ← inp.getLine
-  if l.isEmpty then return
-  let l := l.trimAsciiEnd.toString
-  if !l.isEmpty then
-    out.putStrLn (line l)
-    out.flush
-  loop inp out
-
-def main : IO Unit := do
-  loop (← IO.getStdin) (← IO.getStdout)
+def main : IO Unit :=
+  runLinesUnitIO fun l => pure (some (line l))
 
 end AIRLean.Cmd.IntCheck

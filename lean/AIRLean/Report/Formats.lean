@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 
 /-!
 # Pure Lean 4 Report Formatters (`AIRLean.Report.Formats`)
@@ -24,7 +24,7 @@ Pure, kernel-checked Lean 4 formatters for `airlean-findings` schema-v1 JSON doc
 -/
 
 namespace AIRLean.Report.Formats
-open Lean
+open Lean AIRLean.JsonUtil
 
 /-! ## Constants & static metadata tables -/
 
@@ -275,47 +275,7 @@ def sha256Hex (s : String) : String := Id.run do
     out := out ++ u32ToHex h[i]!
   return out
 
-/-! ## JSON extraction helpers -/
-
-private def jGet (j : Json) (k : String) : Json :=
-  match j.getObjVal? k with
-  | .ok v => v
-  | .error _ => .null
-
-private def jStr (j : Json) (k : String) (d : String := "") : String :=
-  match j.getObjVal? k with
-  | .ok (.str s) => s
-  | _ => d
-
-private def jInt (j : Json) (k : String) (d : Int := 0) : Int :=
-  match j.getObjVal? k with
-  | .ok v =>
-    match v.getInt? with
-    | .ok i => i
-    | .error _ => d
-  | .error _ => d
-
-private def jNat (j : Json) (k : String) (d : Nat := 0) : Nat :=
-  let i := jInt j k (Int.ofNat d)
-  if i ≥ 0 then i.toNat else d
-
-private def jBool (j : Json) (k : String) (d : Bool := false) : Bool :=
-  match j.getObjVal? k with
-  | .ok (.bool b) => b
-  | _ => d
-
-private def jArr (j : Json) (k : String) : List Json :=
-  match j.getObjVal? k with
-  | .ok (.arr a) => a.toList
-  | _ => []
-
-private def jStrList (j : Json) (k : String) : List String :=
-  (jArr j k).filterMap fun v => match v with | .str s => some s | _ => none
-
-private def jObjEntries (j : Json) : List (String × Json) :=
-  match j with
-  | .obj kv => kv.toList
-  | _ => []
+/-! ## List & string helpers -/
 
 private def sortStrings (xs : List String) : List String :=
   xs.mergeSort (fun a b => a ≤ b)
@@ -365,16 +325,10 @@ def isBugTier (tier : String) : Bool :=
   low == "confirmed" || low == "definite"
 
 def findingSuppressed (f : Json) : Option String :=
-  let det := jGet f "details"
-  match det.getObjVal? "suppressed" with
-  | .ok (.str s) => if s.isEmpty then none else some s
-  | _ => none
+  jStrNE? (jGet f "details") "suppressed"
 
 def findingOwner (f : Json) : Option String :=
-  let det := jGet f "details"
-  match det.getObjVal? "owner" with
-  | .ok (.str s) => if s.isEmpty then none else some s
-  | _ => none
+  jStrNE? (jGet f "details") "owner"
 
 def findingTitle (f : Json) : String :=
   let tier := toUpperStr (jStr f "tier" "suspect")
@@ -453,12 +407,7 @@ private def groupFindingsAux (idx : Int) (acc : List ((Int × Bool) × List Json
     List Json → List ((Int × Bool) × List Json)
   | [] => acc
   | f :: fs =>
-    let grp :=
-      match f.getObjVal? "group" with
-      | .ok v => match v.getInt? with | .ok i => i | .error _ => -idx
-      | .error _ => -idx
-    let isSup := (findingSuppressed f).isSome
-    groupFindingsAux (idx + 1) (appendToGroup (grp, isSup) f acc) fs
+    groupFindingsAux (idx + 1) (appendToGroup (jInt f "group" (-idx), (findingSuppressed f).isSome) f acc) fs
 
 def groupFindings (doc : Json) : List (List Json) :=
   (groupFindingsAux 0 [] (jArr doc "findings")).map Prod.snd
@@ -522,9 +471,7 @@ private def sarifPhysLoc (src cwd : String) : Option Json :=
   | _ => none
 
 private def sarifLoc (kernel src msg cwd : String) : Json :=
-  let physFields := match sarifPhysLoc src cwd with
-    | some p => [("physicalLocation", p)]
-    | none => []
+  let physFields := jOptField "physicalLocation" id (sarifPhysLoc src cwd)
   let logFields := if kernel.isEmpty then [] else
     [("logicalLocations", .arr #[Json.mkObj [("name", .str kernel), ("kind", .str "function")]])]
   let msgFields := if msg.isEmpty then [] else
@@ -572,17 +519,15 @@ private def buildSarifResult (kinds : List String) (cwd : String) (f : Json) : J
   let cweProps := match lookupKindCwe kind with
     | some (cwe, sev) => [("cwe", .str cwe), ("security-severity", .str sev)]
     | none => []
-  let primProps := match det.getObjVal? "primitive" with
-    | .ok v => [("primitive", v)]
-    | .error _ => []
-  let ctrlProps := match det.getObjVal? "input_controllable" with
-    | .ok (.bool true) => [("input-controllable", .bool true), ("tags", .arr #[.str "input-controllable"])]
-    | .ok (.bool false) => [("input-controllable", .bool false)]
-    | _ => []
+  let primProps := jOptField "primitive" id (jGet? det "primitive")
+  let ctrlProps := match jBool? det "input_controllable" with
+    | some true => [("input-controllable", .bool true), ("tags", .arr #[.str "input-controllable"])]
+    | some false => [("input-controllable", .bool false)]
+    | none => []
   let prevProps := if jBool det "preview" false then [("preview", .bool true)] else []
   let untProps := if jBool det "untested_hardware" false then [("untested_hardware", .bool true)] else []
-  let trustProps := match det.getObjVal? "trust" with
-    | .ok (.obj kv) => if kv.isEmpty then [] else [("trust", .obj kv)]
+  let trustProps := match jGet? det "trust" with
+    | some (.obj kv) => if kv.isEmpty then [] else [("trust", .obj kv)]
     | _ => []
   let props := Json.mkObj (baseProps ++ cweProps ++ primProps ++ ctrlProps ++ prevProps ++ untProps ++ trustProps)
   let fullMsg :=
@@ -858,26 +803,21 @@ private def resolveXcodePath (path base : String) : String :=
     normalizePosixPath joined
 
 private def xcodeLocation (f : Json) (base : String) : String × Nat × Nat × String :=
-  let src := (jStr f "src" "").trimAscii.toString
+  let src := (jStr f "src").trimAscii.toString
+  let fallback :=
+    let kern := String.ofList ((oneLine (jStr f "kernel")).toList.map fun c => if c == ':' then '_' else c)
+    let fb := if kern.isEmpty then "<airlean>" else s!"<{kern}>"
+    let extra := if !src.isEmpty then src else
+      let line := jNat f "line"
+      if line > 0 then s!"AIR line {line}" else ""
+    (fb, 1, 1, extra)
   match parseFileLineCol src with
   | some (p, ln, col?) =>
     let pt := p.trimAscii.toString
     if !pt.isEmpty && !pt.startsWith "<" then
       (resolveXcodePath pt base, max 1 ln, max 1 (col?.getD 1), "")
-    else
-      let kern := String.ofList ((oneLine (jStr f "kernel" "")).toList.map fun c => if c == ':' then '_' else c)
-      let fb := if kern.isEmpty then "<airlean>" else s!"<{kern}>"
-      let extra := if !src.isEmpty then src else
-        let line := jNat f "line" 0
-        if line > 0 then s!"AIR line {line}" else ""
-      (fb, 1, 1, extra)
-  | none =>
-    let kern := String.ofList ((oneLine (jStr f "kernel" "")).toList.map fun c => if c == ':' then '_' else c)
-    let fb := if kern.isEmpty then "<airlean>" else s!"<{kern}>"
-    let extra := if !src.isEmpty then src else
-      let line := jNat f "line" 0
-      if line > 0 then s!"AIR line {line}" else ""
-    (fb, 1, 1, extra)
+    else fallback
+  | none => fallback
 
 def xcodeSeverity (tier : String) : String :=
   match toLowerStr tier with

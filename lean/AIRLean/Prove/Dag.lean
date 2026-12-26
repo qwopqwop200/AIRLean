@@ -1,5 +1,5 @@
 import AIRLean.Symb.Formula
-import AIRLean.Symb.Simp
+import AIRLean.Symb.SimpDefs
 import AIRLean.Sem.Float
 import AIRLean.Sem.Group
 import Std.Data.HashMap

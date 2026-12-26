@@ -1,4 +1,5 @@
 import AIRLean.Hazard.CmdOrderExactDefs
+import AIRLean.Hazard.CmdOrderFast
 
 /-!
 # "Ordered" from the fast verdict is "ordered" from `verdict`

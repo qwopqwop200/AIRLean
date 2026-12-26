@@ -1,3 +1,4 @@
+import AIRLean.JsonUtil
 import AIRLean.Verdict.Guards
 
 /-!
@@ -38,10 +39,7 @@ def hardKinds : List String :=
 
 def halfTypes : List String := ["float16", "bfloat16"]
 
-def text (j : Json) : String :=
-  match j with
-  | .str s => s
-  | _ => ""
+def text (j : Json) : String := (JsonUtil.asStr? j).getD ""
 
 def hard (j : Json) : Bool :=
   let kind := text (get j "kind")

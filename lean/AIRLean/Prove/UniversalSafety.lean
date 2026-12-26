@@ -1,4 +1,7 @@
 import AIRLean.Prove.UniversalSafetyDefs
+import AIRLean.Prove.SweepDisjoint
+import AIRLean.Symb.DiffBound
+import AIRLean.Overflow.ShiftAlignCheck
 import AIRLean.Check.SyncRace
 
 /-!

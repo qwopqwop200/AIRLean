@@ -1,4 +1,5 @@
 import Std.Data.HashMap
+import AIRLean.JsonUtil
 import AIRLean.Verdict.Guards
 
 /-!
@@ -27,7 +28,7 @@ reach a finding leaves it SUSPECT, never DEFINITE; an unevaluated pair gives no 
 -/
 
 namespace AIRLean.Verdict.Select
-open Lean AIRLean.Verdict
+open Lean AIRLean.JsonUtil AIRLean.Verdict
 
 /-! ## The grid-loss launch check -/
 
@@ -373,27 +374,25 @@ theorem multiFill_definite {kind : String} {line : Json} {runs : List Run}
 /-! ## `verdictcheck` -/
 
 def arr (j : Json) (k : String) : Except String (List Json) :=
-  match get j k with
-  | .arr a => pure a.toList
-  | .null => pure []
-  | v => throw s!"{k} is not a list: {v.compress}"
+  match jGet? j k with
+  | none | some .null => pure []
+  | some (.arr a) => pure a.toList
+  | some v => throw s!"{k} is not a list: {v.compress}"
 
-def str? : Json → Option String
-  | .str s => some s
-  | _ => none
+def str? : Json → Option String := asStr?
 
 def optStr (j : Json) (k : String) : Except String (Option String) :=
-  match get j k with
-  | .null => pure none
-  | .str s => pure (some s)
-  | v => throw s!"{k} is not a string or null: {v.compress}"
+  match jGet? j k with
+  | none | some .null => pure none
+  | some (.str s) => pure (some s)
+  | some v => throw s!"{k} is not a string or null: {v.compress}"
 
 def items (l : List Json) : List Item :=
   l.zipIdx.map fun (x, i) =>
-    { ix := i, key := (get x "key").compress, rank := rank ((str? (get x "tier")).getD ""),
+    { ix := i, key := (get x "key").compress, rank := rank (jStr x "tier"),
       ord := get x "order" }
 
-def nums (l : List Nat) : Json := .arr (l.map fun (n : Nat) => Json.num (JsonNumber.fromNat n)).toArray
+def nums (l : List Nat) : Json := jNatArr l
 
 def run? (j : Json) : Except String Run := do
   let tiers ← (← arr j "tiers").mapM fun

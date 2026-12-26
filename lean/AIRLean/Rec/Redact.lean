@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.Verdict.JsonLax
 
 /-!
@@ -18,7 +19,7 @@ Headline theorems (standard 3 axioms only, zero `sorry`, zero `partial def`):
 -/
 
 namespace AIRLean.Rec.Redact
-open Lean
+open Lean AIRLean.JsonUtil
 
 /-! ## Character-Level Predicates & Helpers -/
 
@@ -1067,21 +1068,16 @@ private def b64ApproxDecodedLen (s : String) : Nat :=
     let pad := if s.endsWith "==" then 2 else if s.endsWith "=" then 1 else 0
     (s.length * 3 / 4) - pad
 
-private def jsonObjNat? (j : Json) (k : String) : Option Nat :=
-  match (j.getObjVal? k).toOption with
-  | some (.num n) => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
-  | _ => none
-
 private def jsonBindingPayloadBytes (j : Json) : Nat :=
-  let s1 := (jsonObjNat? j "length").getD 0
-  let s2 := (jsonObjNat? j "len").getD 0
-  let s3 := match (j.getObjVal? "data").toOption with | some (.str s) => b64ApproxDecodedLen s | _ => 0
-  let s4 := match (j.getObjVal? "data_before").toOption with | some (.str s) => b64ApproxDecodedLen s | _ => 0
-  let s5 := match (j.getObjVal? "blob").toOption with | some bl => (jsonObjNat? bl "len").getD 0 | _ => 0
+  let s1 := jNat j "length"
+  let s2 := jNat j "len"
+  let s3 := (jStr? j "data").map b64ApproxDecodedLen |>.getD 0
+  let s4 := (jStr? j "data_before").map b64ApproxDecodedLen |>.getD 0
+  let s5 := (jGet? j "blob").map (jNat · "len") |>.getD 0
   max s1 (max s2 (max s3 (max s4 s5)))
 
 private def hasWeightPayload (j : Json) : Bool :=
-  weightPayloadKeys.any (fun k => ((j.getObjVal? k).toOption).isSome)
+  weightPayloadKeys.any (fun k => (jGet? j k).isSome)
 
 private def redactBindingJson (cfg : RedactConfig) (j : Json) : Json :=
   match j with

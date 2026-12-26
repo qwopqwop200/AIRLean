@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.Verdict.JsonLax
 
 /-!
@@ -26,6 +27,7 @@ and current `airlean-findings` schema-v1 document by fingerprint (falling back t
 
 namespace AIRLean.Verdict.DiffCheck
 open Lean
+open AIRLean.JsonUtil (jBool jGet? jNat jStr jStr? jStrList)
 
 /-- Canonical finding confidence tier. -/
 inductive Tier where
@@ -194,61 +196,29 @@ def computeCoverageDrop (baseline current : CoverageSummary) : Bool :=
   (current.crashed && !baseline.crashed) ||
   current.recordingGaps.any (fun g => !baseline.recordingGaps.contains g)
 
+private def mkTierMove (k : String) (oldItem item : FindingEntry) : TierMove :=
+  { fingerprint := k, kind := item.kind, kernel := item.kernel, src := item.src,
+    line := item.line, message := item.message, oldTier := oldItem.tier,
+    newTier := item.tier, suppressed := item.suppressed }
+
 /-- Diff a `baseline` and `current` `FindingsDoc`. -/
 def diffDocs (baseline current : FindingsDoc) (includeSuppressed : Bool := false) : DiffResult :=
   let oldIdx := indexFindings baseline.findings includeSuppressed
   let newIdx := indexFindings current.findings includeSuppressed
   let added := newIdx.filterMap fun (k, item) =>
-    match lookupKey oldIdx k with
-    | none => some item
-    | some _ => none
+    if (lookupKey oldIdx k).isNone then some item else none
   let resolved := oldIdx.filterMap fun (k, item) =>
-    match lookupKey newIdx k with
-    | none => some item
-    | some _ => none
-  let escalated := newIdx.filterMap fun (k, item) =>
-    match lookupKey oldIdx k with
-    | some oldItem =>
-      if item.tier.rank < oldItem.tier.rank then
-        some {
-          fingerprint := k
-          kind := item.kind
-          kernel := item.kernel
-          src := item.src
-          line := item.line
-          message := item.message
-          oldTier := oldItem.tier
-          newTier := item.tier
-          suppressed := item.suppressed
-        }
-      else none
-    | none => none
-  let demoted := newIdx.filterMap fun (k, item) =>
-    match lookupKey oldIdx k with
-    | some oldItem =>
-      if oldItem.tier.rank < item.tier.rank then
-        some {
-          fingerprint := k
-          kind := item.kind
-          kernel := item.kernel
-          src := item.src
-          line := item.line
-          message := item.message
-          oldTier := oldItem.tier
-          newTier := item.tier
-          suppressed := item.suppressed
-        }
-      else none
-    | none => none
+    if (lookupKey newIdx k).isNone then some item else none
+  let tierMoves (cmp : Nat → Nat → Bool) := newIdx.filterMap fun (k, item) =>
+    (lookupKey oldIdx k).bind fun oldItem =>
+      if cmp item.tier.rank oldItem.tier.rank then some (mkTierMove k oldItem item) else none
   let unchanged := newIdx.filterMap fun (k, item) =>
-    match lookupKey oldIdx k with
-    | some oldItem =>
+    (lookupKey oldIdx k).bind fun oldItem =>
       if item.tier.rank == oldItem.tier.rank then some item else none
-    | none => none
   { added
     resolved
-    escalated
-    demoted
+    escalated := tierMoves (· < ·)
+    demoted := tierMoves (fun n o => o < n)
     unchanged
     coverageDrop := computeCoverageDrop baseline.coverage current.coverage
     baselineFull := baseline.coverage.full
@@ -276,53 +246,28 @@ def decideDiffExit (failOnTiers : List Tier) (failOnCoverageDrop : Bool) (diff :
 
 /-! ## JSON codecs (`airlean-findings` schema v1 -> `airlean-diff` JSON) -/
 
-private def getOptStr (j : Json) (k : String) (d : String := "") : String :=
-  match j.getObjVal? k with
-  | .ok (.str s) => s
-  | _ => d
-
-private def getOptNat (j : Json) (k : String) (d : Nat := 0) : Nat :=
-  match j.getObjVal? k with
-  | .ok v =>
-    match v.getInt? with
-    | .ok i => if i ≥ 0 then i.toNat else d
-    | .error _ => d
-  | .error _ => d
-
-private def getOptBool (j : Json) (k : String) (d : Bool := false) : Bool :=
-  match j.getObjVal? k with
-  | .ok (.bool b) => b
-  | _ => d
-
-private def getOptStrList (j : Json) (k : String) : List String :=
-  match j.getObjVal? k with
-  | .ok (.arr a) => a.toList.filterMap fun v => match v with | .str s => some s | _ => none
-  | _ => []
+private def reqFindingStr (j : Json) (k : String) : Except String String :=
+  match jStr? j k with
+  | some s => pure s
+  | none => throw s!"diff: finding missing string field '{k}'"
 
 def FindingEntry.ofJson (j : Json) : Except String FindingEntry := do
   match j with
   | .obj _ => pure ()
   | _ => throw "diff: finding entry must be a JSON object"
-  let tierStr ← match j.getObjVal? "tier" with
-    | .ok (.str s) => pure s
-    | _ => throw "diff: finding missing string field 'tier'"
-  let kind ← match j.getObjVal? "kind" with
-    | .ok (.str s) => pure s
-    | _ => throw "diff: finding missing string field 'kind'"
-  let kernel ← match j.getObjVal? "kernel" with
-    | .ok (.str s) => pure s
-    | _ => throw "diff: finding missing string field 'kernel'"
-  let suppressed := match j.getObjVal? "details" with
-    | .ok det => getOptStr det "suppressed" ""
-    | .error _ => getOptStr j "suppressed" ""
+  let tierStr ← reqFindingStr j "tier"
+  let kind ← reqFindingStr j "kind"
+  let kernel ← reqFindingStr j "kernel"
+  let suppressed := match jGet? j "details" with
+    | some det => jStr det "suppressed"
+    | none => jStr j "suppressed"
   pure {
-    fingerprint := getOptStr j "fingerprint" ""
+    fingerprint := jStr j "fingerprint"
     tier := Tier.ofString tierStr
-    kind
-    kernel
-    src := getOptStr j "src" ""
-    line := getOptNat j "line" 0
-    message := getOptStr j "message" ""
+    kind, kernel
+    src := jStr j "src"
+    line := jNat j "line"
+    message := jStr j "message"
     suppressed
   }
 
@@ -330,31 +275,28 @@ def FindingsDoc.ofJson (j : Json) : Except String FindingsDoc := do
   match j with
   | .obj _ => pure ()
   | _ => throw "diff: findings document must be a JSON object"
-  match j.getObjVal? "schema" with
-  | .ok (.str "airlean-findings") => pure ()
-  | .ok v => throw s!"diff: unexpected schema {v.compress} (expected \"airlean-findings\")"
-  | .error _ => pure ()
-  match j.getObjVal? "schema_version" with
-  | .ok v =>
+  match jGet? j "schema" with
+  | some (.str "airlean-findings") | none => pure ()
+  | some v => throw s!"diff: unexpected schema {v.compress} (expected \"airlean-findings\")"
+  match jGet? j "schema_version" with
+  | none => pure ()
+  | some v =>
     match v.getInt? with
     | .ok 1 => pure ()
     | _ => throw s!"diff: unsupported schema_version {v.compress} (expected 1)"
-  | .error _ => pure ()
-  let findings ← match j.getObjVal? "findings" with
-    | .error _ => pure []
-    | .ok .null => pure []
-    | .ok (.arr a) => a.toList.mapM FindingEntry.ofJson
-    | .ok _ => throw "diff: 'findings' must be a JSON array"
-  let coverage : CoverageSummary := match j.getObjVal? "coverage" with
-    | .ok cov => {
-        launches := getOptNat cov "launches" 0
-        full := getOptNat cov "full" 0
-        crashed := getOptBool cov "crashed" false
-        recordingGaps := getOptStrList cov "recording"
+  let findings ← match jGet? j "findings" with
+    | none | some .null => pure []
+    | some (.arr a) => a.toList.mapM FindingEntry.ofJson
+    | some _ => throw "diff: 'findings' must be a JSON array"
+  let coverage : CoverageSummary := match jGet? j "coverage" with
+    | some cov => {
+        launches := jNat cov "launches"
+        full := jNat cov "full"
+        crashed := jBool cov "crashed"
+        recordingGaps := jStrList cov "recording"
       }
-    | .error _ => {}
-  let exitCode := getOptNat j "exit_code" 0
-  pure { findings, coverage, exitCode }
+    | none => {}
+  pure { findings, coverage, exitCode := jNat j "exit_code" }
 
 def DiffResult.toJson (r : DiffResult) (exitCode : Nat) : Json :=
   let tierChanges :=
@@ -508,13 +450,13 @@ theorem diff_identical_no_regressions (doc : FindingsDoc)
     dsimp only
     rw [List.filterMap_eq_nil_iff]
     intro p hp
-    rw [hLookup p hp]
+    simp [hLookup p hp]
   have hResolved : (diffDocs doc doc includeSuppressed).resolved = [] := by
     unfold diffDocs
     dsimp only
     rw [List.filterMap_eq_nil_iff]
     intro p hp
-    rw [hLookup p hp]
+    simp [hLookup p hp]
   have hEscalated : (diffDocs doc doc includeSuppressed).escalated = [] := by
     unfold diffDocs
     dsimp only

@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.Verdict.JsonLax
 
 /-!
@@ -29,6 +30,7 @@ lives strictly outside Lean's TCB in the independent `airlean-metal-host` binary
 
 namespace AIRLean.Native.MetalHost
 open Lean
+open AIRLean.JsonUtil
 
 /-- Optional Metal source compilation options forwarded to `MTLCompileOptions`. -/
 structure CompileOptionsSpec where
@@ -145,101 +147,45 @@ structure LitmusRunResult where
 
 /-! ### Pure JSON helpers -/
 
-private def optStrToJson : Option String → Json
-  | some s => .str s
-  | none => .null
-
-private def optBoolToJson : Option Bool → Json
-  | some b => .bool b
-  | none => .null
-
-private def optNatToJson : Option Nat → Json
-  | some n => .num n
-  | none => .null
-
 private def size3ToJson (sz : Nat × Nat × Nat) : Json :=
   .arr #[.num sz.1, .num sz.2.1, .num sz.2.2]
 
-private def jsonAsNat (j : Json) : Except String Nat :=
-  match j with
-  | .num n =>
-    if n.exponent == 0 && n.mantissa >= 0 then
-      .ok n.mantissa.toNat
-    else
-      .error s!"expected non-negative integer, got {j.compress}"
-  | _ => .error s!"expected number, got {j.compress}"
-
-private def jsonAsInt (j : Json) : Except String Int :=
-  match j with
-  | .num n =>
-    if n.exponent == 0 then
-      .ok n.mantissa
-    else
-      .error s!"expected integer, got {j.compress}"
-  | _ => .error s!"expected number, got {j.compress}"
-
-private def getOptNonEmptyStr (j : Json) (key : String) : Option String :=
-  match j.getObjVal? key with
-  | .ok (.str s) => if s.isEmpty then none else some s
-  | _ => none
-
-private def getStrD (j : Json) (key : String) (d : String := "") : String :=
-  match j.getObjVal? key with
-  | .ok (.str s) => s
-  | _ => d
-
-private def getNatD (j : Json) (key : String) (d : Nat := 0) : Nat :=
-  match j.getObjVal? key with
-  | .ok v => (jsonAsNat v).toOption.getD d
-  | _ => d
-
-private def getBoolD (j : Json) (key : String) (d : Bool := false) : Bool :=
-  match j.getObjVal? key with
-  | .ok (.bool b) => b
-  | _ => d
+private def asNatE (j : Json) : Except String Nat :=
+  match asNat? j with
+  | some n => .ok n
+  | none => .error s!"expected non-negative integer, got {j.compress}"
 
 private def parseSize3Json (j : Json) : Except String (Nat × Nat × Nat) :=
   match j with
   | .arr xs =>
     if xs.size == 1 then do
-      let a ← jsonAsNat xs[0]!
+      let a ← asNatE xs[0]!
       pure (a, 1, 1)
     else if xs.size == 2 then do
-      let a ← jsonAsNat xs[0]!
-      let b ← jsonAsNat xs[1]!
+      let a ← asNatE xs[0]!
+      let b ← asNatE xs[1]!
       pure (a, b, 1)
     else if xs.size == 3 then do
-      let a ← jsonAsNat xs[0]!
-      let b ← jsonAsNat xs[1]!
-      let c ← jsonAsNat xs[2]!
+      let a ← asNatE xs[0]!
+      let b ← asNatE xs[1]!
+      let c ← asNatE xs[2]!
       pure (a, b, c)
     else
       .error "expected 1..3 element array for 3D size"
   | _ => .error "expected JSON array for 3D size"
 
-private def parseListExcept {α : Type} (f : Json → Except String α) : List Json → Except String (List α)
-  | [] => .ok []
-  | x :: xs => do
-    let v ← f x
-    let vs ← parseListExcept f xs
-    pure (v :: vs)
-
 /-! ### Pure JSON encoders & decoders -/
 
 def CompileOptionsSpec.toJson (c : CompileOptionsSpec) : Json :=
   Json.mkObj [
-    ("fast_math", optBoolToJson c.fastMath),
-    ("language_version", optStrToJson c.languageVersion)
+    ("fast_math", jOptBool c.fastMath),
+    ("language_version", jOptStr c.languageVersion)
   ]
 
 def CompileOptionsSpec.fromJson (j : Json) : Except String CompileOptionsSpec :=
   match j with
   | .obj _ =>
-    let fm : Option Bool := match j.getObjVal? "fast_math" with
-      | .ok (.bool b) => some b
-      | _ => none
-    let lv := getOptNonEmptyStr j "language_version"
-    .ok { fastMath := fm, languageVersion := lv }
+    .ok { fastMath := jBool? j "fast_math", languageVersion := jStrNE? j "language_version" }
   | _ => .error "CompileOptionsSpec: expected JSON object"
 
 def FunctionConstantSpec.toJson : FunctionConstantSpec → Json
@@ -249,18 +195,19 @@ def FunctionConstantSpec.toJson : FunctionConstantSpec → Json
   | .float f => Json.mkObj [("type", .str "float"), ("value", .num f)]
 
 def FunctionConstantSpec.fromJson (j : Json) : Except String FunctionConstantSpec := do
-  let ty ← j.getObjValAs? String "type"
-  let v ← j.getObjVal? "value"
+  let ty ← reqStr j "type"
+  let v ← reqField j "value"
   match ty with
   | "bool" =>
-    match v with
-    | .bool b => .ok (.bool b)
-    | _ => .error "FunctionConstantSpec: expected bool value"
-  | "int" => do
-    let i ← jsonAsInt v
-    .ok (.int i)
+    match asBool? v with
+    | some b => .ok (.bool b)
+    | none => .error "FunctionConstantSpec: expected bool value"
+  | "int" =>
+    match asInt? v with
+    | some i => .ok (.int i)
+    | none => .error s!"expected integer, got {v.compress}"
   | "uint" => do
-    let n ← jsonAsNat v
+    let n ← asNatE v
     .ok (.uint n)
   | "float" =>
     match v with
@@ -272,20 +219,19 @@ def ReplayBufferSpec.toJson (b : ReplayBufferSpec) : Json :=
   Json.mkObj [
     ("index", .num b.index),
     ("length", .num b.length),
-    ("data_b64", optStrToJson b.dataB64),
-    ("file", optStrToJson b.file),
+    ("data_b64", jOptStr b.dataB64),
+    ("file", jOptStr b.file),
     ("offset", .num b.offset),
-    ("dump_path", optStrToJson b.dumpPath)
+    ("dump_path", jOptStr b.dumpPath)
   ]
 
 def ReplayBufferSpec.fromJson (j : Json) : Except String ReplayBufferSpec := do
-  let idxVal ← j.getObjVal? "index"
-  let index ← jsonAsNat idxVal
-  let length := getNatD j "length" 0
-  let offset := getNatD j "offset" 0
-  let dataB64 := getOptNonEmptyStr j "data_b64"
-  let file := getOptNonEmptyStr j "file"
-  let dumpPath := getOptNonEmptyStr j "dump_path"
+  let index ← reqNat j "index"
+  let length := jNat j "length" 0
+  let offset := jNat j "offset" 0
+  let dataB64 := jStrNE? j "data_b64"
+  let file := jStrNE? j "file"
+  let dumpPath := jStrNE? j "dump_path"
   .ok { index, length, dataB64, file, offset, dumpPath }
 
 def ReplayBytesSpec.toJson (b : ReplayBytesSpec) : Json :=
@@ -295,17 +241,15 @@ def ReplayBytesSpec.toJson (b : ReplayBytesSpec) : Json :=
   ]
 
 def ReplayBytesSpec.fromJson (j : Json) : Except String ReplayBytesSpec := do
-  let idxVal ← j.getObjVal? "index"
-  let index ← jsonAsNat idxVal
-  let dataVal ← j.getObjVal? "data_b64"
-  let dataB64 ← dataVal.getStr?
+  let index ← reqNat j "index"
+  let dataB64 ← reqStr j "data_b64"
   .ok { index, dataB64 }
 
 def ReplaySpec.toJson (s : ReplaySpec) : Json :=
   Json.mkObj [
-    ("metallib", optStrToJson s.metallib),
-    ("source", optStrToJson s.source),
-    ("compile_options", match s.compileOptions with | some co => co.toJson | none => .null),
+    ("metallib", jOptStr s.metallib),
+    ("source", jOptStr s.source),
+    ("compile_options", jOpt CompileOptionsSpec.toJson s.compileOptions),
     ("kernel", .str s.kernel),
     ("dispatch_kind", .str s.dispatchKind),
     ("grid", size3ToJson s.grid),
@@ -324,7 +268,7 @@ private def parseNatMapEntries : List (String × Json) → Except String (List (
     match k.toNat? with
     | none => .error s!"invalid numeric index key '{k}'"
     | some idx => do
-      let n ← jsonAsNat v
+      let n ← asNatE v
       let tl ← parseNatMapEntries rest
       pure ((idx, n) :: tl)
 
@@ -339,37 +283,37 @@ private def parseFcMapEntries : List (String × Json) → Except String (List (N
       pure ((idx, fc) :: tl)
 
 def ReplaySpec.fromJson (j : Json) : Except String ReplaySpec := do
-  let kernel ← j.getObjValAs? String "kernel"
-  let metallib := getOptNonEmptyStr j "metallib"
-  let source := getOptNonEmptyStr j "source"
-  let compileOptions ← match j.getObjVal? "compile_options" with
-    | .ok .null | .error _ => pure none
-    | .ok v => do pure (some (← CompileOptionsSpec.fromJson v))
-  let dispatchKind := getStrD j "dispatch_kind" "threads"
-  let grid ← match j.getObjVal? "grid" with
-    | .ok v => parseSize3Json v
-    | .error _ => pure (1, 1, 1)
-  let threadgroup ← match j.getObjVal? "threadgroup" with
-    | .ok v => parseSize3Json v
-    | .error _ => pure (1, 1, 1)
-  let buffers ← match j.getObjVal? "buffers" with
-    | .ok (.arr arr) => parseListExcept ReplayBufferSpec.fromJson arr.toList
-    | .ok .null | .error _ => pure []
-    | .ok _ => .error "ReplaySpec.buffers must be an array"
-  let bytesArgs ← match j.getObjVal? "bytes_args" with
-    | .ok (.arr arr) => parseListExcept ReplayBytesSpec.fromJson arr.toList
-    | .ok .null | .error _ => pure []
-    | .ok _ => .error "ReplaySpec.bytes_args must be an array"
-  let threadgroupMemory ← match j.getObjVal? "threadgroup_memory" with
-    | .ok (.obj kv) => parseNatMapEntries kv.toList
-    | .ok .null | .error _ => pure []
-    | .ok _ => .error "ReplaySpec.threadgroup_memory must be an object"
-  let functionConstants ← match j.getObjVal? "function_constants" with
-    | .ok (.obj kv) => parseFcMapEntries kv.toList
-    | .ok .null | .error _ => pure []
-    | .ok _ => .error "ReplaySpec.function_constants must be an object"
-  let repeats := getNatD j "repeats" 1
-  let shaderValidation := getBoolD j "shader_validation" false
+  let kernel ← reqStr j "kernel"
+  let metallib := jStrNE? j "metallib"
+  let source := jStrNE? j "source"
+  let compileOptions ← match jFirst? j ["compile_options"] with
+    | none => pure none
+    | some v => do pure (some (← CompileOptionsSpec.fromJson v))
+  let dispatchKind := jStr j "dispatch_kind" "threads"
+  let grid ← match jGet? j "grid" with
+    | some v => parseSize3Json v
+    | none => pure (1, 1, 1)
+  let threadgroup ← match jGet? j "threadgroup" with
+    | some v => parseSize3Json v
+    | none => pure (1, 1, 1)
+  let buffers ← match jFirst? j ["buffers"] with
+    | none => pure []
+    | some (.arr arr) => arr.toList.mapM ReplayBufferSpec.fromJson
+    | some _ => .error "ReplaySpec.buffers must be an array"
+  let bytesArgs ← match jFirst? j ["bytes_args"] with
+    | none => pure []
+    | some (.arr arr) => arr.toList.mapM ReplayBytesSpec.fromJson
+    | some _ => .error "ReplaySpec.bytes_args must be an array"
+  let threadgroupMemory ← match jFirst? j ["threadgroup_memory"] with
+    | none => pure []
+    | some (.obj kv) => parseNatMapEntries kv.toList
+    | some _ => .error "ReplaySpec.threadgroup_memory must be an object"
+  let functionConstants ← match jFirst? j ["function_constants"] with
+    | none => pure []
+    | some (.obj kv) => parseFcMapEntries kv.toList
+    | some _ => .error "ReplaySpec.function_constants must be an object"
+  let repeats := jNat j "repeats" 1
+  let shaderValidation := jBool j "shader_validation" false
   .ok {
     metallib, source, compileOptions, kernel, dispatchKind,
     grid, threadgroup, buffers, bytesArgs, threadgroupMemory,
@@ -381,17 +325,14 @@ def ReplayOutput.toJson (o : ReplayOutput) : Json :=
     ("index", .num o.index),
     ("length", .num o.length),
     ("sha256", .str o.sha256),
-    ("dump_path", optStrToJson o.dumpPath)
+    ("dump_path", jOptStr o.dumpPath)
   ]
 
 def ReplayOutput.fromJson (j : Json) : Except String ReplayOutput := do
-  let idxVal ← j.getObjVal? "index"
-  let index ← jsonAsNat idxVal
-  let lenVal ← j.getObjVal? "length"
-  let length ← jsonAsNat lenVal
-  let shaVal ← j.getObjVal? "sha256"
-  let sha256 ← shaVal.getStr?
-  let dumpPath := getOptNonEmptyStr j "dump_path"
+  let index ← reqNat j "index"
+  let length ← reqNat j "length"
+  let sha256 ← reqStr j "sha256"
+  let dumpPath := jStrNE? j "dump_path"
   .ok { index, length, sha256, dumpPath }
 
 def ReplayResult.toJson (r : ReplayResult) : Json :=
@@ -401,7 +342,7 @@ def ReplayResult.toJson (r : ReplayResult) : Json :=
     ("gpu_family", .str r.gpuFamily),
     ("kernel", .str r.kernel),
     ("status", .str r.status),
-    ("error", optStrToJson r.error),
+    ("error", jOptStr r.error),
     ("shader_validation_stderr", .str r.shaderValidationStderr),
     ("elapsed_ns", .num r.elapsedNs),
     ("max_total_threads_per_threadgroup", .num r.maxTotalThreadsPerThreadgroup),
@@ -410,20 +351,20 @@ def ReplayResult.toJson (r : ReplayResult) : Json :=
   ]
 
 def ReplayResult.fromJson (j : Json) : Except String ReplayResult := do
-  let ok ← j.getObjValAs? Bool "ok"
-  let device := getStrD j "device"
-  let gpuFamily := getStrD j "gpu_family"
-  let kernel := getStrD j "kernel"
-  let status := getStrD j "status" (if ok then "completed" else "error")
-  let error := getOptNonEmptyStr j "error"
-  let shaderValidationStderr := getStrD j "shader_validation_stderr"
-  let elapsedNs := getNatD j "elapsed_ns" 0
-  let maxTotalThreadsPerThreadgroup := getNatD j "max_total_threads_per_threadgroup" 0
-  let threadExecutionWidth := getNatD j "thread_execution_width" 0
-  let outputs ← match j.getObjVal? "outputs" with
-    | .ok (.arr arr) => parseListExcept ReplayOutput.fromJson arr.toList
-    | .ok .null | .error _ => pure []
-    | .ok _ => .error "ReplayResult.outputs must be an array"
+  let ok ← reqBool j "ok"
+  let device := jStr j "device"
+  let gpuFamily := jStr j "gpu_family"
+  let kernel := jStr j "kernel"
+  let status := jStr j "status" (if ok then "completed" else "error")
+  let error := jStrNE? j "error"
+  let shaderValidationStderr := jStr j "shader_validation_stderr"
+  let elapsedNs := jNat j "elapsed_ns" 0
+  let maxTotalThreadsPerThreadgroup := jNat j "max_total_threads_per_threadgroup" 0
+  let threadExecutionWidth := jNat j "thread_execution_width" 0
+  let outputs ← match jFirst? j ["outputs"] with
+    | none => pure []
+    | some (.arr arr) => arr.toList.mapM ReplayOutput.fromJson
+    | some _ => .error "ReplayResult.outputs must be an array"
   .ok {
     ok, device, gpuFamily, kernel, status, error,
     shaderValidationStderr, elapsedNs,
@@ -450,24 +391,23 @@ def MetalDeviceInfo.toJson (d : MetalDeviceInfo) : Json :=
     ("max_threadgroup_memory_length", .num d.maxThreadgroupMemoryLength),
     ("recommended_max_working_set_size", .num d.recommendedMaxWorkingSetSize),
     ("max_buffer_length", .num d.maxBufferLength),
-    ("error", optStrToJson d.error)
+    ("error", jOptStr d.error)
   ]
 
 def MetalDeviceInfo.fromJson (j : Json) : Except String MetalDeviceInfo := do
-  let ok ← j.getObjValAs? Bool "ok"
-  let available := getBoolD j "available" ok
-  let name := getStrD j "name"
-  let registryId := getNatD j "registry_id" 0
-  let gpuFamily := getStrD j "gpu_family"
-  let hasUnifiedMemory := getBoolD j "has_unified_memory" false
-  let maxTG : Nat × Nat × Nat := match j.getObjVal? "max_threads_per_threadgroup" with
-    | .ok tgObj =>
-      (getNatD tgObj "width" 0, getNatD tgObj "height" 0, getNatD tgObj "depth" 0)
-    | .error _ => (0, 0, 0)
-  let maxThreadgroupMemoryLength := getNatD j "max_threadgroup_memory_length" 0
-  let recommendedMaxWorkingSetSize := getNatD j "recommended_max_working_set_size" 0
-  let maxBufferLength := getNatD j "max_buffer_length" 0
-  let error := getOptNonEmptyStr j "error"
+  let ok ← reqBool j "ok"
+  let available := jBool j "available" ok
+  let name := jStr j "name"
+  let registryId := jNat j "registry_id" 0
+  let gpuFamily := jStr j "gpu_family"
+  let hasUnifiedMemory := jBool j "has_unified_memory" false
+  let tgObj := jGet j "max_threads_per_threadgroup"
+  let maxTG : Nat × Nat × Nat :=
+    (jNat tgObj "width" 0, jNat tgObj "height" 0, jNat tgObj "depth" 0)
+  let maxThreadgroupMemoryLength := jNat j "max_threadgroup_memory_length" 0
+  let recommendedMaxWorkingSetSize := jNat j "recommended_max_working_set_size" 0
+  let maxBufferLength := jNat j "max_buffer_length" 0
+  let error := jStrNE? j "error"
   .ok {
     ok, available, name, registryId, gpuFamily, hasUnifiedMemory,
     maxThreadsPerThreadgroup := maxTG,
@@ -479,43 +419,41 @@ def LitmusRunSpec.toJson (s : LitmusRunSpec) : Json :=
   Json.mkObj [
     ("source", .str s.source),
     ("kernel", .str s.kernel),
-    ("compile_options", match s.compileOptions with | some co => co.toJson | none => .null),
+    ("compile_options", jOpt CompileOptionsSpec.toJson s.compileOptions),
     ("dispatch_kind", .str s.dispatchKind),
     ("grid", size3ToJson s.grid),
     ("threadgroup", size3ToJson s.threadgroup),
     ("buffers", .arr (s.buffers.map ReplayBufferSpec.toJson).toArray),
     ("bytes_args", .arr (s.bytesArgs.map ReplayBytesSpec.toJson).toArray),
-    ("histogram_buffer_index", optNatToJson s.histogramBufferIndex),
+    ("histogram_buffer_index", jOptNat s.histogramBufferIndex),
     ("trials", .num s.trials),
     ("runs", .num s.runs)
   ]
 
 def LitmusRunSpec.fromJson (j : Json) : Except String LitmusRunSpec := do
-  let source ← j.getObjValAs? String "source"
-  let kernel ← j.getObjValAs? String "kernel"
-  let compileOptions ← match j.getObjVal? "compile_options" with
-    | .ok .null | .error _ => pure none
-    | .ok v => do pure (some (← CompileOptionsSpec.fromJson v))
-  let dispatchKind := getStrD j "dispatch_kind" "threadgroups"
-  let grid ← match j.getObjVal? "grid" with
-    | .ok v => parseSize3Json v
-    | .error _ => pure (1, 1, 1)
-  let threadgroup ← match j.getObjVal? "threadgroup" with
-    | .ok v => parseSize3Json v
-    | .error _ => pure (32, 1, 1)
-  let buffers ← match j.getObjVal? "buffers" with
-    | .ok (.arr arr) => parseListExcept ReplayBufferSpec.fromJson arr.toList
-    | .ok .null | .error _ => pure []
-    | .ok _ => .error "LitmusRunSpec.buffers must be an array"
-  let bytesArgs ← match j.getObjVal? "bytes_args" with
-    | .ok (.arr arr) => parseListExcept ReplayBytesSpec.fromJson arr.toList
-    | .ok .null | .error _ => pure []
-    | .ok _ => .error "LitmusRunSpec.bytes_args must be an array"
-  let histogramBufferIndex : Option Nat := match j.getObjVal? "histogram_buffer_index" with
-    | .ok v => (jsonAsNat v).toOption
-    | .error _ => none
-  let trials := getNatD j "trials" 1024
-  let runs := getNatD j "runs" 1
+  let source ← reqStr j "source"
+  let kernel ← reqStr j "kernel"
+  let compileOptions ← match jFirst? j ["compile_options"] with
+    | none => pure none
+    | some v => do pure (some (← CompileOptionsSpec.fromJson v))
+  let dispatchKind := jStr j "dispatch_kind" "threadgroups"
+  let grid ← match jGet? j "grid" with
+    | some v => parseSize3Json v
+    | none => pure (1, 1, 1)
+  let threadgroup ← match jGet? j "threadgroup" with
+    | some v => parseSize3Json v
+    | none => pure (32, 1, 1)
+  let buffers ← match jFirst? j ["buffers"] with
+    | none => pure []
+    | some (.arr arr) => arr.toList.mapM ReplayBufferSpec.fromJson
+    | some _ => .error "LitmusRunSpec.buffers must be an array"
+  let bytesArgs ← match jFirst? j ["bytes_args"] with
+    | none => pure []
+    | some (.arr arr) => arr.toList.mapM ReplayBytesSpec.fromJson
+    | some _ => .error "LitmusRunSpec.bytes_args must be an array"
+  let histogramBufferIndex := jNat? j "histogram_buffer_index"
+  let trials := jNat j "trials" 1024
+  let runs := jNat j "runs" 1
   .ok {
     source, kernel, compileOptions, dispatchKind,
     grid, threadgroup, buffers, bytesArgs,
@@ -525,29 +463,29 @@ def LitmusRunSpec.fromJson (j : Json) : Except String LitmusRunSpec := do
 def LitmusRunResult.toJson (r : LitmusRunResult) : Json :=
   Json.mkObj [
     ("ok", .bool r.ok),
-    ("histogram", .arr (r.histogram.map (fun (n : Nat) => Json.num n)).toArray),
+    ("histogram", jNatArr r.histogram),
     ("device", .str r.device),
     ("gpu_family", .str r.gpuFamily),
     ("kernel", .str r.kernel),
     ("runs", .num r.runs),
     ("trials", .num r.trials),
     ("elapsed_ns", .num r.elapsedNs),
-    ("error", optStrToJson r.error)
+    ("error", jOptStr r.error)
   ]
 
 def LitmusRunResult.fromJson (j : Json) : Except String LitmusRunResult := do
-  let ok ← j.getObjValAs? Bool "ok"
-  let histogram ← match j.getObjVal? "histogram" with
-    | .ok (.arr arr) => parseListExcept jsonAsNat arr.toList
-    | .ok .null | .error _ => pure []
-    | .ok _ => .error "LitmusRunResult.histogram must be an array"
-  let device := getStrD j "device"
-  let gpuFamily := getStrD j "gpu_family"
-  let kernel := getStrD j "kernel"
-  let runs := getNatD j "runs" 0
-  let trials := getNatD j "trials" 0
-  let elapsedNs := getNatD j "elapsed_ns" 0
-  let error := getOptNonEmptyStr j "error"
+  let ok ← reqBool j "ok"
+  let histogram ← match jFirst? j ["histogram"] with
+    | none => pure []
+    | some (.arr arr) => arr.toList.mapM asNatE
+    | some _ => .error "LitmusRunResult.histogram must be an array"
+  let device := jStr j "device"
+  let gpuFamily := jStr j "gpu_family"
+  let kernel := jStr j "kernel"
+  let runs := jNat j "runs" 0
+  let trials := jNat j "trials" 0
+  let elapsedNs := jNat j "elapsed_ns" 0
+  let error := jStrNE? j "error"
   .ok { ok, histogram, device, gpuFamily, kernel, runs, trials, elapsedNs, error }
 
 /-! ### Metal Shader Validation stderr diagnostic extraction -/
@@ -604,8 +542,8 @@ theorem ReplayBytesSpec.fromJson_toJson (b : ReplayBytesSpec) :
   | mk index dataB64 =>
     have hIdx : (ReplayBytesSpec.mk index dataB64).toJson.getObjVal? "index" = .ok (.num index) := rfl
     have hData : (ReplayBytesSpec.mk index dataB64).toJson.getObjVal? "data_b64" = .ok (.str dataB64) := rfl
-    simp [ReplayBytesSpec.fromJson, hIdx, hData, jsonAsNat, Json.getStr?, JsonNumber.fromNat,
-          Bind.bind, Except.bind, Pure.pure, Except.pure]
+    simp [ReplayBytesSpec.fromJson, reqNat, reqStr, reqField, hIdx, hData, asNat?, asInt?, asStr?,
+          JsonNumber.fromNat, Bind.bind, Except.bind]
 
 /-- JSON roundtrip for `ReplayOutput` whenever `dumpPath` is not `some ""`. -/
 theorem ReplayOutput.fromJson_toJson (o : ReplayOutput) (h : o.dumpPath ≠ some "") :
@@ -618,25 +556,18 @@ theorem ReplayOutput.fromJson_toJson (o : ReplayOutput) (h : o.dumpPath ≠ some
       have hLen : (ReplayOutput.mk index length sha256 none).toJson.getObjVal? "length" = .ok (.num length) := rfl
       have hSha : (ReplayOutput.mk index length sha256 none).toJson.getObjVal? "sha256" = .ok (.str sha256) := rfl
       have hDump : (ReplayOutput.mk index length sha256 none).toJson.getObjVal? "dump_path" = .ok .null := rfl
-      simp [ReplayOutput.fromJson, hIdx, hLen, hSha, hDump, jsonAsNat, getOptNonEmptyStr,
-            Json.getStr?, JsonNumber.fromNat, Bind.bind, Except.bind, Pure.pure, Except.pure]
+      simp [ReplayOutput.fromJson, reqNat, reqStr, reqField, hIdx, hLen, hSha, hDump,
+            asNat?, asInt?, asStr?, jStrNE?, jStr?, jGet?, Except.toOption,
+            JsonNumber.fromNat, Bind.bind, Except.bind]
     | some p =>
-      have hp : p.isEmpty = false := by
-        cases hpe : p.isEmpty with
-        | false => rfl
-        | true =>
-          exfalso
-          apply h
-          have : p = "" := by
-            simp [String.isEmpty] at hpe
-            exact hpe
-          simp [this]
+      have hp : p ≠ "" := fun heq => h (by simp [heq])
       have hIdx : (ReplayOutput.mk index length sha256 (some p)).toJson.getObjVal? "index" = .ok (.num index) := rfl
       have hLen : (ReplayOutput.mk index length sha256 (some p)).toJson.getObjVal? "length" = .ok (.num length) := rfl
       have hSha : (ReplayOutput.mk index length sha256 (some p)).toJson.getObjVal? "sha256" = .ok (.str sha256) := rfl
       have hDump : (ReplayOutput.mk index length sha256 (some p)).toJson.getObjVal? "dump_path" = .ok (.str p) := rfl
-      simp [ReplayOutput.fromJson, hIdx, hLen, hSha, hDump, jsonAsNat, getOptNonEmptyStr,
-            Json.getStr?, JsonNumber.fromNat, Bind.bind, Except.bind, Pure.pure, Except.pure, hp]
+      simp [ReplayOutput.fromJson, reqNat, reqStr, reqField, hIdx, hLen, hSha, hDump,
+            asNat?, asInt?, asStr?, jStrNE?, jStr?, jGet?, Except.toOption,
+            JsonNumber.fromNat, Bind.bind, Except.bind, hp]
 
 /-- `ReplayResult.isCompleted` holds if and only if `ok = true` and `status = "completed"`. -/
 theorem ReplayResult.ok_of_completed (r : ReplayResult) :
@@ -828,13 +759,11 @@ def runRecord (outPath : String) (dylib? : Option String) (cmd : List String)
     match ← runHostJson explicitBin? args with
     | .error e => pure (.error e)
     | .ok (j, stderr, exitCode) =>
-      let isOk := match j.getObjValAs? Bool "ok" with
-        | .ok true => true
-        | _ => false
+      let isOk := jBool j "ok" false
       if exitCode == 0 && isOk then
         pure (.ok j)
       else
-        let errMsg := (getOptNonEmptyStr j "error").getD <|
+        let errMsg := (jStrNE? j "error").getD <|
           let s := stderr.trimAscii.toString
           if !s.isEmpty then s
           else s!"airlean-metal-host --record exited with status {exitCode}"

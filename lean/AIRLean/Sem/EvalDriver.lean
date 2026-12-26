@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.IR.Dump
 import AIRLean.IR.Parse
 import AIRLean.IR.Kernel
@@ -63,16 +64,17 @@ with `trace` (`airlean explain`) also gives one thread's last steps up to a find
 -/
 
 open Lean (Json)
+open AIRLean.JsonUtil
 open AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval
 
 namespace LeanEval
 
 abbrev E := ExceptT String IO
 
-def fld (j : Json) (k : String) : E Json := liftExcept (j.getObjVal? k)
-def nat (j : Json) (k : String) : E Nat := do liftExcept ((← fld j k).getNat?)
-def str (j : Json) (k : String) : E String := do liftExcept ((← fld j k).getStr?)
-def arr (j : Json) (k : String) : E (Array Json) := do liftExcept ((← fld j k).getArr?)
+def fld (j : Json) (k : String) : E Json := liftExcept (reqField j k)
+def nat (j : Json) (k : String) : E Nat := liftExcept (reqNat j k)
+def str (j : Json) (k : String) : E String := liftExcept (reqStr j k)
+def arr (j : Json) (k : String) : E (Array Json) := liftExcept ((reqArr j k).map List.toArray)
 def dim3 (j : Json) (k : String) : E Dim3 := do
   let a ← arr j k
   let n (i : Nat) : E Nat := liftExcept ((a[i]?.getD 1).getNat?)
@@ -242,7 +244,7 @@ def setupGlobals (mod : Module) (L : Layout) (ops : Ops Concrete.Priv) (fcs : Js
     if g.as == 3 then continue
     let fc := mod.functionConstants.find? (·.global == some g.name)
     if fc.isSome || g.externallyInitialized then
-      let v := (fc.bind (·.index)).bind fun i => (fcs.getObjVal? (toString i)).toOption
+      let v := (fc.bind (·.index)).bind fun i => jGet? fcs (toString i)
       match v with
       | none =>
         let n := (← ok (L.info g.ty)).size
@@ -254,7 +256,7 @@ def setupGlobals (mod : Module) (L : Layout) (ops : Ops Concrete.Priv) (fcs : Js
                       mem := { allocs } }
       | some e =>
         s := { s with fcDefined := s.fcDefined.insert p.alloc true }
-        match (e.getObjVal? "raw").toOption with
+        match jGet? e "raw" with
         | some (.str r) =>
           -- given as bytes (`Machine._init_function_constant`), zero-padded or cut to the size
           let .ok b := AIRLean.Rec.Codec.base64 r | unsupported "function constant raw bytes"
@@ -262,7 +264,7 @@ def setupGlobals (mod : Module) (L : Layout) (ops : Ops Concrete.Priv) (fcs : Js
           let b : ByteArray := ⟨((b.toList ++ List.replicate n 0).take n).toArray⟩
           s ← initStore L s g.ty (← ok (L.decode g.ty b ⟨Array.replicate n stInit⟩ 0)) p
         | some .null | none =>
-          s ← initStore L s g.ty (← fcValue L g.ty ((e.getObjVal? "value").toOption.getD e)) p
+          s ← initStore L s g.ty (← fcValue L g.ty ((jGet? e "value").getD e)) p
         | some _ => unsupported "function constant raw bytes"
     else if let some init := g.init then
       s ← initStore L s g.ty (← ok (Eval.constVal ops mod gv 64 init)) p
@@ -271,7 +273,7 @@ def setupGlobals (mod : Module) (L : Layout) (ops : Ops Concrete.Priv) (fcs : Js
 /-- The bytes of case allocation `a`: its file; zero bytes for a view, whose bytes another
 allocation holds (`view`, `LeanEval.stored`). -/
 def allocBytes (files : Files) (a : Json) : E ByteArray := do
-  match (a.getObjValAs? String "file").toOption with
+  match jStr? a "file" with
   | some f => files f
   | none => pure (zeros (← nat a "size"))
 
@@ -309,7 +311,7 @@ def setupArgs (files : Files) (case : Json) (mod : Module) (L : Layout) (kfn : F
     | .buffer => bufs := bufs.push ka
     | .threadgroup =>
       let idx := ka.location.getD 0
-      let size? := (tm.getObjVal? (toString idx)).toOption
+      let size? := jGet? tm (toString idx)
       if size?.isNone && ka.unused then continue
       let size ← match size? with
         | some j => liftExcept j.getNat?
@@ -354,7 +356,7 @@ def setupArgs (files : Files) (case : Json) (mod : Module) (L : Layout) (kfn : F
     let p := params[ka.index]!
     let as := match L.resolve p.ty with | .ptr _ as => as | _ => 1
     let idx := ka.location.getD 0
-    let b := binds.find? fun b => (b.getObjValAs? Nat "index").toOption == some idx
+    let b := binds.find? fun b => jNat? b "index" == some idx
     match b with
     | none =>
       if ka.unused then continue
@@ -370,12 +372,12 @@ def setupArgs (files : Files) (case : Json) (mod : Module) (L : Layout) (kfn : F
       let k ← nat b "alloc"
       -- (a binding with a logical length is its own allocation, from its first byte: its
       -- `offset` is where it starts in its store, `Machine.view_start`)
-      let off ← if kind == "buffer" && (b.getObjValAs? Bool "whole").toOption.getD true then nat b "offset"
+      let off ← if kind == "buffer" && jBool b "whole" true then nat b "offset"
         else pure 0
       let id ← match s.caseIds.get? k with
         | some id => pure id
         | none =>
-          let some a := allocs.find? fun a => (a.getObjValAs? Nat "id").toOption == some k
+          let some a := allocs.find? fun a => jNat? a "id" == some k
             | unsupported s!"case allocation {k}"
           if let .ok sp := a.getObjVal? "sparse" then
             let (s', q) := newAlloc s (.buffer idx) (← nat a "space") 0 (name := s!"a{k}")
@@ -404,7 +406,7 @@ def setupResources (files : Files) (case : Json) (s : Setup) : E Setup := do
   let mut s := s
   for a in allocs do
     -- (and the holders made for views no device view covers, `Rec.Views`)
-    unless (a.getObjValAs? Bool "resource").toOption.getD false || (a.getObjVal? "holder").isOk do continue
+    unless jBool a "resource" || (jGet? a "holder").isSome do continue
     let k ← nat a "id"
     let data ← allocBytes files a
     let (s', q) := newAlloc s (.buffer 0) (← nat a "space") data.size (some data)
@@ -450,11 +452,10 @@ structure Stored where
 def stored (case : Json) (s : Setup) : E Stored := do
   let id (k : Nat) : Nat := s.caseIds.getD k 0
   let num (j : Json) (i : Nat) : E Int := liftExcept ((j.getArrVal? i) >>= (·.getInt?))
-  let list (k : String) : Array Json := (case.getObjValAs? (Array Json) k).toOption.getD #[]
   let mut st : Stored := {}
-  for g in list "gpu_addresses" do
+  for g in jArr case "gpu_addresses" do
     st := { st with gpu := st.gpu.push (← num g 0, ← num g 1, id (← num g 2).toNat, ← num g 3) }
-  for r in list "non_resident" do
+  for r in jArr case "non_resident" do
     st := { st with nonres := st.nonres.push (← num r 0, ← num r 1) }
   for a in ← arr case "allocs" do
     let some v := (a.getObjValAs? (Array Nat) "view").toOption | continue
@@ -475,14 +476,12 @@ allocation span a 2D texture is made from (`_place`) with its bytes at the start
 def setupTextures (case : Json) (L : Layout) (kfn : Function) (ki : KernelInfo) (s : Setup)
     (args : Array Arg) : E (Setup × Array Arg) := do
   let params := kfn.params.toArray
-  let es := match case.getObjVal? "texture_args" with
-    | .ok (.arr a) => a
-    | _ => #[]
+  let es := jArr case "texture_args"
   let mut s := s
   let mut args := args
   for ka in ki.args do
     if ka.kind != .texture then continue
-    let some e := es.find? fun e => (e.getObjValAs? Nat "arg").toOption == some ka.index
+    let some e := es.find? fun e => jNat? e "arg" == some ka.index
       | unsupported s!"texture argument {ka.name} without its case entry"
     let some p := params[ka.index]? | unsupported "kernel argument index"
     let .ptr _ as := L.resolve p.ty | unsupported s!"texture argument {ka.name} of a non-pointer type"
@@ -490,13 +489,11 @@ def setupTextures (case : Json) (L : Layout) (kfn : Function) (ki : KernelInfo) 
     let (s', h) := newAlloc s (.buffer idx) as 0 (some .empty) (name := s!"texture({idx})")
     s := s'
     args := args.set! ka.index (.val (.ptr as h))
-    let n (k : String) (d : Nat) : Nat := (e.getObjValAs? Nat k).toOption.getD d
-    let b (k : String) : Bool := (e.getObjValAs? Bool k).toOption.getD false
     let mut t : AIRLean.Check.Texture.Tex :=
-      { alloc := h.alloc, name := ← str e "name", bound := b "bound", described := b "described",
-        type := n "type" 0, fmt := n "pixel_format" 0,
-        size := #[n "width" 0, n "height" 0, n "depth" 0], mips := n "mipmap_levels" 1,
-        slices := n "array_length" 1, samples := n "sample_count" 1 }
+      { alloc := h.alloc, name := ← str e "name", bound := jBool e "bound", described := jBool e "described",
+        type := jNat e "type", fmt := jNat e "pixel_format",
+        size := #[jNat e "width", jNat e "height", jNat e "depth"], mips := jNat e "mipmap_levels" 1,
+        slices := jNat e "array_length" 1, samples := jNat e "sample_count" 1 }
     if let .ok bk@(.obj _) := e.getObjVal? "back" then
       let k ← nat bk "alloc"
       let off ← nat bk "offset"
@@ -671,8 +668,6 @@ def Grid.finishStuck (nx : Th → Group.Yield Th Mem) (g : Grid) (p : Parked) : 
       ("fault", Json.mkObj [("kind", "nonterminating"), ("line", line)])])
   | .error (.fault _ j line f, st) => faulted (faultOf st j f) line
   | .error (.badChoice .., _) => unsupported "scheduler: bad choice"
-
-def optBool (o : Json) (k : String) (d : Bool) : Bool := (o.getObjValAs? Bool k).toOption.getD d
 
 /-- The interpreter's name of the allocation an `alloca` at each line makes
 (`FnCompiler.c_alloca`). -/
@@ -1158,23 +1153,23 @@ def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
   let (case, files, mod, info, airKey) ← readCase dir
   let kernel ← str case "kernel"
   let opts ← fld case "options"
-  let ftz ← liftExcept ((← fld opts "ftz").getBool?)
-  let nax := optBool opts "nax" false
-  let naxCoopVerified := nax && optBool opts "nax_coop_verified" false
-  let naxConvVerified := nax && optBool opts "nax_conv2d_verified" false
+  let ftz ← liftExcept (reqBool opts "ftz")
+  let nax := jBool opts "nax"
+  let naxCoopVerified := nax && jBool opts "nax_coop_verified"
+  let naxConvVerified := nax && jBool opts "nax_conv2d_verified"
   let L := Layout.ofModule mod
   let ops := makeOps mod L ftz rcp? math?
   let some kfn := mod.function? kernel | unsupported s!"kernel {kernel} not defined"
   let some ki := mod.kernels.find? (·.name == kernel) | unsupported s!"kernel {kernel} not in !air.kernel"
   let fcs ← fld case "function_constants"
-  let fill := (case.getObjValAs? String "fill").toOption.getD ""
+  let fill := jStr case "fill"
   let s ← setupGlobals mod L ops fcs {} fill
   let (s, args) ← setupArgs files case mod L kfn ki s
   let s ← setupResources files case s
   let s ← writeSlots case s
-  let s := { s with generated := (info.getObjValAs? Bool "generated").toOption.getD false }
+  let s := { s with generated := jBool info "generated" }
   let (s, args) ← setupTextures case L kfn ki s args
-  let noMem := optBool case "no_memory" false
+  let noMem := jBool case "no_memory"
   let s := if noMem then { s with init := {} } else s
   let gv (n : String) : Option Val :=
     s.globals.get? n <|> (if (mod.function? n).isSome then some (.ptr 0 ⟨Eval.unlinkedFnAlloc, 0⟩) else none)
@@ -2106,17 +2101,17 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
   let t0 ← IO.monoMsNow
   let ⟨case, _, mod, kernel, L, ops, s, args, gv, prog, _, ftz, nax, naxCoopVerified, naxConvVerified, _, cap, cd, _, prep, rcp?, math?⟩ := c
   let m0 := mem0.getD s.mem
-  let noMem := optBool case "no_memory" false
-  let tgThreads := if forceSeq then 1 else (case.getObjValAs? Nat "tg_threads").toOption.getD 1
+  let noMem := jBool case "no_memory"
+  let tgThreads := if forceSeq then 1 else jNat case "tg_threads" 1
   let opts ← fld case "options"
   -- an access-set run of the inter-dispatch checker (`hzOut`): the case allocations it tracks,
   -- its time limit (a stage B run's: `time_limit_ms` of the case)
-  let hzCase := (case.getObjVal? "access").toOption
+  let hzCase := jGet? case "access"
   let hzTrack ← match hzCase.bind (·.getObjValAs? (Array Nat) "track" |>.toOption) with
     | some t => pure t
     | none => if hzCase.isNone then pure #[] else trackedAllocs case
   let deadline ← if onlyTgs.isSome then pure none else
-    match (hzCase.getD case).getObjValAs? Nat "time_limit_ms" |>.toOption with
+    match jNat? (hzCase.getD case) "time_limit_ms" with
     | some ms => pure (some ((← IO.monoMsNow) + ms))
     | none => pure none
   let mut timedOut := false
@@ -2296,20 +2291,20 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     track := track.insert id ((info.get? id).map (·.size) |>.getD 0)
     trkR := trkR.insert id
     trkW := trkW.insert id
-  let rc : RaceDet.Cfg := { maxRecs := (opts.getObjValAs? Nat "max_records_per_word").toOption.getD 256,
+  let rc : RaceDet.Cfg := { maxRecs := jNat opts "max_records_per_word" 256,
                             flags := prep.flags, unsure := prep.unsure,
                             usesAtomics := prep.usesAtomics, trkR, trkW,
-                            strict := optBool opts "strict_memflags" false }
-  let mut r : Finder.Run := { ms := ms0, races := optBool opts "races" true,
-                              exitBeforeBarrier := optBool opts "exit_before_barrier" true,
-                              reportSuspect := optBool opts "report_suspect" true,
+                            strict := jBool opts "strict_memflags" }
+  let mut r : Finder.Run := { ms := ms0, races := jBool opts "races" true,
+                              exitBeforeBarrier := jBool opts "exit_before_barrier" true,
+                              reportSuspect := jBool opts "report_suspect" true,
                               wanted := ((case.getObjValAs? (Array (String × Nat)) "wanted").toOption.getD #[]),
                               rc, tgIds := Std.HashSet.ofList s.tgAllocs.toList,
                               viewHolders := st.holders,
                               sparse := s.sparse.fold (fun m id sp =>
                                 m.insert id (Sparse.data sp s.limit, Sparse.states sp s.limit)) {},
                               hz := { track, seeded }, tr := ← traceOf c,
-                              pf := if hzCase.any (optBool · "simd" false) then
+                              pf := if hzCase.any (jBool · "simd") then
                                 some { abase := info.fold (fun m id i => m.insert id i.abase) {} } else none }
   -- more pages of the sparse buffers filled than the interpreter fills before it stops the
   -- launch (`Machine._fill_page`): the pages of their shadows count (every access fills those
@@ -2341,14 +2336,14 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
       if g'.stopped then return .error "a static initialiser past its step budget"
       if !g'.r.order.isEmpty then return .error "a finding in a static initialiser"
       g := { g' with r := { g'.r with init := false }, perTg := #[], lins := g.lins.push none }
-  let maxTotal := (case.getObjValAs? Nat "max_total_steps").toOption
+  let maxTotal := jNat? case "max_total_steps"
   let mut ran : Array Json := #[]
   let mut usedPar := false
   let tgsArr ← match onlyTgs with
     | some ts => pure ts
     | none => arr case "threadgroups"
   let gs ← groupSpec c
-  let rasterRest := onlyTgs.isNone && optBool case "raster_rest" false
+  let rasterRest := onlyTgs.isNone && jBool case "raster_rest"
   let headTgs ← tgsArr.mapM dim3Of
   let headSet : Std.HashSet (Nat × Nat × Nat) := Id.run do
     let mut hs : Std.HashSet (Nat × Nat × Nat) := {}
@@ -2378,9 +2373,9 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     pure (FGrid.run cfg s.tgAllocs g1 idx lin st >>= fun g =>
       if g.parked.isEmpty || g.r.done || g.stopped then pure g else FGrid.resume cfg s.tgAllocs g)
   let parBase := tgThreads > 1 && !rc.usesAtomics && s.sparse.isEmpty && s.tex.isEmpty && dx.isNone
-  let extraStart : Option Nat := if onlyTgs.isSome then none else (case.getObjValAs? Nat "extra_start").toOption
-  let extraTimeMs : Option Nat := if onlyTgs.isSome then none else (case.getObjValAs? Nat "extra_time_ms").toOption
-  let extraFactorMilli : Nat := (case.getObjValAs? Nat "extra_factor_milli").toOption.getD 500
+  let extraStart : Option Nat := if onlyTgs.isSome then none else jNat? case "extra_start"
+  let extraTimeMs : Option Nat := if onlyTgs.isSome then none else jNat? case "extra_time_ms"
+  let extraFactorMilli : Nat := jNat case "extra_factor_milli" 500
   let maxPerWorker := if deadline.isSome || stopAfterMs.isSome || extraTimeMs.isSome then 8 else 64
   let mut perWorker := 4
   let mut seqCooldown := 0
@@ -2678,11 +2673,11 @@ def dxRun (dir : System.FilePath) (c : Case) (j : Json) : E Json := do
   -- `dxViews` writes no bytes of a paged sparse buffer
   if !c.s.sparse.isEmpty then unsupported "a sparse buffer binding"
   let o := DiffExec.prepare c.mod c.prog c.rules c.ftz
-  let o := { o with mc := (j.getObjValAs? Nat "mc_seed").toOption.map (·.toUInt64),
-                    round := (j.getObjValAs? Nat "round").toOption.getD 0,
+  let o := { o with mc := (jNat? j "mc_seed").map (·.toUInt64),
+                    round := jNat j "round" 0,
                     mcRel := (j.getObjValAs? Float "mc_rel").toOption.getD o.mcRel,
-                    noapx := (j.getObjValAs? Bool "noapprox").toOption.getD false }
-  match ← finder c dir (some o) ((j.getObjValAs? Nat "stop_after_ms").toOption) with
+                    noapx := jBool j "noapprox" }
+  match ← finder c dir (some o) (jNat? j "stop_after_ms") with
   | .ok (j, _, _) => pure (withSetup c j)
   | .error why => unsupported s!"finder: {why}"
 
@@ -2832,7 +2827,7 @@ def run (dir : System.FilePath) (trace : Bool := false) (rcp? : Option ByteArray
   let c ← load dir rcp? math?
   if trace then return ← plain c true
   if let .ok j := c.case.getObjVal? "diffexec" then return ← dxRun dir c j
-  if optBool c.case "findings_only" false then
+  if jBool c.case "findings_only" then
     let m0 := c.s.mem
     let c := { c with s := { c.s with mem := {} } }
     match ← finder c dir none none (some m0) with
@@ -2867,15 +2862,12 @@ def observe (dir : System.FilePath) (mode : String) (rcp? : Option ByteArray := 
   let tgs := (← groups c).map fun (_, lin, ths) => (lin, ths)
   let ins ← inits c
   let fresh := freshTg s
-  let stopped (w : Option String) : Json := match w with
-    | some w => Json.str w
-    | none => Json.null
   if mode == "births" then
     let mut gen : Std.HashMap Nat (Array (Nat × Nat)) := {}
     for id in s.genGlobals do
       gen := gen.insert id #[(0, ((s.mem.get? id).map (·.data.size)).getD 0)]
     for a in ← arr c.case "allocs" do
-      let some id := (a.getObjValAs? Nat "id").toOption.bind s.caseIds.get? | continue
+      let some id := (jNat? a "id").bind s.caseIds.get? | continue
       let rs := ((a.getObjValAs? (Array (Array Nat)) "generated").toOption.getD #[]).filterMap fun r =>
         match r[0]?, r[1]? with
         | some lo, some hi => some (lo, hi)
@@ -2885,12 +2877,12 @@ def observe (dir : System.FilePath) (mode : String) (rcp? : Option ByteArray := 
     let callFlags := AIRLean.Nan.BirthRun.callFlagsOf c.mod
     let g0 : AIRLean.Nan.BirthRun.G := { size := c.cd.size, gen, fresh := fresh', callFlags }
     let r := AIRLean.Nan.Run.runAll cfg AIRLean.Nan.BirthRun.obs s.mem fresh ins tgs g0
-    pure (Json.mkObj [("status", "ok"), ("births", r.g.json), ("stopped", stopped r.stopped)])
+    pure (Json.mkObj [("status", "ok"), ("births", r.g.json), ("stopped", jOptStr r.stopped)])
   else
-    let g0 : AIRLean.Nan.ShadowRun.G := { bits := (c.case.getObjValAs? Nat "bits").toOption }
+    let g0 : AIRLean.Nan.ShadowRun.G := { bits := jNat? c.case "bits" }
     let r := AIRLean.Nan.Run.runAll cfg AIRLean.Nan.ShadowRun.obs s.mem fresh ins tgs g0
     pure (Json.mkObj [("status", "ok"), ("sites", r.g.json), ("precursors", r.g.precursorsJson),
-      ("stopped", stopped r.stopped)])
+      ("stopped", jOptStr r.stopped)])
 
 /-- The symbolic executor's input of the launch in `dir` (`check._machine`: its static
 initialisers run first); its finder runs one threadgroup of the launch. -/
@@ -2912,10 +2904,10 @@ def symbInput (dir : System.FilePath) (c : Case) (cadical : String) : E AIRLean.
       | .error _ => pure (.ok j)
     | .ok (.error why) => pure (.error s!"finder: {why}")
     | .error e => pure (.error (match Json.parse e with
-        | .ok j => (j.getObjValAs? String "reason").toOption.getD e
+        | .ok j => jStr j "reason" e
         | .error _ => e))
   let run ← liftExcept (Json.parse (← IO.FS.readFile (dir / "launch.json")))
-  let dfile := (run.getObjValAs? String "dispatch").toOption.getD "dispatch.json"
+  let dfile := jStr run "dispatch" "dispatch.json"
   let dispatch ← liftExcept (Json.parse (← IO.FS.readFile (dir / dfile)))
   return { mod := c.mod, kernel := c.kernel, L := c.L, ops := c.ops, ftz := c.ftz, gv := c.gv,
            mem, names := c.s.pyNames, case := c.case, info := c.info,
@@ -2935,10 +2927,10 @@ def symbReload (dir : System.FilePath) (cadical : String) (rcp? : Option ByteArr
     let tmp ← IO.FS.createTempDir
     tmps.modify (·.push tmp)
     let run ← IO.ofExcept (Json.parse (← IO.FS.readFile (dir / "launch.json")))
-    let air := (run.getObjValAs? String "air").toOption.getD "kernel.ll"
+    let air := jStr run "air" "kernel.ll"
     if !(System.FilePath.mk air).isAbsolute then   -- an AIR file outside the launch stays there
       IO.FS.writeBinFile (tmp / air) (← IO.FS.readBinFile (dir / air))
-    let snaps := (run.getObjValAs? (Array Json) "snapshots").toOption.getD #[]
+    let snaps := jArr run "snapshots"
     let mut out : Array Json := #[]
     let mut src : Std.HashMap Nat ByteArray := {}
     for e in snaps do
@@ -2960,13 +2952,13 @@ def symbReload (dir : System.FilePath) (cadical : String) (rcp? : Option ByteArr
       let f := s!"b{pos}.bin"
       IO.FS.writeBinFile (tmp / f) data
       out := out.push (Json.arr #[Json.str "buffers", (pos : Json), Json.str "data", Json.str f])
-    let dfile := (run.getObjValAs? String "dispatch").toOption.getD "dispatch.json"
+    let dfile := jStr run "dispatch" "dispatch.json"
     IO.FS.writeFile (tmp / dfile) (dc.compress ++ "\n")
     IO.FS.writeFile (tmp / "launch.json") (run.setObjVal! "snapshots" (Json.arr out)).compress
     match ← (do symbInput tmp (← load tmp rcp? math?) cadical).run with
     | .ok i => pure (.ok i)
     | .error e => pure (.error (match Json.parse e with
-        | .ok j => (j.getObjValAs? String "reason").toOption.getD e
+        | .ok j => jStr j "reason" e
         | .error _ => e))
   catch e => pure (.error s!"concrete launch: {e}")
 
@@ -3038,8 +3030,8 @@ def dumpCases : IO UInt32 := do
     let dir : System.FilePath := line.trimAscii.toString
     let r ← try (do
         let run ← IO.ofExcept (Json.parse (← IO.FS.readFile (dir / "launch.json")))
-        let air ← IO.FS.readBinFile (dir / ((run.getObjValAs? String "air").toOption.getD "kernel.ll"))
-        let mod ← match Kernel.parseKernel air (← IO.ofExcept (run.getObjValAs? String "kernel")) with
+        let air ← IO.FS.readBinFile (dir / jStr run "air" "kernel.ll")
+        let mod ← match Kernel.parseKernel air (← IO.ofExcept (reqStr run "kernel")) with
           | .ok m => pure m
           | .error e => throw (IO.userError s!"parse error at line {e.line}: {e.msg}")
         match ← AIRLean.Rec.FinderCase.build dir mod with
@@ -3200,7 +3192,7 @@ def runCli (args : List String) : IO UInt32 := do
         | _ => Json.mkObj [("case", Json.str path), ("status", "error"), ("reason", s)]
     if let .error s := r then
       let isErr := match Json.parse s with
-        | .ok j => (j.getObjValAs? String "status").toOption == some "error"
+        | .ok j => jStr? j "status" == some "error"
         | .error _ => true
       if isErr then failed := true
     out.putStrLn outJson.compress

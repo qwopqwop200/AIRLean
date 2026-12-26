@@ -1,5 +1,6 @@
 import AIRLean.Sem.ShadowSound
 import AIRLean.Sem.CollSh
+import AIRLean.Sem.Paged
 
 /-!
 # Soundness of memory shadows and collective shadows

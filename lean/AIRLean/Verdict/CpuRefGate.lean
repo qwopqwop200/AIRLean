@@ -47,14 +47,6 @@ def leEncode : Nat → UInt64 → List UInt8
   | 0, _ => []
   | n + 1, v => (v &&& 0xFF).toUInt8 :: leEncode n (v >>> 8)
 
-/-- Whether a raw bit pattern `bits` represents an IEEE 754 quiet NaN in format `k`. -/
-def isQuietNaN : ElemKind → UInt64 → Bool
-  | .f16, b => (b &&& 0x7E00) == 0x7E00
-  | .bf16, b => (b &&& 0x7FC0) == 0x7FC0
-  | .f32, b => (b &&& 0x7FC00000) == 0x7FC00000
-  | .f64, b => (b &&& 0x7FF8000000000000) == 0x7FF8000000000000
-  | _, _ => false
-
 /-- Canonical positive quiet-NaN bit pattern for format `k`. -/
 def canonicalQNaNBits : ElemKind → UInt64
   | .f16 => 0x7E00
@@ -62,6 +54,11 @@ def canonicalQNaNBits : ElemKind → UInt64
   | .f32 => 0x7FC00000
   | .f64 => 0x7FF8000000000000
   | _ => 0
+
+/-- Whether a raw bit pattern `bits` represents an IEEE 754 quiet NaN in format `k`. -/
+def isQuietNaN (k : ElemKind) (b : UInt64) : Bool :=
+  let mask := canonicalQNaNBits k
+  mask != 0 && (b &&& mask) == mask
 
 /-- Canonicalize one element chunk of bytes under `(k, canonQNaN)`. -/
 def canonicalizeChunk (k : ElemKind) (canonQNaN : Bool) (chunk : List UInt8) : List UInt8 :=

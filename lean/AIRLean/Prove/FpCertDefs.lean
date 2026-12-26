@@ -1,11 +1,13 @@
 import AIRLean.Prove.RoundoffDefs
 import AIRLean.Prove.RoundoffExtDefs
 import Lean.Data.Json
+import AIRLean.JsonUtil
 
 namespace AIRLean.Prove.FpCert
 open AIRLean.IR
 open AIRLean.Prove
 open Lean (Json JsonNumber)
+open AIRLean.JsonUtil
 
 /-- Closed GCD-free dyadic interval `[lo, hi]`. -/
 structure DyInterval where
@@ -497,18 +499,6 @@ def fkindOfJson? : Json → Except String FKind
   | other => .error s!"invalid float format: {other.compress}"
 
 
-private def jsonToInt? : Json → Except String Int
-  | .num n =>
-    if n.exponent == 0 then .ok n.mantissa
-    else .error s!"expected integer, got decimal {n}"
-  | other => .error s!"expected integer, got {other.compress}"
-
-
-private def jsonToNat? (j : Json) : Except String Nat := do
-  let i ← jsonToInt? j
-  if i ≥ 0 then .ok i.toNat else .error s!"expected non-negative integer, got {i}"
-
-
 def dyToJson (d : Dy) : Json :=
   Json.mkObj [("m", Json.num d.m), ("e", Json.num d.e)]
 
@@ -518,8 +508,8 @@ def dyOfJson? : Json → Except String Dy
     if n.exponent == 0 then .ok (Dy.ofInt n.mantissa)
     else .error s!"dyadic shorthand requires integer, got {n}"
   | j => do
-    let m ← j.getObjVal? "m" >>= jsonToInt?
-    let e ← j.getObjVal? "e" >>= jsonToInt?
+    let m ← reqInt j "m"
+    let e ← reqInt j "e"
     .ok ⟨m, e⟩
 
 
@@ -531,8 +521,8 @@ def ratOfJson? : Json → Except String Rat
   | .num n =>
     .ok (mkRat n.mantissa (10 ^ n.exponent))
   | j => do
-    let num ← j.getObjVal? "num" >>= jsonToInt?
-    let den ← j.getObjVal? "den" >>= jsonToNat?
+    let num ← reqInt j "num"
+    let den ← reqNat j "den"
     if den == 0 then .error "rational denominator must be > 0"
     else .ok (mkRat num den)
 
@@ -554,40 +544,40 @@ def fpExprToJson : FpExpr → Json
 def fpExprOfJsonAux : Nat → Json → Except String FpExpr
   | 0, _ => .error "FpExpr JSON nesting depth exceeded"
   | fuel + 1, j => do
-    let op ← j.getObjValAs? String "op"
+    let op ← reqStr j "op"
     match op with
     | "var" =>
-      let name ← j.getObjValAs? String "name"
+      let name ← reqStr j "name"
       .ok (.var name)
     | "const" =>
-      let v ← j.getObjVal? "val" >>= dyOfJson?
+      let v ← reqField j "val" >>= dyOfJson?
       .ok (.const v)
     | "neg" =>
-      let a ← j.getObjVal? "a" >>= fpExprOfJsonAux fuel
+      let a ← reqField j "a" >>= fpExprOfJsonAux fuel
       .ok (.neg a)
     | "add" =>
-      let a ← j.getObjVal? "a" >>= fpExprOfJsonAux fuel
-      let b ← j.getObjVal? "b" >>= fpExprOfJsonAux fuel
+      let a ← reqField j "a" >>= fpExprOfJsonAux fuel
+      let b ← reqField j "b" >>= fpExprOfJsonAux fuel
       .ok (.add a b)
     | "sub" =>
-      let a ← j.getObjVal? "a" >>= fpExprOfJsonAux fuel
-      let b ← j.getObjVal? "b" >>= fpExprOfJsonAux fuel
+      let a ← reqField j "a" >>= fpExprOfJsonAux fuel
+      let b ← reqField j "b" >>= fpExprOfJsonAux fuel
       .ok (.sub a b)
     | "mul" =>
-      let a ← j.getObjVal? "a" >>= fpExprOfJsonAux fuel
-      let b ← j.getObjVal? "b" >>= fpExprOfJsonAux fuel
+      let a ← reqField j "a" >>= fpExprOfJsonAux fuel
+      let b ← reqField j "b" >>= fpExprOfJsonAux fuel
       .ok (.mul a b)
     | "fma" =>
-      let a ← j.getObjVal? "a" >>= fpExprOfJsonAux fuel
-      let b ← j.getObjVal? "b" >>= fpExprOfJsonAux fuel
-      let c ← j.getObjVal? "c" >>= fpExprOfJsonAux fuel
+      let a ← reqField j "a" >>= fpExprOfJsonAux fuel
+      let b ← reqField j "b" >>= fpExprOfJsonAux fuel
+      let c ← reqField j "c" >>= fpExprOfJsonAux fuel
       .ok (.fma a b c)
     | "div" =>
-      let a ← j.getObjVal? "a" >>= fpExprOfJsonAux fuel
-      let b ← j.getObjVal? "b" >>= fpExprOfJsonAux fuel
+      let a ← reqField j "a" >>= fpExprOfJsonAux fuel
+      let b ← reqField j "b" >>= fpExprOfJsonAux fuel
       .ok (.div a b)
     | "sqrt" =>
-      let a ← j.getObjVal? "a" >>= fpExprOfJsonAux fuel
+      let a ← reqField j "a" >>= fpExprOfJsonAux fuel
       .ok (.sqrt a)
     | other => .error s!"unknown FpExpr op: {other}"
 
@@ -599,18 +589,9 @@ def fpExprOfJson? (j : Json) : Except String FpExpr :=
   fpExprOfJsonAux defaultJsonFuel j
 
 
-private def optBoolField (j : Json) (key : String) (default : Bool) : Except String Bool :=
-  match j.getObjVal? key with
-  | .error _ => .ok default
-  | .ok .null => .ok default
-  | .ok v => v.getBool?
-
-
-private def optNatField (j : Json) (key : String) (default : Nat) : Except String Nat :=
-  match j.getObjVal? key with
-  | .error _ => .ok default
-  | .ok .null => .ok default
-  | .ok v => jsonToNat? v
+private def optFieldD {α : Type} (j : Json) (k : String) (d : α) (req : Json → String → Except String α) :
+    Except String α :=
+  if (jFirst? j [k]).isNone then .ok d else req j k
 
 
 private def inputEntryToJson (p : String × DyInterval) : Json :=
@@ -618,18 +599,10 @@ private def inputEntryToJson (p : String × DyInterval) : Json :=
 
 
 private def inputEntryOfJson? (j : Json) : Except String (String × DyInterval) := do
-  let name ← j.getObjValAs? String "name"
-  let lo ← j.getObjVal? "lo" >>= dyOfJson?
-  let hi ← j.getObjVal? "hi" >>= dyOfJson?
+  let name ← reqStr j "name"
+  let lo ← reqField j "lo" >>= dyOfJson?
+  let hi ← reqField j "hi" >>= dyOfJson?
   .ok (name, ⟨lo, hi⟩)
-
-
-private def parseInputList : List Json → Except String InputBox
-  | [] => .ok []
-  | j :: rest => do
-    let head ← inputEntryOfJson? j
-    let tail ← parseInputList rest
-    .ok (head :: tail)
 
 
 /-- Serialize an `FpErrorCert` to canonical JSON. -/
@@ -651,21 +624,17 @@ def FpErrorCert.toJson (cert : FpErrorCert) : Json :=
 
 /-- Parse an `FpErrorCert` from JSON. -/
 def FpErrorCert.ofJson? (j : Json) : Except String FpErrorCert := do
-  let format ← j.getObjVal? "format" >>= fkindOfJson?
-  let ftz ← optBoolField j "ftz" false
-  let appleBfloatFma ← optBoolField j "appleBfloatFma" true
-  let useSterbenz ← optBoolField j "useSterbenz" true
-  let refIsExact ← optBoolField j "refIsExact" false
-  let inputsArr ← match j.getObjVal? "inputs" with
-    | .ok (.arr arr) => .ok arr.toList
-    | .ok other => .error s!"expected array for inputs, got {other.compress}"
-    | .error e => .error e
-  let inputs ← parseInputList inputsArr
-  let ref ← j.getObjVal? "ref" >>= fpExprOfJson?
-  let opt ← j.getObjVal? "opt" >>= fpExprOfJson?
-  let atol ← j.getObjVal? "atol" >>= ratOfJson?
-  let rtol ← j.getObjVal? "rtol" >>= ratOfJson?
-  let subdivDepth ← optNatField j "subdivDepth" 0
+  let format ← reqField j "format" >>= fkindOfJson?
+  let ftz ← optFieldD j "ftz" false reqBool
+  let appleBfloatFma ← optFieldD j "appleBfloatFma" true reqBool
+  let useSterbenz ← optFieldD j "useSterbenz" true reqBool
+  let refIsExact ← optFieldD j "refIsExact" false reqBool
+  let inputs ← (← reqArr j "inputs").mapM inputEntryOfJson?
+  let ref ← reqField j "ref" >>= fpExprOfJson?
+  let opt ← reqField j "opt" >>= fpExprOfJson?
+  let atol ← reqField j "atol" >>= ratOfJson?
+  let rtol ← reqField j "rtol" >>= ratOfJson?
+  let subdivDepth ← optFieldD j "subdivDepth" 0 reqNat
   .ok { format, ftz, appleBfloatFma, useSterbenz, refIsExact, inputs, ref, opt, atol, rtol, subdivDepth }
 
 
@@ -681,9 +650,8 @@ def verifyFpCertJson (j : Json) : Json :=
     Json.mkObj [("ok", Json.bool false), ("status", Json.str "invalid"), ("error", Json.str err)]
   | .ok cert =>
     let ok := checkFpErrorCert cert
-    let inferred := match inferTightestBound cert with
-      | some (a, r) => Json.mkObj [("atol", ratToJson a), ("rtol", ratToJson r)]
-      | none => Json.null
+    let inferred := jOpt (fun (a, r) => Json.mkObj [("atol", ratToJson a), ("rtol", ratToJson r)])
+      (inferTightestBound cert)
     Json.mkObj
       [ ("ok", Json.bool ok)
       , ("status", Json.str (if ok then "proved" else "rejected"))

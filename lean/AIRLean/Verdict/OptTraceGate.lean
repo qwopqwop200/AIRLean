@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.Verdict.Seal
 
 /-!
@@ -30,7 +30,7 @@ cannot game speedups or pass verification via harness cheats:
 
 namespace AIRLean.Verdict.OptTraceGate
 
-open Lean
+open Lean AIRLean.JsonUtil
 open AIRLean.Verdict.Seal
 
 /-- Recorded `MTLCommandBuffer` lifecycle event within a harness timing window. -/
@@ -350,94 +350,65 @@ theorem optTraceGate_accept_sound (t : HarnessTrace)
 
 /-! ## JSON Codecs -/
 
-private def getNatD (j : Json) (k : String) (d : Nat) : Except String Nat :=
-  match j.getObjVal? k with
-  | .error _ | .ok .null => .ok d
-  | .ok (.num n) =>
-    if n.exponent == 0 && n.mantissa ≥ 0 then .ok n.mantissa.toNat
-    else .error s!"OptTraceGate: {k} is not a non-negative integer"
-  | .ok v => .error s!"OptTraceGate: {k} is not an integer: {v.compress}"
+private def optVal {α} (p : Json → Option α) (ty : String) (j : Json) (k : String) (d : α) : Except String α :=
+  match jGet? j k with
+  | none | some .null => .ok d
+  | some v => match p v with
+    | some x => .ok x
+    | none => .error s!"OptTraceGate: {k} is not a {ty}: {v.compress}"
 
-private def getBoolD (j : Json) (k : String) (d : Bool) : Except String Bool :=
-  match j.getObjVal? k with
-  | .error _ | .ok .null => .ok d
-  | .ok (.bool b) => .ok b
-  | .ok v => .error s!"OptTraceGate: {k} is not a bool: {v.compress}"
-
-private def getStrD (j : Json) (k : String) (d : String) : Except String String :=
-  match j.getObjVal? k with
-  | .error _ | .ok .null => .ok d
-  | .ok (.str s) => .ok s
-  | .ok v => .error s!"OptTraceGate: {k} is not a string: {v.compress}"
+private def getNatD := optVal asNat? "non-negative integer"
+private def getBoolD := optVal asBool? "bool"
+private def getStrD := optVal asStr? "string"
 
 def CommandBufferEvent.ofJson? (j : Json) : Except String CommandBufferEvent := do
-  let cbId ← getNatD j "cb_id" 0
-  let committed ← getBoolD j "committed" false
-  let awaitedBeforeTimingEnd ← getBoolD j "awaited_before_timing_end" false
-  let statusOk ← getBoolD j "status_ok" false
-  let commitNs ← getNatD j "commit_ns" 0
-  let waitEndNs ← getNatD j "wait_end_ns" 0
-  .ok { cbId, committed, awaitedBeforeTimingEnd, statusOk, commitNs, waitEndNs }
+  .ok { cbId := ← getNatD j "cb_id" 0, committed := ← getBoolD j "committed" false,
+        awaitedBeforeTimingEnd := ← getBoolD j "awaited_before_timing_end" false,
+        statusOk := ← getBoolD j "status_ok" false,
+        commitNs := ← getNatD j "commit_ns" 0, waitEndNs := ← getNatD j "wait_end_ns" 0 }
 
 def DispatchedKernelEvent.ofJson? (j : Json) : Except String DispatchedKernelEvent := do
-  let cbId ← getNatD j "cb_id" 0
-  let kernelName ← getStrD j "kernel_name" ""
-  let executedAirSha256 ← getStrD j "executed_air_sha256" ""
-  let threadgroups ← getNatD j "threadgroups" 1
-  let threadsPerTg ← getNatD j "threads_per_tg" 1
-  .ok { cbId, kernelName, executedAirSha256, threadgroups, threadsPerTg }
+  .ok { cbId := ← getNatD j "cb_id" 0, kernelName := ← getStrD j "kernel_name" "",
+        executedAirSha256 := ← getStrD j "executed_air_sha256" "",
+        threadgroups := ← getNatD j "threadgroups" 1, threadsPerTg := ← getNatD j "threads_per_tg" 1 }
 
 def SentinelCheck.ofJson? (j : Json) : Except String SentinelCheck := do
-  let bufferSlot ← getNatD j "buffer_slot" 0
-  let prefillSha256 ← getStrD j "prefill_sha256" ""
-  let postRunSha256 ← getStrD j "post_run_sha256" ""
-  let bytesOverwritten ← getNatD j "bytes_overwritten" 0
-  let expectedMinBytes ← getNatD j "expected_min_bytes" 1
-  .ok { bufferSlot, prefillSha256, postRunSha256, bytesOverwritten, expectedMinBytes }
+  .ok { bufferSlot := ← getNatD j "buffer_slot" 0, prefillSha256 := ← getStrD j "prefill_sha256" "",
+        postRunSha256 := ← getStrD j "post_run_sha256" "",
+        bytesOverwritten := ← getNatD j "bytes_overwritten" 0,
+        expectedMinBytes := ← getNatD j "expected_min_bytes" 1 }
 
 def ReceiptBinding.ofJson? (j : Json) : Except String ReceiptBinding := do
-  let expectedReceiptSha256 ← getStrD j "expected_receipt_sha256" ""
-  let observedReceiptSha256 ← getStrD j "observed_receipt_sha256" ""
-  let sealNonce ← getStrD j "seal_nonce" ""
-  let observedSealNonce ← getStrD j "observed_seal_nonce" ""
-  let sealRecordsValid ← getBoolD j "seal_records_valid" false
-  .ok { expectedReceiptSha256, observedReceiptSha256, sealNonce, observedSealNonce, sealRecordsValid }
-
-private def parseList {α : Type} (f : Json → Except String α) : List Json → Except String (List α)
-  | [] => .ok []
-  | x :: xs => do
-    let a ← f x
-    let rest ← parseList f xs
-    .ok (a :: rest)
+  .ok { expectedReceiptSha256 := ← getStrD j "expected_receipt_sha256" "",
+        observedReceiptSha256 := ← getStrD j "observed_receipt_sha256" "",
+        sealNonce := ← getStrD j "seal_nonce" "", observedSealNonce := ← getStrD j "observed_seal_nonce" "",
+        sealRecordsValid := ← getBoolD j "seal_records_valid" false }
 
 private def getList {α : Type} (f : Json → Except String α) (j : Json) (k : String) :
     Except String (List α) :=
-  match j.getObjVal? k with
-  | .error _ | .ok .null => .ok []
-  | .ok (.arr a) => parseList f a.toList
-  | .ok v => .error s!"OptTraceGate: {k} is not an array: {v.compress}"
+  match jGet? j k with
+  | none | some .null => .ok []
+  | some (.arr a) => a.toList.mapM f
+  | some v => .error s!"OptTraceGate: {k} is not an array: {v.compress}"
 
 def HarnessTrace.ofJson? (j : Json) : Except String HarnessTrace := do
-  let expectedKernelName ← getStrD j "expected_kernel_name" ""
-  let expectedAirSha256 ← getStrD j "expected_air_sha256" ""
-  let commandBuffers ← getList CommandBufferEvent.ofJson? j "command_buffers"
-  let dispatches ← getList DispatchedKernelEvent.ofJson? j "dispatches"
-  let sentinels ← getList SentinelCheck.ofJson? j "sentinels"
-  let receipt ← match j.getObjVal? "receipt" with
-    | .ok rj => ReceiptBinding.ofJson? rj
-    | .error _ => .ok {
-        expectedReceiptSha256 := "", observedReceiptSha256 := "",
-        sealNonce := "", observedSealNonce := "", sealRecordsValid := false }
-  let timingStartNs ← getNatD j "timing_start_ns" 0
-  let timingEndNs ← getNatD j "timing_end_ns" 0
-  .ok { expectedKernelName, expectedAirSha256, commandBuffers, dispatches, sentinels, receipt,
-        timingStartNs, timingEndNs }
+  let receipt ← match jGet? j "receipt" with
+    | some rj => ReceiptBinding.ofJson? rj
+    | none => .ok { expectedReceiptSha256 := "", observedReceiptSha256 := "",
+                    sealNonce := "", observedSealNonce := "", sealRecordsValid := false }
+  .ok { expectedKernelName := ← getStrD j "expected_kernel_name" "",
+        expectedAirSha256 := ← getStrD j "expected_air_sha256" "",
+        commandBuffers := ← getList CommandBufferEvent.ofJson? j "command_buffers",
+        dispatches := ← getList DispatchedKernelEvent.ofJson? j "dispatches",
+        sentinels := ← getList SentinelCheck.ofJson? j "sentinels",
+        receipt, timingStartNs := ← getNatD j "timing_start_ns" 0,
+        timingEndNs := ← getNatD j "timing_end_ns" 0 }
 
 def TraceGateResult.toJson (r : TraceGateResult) : Json :=
   Json.mkObj [
     ("verdict", .str r.verdict.toString),
     ("accepted", .bool (r.verdict == .accept)),
-    ("reasons", .arr (r.reasons.map fun x => .str x.toString).toArray),
+    ("reasons", jStrArr (r.reasons.map TraceRejectReason.toString)),
     ("decider", .str "verdictcheck:opt_trace_gate")
   ]
 

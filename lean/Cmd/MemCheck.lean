@@ -1,5 +1,6 @@
 import AIRLean.Sem.Mem
 import AIRLean.Sem.Sparse
+import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.MemCheck
 
@@ -26,7 +27,7 @@ Every non-empty line gets one answer; a failure answers `err MESSAGE`. Types and
 `p AS ALLOC OFF`, `v N V1 ...`, `a N V1 ...`, and `poison` / `undef` in answers.
 -/
 
-open AIRLean.IR AIRLean.Sem
+open AIRLean.IR AIRLean.Sem AIRLean.Cmd.JsonRpc
 
 abbrev P := StateT (List String) (Except String)
 
@@ -201,24 +202,19 @@ def run (L : Layout) (cmd : String) (args : List String) : Except String String 
   | c => throw s!"unknown command {c}"
 
 def main : IO UInt32 := do
-  let stdin ← IO.getStdin
-  let stdout ← IO.getStdout
-  let mut L : Layout := {}
-  repeat
-    let line ← stdin.getLine
-    if line.isEmpty then break
-    let line := line.trimAscii.toString
+  let lRef ← IO.mkRef ({} : Layout)
+  runLinesIO fun line => do
+    let L ← lRef.get
     match line.splitOn " " |>.filter (· ≠ "") with
-    | [] => pure ()
-    | "dl" :: _ => L := Layout.parse (line.drop 2).toString.trimAscii.toString; stdout.putStrLn "ok"; stdout.flush
+    | [] => pure none
+    | "dl" :: _ =>
+      lRef.set (Layout.parse (line.drop 2).toString.trimAscii.toString)
+      pure (some "ok")
     | "type" :: name :: rest =>
       match ty.run rest with
-      | .ok (t, _) => L := { L with types := (name, t) :: L.types }; stdout.putStrLn "ok"; stdout.flush
-      | .error e => stdout.putStrLn s!"err {e}"; stdout.flush
+      | .ok (t, _) => lRef.set { L with types := (name, t) :: L.types }; pure (some "ok")
+      | .error e => pure (some s!"err {e}")
     | cmd :: args =>
-      match run L cmd args with
-      | .ok s => stdout.putStrLn s; stdout.flush
-      | .error e => stdout.putStrLn s!"err {e}"; stdout.flush
-  return 0
+      pure (some (match run L cmd args with | .ok s => s | .error e => s!"err {e}"))
 
 end AIRLean.Cmd.MemCheck

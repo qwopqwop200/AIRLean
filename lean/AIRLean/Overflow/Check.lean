@@ -1,4 +1,4 @@
-import AIRLean.Overflow.Model
+import AIRLean.Overflow.CheckDefs
 import AIRLean.Overflow.KnownBits
 
 /-!
@@ -22,28 +22,12 @@ comes from an untrusted fixpoint (`Overflow.Analyze`); only this check is truste
 
 namespace AIRLean.Overflow
 
-structure Itv where
-  lo : Int
-  hi : Int
-  deriving Repr, Inhabited, BEq
-
-abbrev AV := Option Itv
-
 def AV.mem (x : Int) : AV → Prop
   | none => True
   | some I => I.lo ≤ x ∧ x ≤ I.hi
 
-abbrev AS := Array AV
-
-def AS.get (A : AS) (i : Nat) : AV := A[i]?.getD none
-def AS.put (A : AS) (i : Nat) (v : AV) : AS := A.setIfInBounds i v
-
 /-- The registers `s` satisfy the abstract state `A`. -/
 def Sat (s : Regs) (A : AS) : Prop := A.size = s.size ∧ ∀ i, AV.mem (s.get i).1 (A.get i)
-
-def Opnd.av (A : AS) : Opnd → AV
-  | .r i => A.get i
-  | .k v => some ⟨v, v⟩
 
 /-! ### Arrays -/
 
@@ -96,18 +80,6 @@ theorem opnd_mem {s : Regs} {A : AS} (hs : Sat s A) (a : Opnd) : AV.mem (a.ir s)
 
 /-! ### Interval operations -/
 
-def mulI (a b : Itv) : AV :=
-  if 0 ≤ a.lo ∧ 0 ≤ b.lo then some ⟨a.lo * b.lo, a.hi * b.hi⟩
-  else if a.lo = a.hi ∧ 0 ≤ a.lo then some ⟨a.lo * b.lo, a.lo * b.hi⟩
-  else if b.lo = b.hi ∧ 0 ≤ b.lo then some ⟨a.lo * b.lo, a.hi * b.lo⟩
-  else none
-
-def rav : ROp → AV → AV → AV
-  | .add, some a, some b => some ⟨a.lo + b.lo, a.hi + b.hi⟩
-  | .sub, some a, some b => some ⟨a.lo - b.hi, a.hi - b.lo⟩
-  | .mul, some a, some b => mulI a b
-  | _, _, _ => none
-
 theorem mulI_mem {x y : Int} {a b : Itv} (hx : AV.mem x (some a)) (hy : AV.mem y (some b)) :
     AV.mem (x * y) (mulI a b) := by
   obtain ⟨hx1, hx2⟩ := hx
@@ -134,10 +106,6 @@ theorem rav_mem (op : ROp) {x y : Int} {a b : AV} (hx : AV.mem x a) (hy : AV.mem
   · simp only [AV.mem] at hx hy ⊢; omega
   · exact mulI_mem hx hy
 
-def AV.join : AV → AV → AV
-  | some a, some b => some ⟨min a.lo b.lo, max a.hi b.hi⟩
-  | _, _ => none
-
 theorem join_mem_l {x : Int} {a : AV} (b : AV) (h : AV.mem x a) : AV.mem x (AV.join a b) := by
   cases a <;> cases b <;> simp only [AV.join] <;> try trivial
   simp only [AV.mem] at h ⊢; omega
@@ -145,19 +113,6 @@ theorem join_mem_l {x : Int} {a : AV} (b : AV) (h : AV.mem x a) : AV.mem x (AV.j
 theorem join_mem_r {x : Int} (a : AV) {b : AV} (h : AV.mem x b) : AV.mem x (AV.join a b) := by
   cases a <;> cases b <;> simp only [AV.join] <;> try trivial
   simp only [AV.mem] at h ⊢; omega
-
-/-- Unsigned range of `w` bits. -/
-def urange (w : Nat) : AV := some ⟨0, pw w - 1⟩
-/-- Signed range of `w` bits (`w ≥ 1`). -/
-def srange (w : Nat) : AV := if 0 < w then some ⟨-pw (w - 1), pw (w - 1) - 1⟩ else none
-
-def fitsU (w : Nat) : AV → Bool
-  | some I => decide (0 ≤ I.lo) && decide (I.hi < pw w)
-  | none => false
-
-def fitsS (w : Nat) : AV → Bool
-  | some I => decide (0 < w) && decide (-pw (w - 1) ≤ I.lo) && decide (I.hi < pw (w - 1))
-  | none => false
 
 theorem fitsU_eq {w : Nat} {x : Int} {X : AV} (hf : fitsU w X = true) (hx : AV.mem x X) :
     canonU w x = x := by
@@ -186,20 +141,6 @@ theorem srange_mem (w : Nat) (x : Int) : AV.mem (canonS w x) (srange w) := by
   · trivial
 
 /-! ### Operations that read numbers -/
-
-def abase (op : AOp) (w : Nat) : AV := if op.signedRes then srange w else urange w
-
-/-- Lift an unsigned-fitting interval `AV` to `KnownBits w` (`V44b`/`V45`). -/
-def avToKB (w : Nat) : AV → AIRLean.KnownBits w
-  | some I =>
-    if 0 ≤ I.lo ∧ I.lo ≤ I.hi ∧ I.hi < pw w then
-      AIRLean.KnownBits.ofRange w I.lo.toNat I.hi.toNat
-    else AIRLean.KnownBits.top w
-  | none => AIRLean.KnownBits.top w
-
-/-- Project `KnownBits w` back to a sound unsigned interval `[uMin, uMax]`. -/
-def kbToAV {w : Nat} (kb : AIRLean.KnownBits w) : AV :=
-  some ⟨Int.ofNat kb.uMin, Int.ofNat kb.uMax⟩
 
 private theorem pw_eq_natCast (w : Nat) : pw w = ((2 ^ w : Nat) : Int) := by
   unfold pw
@@ -294,38 +235,6 @@ theorem kb_xor_mem (w : Nat) {x y h : Int} {a b : AV} (hx : AV.mem x a) (hy : AV
   simp only [AOp.f]
   rw [canonU_ofNat_lt w _ hlt, ← hbv]
   exact hm
-
-def aav (op : AOp) (w : Nat) (a b : AV) : AV :=
-  match op, a, b with
-  | .urem, _, some J =>
-    if J.lo = J.hi ∧ 0 < J.lo ∧ J.lo < pw w then some ⟨0, J.lo - 1⟩ else abase .urem w
-  | .udiv, some I, some J =>
-    if J.lo = J.hi ∧ 0 < J.lo ∧ J.lo < pw w ∧ fitsU w (some I) = true
-    then some ⟨I.lo / J.lo, I.hi / J.lo⟩ else abase .udiv w
-  | .and, a, b => kbToAV (AIRLean.KnownBits.and (avToKB w a) (avToKB w b))
-  | .or, a, b => kbToAV (AIRLean.KnownBits.or (avToKB w a) (avToKB w b))
-  | .xor, a, b => kbToAV (AIRLean.KnownBits.xor (avToKB w a) (avToKB w b))
-  | .lshr, a, some J =>
-    if J.lo = J.hi ∧ 0 ≤ J.lo ∧ J.lo < (w : Int)
-    then kbToAV (AIRLean.KnownBits.lshr (avToKB w a) J.lo.toNat)
-    else abase .lshr w
-  | .umin, some I, some J =>
-    if fitsU w (some I) = true ∧ fitsU w (some J) = true
-    then some ⟨min I.lo J.lo, min I.hi J.hi⟩ else abase .umin w
-  | .umax, some I, some J =>
-    if fitsU w (some I) = true ∧ fitsU w (some J) = true
-    then some ⟨max I.lo J.lo, max I.hi J.hi⟩ else abase .umax w
-  | .smin, some I, some J =>
-    if fitsS w (some I) = true ∧ fitsS w (some J) = true
-    then some ⟨min I.lo J.lo, min I.hi J.hi⟩ else abase .smin w
-  | .smax, some I, some J =>
-    if fitsS w (some I) = true ∧ fitsS w (some J) = true
-    then some ⟨max I.lo J.lo, max I.hi J.hi⟩ else abase .smax w
-  | .shl, some I, some J =>
-    if 0 ≤ I.lo ∧ 0 ≤ J.lo ∧ J.hi < (w : Int) ∧ I.hi < pw w ∧
-       I.hi * pw J.hi.toNat < pw w
-    then some ⟨I.lo * pw J.lo.toNat, I.hi * pw J.hi.toNat⟩ else abase .shl w
-  | op, _, _ => abase op w
 
 theorem aop_base (op : AOp) (w : Nat) (x y h : Int) : AV.mem (op.f w x y h) (abase op w) := by
   cases op <;> simp only [AOp.f, AOp.signedRes, abase] <;>
@@ -486,10 +395,6 @@ theorem aav_mem (op : AOp) (w : Nat) {x y : Int} {a b : AV} (h : Int) (hx : AV.m
 
 /-! ### Conditions -/
 
-def Pred.neg : Pred → Pred
-  | .eq => .ne | .ne => .eq | .ult => .uge | .uge => .ult | .ule => .ugt | .ugt => .ule
-  | .slt => .sge | .sge => .slt | .sle => .sgt | .sgt => .sle
-
 theorem Pred.neg_holds (p : Pred) (x y : Int) : p.neg.holds x y = !p.holds x y := by
   cases p <;> simp only [Pred.neg, Pred.holds] <;>
     by_cases h1 : x < y <;> by_cases h2 : y < x <;> by_cases h3 : x = y <;>
@@ -497,19 +402,6 @@ theorem Pred.neg_holds (p : Pred) (x y : Int) : p.neg.holds x y = !p.holds x y :
 
 theorem Pred.neg_read (p : Pred) : p.neg.read = p.read := by
   cases p <;> rfl
-
-/-- What `x p y` says about intervals of `x` and `y`. -/
-def box (p : Pred) (I J : Itv) : Itv × Itv :=
-  match p with
-  | .eq => (⟨max I.lo J.lo, min I.hi J.hi⟩, ⟨max I.lo J.lo, min I.hi J.hi⟩)
-  | .ne =>
-    if J.lo = J.hi then
-      (⟨if I.lo = J.lo then I.lo + 1 else I.lo, if I.hi = J.lo then I.hi - 1 else I.hi⟩, J)
-    else (I, J)
-  | .ult | .slt => (⟨I.lo, min I.hi (J.hi - 1)⟩, ⟨max J.lo (I.lo + 1), J.hi⟩)
-  | .ule | .sle => (⟨I.lo, min I.hi J.hi⟩, ⟨max J.lo I.lo, J.hi⟩)
-  | .ugt | .sgt => (⟨max I.lo (J.lo + 1), I.hi⟩, ⟨J.lo, min J.hi (I.hi - 1)⟩)
-  | .uge | .sge => (⟨max I.lo J.lo, I.hi⟩, ⟨J.lo, min J.hi I.hi⟩)
 
 theorem box_mem (p : Pred) {x y : Int} {I J : Itv} (hp : p.holds x y = true)
     (hx : AV.mem x (some I)) (hy : AV.mem y (some J)) :
@@ -520,13 +412,6 @@ theorem box_mem (p : Pred) {x y : Int} {I J : Itv} (hp : p.holds x y = true)
     ne_eq] at hp ⊢
   all_goals (repeat' split) <;> simp_all <;> omega
 
-/-- Narrow `a` to `I`; `none` when that is empty or contradicts a constant. -/
-def upd (A : AS) (a : Opnd) (I : Itv) : Option AS :=
-  if I.hi < I.lo then none
-  else match a with
-    | .r i => some (A.put i (some I))
-    | .k v => if I.lo ≤ v ∧ v ≤ I.hi then some A else none
-
 theorem upd_sat {s : Regs} {A : AS} {a : Opnd} {I : Itv} (hs : Sat s A)
     (hx : AV.mem (a.ir s) (some I)) : ∃ A', upd A a I = some A' ∧ Sat s A' := by
   obtain ⟨h1, h2⟩ := hx
@@ -536,8 +421,6 @@ theorem upd_sat {s : Regs} {A : AS} {a : Opnd} {I : Itv} (hs : Sat s A)
   | r i => exact ⟨_, rfl, sat_put_same hs ⟨h1, h2⟩⟩
   | k v => exact ⟨A, by simp only [Opnd.ir] at h1 h2; simp [h1, h2], hs⟩
 
-def fitsP (p : Pred) (w : Nat) (X : AV) : Bool := if p.signed then fitsS w X else fitsU w X
-
 theorem fitsP_eq {p : Pred} {w : Nat} {x : Int} {X : AV} (hf : fitsP p w X = true)
     (hx : AV.mem x X) : p.read w x = x := by
   unfold fitsP at hf
@@ -545,29 +428,6 @@ theorem fitsP_eq {p : Pred} {w : Nat} {x : Int} {X : AV} (hf : fitsP p w X = tru
   split
   · next h => simp only [h, ite_true] at hf; exact fitsS_eq hf hx
   · next h => simp only [h, ite_false, Bool.false_eq_true] at hf; exact fitsU_eq hf hx
-
-def refineCmp (A : AS) (p : Pred) (w : Nat) (a b : Opnd) : Option AS :=
-  match a.av A, b.av A with
-  | some I, some J =>
-    if fitsP p w (some I) && fitsP p w (some J) then
-      let r := box p I J
-      (upd A a r.1).bind fun A1 => upd A1 b r.2
-    else some A
-  | _, _ => some A
-
-/-- What holds when `c` evaluates to `pos`; `none` when it cannot. -/
-def refine (A : AS) : Cond → Bool → Option AS
-  | .cmp p w a b, pos => refineCmp A (if pos then p else p.neg) w a b
-  | .and c d, true => (refine A c true).bind fun A1 => refine A1 d true
-  | .and _ _, false => some A
-  | .or c d, false => (refine A c false).bind fun A1 => refine A1 d false
-  | .or _ _, true => some A
-  | .not c, pos => refine A c !pos
-  | .lit b, pos => if b == pos then some A else none
-  | .rng a lo hi, true => match a.av A with
-    | some I => upd A a ⟨max I.lo lo, min I.hi hi⟩
-    | none => upd A a ⟨lo, hi⟩
-  | .rng _ _ _, false => some A
 
 theorem refineCmp_sat {s : Regs} {A : AS} {p : Pred} {w : Nat} {a b : Opnd} (hs : Sat s A)
     (he : p.holds (p.read w (a.ir s)) (p.read w (b.ir s)) = true) :
@@ -640,18 +500,6 @@ theorem refine_sat {s : Regs} (c : Cond) : ∀ {A : AS} {pos : Bool}, Sat s A �
 
 /-! ### Instructions, blocks, edges -/
 
-def xfer (A : AS) : Ins → AS
-  | .ring op d a b => A.put d (rav op (a.av A) (b.av A))
-  | .sext d w a => A.put d (if fitsS w (a.av A) then a.av A else srange w)
-  | .zext d w a => A.put d (if fitsU w (a.av A) then a.av A else urange w)
-  | .anch op d w a b => A.put d (aav op w (a.av A) (b.av A))
-  | .copy d a => A.put d (a.av A)
-  | .setc d _ => A.put d (some ⟨0, 1⟩)
-  | .select d _ a b => A.put d (AV.join (a.av A) (b.av A))
-  | .havoc d lo hi => A.put d (some ⟨lo, hi⟩)
-  | .assume c => (refine A c true).getD A
-  | .acc _ _ => A
-
 theorem xfer_sat {s s' : Regs} {A : AS} {h : Int} (i : Ins) (hs : Sat s A)
     (he : execIns s h i = some s') : Sat s' (xfer A i) := by
   cases i with
@@ -702,9 +550,6 @@ theorem xfer_sat {s s' : Regs} {A : AS} {h : Int} (i : Ins) (hs : Sat s A)
   | acc id a =>
     simp only [execIns, Option.some.injEq] at he; subst he; exact hs
 
-/-- The abstract state before instruction `pc` of a block entered in state `A`. -/
-def absAt (A : AS) (ins : Array Ins) (pc : Nat) : AS := (ins.toList.take pc).foldl xfer A
-
 theorem absAt_zero (A : AS) (ins : Array Ins) : absAt A ins 0 = A := by simp [absAt]
 
 theorem absAt_succ (A : AS) (ins : Array Ins) (pc : Nat) (i : Ins) (h : ins[pc]? = some i) :
@@ -713,9 +558,6 @@ theorem absAt_succ (A : AS) (ins : Array Ins) (pc : Nat) (i : Ins) (h : ins[pc]?
   have : ins.toList[pc]? = some i := by simpa using h
   rw [List.take_add_one, List.foldl_append, this]
   rfl
-
-def moveAbs (A : AS) (ms : List (Nat × Opnd)) : AS :=
-  ms.foldl (fun acc m => acc.put m.1 (m.2.av A)) A
 
 theorem moves_sat {s : Regs} {A : AS} (hs : Sat s A) (ms : List (Nat × Opnd)) :
     ∀ {acc : Regs} {Acc : AS}, Sat acc Acc →
@@ -726,21 +568,6 @@ theorem moves_sat {s : Regs} {A : AS} (hs : Sat s A) (ms : List (Nat × Opnd)) :
   | cons m ms ih =>
     intro acc Acc h
     exact ih (sat_put h (opnd_mem hs m.2))
-
-/-- `Y` is at least as precise as `X`. -/
-def AV.le : AV → AV → Bool
-  | _, none => true
-  | some I, some J => decide (J.lo ≤ I.lo) && decide (I.hi ≤ J.hi)
-  | none, some _ => false
-
-def AV.empty : AV → Bool
-  | some I => decide (I.hi < I.lo)
-  | none => false
-
-/-- `X` holds wherever `Y` does (`Y` with an empty interval holds nowhere). -/
-def leqAS (X Y : AS) : Bool :=
-  X.size == Y.size && ((List.range Y.size).any (fun i => AV.empty (Y.get i)) ||
-    (List.range X.size).all fun i => AV.le (Y.get i) (X.get i))
 
 theorem leq_sat {s : Regs} {X Y : AS} (hs : Sat s Y) (hl : leqAS X Y = true) : Sat s X := by
   simp only [leqAS, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, List.all_eq_true,
@@ -757,28 +584,6 @@ theorem leq_sat {s : Regs} {X Y : AS} (hs : Sat s Y) (hl : leqAS X Y = true) : S
     revert hle hm
     cases Y.get i <;> cases X.get i <;> simp [AV.le, AV.mem] <;> omega
   · rw [AS.get_ge X i (by omega)]; trivial
-
-def AV.memB (x : Int) : AV → Bool
-  | none => true
-  | some I => decide (I.lo ≤ x) && decide (x ≤ I.hi)
-
-def edgeOK (inv : Array AS) (A : AS) (ce : Cond × Edge) : Bool :=
-  match refine A ce.1 true with
-  | none => true
-  | some A' => leqAS (inv.getD ce.2.tgt #[]) (moveAbs A' ce.2.moves)
-
-def Prog.termOf (p : Prog) (b : Nat) : List (Cond × Edge) := (p.blocks[b]?.map (·.term)).getD []
-
-/-- `inv` is an inductive invariant of `p`. -/
-def checkProg (p : Prog) (inv : Array AS) : Bool :=
-  let A0 := inv.getD 0 #[]
-  A0.size == p.nregs && (List.range p.nregs).all (fun i => AV.memB 0 (A0.get i)) &&
-  (List.range p.blocks.size).all fun b =>
-    let ins := p.insOf b
-    (p.termOf b).all (edgeOK inv (absAt (inv.getD b #[]) ins ins.size))
-
-def invAt (p : Prog) (inv : Array AS) (s : St) : AS :=
-  absAt (inv.getD s.blk #[]) (p.insOf s.blk) s.pc
 
 theorem init_sat {p : Prog} {inv : Array AS} (hc : checkProg p inv = true) :
     Sat p.init.regs (invAt p inv p.init) := by
@@ -848,22 +653,6 @@ theorem inv_sound {p : Prog} {inv : Array AS} (hc : checkProg p inv = true) {s :
 
 
 /-! ### Exact anchored operations -/
-
-/-- When an anchored operation computes its exact value: its operands are read without a wrap
-(in the range of the operation's reading) and the operation itself cannot wrap (`shl` when both
-operands are non-negative, the shift amount is below `w`, and `I.hi * 2^J.hi < 2^w`; `sdiv`, `srem`
-and `ashr` only on non-negative operands). -/
-def anchFits (op : AOp) (w : Nat) (X Y : AV) : Bool :=
-  match op with
-  | .shl =>
-    match X, Y with
-    | some I, some J =>
-      decide (0 ≤ I.lo) && decide (0 ≤ J.lo) && decide (J.hi < (w : Int)) &&
-        decide (I.hi < pw w) && decide (I.hi * pw J.hi.toNat < pw w)
-    | _, _ => false
-  | .smin | .smax => fitsS w X && fitsS w Y
-  | .ashr | .sdiv | .srem => decide (0 < w) && fitsU (w - 1) X && fitsU (w - 1) Y
-  | _ => fitsU w X && fitsU w Y
 
 theorem fitsU_range {w : Nat} {x : Int} {X : AV} (hf : fitsU w X = true) (hx : AV.mem x X) :
     0 ≤ x ∧ x < pw w := by
@@ -981,23 +770,6 @@ theorem fx_eq {op : AOp} {w : Nat} {x y h : Int} {X Y : AV} (hf : anchFits op w 
 
 /-! ### Exact registers -/
 
-def inC (C : Array Bool) : Opnd → Bool
-  | .r i => C.getD i false
-  | .k _ => true
-
-def cleanIns (A : AS) (C : Array Bool) : Ins → Bool
-  | .ring _ d a b | .select d _ a b => !C.getD d false || (inC C a && inC C b)
-  | .anch op d w a b => !C.getD d false || (inC C a && inC C b && anchFits op w (a.av A) (b.av A))
-  | .sext d w a => !C.getD d false || (inC C a && fitsS w (a.av A))
-  | .zext d w a => !C.getD d false || (inC C a && fitsU w (a.av A))
-  | .copy d a => !C.getD d false || inC C a
-  | _ => true
-
-/-- `cleanIns` along a block, in one pass. -/
-def cleanScan (C : Array Bool) : AS → List Ins → Bool
-  | _, [] => true
-  | A, i :: is => cleanIns A C i && cleanScan C (xfer A i) is
-
 theorem cleanScan_at (C : Array Bool) : ∀ (l : List Ins) (A : AS) (pc : Nat) (i : Ins),
     cleanScan C A l = true → l[pc]? = some i → cleanIns ((l.take pc).foldl xfer A) C i = true := by
   intro l
@@ -1009,12 +781,6 @@ theorem cleanScan_at (C : Array Bool) : ∀ (l : List Ins) (A : AS) (pc : Nat) (
     cases pc with
     | zero => simp at h; subst h; simpa using hs.1
     | succ pc => simpa using ih (xfer A j) pc i hs.2 (by simpa using h)
-
-/-- `C` is a set of registers that never hold a wrapped-then-widened value. -/
-def cleanOK (p : Prog) (inv : Array AS) (C : Array Bool) : Bool :=
-  (List.range p.blocks.size).all fun b =>
-    cleanScan C (inv.getD b #[]) (p.insOf b).toList &&
-    (p.termOf b).all fun ce => ce.2.moves.all fun m => !C.getD m.1 false || inC C m.2
 
 def Exact (C : Array Bool) (s : Regs) : Prop :=
   ∀ r, C.getD r false = true → (s.get r).1 = (s.get r).2
@@ -1151,8 +917,6 @@ theorem clean_sound {p : Prog} {inv : Array AS} {C : Array Bool} (hc : checkProg
             exact exact_moves ih e.moves (List.all_eq_true.mpr (hkb.2 (c, e) hmem)) ih
           · simp at hst
         · simp at hst
-
-def accClean (A : AS) (C : Array Bool) (a : Opnd) : Bool := inC C a && fitsS 64 (a.av A)
 
 /-- At an access the checker calls clean, the 64-bit offset the IR uses is the exact offset in
 every execution: no narrow index on its computation wrapped. -/

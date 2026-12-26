@@ -1,8 +1,10 @@
 import AIRLean.Rec.Cert
-import AIRLean.Check.Replay
+import AIRLean.Check.ReplayDefs
 import AIRLean.Sem.MathTab
 import AIRLean.Sem.FastDiv
 import AIRLean.Verdict.Seal
+import AIRLean.JsonUtil
+import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.AirCheck
 
@@ -27,7 +29,7 @@ and writes one compact JSON response line per request on stdout (flushed immedia
 Exits 0 cleanly on stdin EOF.
 -/
 
-open Lean AIRLean.Rec.Cert AIRLean.Check
+open Lean AIRLean.Rec.Cert AIRLean.Check AIRLean.JsonUtil AIRLean.Cmd.JsonRpc
 
 structure CliOpts where
   cert? : Option String := none
@@ -89,10 +91,10 @@ private def loadRcpFile (f : String) : IO (Except String ByteArray) := do
 def checkCertJson (tab? : Option AIRLean.Sem.MathTab.Tab) (rcp? : Option ByteArray) (cert : Json)
     (recArg : Option String) (lim : Replay.Limits) :
     IO (Verdict × String × Option AIRLean.Verdict.Seal.Record) := do
-  let certFtz? : Option Bool := (cert.getObjValAs? Bool "ftz").toOption
-  let certNax : Bool := (cert.getObjValAs? Bool "nax").toOption.getD false
-  let certNaxCoop : Bool := certNax && (cert.getObjValAs? Bool "nax_coop_verified").toOption.getD false
-  let certNaxConv : Bool := certNax && (cert.getObjValAs? Bool "nax_conv2d_verified").toOption.getD false
+  let certFtz? : Option Bool := jBool? cert "ftz"
+  let certNax : Bool := jBool cert "nax"
+  let certNaxCoop : Bool := certNax && jBool cert "nax_coop_verified"
+  let certNaxConv : Bool := certNax && jBool cert "nax_conv2d_verified"
   let mach (mod : AIRLean.IR.Module) : Machine _ _ :=
     let m := Machine.concrete mod certFtz? certNax certNaxCoop certNaxConv
     let m := match tab? with
@@ -108,7 +110,7 @@ def checkCertJson (tab? : Option AIRLean.Sem.MathTab.Tab) (rcp? : Option ByteArr
   let version := (cert.getObjVal? "schema_version").toOption.bind AIRLean.Rec.Cert.intOf
   let schemaOk := (cert.getObjVal? "schema").toOption == some (.str AIRLean.Rec.Cert.SCHEMA) &&
     (version == some 1 || version == some 2)
-  let dec := (cert.getObjValAs? String "decider").toOption.getD ""
+  let dec := jStr cert "decider"
   if schemaOk && !dec.isEmpty then
     let ((st, why), s?) ← AIRLean.Rec.DeciderCert.checkWithSeal cert recArg
     let v : Verdict := match st with
@@ -120,16 +122,15 @@ def checkCertJson (tab? : Option AIRLean.Sem.MathTab.Tab) (rcp? : Option ByteArr
       if v == Verdict.verified then
         let f := cert.getObjValD "finding"
         let d := cert.getObjValD "dispatch"
-        let rawSource := (f.getObjValAs? String "source").toOption.getD "sem"
-        let kind := (f.getObjValAs? String "kind").toOption.getD ""
+        let rawSource := jStr f "source" "sem"
+        let kind := jStr f "kind"
         if kind == "launch-limit" && rawSource == "launch" then none
         else
           let source := if ["sem", "tensor-op", "hazard-sem", "api-residency"].contains rawSource
             then rawSource else "sem"
-          let kernel := (d.getObjValAs? String "renamed_to").toOption.getD
-            ((d.getObjValAs? String "kernel").toOption.getD "")
+          let kernel := (jStr? d "renamed_to").getD (jStr d "kernel")
           let line := AIRLean.Verdict.Seal.optNat (f.getObjValD "line")
-          let rule := ((f.getObjValD "fact").getObjValAs? String "rule").toOption.getD ""
+          let rule := jStr (jGet f "fact") "rule"
           -- airlean-check replays witness certificates without GPU execution: never copy an
           -- untrusted `tier` (e.g. "confirmed") from input JSON.
           some { decider := "airlean-check", source, kind,
@@ -211,18 +212,10 @@ def handleServeLine (tab? : Option AIRLean.Sem.MathTab.Tab) (defaultRcp? : Optio
     ("reason", .str why)]
 
 def serveLoop (tab? : Option AIRLean.Sem.MathTab.Tab) (defaultRcp? : Option ByteArray)
-    (defaultRec? : Option String) (defaultLim : Replay.Limits) : IO UInt32 := do
-  let inp ← IO.getStdin
-  let out ← IO.getStdout
-  repeat
-    let line ← inp.getLine
-    if line.isEmpty then break
-    let trimmed := line.trimAscii.toString
-    if trimmed.isEmpty then continue
-    let resp ← handleServeLine tab? defaultRcp? defaultRec? defaultLim trimmed
-    out.putStrLn resp.compress
-    out.flush
-  return 0
+    (defaultRec? : Option String) (defaultLim : Replay.Limits) : IO UInt32 :=
+  runLinesIO fun line => do
+    let resp ← handleServeLine tab? defaultRcp? defaultRec? defaultLim line
+    pure (some resp.compress)
 
 def main (args : List String) : IO UInt32 := do
   let opts ← match parseArgs args with
