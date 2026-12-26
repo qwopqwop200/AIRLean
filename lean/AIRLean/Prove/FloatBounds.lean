@@ -18,15 +18,11 @@ private theorem signBit_lt (k : FKind) : (signBit k).toNat < 2 ^ k.bits := by ca
 private theorem absMask_lt (k : FKind) : (absMask k).toNat < 2 ^ k.bits := by cases k <;> decide
 private theorem qnan_lt (k : FKind) : (qnan k).toNat < 2 ^ k.bits := by cases k <;> decide
 private theorem one_lt (k : FKind) : (one k).toNat < 2 ^ k.bits := by cases k <;> decide
-private theorem zeroOf_lt (k : FKind) (ng : Bool) : (zeroOf k ng).toNat < 2 ^ k.bits := by
-  cases k <;> cases ng <;> decide
-private theorem infOf_lt (k : FKind) (ng : Bool) : (infOf k ng).toNat < 2 ^ k.bits := by
-  cases k <;> cases ng <;> decide
+private theorem zeroOf_lt (k : FKind) (ng : Bool) : (zeroOf k ng).toNat < 2 ^ k.bits := by cases k <;> cases ng <;> decide
+private theorem infOf_lt (k : FKind) (ng : Bool) : (infOf k ng).toNat < 2 ^ k.bits := by cases k <;> cases ng <;> decide
 
 private theorem uint64_land_le_right (a b : UInt64) : (a &&& b).toNat ≤ b.toNat := by
-  show (a.toBitVec &&& b.toBitVec).toNat ≤ b.toBitVec.toNat
-  rw [BitVec.toNat_and]
-  exact Nat.and_le_right
+  rw [UInt64.toNat_and]; exact Nat.and_le_right
 
 private theorem and_signBit_lt (k : FKind) (x : UInt64) : (x &&& signBit k).toNat < 2 ^ k.bits :=
   Nat.lt_of_le_of_lt (uint64_land_le_right x (signBit k)) (signBit_lt k)
@@ -36,24 +32,19 @@ private theorem and_absMask_lt (k : FKind) (x : UInt64) : (x &&& absMask k).toNa
 
 private theorem xor_signBit_lt (k : FKind) {x : UInt64} (hx : x.toNat < 2 ^ k.bits) :
     (x ^^^ signBit k).toNat < 2 ^ k.bits := by
-  show (x.toBitVec ^^^ (signBit k).toBitVec).toNat < 2 ^ k.bits
-  rw [BitVec.toNat_xor]
-  exact Nat.xor_lt_two_pow hx (signBit_lt k)
+  rw [UInt64.toNat_xor]; exact Nat.xor_lt_two_pow hx (signBit_lt k)
 
-private def RndBound (k : FKind) (rnd : Rnd) : Prop :=
+private abbrev RndBound (k : FKind) (rnd : Rnd) : Prop :=
   ∀ ng m e st, (rnd ng m e st).toNat < 2 ^ k.bits
 
 private theorem roundE_lt (k : FKind) : RndBound k (roundE k) := by
   intro ng m e st
   by_cases hdb : k = .double
   · subst hdb; exact UInt64.toNat_lt _
-  · have hsb : (signBit k).toNat + (infBits k).toNat < 2 ^ k.bits := by
-      cases k <;> simp_all <;> decide
+  · have hsb : (signBit k).toNat + (infBits k).toNat < 2 ^ k.bits := by cases k <;> simp_all <;> decide
     have hlt64 : 2 ^ k.bits < 2 ^ 64 := by cases k <;> simp_all <;> decide
-    have hsgn : (if ng = true then signBit k else (0 : UInt64)).toNat ≤ (signBit k).toNat := by
-      cases ng <;> simp
-    unfold roundE roundG
-    dsimp only
+    have hsgn : (if ng = true then signBit k else (0 : UInt64)).toNat ≤ (signBit k).toNat := by cases ng <;> simp
+    unfold roundE roundG; dsimp only
     split
     · omega
     · split
@@ -62,81 +53,76 @@ private theorem roundE_lt (k : FKind) : RndBound k (roundE k) := by
         · rw [UInt64.toNat_add]; omega
         · split
           · rw [UInt64.toNat_add]; omega
-          · rename_i hge
-            simp only [ge_iff_le, UInt64.le_iff_toNat_le] at hge
-            rw [UInt64.toNat_add]
-            omega
+          · rename_i hge; simp only [ge_iff_le, UInt64.le_iff_toNat_le] at hge
+            rw [UInt64.toNat_add]; omega
 
-private theorem roundBf_lt : RndBound .bfloat roundBf := by
-  intro ng m e st
-  unfold roundBf
-  split
-  · exact zeroOf_lt .bfloat ng
-  · exact roundE_lt .bfloat ng m e st
+private theorem roundBf_lt : RndBound .bfloat roundBf := fun ng m e st => by
+  unfold roundBf; split; exact zeroOf_lt .bfloat ng; exact roundE_lt .bfloat ng m e st
 
 private theorem rndFor_lt (k : FKind) : RndBound k (rndFor k) := by
-  cases k with
-  | bfloat => exact roundBf_lt
-  | half | float | double => exact roundE_lt _
+  cases k with | bfloat => exact roundBf_lt | half | float | double => exact roundE_lt _
 
 private theorem flush_lt (k : FKind) {x : UInt64} (hx : x.toNat < 2 ^ k.bits) :
     (flush k x).toNat < 2 ^ k.bits := by
-  unfold flush; split
-  · exact and_signBit_lt k x
-  · exact hx
+  unfold flush; split; exact and_signBit_lt k x; exact hx
+
+private theorem cond_flush_lt (c : Bool) (k : FKind) {x : UInt64} (hx : x.toNat < 2 ^ k.bits) :
+    (if c then flush k x else x).toNat < 2 ^ k.bits := by
+  split; exact flush_lt k hx; exact hx
 
 private theorem fz32_lt (k : FKind) (ftz : Bool) {x : UInt64} (hx : x.toNat < 2 ^ k.bits) :
-    (fz32 k ftz x).toNat < 2 ^ k.bits := by
-  unfold fz32; split
-  · exact flush_lt k hx
-  · exact hx
+    (fz32 k ftz x).toNat < 2 ^ k.bits := cond_flush_lt _ k hx
 
 private theorem tinyFix_lt (k : FKind) {r : UInt64} (hr : r.toNat < 2 ^ k.bits) (t : Unit → Bool) :
     (tinyFix k r t).toNat < 2 ^ k.bits := by
-  unfold tinyFix; split
-  · exact and_signBit_lt k r
-  · exact hr
+  unfold tinyFix; split; exact and_signBit_lt k r; exact hr
+
+private theorem zero_lt (k : FKind) : (0 : UInt64).toNat < 2 ^ k.bits := by
+  simp only [UInt64.toNat_zero]; exact Nat.two_pow_pos _
+
+local syntax "fbound" (ident)? : tactic
+local macro_rules
+  | `(tactic| fbound) =>
+    `(tactic| repeat' (first
+      | dsimp only | split
+      | with_reducible exact qnan_lt _
+      | with_reducible exact infOf_lt _ _
+      | with_reducible exact zeroOf_lt _ _
+      | with_reducible exact one_lt _
+      | with_reducible exact zero_lt _
+      | assumption))
+  | `(tactic| fbound $h:ident) =>
+    `(tactic| repeat' (first
+      | dsimp only | split
+      | with_reducible exact $h ..
+      | with_reducible exact qnan_lt _
+      | with_reducible exact infOf_lt _ _
+      | with_reducible exact zeroOf_lt _ _
+      | with_reducible exact one_lt _
+      | with_reducible exact zero_lt _
+      | assumption))
 
 private theorem addFin_lt {k : FKind} {rnd : Rnd} (hr : RndBound k rnd) (sa : Bool) (ma : UInt64)
     (ea : Int) (sb : Bool) (mb : UInt64) (eb : Int) :
     (addFin rnd sa ma ea sb mb eb).toNat < 2 ^ k.bits := by
-  unfold addFin
-  repeat (first | dsimp only | split | exact hr ..)
+  unfold addFin; fbound hr
 
 private theorem addR_lt {k : FKind} {rnd : Rnd} (hr : RndBound k rnd) {a b : UInt64}
     (ha : a.toNat < 2 ^ k.bits) (hb : b.toNat < 2 ^ k.bits) :
     (addR k rnd a b).toNat < 2 ^ k.bits := by
-  unfold addR
-  split
-  · exact qnan_lt k
-  · split
-    · split
-      · exact qnan_lt k
-      · exact ha
-    · split
-      · exact hb
-      · exact addFin_lt hr ..
+  unfold addR; fbound; exact addFin_lt hr ..
 
 private theorem mulR_lt {k : FKind} {rnd : Rnd} (hr : RndBound k rnd) (a b : UInt64) :
     (mulR k rnd a b).toNat < 2 ^ k.bits := by
-  unfold mulR
-  split
-  · exact qnan_lt k
-  · split
-    · split
-      · exact qnan_lt k
-      · exact infOf_lt k _
-    · exact hr ..
+  unfold mulR; fbound hr
 
 private theorem divR_lt {k : FKind} {rnd : Rnd} (hr : RndBound k rnd) (a b : UInt64) :
     (divR k rnd a b).toNat < 2 ^ k.bits := by
-  unfold divR
-  repeat (first | dsimp only | split | exact qnan_lt k | exact infOf_lt k _ | exact hr ..)
+  unfold divR; fbound hr
 
 private theorem remR_lt {k : FKind} {rnd : Rnd} (hr : RndBound k rnd) (a b : UInt64) :
     (remR k rnd a b).toNat < 2 ^ k.bits := by
-  unfold remR
-  repeat (first | dsimp only | split | exact qnan_lt k | exact hr ..)
+  unfold remR; fbound hr
 
 private theorem ieeeBin_lt (op : FBin) {k : FKind} {rnd : Rnd} (hr : RndBound k rnd)
     {a b : UInt64} (ha : a.toNat < 2 ^ k.bits) (hb : b.toNat < 2 ^ k.bits) :
@@ -150,18 +136,15 @@ private theorem ieeeBin_lt (op : FBin) {k : FKind} {rnd : Rnd} (hr : RndBound k 
 
 private theorem sqrtR_lt {k : FKind} {rnd : Rnd} (hr : RndBound k rnd) {a : UInt64}
     (ha : a.toNat < 2 ^ k.bits) : (sqrtR k rnd a).toNat < 2 ^ k.bits := by
-  unfold sqrtR
-  repeat (first | dsimp only | split | exact qnan_lt k | exact ha | exact hr ..)
+  unfold sqrtR; fbound hr
 
 private theorem fmaR_lt {k : FKind} {rnd : Rnd} (hr : RndBound k rnd) {a b c : UInt64}
     (hc : c.toNat < 2 ^ k.bits) : (fmaR k rnd a b c).toNat < 2 ^ k.bits := by
-  unfold fmaR
-  repeat (first | dsimp only | split | exact qnan_lt k | exact infOf_lt k _ | exact hc | exact addFin_lt hr ..)
+  unfold fmaR; fbound; all_goals exact addFin_lt hr ..
 
 private theorem cvtR_lt (k ko : FKind) {rnd : Rnd} (hr : RndBound ko rnd) (a : UInt64) :
     (cvtR k ko rnd a).toNat < 2 ^ ko.bits := by
-  unfold cvtR
-  repeat (first | split | exact qnan_lt ko | exact infOf_lt ko _ | exact hr ..)
+  unfold cvtR; fbound hr
 
 private theorem ofIntR_lt {k : FKind} {rnd : Rnd} (hr : RndBound k rnd) (ng : Bool) (mag : UInt64) :
     (ofIntR rnd ng mag).toNat < 2 ^ k.bits := by
@@ -179,10 +162,7 @@ private theorem binop_lt (op : FBin) (k : FKind) (ftz : Bool) {a b : UInt64}
         (ieeeBin_lt op (roundE_lt .float) (flush_lt .float ha) (flush_lt .float hb))) _
     · exact ieeeBin_lt op (roundE_lt .float) ha hb
   | bfloat =>
-    unfold binop; dsimp only
-    exact ieeeBin_lt op roundBf_lt
-      (by split; exact flush_lt .bfloat ha; exact ha)
-      (by split; exact flush_lt .bfloat hb; exact hb)
+    exact ieeeBin_lt op roundBf_lt (cond_flush_lt _ .bfloat ha) (cond_flush_lt _ .bfloat hb)
 
 private theorem wrapBin_lt (op : FBin) (k : FKind) (ftz : Bool) {a b : UInt64}
     (ha : a.toNat < 2 ^ k.bits) (hb : b.toNat < 2 ^ k.bits) :
@@ -190,7 +170,6 @@ private theorem wrapBin_lt (op : FBin) (k : FKind) (ftz : Bool) {a b : UInt64}
   cases k with
   | double => exact UInt64.toNat_lt _
   | half | bfloat | float =>
-    unfold wrapBin; dsimp only
     exact fz32_lt _ ftz (ieeeBin_lt op (rndFor_lt _) (fz32_lt _ ftz ha) (fz32_lt _ ftz hb))
 
 private theorem fma_lt (k : FKind) (ftz : Bool) {a b c : UInt64}
@@ -199,32 +178,20 @@ private theorem fma_lt (k : FKind) (ftz : Bool) {a b c : UInt64}
   | double => exact UInt64.toNat_lt _
   | half => exact fmaR_lt (roundE_lt .half) hc
   | float =>
-    unfold fma; dsimp only
-    have hfl : ∀ x : UInt64, x.toNat < 2 ^ FKind.bits .float →
-        (if (ftz && (FKind.float == .float || FKind.float == .bfloat)) = true then flush .float x else x).toNat <
-          2 ^ FKind.bits .float := by
-      intro x hx; split; exact flush_lt .float hx; exact hx
-    exact tinyFix_lt .float (hfl _ (fmaR_lt (roundE_lt .float) (hfl c hc))) _
+    exact tinyFix_lt .float
+      (cond_flush_lt _ .float (fmaR_lt (roundE_lt .float) (cond_flush_lt _ .float hc))) _
   | bfloat =>
-    unfold fma; dsimp only
-    have hfl : (if (ftz && (FKind.bfloat == .float || FKind.bfloat == .bfloat)) = true then flush .bfloat c else c).toNat <
-        2 ^ FKind.bits .bfloat := by
-      split; exact flush_lt .bfloat hc; exact hc
     have hvia : RndBound .bfloat (fun ng m e st =>
         let r := roundE .float ng m e st
         if r &&& 0x7F800000 == 0 then zeroOf .bfloat ng else cvtR .float .bfloat (roundE .bfloat) r) := by
       intro ng m e st; dsimp only; split
-      · exact zeroOf_lt .bfloat ng
+      · exact zeroOf_lt .bfloat _
       · exact cvtR_lt .float .bfloat (roundE_lt .bfloat) _
-    exact tinyFix_lt .bfloat (fmaR_lt hvia hfl) _
+    exact tinyFix_lt .bfloat (fmaR_lt hvia (cond_flush_lt _ .bfloat hc)) _
 
 private theorem fcvt_lt (k ko : FKind) (fzi fzo : Bool) (a : UInt64) :
-    (fcvt k ko fzi fzo a).toNat < 2 ^ ko.bits := by
-  unfold fcvt; dsimp only
-  have h1 := cvtR_lt k ko (rndFor_lt ko) (if fzi = true then flush k a else a)
-  split
-  · exact flush_lt ko h1
-  · exact h1
+    (fcvt k ko fzi fzo a).toNat < 2 ^ ko.bits :=
+  cond_flush_lt fzo ko (cvtR_lt k ko (rndFor_lt ko) _)
 
 private theorem itof_lt (s : Bool) (w : Nat) (ko : FKind) (x : UInt64) :
     (itof s w ko x).bits.toNat < 2 ^ ko.bits := by
@@ -233,8 +200,7 @@ private theorem itof_lt (s : Bool) (w : Nat) (ko : FKind) (x : UInt64) :
   generalize (if ng = true then (0 - x) &&& mask w else x) = mag
   split
   · rename_i hc
-    have hko : ko = .half := by
-      simp only [Bool.and_eq_true, beq_iff_eq] at hc; exact hc.1.1.2
+    have hko : ko = .half := by simp only [Bool.and_eq_true, beq_iff_eq] at hc; exact hc.1.1.2
     subst hko; exact infOf_lt .half _
   · exact ofIntR_lt (rndFor_lt ko) _ _
 
@@ -243,99 +209,66 @@ private theorem intBits_lt {w : Nat} (hw : w ≤ 64) (v : Int) :
   unfold intBits
   have hpow : 2 ^ w ≤ 2 ^ 64 := Nat.pow_le_pow_right (by omega) hw
   have h1 : (v % (2 ^ w : Int)).toNat < 2 ^ w := by
-    have hp : (0 : Int) < (2 : Int) ^ w := by
-      have := Nat.two_pow_pos w; exact_mod_cast this
-    have hlt : v % (2 : Int) ^ w < (2 : Int) ^ w := Int.emod_lt_of_pos v hp
-    have hge : 0 ≤ v % (2 : Int) ^ w := Int.emod_nonneg v (by omega)
-    have hcast : ((2 ^ w : Nat) : Int) = (2 : Int) ^ w := by simp
-    rw [← hcast] at hlt
+    have hp : (0 : Int) < (2 : Int) ^ w := by exact_mod_cast Nat.two_pow_pos w
+    have hlt := Int.emod_lt_of_pos v hp
+    have hge := Int.emod_nonneg v (Int.ne_of_gt hp)
+    rw [show (2 : Int) ^ w = ((2 ^ w : Nat) : Int) by simp] at hlt
     exact (Int.toNat_lt hge).mpr hlt
-  rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le h1 hpow)]
-  exact h1
+  rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le h1 hpow)]; exact h1
 
 private theorem fptoi_lt (s : Bool) {w : Nat} (hw : w ≤ 64) (k : FKind) (a : UInt64) :
     ((fptoi s w k a).getD 0).toNat < 2 ^ w := by
   unfold fptoi
   cases truncI k a with
-  | none =>
-    simp only [Option.getD_none, UInt64.toNat_zero]
-    exact Nat.two_pow_pos w
+  | none => simp only [Option.getD_none, UInt64.toNat_zero]; exact Nat.two_pow_pos w
   | some v =>
     dsimp only
     generalize (if s = true then decide (-(2 ^ (w - 1) : Int) ≤ v) && decide (v < 2 ^ (w - 1))
       else decide (0 ≤ v) && decide (v < 2 ^ w)) = ok
     split
     · exact intBits_lt hw v
-    · simp only [Option.getD_none, UInt64.toNat_zero]
-      exact Nat.two_pow_pos w
+    · simp only [Option.getD_none, UInt64.toNat_zero]; exact Nat.two_pow_pos w
 
 private theorem fsat_lt (s : Bool) {w : Nat} (hw : w ≤ 64) (k : FKind) (ftz : Bool) (a : UInt64) :
     (fsat s w k ftz a).toNat < 2 ^ w := by
   unfold fsat; dsimp only; split
-  · rename_i h1
-    have hw1 : w = 1 := beq_iff_eq.mp h1
-    subst hw1
-    split <;> decide
+  · rename_i h1; obtain rfl : w = 1 := beq_iff_eq.mp h1; split <;> decide
   · exact intBits_lt hw _
 
 private theorem minmax_lt (isMax tieFirst : Bool) (k : FKind) (ftz : Bool) {a b : UInt64}
     (ha : a.toNat < 2 ^ k.bits) (hb : b.toNat < 2 ^ k.bits) :
     (minmax isMax tieFirst k ftz a b).toNat < 2 ^ k.bits := by
-  unfold minmax
-  repeat (first | dsimp only | split | exact ha | exact hb)
+  unfold minmax; fbound
 
 private theorem roundInt_lt (m : RMode) (k : FKind) {a : UInt64} (ha : a.toNat < 2 ^ k.bits) :
     (roundInt m k a).toNat < 2 ^ k.bits := by
   unfold roundInt; dsimp only; split
   · exact ha
-  · have hbody : ∀ (R : UInt64),
+  · have hbody : ∀ R : UInt64,
         (if (R == 0) = true then (if (m == .away) = true then (0 : UInt64) else zeroOf k (neg k a))
          else roundE k (neg k a) R 0 false).toNat < 2 ^ k.bits := by
-      intro R; split
-      · split
-        · simp only [UInt64.toNat_zero]; exact Nat.two_pow_pos _
-        · exact zeroOf_lt k _
-      · exact roundE_lt k ..
+      intro R; split; (split; exact zero_lt k; exact zeroOf_lt k _); exact roundE_lt k ..
     exact hbody _
 
 private theorem roundOp_lt (m : RMode) (kn : Bool) (k : FKind) (ftz : Bool) {a : UInt64}
     (ha : a.toNat < 2 ^ k.bits) : (roundOp m kn k ftz a).bits.toNat < 2 ^ k.bits := by
-  unfold roundOp; split
-  · split
-    · exact ha
-    · exact qnan_lt k
-  · dsimp only
-    have hf := fz32_lt k ftz ha
-    split
-    · exact hf
-    · exact roundInt_lt m k hf
+  unfold roundOp; have hf := fz32_lt k ftz ha; fbound; exact roundInt_lt m k hf
 
 private theorem saturate_lt (k : FKind) (ftz : Bool) {a : UInt64} (ha : a.toNat < 2 ^ k.bits) :
     (saturate k ftz a).toNat < 2 ^ k.bits := by
-  unfold saturate; split
-  · simp only [UInt64.toNat_zero]; exact Nat.two_pow_pos _
-  · dsimp only; split
-    · simp only [UInt64.toNat_zero]; exact Nat.two_pow_pos _
-    · split
-      · exact one_lt k
-      · exact fz32_lt k ftz ha
+  unfold saturate; fbound; exact fz32_lt k ftz ha
 
 private theorem sqrt_lt (k : FKind) (ftz : Bool) {a : UInt64} (ha : a.toNat < 2 ^ k.bits) :
     (AIRLean.Sem.Float.sqrt k ftz a).bits.toNat < 2 ^ k.bits := by
   cases k with
   | double => exact UInt64.toNat_lt _
   | half | bfloat | float =>
-    unfold AIRLean.Sem.Float.sqrt; dsimp only
     exact fz32_lt _ ftz (sqrtR_lt (rndFor_lt _) (fz32_lt _ ftz ha))
 
 private theorem fdim_lt (k : FKind) (ftz : Bool) {a b : UInt64}
     (ha : a.toNat < 2 ^ k.bits) (hb : b.toNat < 2 ^ k.bits) :
     (fdim k ftz a b).bits.toNat < 2 ^ k.bits := by
-  unfold fdim; dsimp only; split
-  · exact qnan_lt k
-  · split
-    · exact wrapBin_lt .sub k ftz ha hb
-    · simp only [UInt64.toNat_zero]; exact Nat.two_pow_pos _
+  unfold fdim; fbound; exact wrapBin_lt .sub k ftz ha hb
 
 private theorem fmod_lt (k : FKind) (ftz : Bool) {a b : UInt64}
     (ha : a.toNat < 2 ^ k.bits) (hb : b.toNat < 2 ^ k.bits) :
@@ -349,9 +282,7 @@ private theorem fmod_lt (k : FKind) (ftz : Bool) {a b : UInt64}
 
 private theorem step_lt (k : FKind) (ftz : Bool) (a b : UInt64) :
     (Float.step k ftz a b).toNat < 2 ^ k.bits := by
-  unfold Float.step; split
-  · simp only [UInt64.toNat_zero]; exact Nat.two_pow_pos _
-  · exact one_lt k
+  unfold Float.step; fbound
 
 /-- Every opaque operation produces a `UInt64` strictly below `2 ^ o.width` when `o.width ≤ 64`
 and its operands fit in their `o.argWidth`. -/

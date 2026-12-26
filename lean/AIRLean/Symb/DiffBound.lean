@@ -69,27 +69,16 @@ theorem checkChain_sound (cs : Array DiffConstraint) (env : Nat → Int)
     (hsat : ∀ c ∈ cs.toList, env c.lhs - env c.rhs ≤ c.bound) :
     ∀ (idxs : List Nat) (cur : Nat) (acc : Int) (endVar : Nat) (total : Int),
       checkChain cs cur acc idxs = some (endVar, total) →
-      env cur - env endVar ≤ total - acc := by
-  intro idxs
-  induction idxs with
-  | nil =>
-    intro cur acc endVar total h
-    simp only [checkChain, Option.some.injEq, Prod.mk.injEq] at h
-    rcases h with ⟨rfl, rfl⟩
-    omega
-  | cons idx rest ih =>
-    intro cur acc endVar total h
+      env cur - env endVar ≤ total - acc
+  | [], _, _, _, _, h => by simp only [checkChain] at h; grind
+  | idx :: rest, cur, acc, endVar, total, h => by
     simp only [checkChain] at h
     split at h
     · next hlt =>
       split at h
-      · next hEq =>
-        have hCur : cs[idx].lhs = cur := beq_iff_eq.mp hEq
-        have hMem : cs[idx] ∈ cs.toList := Array.getElem_mem_toList hlt
-        have hEdge : env cs[idx].lhs - env cs[idx].rhs ≤ cs[idx].bound := hsat _ hMem
-        have hRest := ih cs[idx].rhs (acc + cs[idx].bound) endVar total h
-        rw [hCur] at hEdge
-        omega
+      · have hEdge := hsat _ (Array.getElem_mem_toList hlt)
+        have hRest := checkChain_sound cs env hsat rest cs[idx].rhs (acc + cs[idx].bound) endVar total h
+        grind
       · cases h
     · cases h
 
@@ -101,26 +90,17 @@ theorem checkNegCycleB_unsat (cs : Array DiffConstraint) (cert : DiffCycleCert)
     ¬ ∃ env : Nat → Int, ∀ c ∈ cs.toList, env c.lhs - env c.rhs ≤ c.bound := by
   rintro ⟨env, hsat⟩
   cases cert with
-  | nil =>
-    simp [checkNegCycleB] at h
+  | nil => simp [checkNegCycleB] at h
   | cons idx rest =>
     simp only [checkNegCycleB] at h
     split at h
     · next hlt =>
-      have hMem0 : cs[idx] ∈ cs.toList := Array.getElem_mem_toList hlt
-      have hEdge0 : env cs[idx].lhs - env cs[idx].rhs ≤ cs[idx].bound := hsat _ hMem0
+      have hEdge0 := hsat _ (Array.getElem_mem_toList hlt)
       cases hChain : checkChain cs cs[idx].rhs cs[idx].bound rest with
-      | none =>
-        rw [hChain] at h
-        cases h
+      | none => rw [hChain] at h; cases h
       | some p =>
-        rcases p with ⟨endVar, total⟩
-        rw [hChain] at h
-        simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
-        rcases h with ⟨hClose, hNeg⟩
-        have hRest := checkChain_sound cs env hsat rest cs[idx].rhs cs[idx].bound endVar total hChain
-        rw [hClose] at hRest
-        omega
+        have hRest := checkChain_sound cs env hsat rest cs[idx].rhs cs[idx].bound p.1 p.2 hChain
+        grind
     · cases h
 
 /-- Equivalent universally-quantified form of `checkNegCycleB_unsat`. -/
@@ -235,21 +215,7 @@ def findNegCycle? (cs : Array DiffConstraint) : Option DiffCycleCert :=
 theorem findNegCycle?_check (cs : Array DiffConstraint) (cert : DiffCycleCert)
     (h : findNegCycle? cs = some cert) :
     checkNegCycleB cs cert = true := by
-  unfold findNegCycle? at h
-  dsimp only at h
-  split at h
-  · cases h
-  · split at h
-    · cases h
-    · split at h
-      · cases h
-      · split at h
-        · cases h
-        · split at h
-          · next hChk =>
-            cases h
-            exact hChk
-          · cases h
+  unfold findNegCycle? at h; dsimp only at h; grind
 
 /-- End-to-end certified UNSAT theorem for `findNegCycle?`. -/
 theorem findNegCycle?_unsat (cs : Array DiffConstraint) (cert : DiffCycleCert)

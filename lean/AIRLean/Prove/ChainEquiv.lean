@@ -1,5 +1,4 @@
 import AIRLean.Prove.ChainEquivDefs
-import AIRLean.Prove.RelSim
 
 /-!
 # Sequential Multi-Dispatch Fusion Equivalence Verifier (`AIRLean.Prove.ChainEquiv`)
@@ -151,6 +150,12 @@ theorem scratchElim_obsEq {V : Type} {obs scratch : List BufId}
   have hne : b ≠ s := fun heq => hnot (heq ▸ hs)
   simp [hne]
 
+private theorem checkChainFusionCert_components {cert : ChainFusionCert}
+    (h : checkChainFusionCert cert = true) :
+    allStepsSafe cert.baseSteps = true ∧ allStepsSafe cert.fusedSteps = true ∧ cert.equivVerified = true := by
+  simp only [checkChainFusionCert, Bool.and_eq_true] at h
+  exact ⟨h.1.1.2, h.1.2, h.2⟩
+
 /-- **Soundness of `ChainFusionCert`**: a verified fusion certificate (`checkChainFusionCert cert = true`)
 together with a sound semantic witness guarantees `ChainEquiv cert.obsOutBufs baseChain fusedChain`
 (observable output equality on ALL inputs and safety of all steps in both chains). -/
@@ -158,13 +163,11 @@ theorem chainEquiv_sound {V : Type} {cert : ChainFusionCert}
     (hchk : checkChainFusionCert cert = true)
     (w : ChainFusionWitness V cert) :
     ChainEquiv cert.obsOutBufs w.baseChain w.fusedChain := by
-  unfold checkChainFusionCert at hchk
-  simp only [Bool.and_eq_true] at hchk
-  obtain ⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hbaseSafe⟩, hfusedSafe⟩, hequiv⟩ := hchk
-  intro m
-  refine ⟨?_, ?_, w.equivSound hequiv m⟩
-  · exact runChain_safe_of_all w.baseChain ⟨m, true⟩ rfl (w.baseSafeSound hbaseSafe)
-  · exact runChain_safe_of_all w.fusedChain ⟨m, true⟩ rfl (w.fusedSafeSound hfusedSafe)
+  obtain ⟨hbaseSafe, hfusedSafe, hequiv⟩ := checkChainFusionCert_components hchk
+  exact fun m =>
+    ⟨runChain_safe_of_all w.baseChain ⟨m, true⟩ rfl (w.baseSafeSound hbaseSafe),
+     runChain_safe_of_all w.fusedChain ⟨m, true⟩ rfl (w.fusedSafeSound hfusedSafe),
+     w.equivSound hequiv m⟩
 
 /-- **Conjoined safety obligation (`chainSafety_conjoined`)**: any unsafe intermediate step in either
 `baseSteps` or `fusedSteps` (`safetyOk = false`) unconditionally fails `checkChainFusionCert`. -/
@@ -172,21 +175,10 @@ theorem chainSafety_conjoined (cert : ChainFusionCert)
     (hbad : (∃ s ∈ cert.baseSteps, s.safetyOk = false) ∨
             (∃ s ∈ cert.fusedSteps, s.safetyOk = false)) :
     checkChainFusionCert cert = false := by
-  cases h : checkChainFusionCert cert with
-  | false => rfl
-  | true =>
-    exfalso
-    unfold checkChainFusionCert at h
-    simp only [Bool.and_eq_true] at h
-    obtain ⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hbase⟩, hfused⟩, _⟩ := h
-    unfold allStepsSafe at hbase hfused
-    rw [List.all_eq_true] at hbase hfused
-    rcases hbad with ⟨s, hs, hsf⟩ | ⟨s, hs, hsf⟩
-    · have ht := hbase s hs
-      rw [hsf] at ht
-      cases ht
-    · have ht := hfused s hs
-      rw [hsf] at ht
-      cases ht
+  apply Bool.eq_false_iff.mpr
+  intro h
+  obtain ⟨hbase, hfused, _⟩ := checkChainFusionCert_components h
+  simp only [allStepsSafe, List.all_eq_true] at hbase hfused
+  rcases hbad with ⟨s, hs, hsf⟩ | ⟨s, hs, hsf⟩ <;> grind
 
 end AIRLean.Prove.ChainEquiv

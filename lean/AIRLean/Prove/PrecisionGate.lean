@@ -57,35 +57,30 @@ private theorem lookupTaint_isSome_of_mem {env : List TaintEntry} {e : TaintEntr
   induction env with
   | nil => cases h
   | cons a rest ih =>
-    unfold lookupTaint
-    simp only [List.find?_cons]
-    by_cases heq : (a.1 == e.1) = true
-    · exact ⟨(a.2.1, a.2.2), by simp [heq]⟩
-    · have hne : (a.1 == e.1) = false := by cases h1 : (a.1 == e.1) <;> simp_all
-      simp only [hne]
-      cases h with
-      | head => simp at heq
-      | tail _ hmem => exact ih hmem
+    unfold lookupTaint; simp only [List.find?_cons]
+    cases heq : (a.1 == e.1)
+    · cases h with | head => simp at heq | tail _ hmem => exact ih hmem
+    · exact ⟨(a.2.1, a.2.2), rfl⟩
+
+private theorem lookupTaint_propagate_of_seed {fuel : Nat} {instrs : List Instr}
+    {seeds : List TaintEntry} {e : TaintEntry} (h : e ∈ seeds) :
+    ∃ v, lookupTaint (propagateTaint fuel instrs seeds) e.1 = some v :=
+  let ⟨v, hv⟩ := lookupTaint_isSome_of_mem h
+  ⟨v, lookupTaint_propagateTaint_some fuel instrs hv⟩
+
+private theorem findSome?_lookupVal_nil (xs : List Value) :
+    xs.findSome? (lookupVal []) = none :=
+  List.findSome?_eq_none_iff.mpr fun v _ => by cases v <;> simp [lookupVal, lookupTaint]
 
 private theorem propagateTaint_nil (fuel : Nat) (instrs : List Instr) :
     propagateTaint fuel instrs [] = [] := by
   induction fuel with
   | zero => rfl
-  | succ k ih =>
-    simp only [propagateTaint]
+  | succ _ ih =>
     have hstep : stepTaint instrs [] = [] := by
-      unfold stepTaint
-      rw [List.nil_append, List.filterMap_eq_nil_iff]
-      intro i _
-      have hnone : (propOperands i.op).findSome? (lookupVal []) = none := by
-        rw [List.findSome?_eq_none_iff]
-        intro v _
-        cases v <;> simp [lookupVal, lookupTaint]
-      cases hres : i.res with
-      | none => rfl
-      | some r => simp [lookupTaint, hnone]
-    rw [hstep]
-    exact ih
+      rw [stepTaint, List.nil_append, List.filterMap_eq_nil_iff]
+      intro i _; cases i.res <;> simp [lookupTaint, findSome?_lookupVal_nil]
+    simp only [propagateTaint, hstep, ih]
 
 private theorem findSome?_isSome_of_mem {α β : Type} {xs : List α} {f : α → Option β}
     {a : α} {b : β} (ha : a ∈ xs) (hf : f a = some b) :
@@ -106,6 +101,14 @@ theorem precGateOk_iff_no_findings (fn : Function) (fuel : Nat := defaultFuel) :
     precGateOk fn fuel = true ↔ analyzeFunction fn fuel = [] := by
   simp [precGateOk, List.isEmpty_iff]
 
+private theorem flatMap_filterMap_empty_absurd {α β γ : Type} {xs : List α} {g : α → List β}
+    {f : α → β → Option γ} {a : α} {b : β} {c : γ}
+    (hemp : xs.flatMap (fun x => (g x).filterMap (f x)) = [])
+    (ha : a ∈ xs) (hb : b ∈ g a) (hc : f a b = some c) : False := by
+  have hmem : c ∈ xs.flatMap (fun x => (g x).filterMap (f x)) :=
+    List.mem_flatMap.mpr ⟨a, ha, List.mem_filterMap.mpr ⟨b, hb, hc⟩⟩
+  rw [hemp] at hmem; cases hmem
+
 /-- **Completeness on direct loop-carried narrowing**: if `precGateOk fn fuel = true`, then no
 loop-interior `fptrunc` to `half`/`bfloat` directly feeds a loop-carried `phi` back-edge in `fn`. -/
 theorem precGateOk_clean_no_narrow_loop {fn : Function} {fuel : Nat}
@@ -121,47 +124,25 @@ theorem precGateOk_clean_no_narrow_loop {fn : Function} {fuel : Nat}
     {ty : Ty} {predLbl : String}
     (hinc : (Value.local r ty, predLbl) ∈ inc)
     (hback : isBackEdge fn predLbl bPhi.label = true) : False := by
-  have hempty : analyzeFunction fn fuel = [] := (precGateOk_iff_no_findings fn fuel).mp hok
-  unfold analyzeFunction at hempty
-  have hloopEmpty :
-      findNarrowLoopAccum fn (propagateTaint fuel (allInstrs fn) (loopTruncSeeds fn)) = [] := by
-    exact (List.append_eq_nil_iff.mp hempty).1
-  have hseedMem : (r, fk, iTrunc.line) ∈ loopTruncSeeds fn := by
-    unfold loopTruncSeeds
-    rw [List.mem_flatMap]
-    refine ⟨bTrunc, hbTrunc, ?_⟩
-    simp only [hInLoop, ↓reduceIte, seedsInBlock, List.mem_filterMap]
-    exact ⟨iTrunc, hiTrunc, by simp [hres, hcast]⟩
-  obtain ⟨v0, hv0⟩ := lookupTaint_isSome_of_mem hseedMem
-  have hv1 : lookupTaint (propagateTaint fuel (allInstrs fn) (loopTruncSeeds fn)) r = some v0 :=
-    lookupTaint_propagateTaint_some fuel (allInstrs fn) hv0
+  have hloopEmpty := (List.append_eq_nil_iff.mp ((precGateOk_iff_no_findings fn fuel).mp hok)).1
+  have hseedMem : (r, fk, iTrunc.line) ∈ loopTruncSeeds fn :=
+    List.mem_flatMap.mpr ⟨bTrunc, hbTrunc, by
+      simp only [hInLoop, ↓reduceIte, seedsInBlock, List.mem_filterMap]
+      exact ⟨iTrunc, hiTrunc, by simp [hres, hcast]⟩⟩
+  obtain ⟨v0, hv1⟩ := lookupTaint_propagate_of_seed (fuel := fuel) (instrs := allInstrs fn) hseedMem
+  dsimp only at hv1
   let loopTaint := propagateTaint fuel (allInstrs fn) (loopTruncSeeds fn)
   let fBack : Value × String → Option (FKind × Nat × String) := fun p =>
-    if isBackEdge fn p.2 bPhi.label then
-      (lookupVal loopTaint p.1).map (fun x => (x.1, x.2, p.2))
-    else none
-  have hval : fBack (Value.local r ty, predLbl) = some (v0.1, v0.2, predLbl) := by
-    simp only [fBack, hback, ↓reduceIte, lookupVal, loopTaint, hv1, Option.map_some]
-  obtain ⟨⟨fk', tLine', pLbl'⟩, hfs⟩ := findSome?_isSome_of_mem (f := fBack) hinc hval
-  have hmem :
-      PrecisionFinding.mk fn.name bPhi.label iPhi.line .narrowLoopAccum fk' tLine'
-        s!"loop-carried phi from %{pLbl'} narrowed to {fkindLabel fk'} at line {tLine'}"
-      ∈ findNarrowLoopAccum fn loopTaint := by
-    unfold findNarrowLoopAccum
-    rw [List.mem_flatMap]
-    refine ⟨bPhi, hbPhi, ?_⟩
-    rw [List.mem_filterMap]
-    refine ⟨iPhi, hiPhi, ?_⟩
-    unfold checkLoopPhiInstr
-    rw [hphi]
+    if isBackEdge fn p.2 bPhi.label then (lookupVal loopTaint p.1).map (fun x => (x.1, x.2, p.2)) else none
+  obtain ⟨⟨fk', tLine', pLbl'⟩, hfs⟩ := findSome?_isSome_of_mem (f := fBack) (b := (v0.1, v0.2, predLbl)) hinc
+    (by simp only [fBack, hback, ↓reduceIte, lookupVal, loopTaint, hv1, Option.map_some])
+  exact flatMap_filterMap_empty_absurd hloopEmpty hbPhi hiPhi (by
+    unfold checkLoopPhiInstr; rw [hphi]; dsimp only
     change (match inc.findSome? fBack with
-      | some (fk, tLine, predLbl) =>
-        some (PrecisionFinding.mk fn.name bPhi.label iPhi.line .narrowLoopAccum fk tLine
+      | some (fk, tLine, predLbl) => some (PrecisionFinding.mk fn.name bPhi.label iPhi.line .narrowLoopAccum fk tLine
           s!"loop-carried phi from %{predLbl} narrowed to {fkindLabel fk} at line {tLine}")
       | none => none) = _
-    rw [hfs]
-  rw [hloopEmpty] at hmem
-  cases hmem
+    rw [hfs])
 
 /-- **Completeness on direct `exp`/`exp2`/reciprocal/`fdiv` narrowing**: if `precGateOk fn fuel = true`,
 then no `fptrunc` to `half`/`bfloat` directly feeds an `exp`/`exp2`/reciprocal/`fdiv` instruction. -/
@@ -175,38 +156,14 @@ theorem precGateOk_clean_no_narrow_exp {fn : Function} {fuel : Nat}
     {iUse : Instr} (hiUse : iUse ∈ bUse.instrs.toList)
     {ty : Ty}
     (harg : Value.local r ty ∈ expOrNormOperands iUse.op) : False := by
-  have hempty : analyzeFunction fn fuel = [] := (precGateOk_iff_no_findings fn fuel).mp hok
-  unfold analyzeFunction at hempty
-  have hexpEmpty :
-      findNarrowExpInput fn (propagateTaint fuel (allInstrs fn) (allTruncSeeds fn)) = [] := by
-    exact (List.append_eq_nil_iff.mp hempty).2
-  have hseedMem : (r, fk, iTrunc.line) ∈ allTruncSeeds fn := by
-    unfold allTruncSeeds
-    rw [List.mem_flatMap]
-    refine ⟨bTrunc, hbTrunc, ?_⟩
-    simp only [seedsInBlock, List.mem_filterMap]
-    exact ⟨iTrunc, hiTrunc, by simp [hres, hcast]⟩
-  obtain ⟨v0, hv0⟩ := lookupTaint_isSome_of_mem hseedMem
-  have hv1 : lookupTaint (propagateTaint fuel (allInstrs fn) (allTruncSeeds fn)) r = some v0 :=
-    lookupTaint_propagateTaint_some fuel (allInstrs fn) hv0
-  let allTaint := propagateTaint fuel (allInstrs fn) (allTruncSeeds fn)
-  have hval : lookupVal allTaint (Value.local r ty) = some v0 := by
-    simpa [lookupVal, allTaint] using hv1
-  obtain ⟨⟨fk', tLine'⟩, hfs⟩ := findSome?_isSome_of_mem harg hval
-  have hmem :
-      PrecisionFinding.mk fn.name bUse.label iUse.line .narrowExpInput fk' tLine'
-        s!"{match iUse.op with | .call callee _ _ _ => callee | .bin .fdiv _ _ => "fdiv" | _ => "op"} receives value narrowed to {fkindLabel fk'} at line {tLine'}"
-      ∈ findNarrowExpInput fn allTaint := by
-    unfold findNarrowExpInput
-    rw [List.mem_flatMap]
-    refine ⟨bUse, hbUse, ?_⟩
-    rw [List.mem_filterMap]
-    refine ⟨iUse, hiUse, ?_⟩
-    unfold checkExpInstr
-    rw [hfs]
-    rfl
-  rw [hexpEmpty] at hmem
-  cases hmem
+  have hexpEmpty := (List.append_eq_nil_iff.mp ((precGateOk_iff_no_findings fn fuel).mp hok)).2
+  have hseedMem : (r, fk, iTrunc.line) ∈ allTruncSeeds fn :=
+    List.mem_flatMap.mpr ⟨bTrunc, hbTrunc, List.mem_filterMap.mpr ⟨iTrunc, hiTrunc, by simp [hres, hcast]⟩⟩
+  obtain ⟨v0, hv1⟩ := lookupTaint_propagate_of_seed (fuel := fuel) (instrs := allInstrs fn) hseedMem
+  dsimp only at hv1
+  obtain ⟨⟨fk', tLine'⟩, hfs⟩ := findSome?_isSome_of_mem
+    (f := lookupVal (propagateTaint fuel (allInstrs fn) (allTruncSeeds fn))) harg (by simpa [lookupVal] using hv1)
+  exact flatMap_filterMap_empty_absurd hexpEmpty hbUse hiUse (by unfold checkExpInstr; rw [hfs])
 
 private theorem checkLoopPhiInstr_nil (fn : Function) (blkLbl : String) (i : Instr) :
     checkLoopPhiInstr fn blkLbl [] i = none := by
@@ -214,25 +171,15 @@ private theorem checkLoopPhiInstr_nil (fn : Function) (blkLbl : String) (i : Ins
   cases i.op with
   | phi inc =>
     have hnone : inc.findSome? (fun p =>
-        if isBackEdge fn p.2 blkLbl then
-          (lookupVal [] p.1).map (fun x => (x.1, x.2, p.2))
-        else none) = none := by
-      rw [List.findSome?_eq_none_iff]
-      intro p _
-      split
-      · cases p.1 <;> simp [lookupVal, lookupTaint]
-      · rfl
+        if isBackEdge fn p.2 blkLbl then (lookupVal [] p.1).map (fun x => (x.1, x.2, p.2)) else none) = none :=
+      List.findSome?_eq_none_iff.mpr fun p _ => by
+        split <;> first | rfl | (cases p.1 <;> simp [lookupVal, lookupTaint])
     simp only [hnone]
   | _ => rfl
 
 private theorem checkExpInstr_nil (fn : Function) (blkLbl : String) (i : Instr) :
     checkExpInstr fn blkLbl [] i = none := by
-  unfold checkExpInstr
-  have hnone : (expOrNormOperands i.op).findSome? (lookupVal []) = none := by
-    rw [List.findSome?_eq_none_iff]
-    intro v _
-    cases v <;> simp [lookupVal, lookupTaint]
-  simp only [hnone]
+  simp only [checkExpInstr, findSome?_lookupVal_nil]
 
 /-- **Zero false leads without narrowing casts**: any function containing no `fptrunc` to
 `half`/`bfloat` always passes `precGateOk`. -/
@@ -240,41 +187,15 @@ theorem no_narrow_fptrunc_implies_precGateOk {fn : Function} (fuel : Nat := defa
     (hno : ∀ b ∈ fn.blocks.toList, ∀ i ∈ b.instrs.toList, isNarrowingCast i.op = none) :
     precGateOk fn fuel = true := by
   rw [precGateOk_iff_no_findings fn fuel]
-  have hseedsNil : ∀ b ∈ fn.blocks.toList, seedsInBlock b = [] := by
-    intro b hb
-    unfold seedsInBlock
-    rw [List.filterMap_eq_nil_iff]
-    intro i hi
-    simp [hno b hb i hi]
-  have hloopNil : loopTruncSeeds fn = [] := by
-    unfold loopTruncSeeds
-    rw [List.flatMap_eq_nil_iff]
-    intro b hb
-    split
-    · exact hseedsNil b hb
-    · rfl
-  have hallNil : allTruncSeeds fn = [] := by
-    unfold allTruncSeeds
-    rw [List.flatMap_eq_nil_iff]
-    exact hseedsNil
-  unfold analyzeFunction
-  dsimp only
-  rw [hloopNil, hallNil, propagateTaint_nil]
-  have h1 : findNarrowLoopAccum fn [] = [] := by
-    unfold findNarrowLoopAccum
-    rw [List.flatMap_eq_nil_iff]
-    intro b _
-    rw [List.filterMap_eq_nil_iff]
-    intro i _
-    exact checkLoopPhiInstr_nil fn b.label i
-  have h2 : findNarrowExpInput fn [] = [] := by
-    unfold findNarrowExpInput
-    rw [List.flatMap_eq_nil_iff]
-    intro b _
-    rw [List.filterMap_eq_nil_iff]
-    intro i _
-    exact checkExpInstr_nil fn b.label i
-  rw [h1, h2]
-  rfl
+  have hseedsNil : ∀ b ∈ fn.blocks.toList, seedsInBlock b = [] := fun b hb =>
+    List.filterMap_eq_nil_iff.mpr fun i hi => by simp [hno b hb i hi]
+  have hloopNil : loopTruncSeeds fn = [] :=
+    List.flatMap_eq_nil_iff.mpr fun b hb => by split; exact hseedsNil b hb; rfl
+  have hallNil : allTruncSeeds fn = [] := List.flatMap_eq_nil_iff.mpr hseedsNil
+  have h1 : findNarrowLoopAccum fn [] = [] :=
+    List.flatMap_eq_nil_iff.mpr fun b _ => List.filterMap_eq_nil_iff.mpr fun i _ => checkLoopPhiInstr_nil fn b.label i
+  have h2 : findNarrowExpInput fn [] = [] :=
+    List.flatMap_eq_nil_iff.mpr fun b _ => List.filterMap_eq_nil_iff.mpr fun i _ => checkExpInstr_nil fn b.label i
+  simp only [analyzeFunction, hloopNil, hallNil, propagateTaint_nil, h1, h2, List.append_nil]
 
 end AIRLean.Prove

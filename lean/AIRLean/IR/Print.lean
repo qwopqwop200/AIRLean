@@ -98,9 +98,6 @@ def bare (v : Value) (resolve : Ty → Ty := id) : String := bareAux 10000 v res
 
 def typed (v : Value) (resolve : Ty → Ty := id) : String := typedAux 10000 v resolve
 
-/-- A constant expression of type `t`. -/
-def cexpr (t : Ty) (e : ConstExpr) (resolve : Ty → Ty := id) : String := cexprAux 10000 t e resolve
-
 def flags (fl : Flags) : String := String.join (fl.map (" " ++ ·))
 
 def align : Option Nat → String

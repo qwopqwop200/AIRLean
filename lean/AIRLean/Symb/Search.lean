@@ -213,8 +213,6 @@ def airEnv (L : Layout) (ftz : Bool) (allocs : Std.HashMap Nat (Nat × ByteArray
   fixed a := ((allocs.get? a).map (!·.2.2.isEmpty)).getD false
   layout := L
 
-def AIR_KINDS : List String := ["oob-read", "oob-write", "div-by-zero", "int-overflow", "dead-object"]
-
 /-- The formula of the claim that thread (tg, lid) reaches `kind` at `line`, from the AIR
 (`air_claim` of tests/symb_ref/lean.py and `symbcheck --air`'s `Air.build`); none when Lean's evaluator cannot build it. -/
 def airFormula (inp : Input) (kind : String) (line : Nat) (tg lid : Array Nat) :

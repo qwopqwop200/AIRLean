@@ -671,51 +671,6 @@ private def runHostJson (explicitBin? : Option String) (args : Array String) :
     catch e =>
       pure (.error s!"failed to execute airlean-metal-host: {e}")
 
-/-- Query native Apple Metal device capabilities via `airlean-metal-host --info`. -/
-def queryDeviceInfo (explicitBin? : Option String := none) : IO (Except String MetalDeviceInfo) := do
-  match ← runHostJson explicitBin? #["--info"] with
-  | .error e => pure (.error e)
-  | .ok (j, _, _) => pure (MetalDeviceInfo.fromJson j)
-
-/-- Execute a compute dispatch replay via `airlean-metal-host --replay <spec.json>`. -/
-def runReplay (spec : ReplaySpec) (explicitBin? : Option String := none) :
-    IO (Except String ReplayResult) := do
-  match ← locateMetalHost explicitBin? with
-  | none => pure (.error missingHostErr)
-  | some hostBin =>
-    let tmpDir ← IO.FS.createTempDir
-    let specPath := tmpDir / "replay_spec.json"
-    try
-      IO.FS.writeFile specPath (spec.toJson.compress ++ "\n")
-      let out ← IO.Process.output {
-        cmd := hostBin.toString
-        args := #["--replay", specPath.toString]
-      }
-      let trimmed := out.stdout.trimAscii.toString
-      if trimmed.isEmpty then
-        let errTxt := out.stderr.trimAscii.toString
-        let msg :=
-          if errTxt.isEmpty then s!"airlean-metal-host --replay exited with status {out.exitCode}"
-          else errTxt
-        pure (.error msg)
-      else
-        match AIRLean.Verdict.JsonLax.parse trimmed with
-        | .error e => pure (.error s!"invalid JSON from airlean-metal-host --replay: {e}")
-        | .ok j =>
-          match ReplayResult.fromJson j with
-          | .error e => pure (.error e)
-          | .ok res =>
-            let mergedSv :=
-              if spec.shaderValidation && res.shaderValidationStderr.isEmpty && !out.stderr.isEmpty then
-                out.stderr
-              else
-                res.shaderValidationStderr
-            pure (.ok { res with shaderValidationStderr := mergedSv })
-    catch e =>
-      pure (.error s!"failed to execute airlean-metal-host --replay: {e}")
-    finally
-      try IO.FS.removeDirAll tmpDir catch _ => pure ()
-
 /-- Execute an inline MSL weak-memory litmus kernel via `airlean-metal-host --litmus <spec.json>`. -/
 def runLitmus (spec : LitmusRunSpec) (explicitBin? : Option String := none) :
     IO (Except String LitmusRunResult) := do

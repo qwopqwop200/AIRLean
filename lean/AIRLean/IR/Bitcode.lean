@@ -88,10 +88,6 @@ structure BitReader where
 def BitReader.ofBytes (data : ByteArray) (startBit : Nat := 0) : BitReader :=
   { data := data, bitPos := startBit, bitEnd := data.size * 8 }
 
-/-- Bounds invariant for a `BitReader`. -/
-def BitReader.InBounds (br : BitReader) : Prop :=
-  br.bitPos ≤ br.bitEnd ∧ br.bitEnd ≤ br.data.size * 8
-
 /-- Tail-recursive LSB-first reader of `rem` bits starting at `pos`. -/
 def readBitsLoop : Nat → ByteArray → Nat → Nat → Nat → Nat
   | 0, _, _, _, acc => acc
@@ -790,9 +786,6 @@ def decode (bytes : ByteArray) : Except String BitcodeModule :=
     match decodeLoop fuel br [] {} with
     | .error e => .error e
     | .ok st => .ok (finalizeModule wrapper.isSome wrapper st)
-
-/-- Alias for `decode`. -/
-abbrev decodeBitcode := decode
 
 /-! ## Proved Invariants & Soundness Theorems -/
 

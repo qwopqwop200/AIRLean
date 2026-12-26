@@ -1,4 +1,5 @@
 import AIRLean.JsonUtil
+import AIRLean.Report.Formats
 
 /-!
 # Pure Lean 4 Operational Recording Diagnostics (`AIRLean.Report.Diagnostics`)
@@ -27,6 +28,7 @@ reports non-tiered operational signals (`tiered = false` always):
 
 namespace AIRLean.Report.Diagnostics
 open Lean AIRLean.JsonUtil
+open AIRLean.Report.Formats (toLowerStr containsSubstr uniqueSorted)
 
 /-! ## Constants & Data Model -/
 
@@ -115,25 +117,10 @@ structure CompareResult where
   diagnostics : List Diagnostic := []
   deriving BEq, Inhabited
 
-/-! ## Pure String & Counter Helpers -/
+/-! ## Pure Counter Helpers -/
 
-private def isAsciiUpper (c : Char) : Bool := 'A' ≤ c && c ≤ 'Z'
-
-private def toLowerStr (s : String) : String :=
-  String.ofList (s.toList.map fun c => if isAsciiUpper c then Char.ofNat (c.toNat + 32) else c)
-
-private def hasSubstrChars (hay needle : List Char) : Bool :=
-  match needle with
-  | [] => true
-  | _ =>
-    match hay with
-    | [] => false
-    | _ :: rest =>
-      if needle.isPrefixOf hay then true
-      else hasSubstrChars rest needle
-
-private def containsSubstr (hay needle : String) : Bool :=
-  hasSubstrChars hay.toList needle.toList
+private def mkDiag (channel summary : String) (details : Json := Json.mkObj []) : Diagnostic :=
+  { channel, tiered := false, summary, details }
 
 private def incCounter {α : Type} [BEq α] (k : α) : List (α × Nat) → List (α × Nat)
   | [] => [(k, 1)]
@@ -149,17 +136,6 @@ private def lookupCounter {α : Type} [BEq α] (xs : List (α × Nat)) (k : α) 
 private def countList {α : Type} [BEq α] (xs : List α) : List (α × Nat) :=
   xs.foldl (fun acc x => incCounter x acc) []
 
-private def sortStrings (xs : List String) : List String :=
-  xs.mergeSort (fun a b => a ≤ b)
-
-private def dedupSorted : List String → List String
-  | [] => []
-  | [x] => [x]
-  | x :: y :: rest => if x == y then dedupSorted (y :: rest) else x :: dedupSorted (y :: rest)
-
-private def uniqueSorted (xs : List String) : List String :=
-  dedupSorted (sortStrings xs)
-
 /-! ## 1. GPU Timeout & Command-Buffer Error Diagnostics -/
 
 def isTimeoutError (code : Option Int) (err : String) : Bool :=
@@ -173,57 +149,32 @@ def gpuTimeoutDiagnostics (rec : RecordingInput) : List Diagnostic :=
   let cbDiags := rec.cbs.filterMap fun cb =>
     if isTimeoutError cb.code cb.error then
       let codeStr := match cb.code with | some c => toString c | none => "none"
-      some {
-        channel := "gpu-timeout"
-        tiered := false
-        summary := s!"command buffer {cb.cb} timed out on GPU (code={codeStr}, {cb.kernels.length} dispatch(es))"
-        details := Json.mkObj [
-          ("pid", .num cb.pid),
-          ("cb", .num cb.cb),
-          ("code", jOptInt cb.code),
-          ("error", .str cb.error),
-          ("kernels", jStrArr cb.kernels)
-        ]
-      }
+      some (mkDiag "gpu-timeout"
+        s!"command buffer {cb.cb} timed out on GPU (code={codeStr}, {cb.kernels.length} dispatch(es))"
+        (Json.mkObj [
+          ("pid", .num cb.pid), ("cb", .num cb.cb), ("code", jOptInt cb.code),
+          ("error", .str cb.error), ("kernels", jStrArr cb.kernels)]))
     else if cb.committed && !cb.completed then
-      some {
-        channel := "gpu-timeout"
-        tiered := false
-        summary := s!"committed command buffer {cb.cb} never completed before recording ended ({cb.kernels.length} dispatch(es))"
-        details := Json.mkObj [
-          ("pid", .num cb.pid),
-          ("cb", .num cb.cb),
-          ("status", .str "uncompleted"),
-          ("kernels", jStrArr cb.kernels)
-        ]
-      }
+      some (mkDiag "gpu-timeout"
+        s!"committed command buffer {cb.cb} never completed before recording ended ({cb.kernels.length} dispatch(es))"
+        (Json.mkObj [
+          ("pid", .num cb.pid), ("cb", .num cb.cb), ("status", .str "uncompleted"),
+          ("kernels", jStrArr cb.kernels)]))
     else
       match cb.code with
       | some c =>
         if c != 0 then
-          some {
-            channel := "command-buffer-error"
-            tiered := false
-            summary := s!"command buffer {cb.cb} failed with Metal error code {c} ({cb.kernels.length} dispatch(es))"
-            details := Json.mkObj [
-              ("pid", .num cb.pid),
-              ("cb", .num cb.cb),
-              ("code", .num c),
-              ("error", .str cb.error),
-              ("kernels", jStrArr cb.kernels)
-            ]
-          }
+          some (mkDiag "command-buffer-error"
+            s!"command buffer {cb.cb} failed with Metal error code {c} ({cb.kernels.length} dispatch(es))"
+            (Json.mkObj [
+              ("pid", .num cb.pid), ("cb", .num cb.cb), ("code", .num c),
+              ("error", .str cb.error), ("kernels", jStrArr cb.kernels)]))
         else none
       | none => none
   let metaDiags := rec.metaRows.filterMap fun m =>
     if m.timedOut || m.phase == "timeout" || m.phase == "gpu-timeout" then
       let label := if m.phase.isEmpty then "meta" else m.phase
-      some {
-        channel := "gpu-timeout"
-        tiered := false
-        summary := s!"recorded program timed out ({label})"
-        details := Json.mkObj [("meta", m.raw)]
-      }
+      some (mkDiag "gpu-timeout" s!"recorded program timed out ({label})" (Json.mkObj [("meta", m.raw)]))
     else none
   cbDiags ++ metaDiags
 
@@ -330,24 +281,15 @@ def resourceGrowthDiagnostics (events : List BufferEvent)
       if nearPeak && (countGrew || bytesGrew) then
         let firstMean10 := (firstSumC * 10) / n1
         let secondMean10 := (secondSumC * 10) / n2
-        some {
-          channel := "resource-growth"
-          tiered := false
-          summary :=
-            s!"live Metal buffers grew from {firstMean10 / 10}.{firstMean10 % 10} to " ++
-            s!"{secondMean10 / 10}.{secondMean10 % 10} across {nDisp} dispatches " ++
-            s!"({st.created} created, {st.released} released, {finalCount} live / {finalBytes} bytes at end)"
-          details := Json.mkObj [
-            ("pid", .num st.pid),
-            ("dispatches", .num nDisp),
-            ("created_buffers", .num st.created),
-            ("released_buffers", .num st.released),
-            ("peak_live_buffers", .num st.peakCount),
-            ("final_live_buffers", .num finalCount),
-            ("peak_live_bytes", .num st.peakBytes),
-            ("final_live_bytes", .num finalBytes)
-          ]
-        }
+        some (mkDiag "resource-growth"
+          (s!"live Metal buffers grew from {firstMean10 / 10}.{firstMean10 % 10} to " ++
+           s!"{secondMean10 / 10}.{secondMean10 % 10} across {nDisp} dispatches " ++
+           s!"({st.created} created, {st.released} released, {finalCount} live / {finalBytes} bytes at end)")
+          (Json.mkObj [
+            ("pid", .num st.pid), ("dispatches", .num nDisp),
+            ("created_buffers", .num st.created), ("released_buffers", .num st.released),
+            ("peak_live_buffers", .num st.peakCount), ("final_live_buffers", .num finalCount),
+            ("peak_live_bytes", .num st.peakBytes), ("final_live_bytes", .num finalBytes)]))
       else none
 
 /-! ## 3. Zero-Work, Threadgroup Underutilization & CB Fragmentation Diagnostics -/
@@ -667,89 +609,10 @@ theorem diagnostics_compare_refl_zero_delta (rec : RecordingInput) :
     cr.diagnostics = [] := by
   simp [compareRecordings, geomDiffsAux_refl]
 
-private theorem gpuTimeoutDiagnostics_non_tiered (rec : RecordingInput) :
-    ∀ d ∈ gpuTimeoutDiagnostics rec, d.tiered = false := by
-  intro d hd
-  simp only [gpuTimeoutDiagnostics, List.mem_append] at hd
-  rcases hd with hCb | hMeta
-  · rw [List.mem_filterMap] at hCb
-    rcases hCb with ⟨cb, _, hEq⟩
-    split at hEq
-    · cases hEq; rfl
-    · split at hEq
-      · cases hEq; rfl
-      · cases hCode : cb.code with
-        | none => simp [hCode] at hEq
-        | some c =>
-          simp only [hCode] at hEq
-          split at hEq
-          · cases hEq; rfl
-          · cases hEq
-  · rw [List.mem_filterMap] at hMeta
-    rcases hMeta with ⟨m, _, hEq⟩
-    split at hEq
-    · cases hEq; rfl
-    · cases hEq
-
-private theorem resourceGrowthDiagnostics_non_tiered (events : List BufferEvent) :
-    ∀ d ∈ resourceGrowthDiagnostics events, d.tiered = false := by
-  intro d hd
-  simp only [resourceGrowthDiagnostics, List.mem_filterMap] at hd
-  rcases hd with ⟨st, _, hEq⟩
-  change (if _ then none else if _ then some _ else none) = some d at hEq
-  split at hEq
-  · cases hEq
-  · split at hEq
-    · cases hEq; rfl
-    · cases hEq
-
-private theorem zeroWork_non_tiered (ds : List DispatchRecord) :
-    ∀ d ∈ zeroWorkDispatchDiagnostics ds, d.tiered = false := by
-  intro d hd
-  unfold zeroWorkDispatchDiagnostics at hd
-  change d ∈ (if _ then [] else [_]) at hd
-  split at hd
-  · cases hd
-  · simp only [List.mem_singleton] at hd
-    subst hd; rfl
-
-private theorem underutil_non_tiered (ds : List DispatchRecord) :
-    ∀ d ∈ threadgroupUnderutilizationDiagnostics ds, d.tiered = false := by
-  intro d hd
-  unfold threadgroupUnderutilizationDiagnostics at hd
-  split at hd
-  · cases hd
-  · change d ∈ (if _ then [] else [_]) at hd
-    split at hd
-    · cases hd
-    · simp only [List.mem_singleton] at hd
-      subst hd; rfl
-
-private theorem frag_non_tiered (ds : List DispatchRecord) :
-    ∀ d ∈ commandBufferFragmentationDiagnostics ds, d.tiered = false := by
-  intro d hd
-  unfold commandBufferFragmentationDiagnostics at hd
-  change d ∈ (if _ then [] else if _ then [] else [_]) at hd
-  split at hd
-  · cases hd
-  · split at hd
-    · cases hd
-    · simp only [List.mem_singleton] at hd
-      subst hd; rfl
-
-private theorem compare_non_tiered (a b : RecordingInput) :
-    ∀ d ∈ (compareRecordings a b).diagnostics, d.tiered = false := by
-  intro d hd
-  unfold compareRecordings at hd
-  dsimp only at hd
-  split at hd
-  · simp only [List.mem_singleton] at hd
-    subst hd; rfl
-  · dsimp only at hd
-    split at hd
-    · cases hd
-    · simp only [List.mem_singleton] at hd
-      subst hd; rfl
+local macro "close_non_tiered" h:ident : tactic =>
+  `(tactic| (
+    (repeat' split at $h:ident) <;>
+      first | (cases $h:ident; done) | (cases $h:ident; rfl; done) | (simp only [List.mem_singleton] at $h:ident; subst $h:ident; rfl)))
 
 /-- Every diagnostic emitted by `diagnoseRecording` is strictly non-tiered (`tiered = false`). -/
 theorem diagnoseRecording_all_non_tiered (rec : RecordingInput) (cmp? : Option RecordingInput) :
@@ -758,17 +621,19 @@ theorem diagnoseRecording_all_non_tiered (rec : RecordingInput) (cmp? : Option R
   unfold diagnoseRecording at hd
   simp only [List.mem_append] at hd
   rcases hd with ((h1 | h2) | h3) | h4
-  · exact gpuTimeoutDiagnostics_non_tiered rec d h1
-  · exact resourceGrowthDiagnostics_non_tiered rec.events d h2
+  · simp only [gpuTimeoutDiagnostics, List.mem_append, List.mem_filterMap] at h1
+    rcases h1 with ⟨_, _, h⟩ | ⟨_, _, h⟩ <;> close_non_tiered h
+  · simp only [resourceGrowthDiagnostics, List.mem_filterMap] at h2
+    rcases h2 with ⟨_, _, h⟩; close_non_tiered h
   · split at h3
     · cases h3
     · simp only [List.mem_append] at h3
-      rcases h3 with (h3a | h3b) | h3c
-      · exact zeroWork_non_tiered rec.dispatches d h3a
-      · exact underutil_non_tiered rec.dispatches d h3b
-      · exact frag_non_tiered rec.dispatches d h3c
+      rcases h3 with (h | h) | h
+      · unfold zeroWorkDispatchDiagnostics at h; dsimp only at h; close_non_tiered h
+      · unfold threadgroupUnderutilizationDiagnostics at h; dsimp only at h; close_non_tiered h
+      · unfold commandBufferFragmentationDiagnostics at h; dsimp only at h; close_non_tiered h
   · cases cmp? with
     | none => cases h4
-    | some other => exact compare_non_tiered rec other d h4
+    | some other => unfold compareRecordings at h4; dsimp only at h4; close_non_tiered h4
 
 end AIRLean.Report.Diagnostics

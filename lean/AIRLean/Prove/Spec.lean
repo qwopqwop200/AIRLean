@@ -333,11 +333,6 @@ end
 private def pFuel : P Nat := do pure (((← get).length + 1) * 16 + 64)
 
 def pExpr : P Ex := do pExprAux (← pFuel)
-def pBin (lvls : List (List String)) : P Ex := do pBinAux (← pFuel) lvls
-def pUnary : P Ex := do pUnaryAux (← pFuel)
-def pArgs : P (List Ex) := do pArgsAux (← pFuel)
-def pPrimary : P Ex := do pPrimaryAux (← pFuel)
-
 def runP {α : Type} (p : P α) (toks : Array Tok) : Except String α := do
   let (a, rest) ← p.run toks.toList
   unless rest.isEmpty do throw s!"unexpected {reprStr rest.head!}"

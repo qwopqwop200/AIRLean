@@ -75,32 +75,19 @@ theorem checkAffineBoundsB_sound (maxTid maxIter : Nat) (acc : AffineAccess)
     (h : checkAffineBoundsB maxTid maxIter acc = true) :
     ∀ tid < maxTid, ∀ it < maxIter, acc.byteEnd tid it ≤ acc.bufBytes := by
   intro tid htid it hit
-  have hmt : maxTid ≠ 0 := by omega
-  have hmi : maxIter ≠ 0 := by omega
-  have hcond : (maxTid == 0 || maxIter == 0) = false := by
-    simp [hmt, hmi]
-  unfold checkAffineBoundsB at h
-  rw [hcond] at h
-  simp only [Bool.false_eq_true, ↓reduceIte, decide_eq_true_eq] at h
-  have htidLe : tid ≤ maxTid - 1 := by omega
-  have hitLe : it ≤ maxIter - 1 := by omega
-  have hmulTid : tid * acc.strideTid ≤ (maxTid - 1) * acc.strideTid :=
-    Nat.mul_le_mul_right acc.strideTid htidLe
-  have hmulIter : it * acc.strideIter ≤ (maxIter - 1) * acc.strideIter :=
-    Nat.mul_le_mul_right acc.strideIter hitLe
-  unfold AffineAccess.byteEnd AffineAccess.byteStart at h ⊢
-  omega
+  have hcond : (maxTid == 0 || maxIter == 0) = false := by simp [show maxTid ≠ 0 by omega, show maxIter ≠ 0 by omega]
+  simp only [checkAffineBoundsB, hcond, Bool.false_eq_true, ↓reduceIte, decide_eq_true_eq] at h
+  have := Nat.mul_le_mul_right acc.strideTid (show tid ≤ maxTid - 1 by omega)
+  have := Nat.mul_le_mul_right acc.strideIter (show it ≤ maxIter - 1 by omega)
+  unfold AffineAccess.byteEnd AffineAccess.byteStart at h ⊢; omega
 
 
 /-- **Soundness of `checkAllAffineBoundsB`**: every access in `accs` is OOB-free for all
 `tid < maxTid` and all `it < maxIter`. -/
 theorem checkAllAffineBoundsB_sound (maxTid maxIter : Nat) (accs : List AffineAccess)
     (h : checkAllAffineBoundsB maxTid maxIter accs = true) :
-    ∀ acc ∈ accs, ∀ tid < maxTid, ∀ it < maxIter, acc.byteEnd tid it ≤ acc.bufBytes := by
-  intro acc hmem
-  have hacc : checkAffineBoundsB maxTid maxIter acc = true :=
-    (List.all_eq_true.mp h) acc hmem
-  exact checkAffineBoundsB_sound maxTid maxIter acc hacc
+    ∀ acc ∈ accs, ∀ tid < maxTid, ∀ it < maxIter, acc.byteEnd tid it ≤ acc.bufBytes :=
+  fun acc hmem => checkAffineBoundsB_sound maxTid maxIter acc ((List.all_eq_true.mp h) acc hmem)
 
 
 /-- **Soundness of `checkAffineAlignB`**: for ALL `tid` and ALL `it`, `acc.byteStart tid it`
@@ -109,15 +96,10 @@ theorem checkAffineAlignB_sound (acc : AffineAccess)
     (h : checkAffineAlignB acc = true) :
     ∀ tid it : Nat, alignOkB (acc.byteStart tid it) acc.alignBytes = true := by
   intro tid it
-  unfold checkAffineAlignB at h
-  simp only [Bool.and_eq_true] at h
+  simp only [checkAffineAlignB, Bool.and_eq_true, alignOkB_iff] at h ⊢
   obtain ⟨⟨⟨hb, hst⟩, hsi⟩, ho⟩ := h
-  rw [alignOkB_iff] at hb hst hsi ho ⊢
-  refine ⟨hb.1, ?_⟩
-  unfold AffineAccess.byteStart
-  have h1 : acc.alignBytes ∣ tid * acc.strideTid := Nat.dvd_mul_left_of_dvd hst.2 tid
-  have h2 : acc.alignBytes ∣ it * acc.strideIter := Nat.dvd_mul_left_of_dvd hsi.2 it
-  exact Nat.dvd_add (Nat.dvd_add (Nat.dvd_add hb.2 h1) h2) ho.2
+  exact ⟨hb.1, Nat.dvd_add (Nat.dvd_add (Nat.dvd_add hb.2 (Nat.dvd_mul_left_of_dvd hst.2 tid))
+    (Nat.dvd_mul_left_of_dvd hsi.2 it)) ho.2⟩
 
 
 /-- **Soundness of `checkDiffBoundOobB`**: if `checkDiffBoundOobB c = true`, then for EVERY
@@ -131,16 +113,11 @@ theorem checkDiffBoundOobB_sound (c : DiffBoundOobCert)
   intro env hguards
   by_cases hle : env c.addrVar ≤ env c.boundVar
   · exact hle
-  · exfalso
-    have hneg : env c.boundVar - env c.addrVar ≤ -1 := by omega
-    have hunsat := checkNegCycleB_not_sat c.allConstraints c.cycle h env
-    apply hunsat
-    intro dc hdc
-    unfold DiffBoundOobCert.allConstraints at hdc
-    rw [Array.toList_push, List.mem_append, List.mem_singleton] at hdc
+  · refine False.elim (checkNegCycleB_not_sat c.allConstraints c.cycle h env fun dc hdc => ?_)
+    simp only [DiffBoundOobCert.allConstraints, Array.toList_push, List.mem_append, List.mem_singleton] at hdc
     rcases hdc with hguard | rfl
     · exact hguards dc hguard
-    · exact hneg
+    · show env c.boundVar - env c.addrVar ≤ -1; omega
 
 
 /-! ============================================================================
@@ -163,57 +140,24 @@ private theorem specsDisjointPairB_sound (gridDim : Nat) (w1 w2 : ThreadWriteSpe
     {t1 t2 : Nat} (ht1 : t1 < gridDim) (ht2 : t2 < gridDim) (hne : t1 ≠ t2)
     (halloc : w1.alloc = w2.alloc) (hw : w1.isWrite = true ∨ w2.isWrite = true) :
     w1.byteHi t1 ≤ w2.byteLo t2 ∨ w2.byteHi t2 ≤ w1.byteLo t1 := by
-  have hgt1 : ¬ gridDim ≤ 1 := by omega
-  have hgridNe0 : gridDim ≠ 0 := by omega
-  unfold specsDisjointPairB at h
-  simp only [hgt1, ↓reduceIte] at h
-  have hallocEq : (w1.alloc != w2.alloc) = false := by simp [halloc]
-  rw [hallocEq] at h
-  simp only [Bool.false_eq_true, ↓reduceIte] at h
-  have hnotBothRead : (!w1.isWrite && !w2.isWrite) = false := by
-    rcases hw with h1 | h2
-    · simp [h1]
-    · simp [h2]
-  rw [hnotBothRead] at h
-  simp only [Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, Bool.and_eq_true,
+  have hnotBothRead : (!w1.isWrite && !w2.isWrite) = false := by rcases hw with h | h <;> simp [h]
+  simp only [specsDisjointPairB, show ¬ gridDim ≤ 1 by omega, show (w1.alloc != w2.alloc) = false by simp [halloc],
+    hnotBothRead, Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, Bool.and_eq_true,
     decide_eq_true_eq, beq_iff_eq] at h
+  have hglob : ∀ (w : ThreadWriteSpec) (t : Nat), t < gridDim → w.byteHi t ≤ w.globalHi gridDim := by
+    intro w t ht
+    simp only [ThreadWriteSpec.globalHi, show (gridDim == 0) = false by simp [show gridDim ≠ 0 by omega],
+      Bool.false_eq_true, ↓reduceIte, ThreadWriteSpec.byteHi]
+    have := Nat.mul_le_mul_right w.strideTid (show t ≤ gridDim - 1 by omega); omega
   rcases h with (hg1 | hg2) | ⟨⟨hstr, hb1⟩, hb2⟩
-  · left
-    unfold ThreadWriteSpec.globalHi at hg1
-    have h0 : (gridDim == 0) = false := by simp [hgridNe0]
-    rw [h0] at hg1
-    simp only [Bool.false_eq_true, ↓reduceIte] at hg1
-    have hmul : t1 * w1.strideTid ≤ (gridDim - 1) * w1.strideTid :=
-      Nat.mul_le_mul_right w1.strideTid (by omega)
-    unfold ThreadWriteSpec.byteHi ThreadWriteSpec.byteLo
-    omega
-  · right
-    unfold ThreadWriteSpec.globalHi at hg2
-    have h0 : (gridDim == 0) = false := by simp [hgridNe0]
-    rw [h0] at hg2
-    simp only [Bool.false_eq_true, ↓reduceIte] at hg2
-    have hmul : t2 * w2.strideTid ≤ (gridDim - 1) * w2.strideTid :=
-      Nat.mul_le_mul_right w2.strideTid (by omega)
-    unfold ThreadWriteSpec.byteHi ThreadWriteSpec.byteLo
-    omega
+  · left; have := hglob w1 t1 ht1; unfold ThreadWriteSpec.byteLo; omega
+  · right; have := hglob w2 t2 ht2; unfold ThreadWriteSpec.byteLo; omega
   · unfold ThreadWriteSpec.byteHi ThreadWriteSpec.byteLo
+    have hstep : ∀ a b, a < b → a * w1.strideTid + w1.strideTid ≤ b * w1.strideTid := fun a b hab => by
+      simpa [Nat.add_mul] using Nat.mul_le_mul_right w1.strideTid hab
     rcases Nat.lt_or_gt_of_ne hne with hlt | hgt
-    · left
-      have hstep : t1 + 1 ≤ t2 := by omega
-      have hmul : (t1 + 1) * w1.strideTid ≤ t2 * w1.strideTid :=
-        Nat.mul_le_mul_right w1.strideTid hstep
-      have hdist : (t1 + 1) * w1.strideTid = t1 * w1.strideTid + w1.strideTid := by
-        rw [Nat.add_mul, Nat.one_mul]
-      rw [← hstr]
-      omega
-    · right
-      have hstep : t2 + 1 ≤ t1 := by omega
-      have hmul : (t2 + 1) * w1.strideTid ≤ t1 * w1.strideTid :=
-        Nat.mul_le_mul_right w1.strideTid hstep
-      have hdist : (t2 + 1) * w1.strideTid = t2 * w1.strideTid + w1.strideTid := by
-        rw [Nat.add_mul, Nat.one_mul]
-      rw [← hstr]
-      omega
+    · left; have := hstep t1 t2 hlt; rw [← hstr]; omega
+    · right; have := hstep t2 t1 hgt; rw [← hstr]; omega
 
 
 /-- **Soundness of `checkAffineDrfB`**: parametric O(W²) affine stride-injectivity DRF proof. -/
@@ -366,10 +310,39 @@ def LoopMeasureCert.validStep (cert : LoopMeasureCert) (c c' : Int) : Prop :=
   | .descending => c' ≤ c - cert.stepDelta
 
 
+private def LoopMeasureCert.remaining (cert : LoopMeasureCert) (c : Int) : Int :=
+  match cert.dir with
+  | .ascending => cert.exitBound - c
+  | .descending => c - cert.exitBound
+
+private theorem LoopMeasureCert.rank_eq_remaining (cert : LoopMeasureCert) (c : Int) :
+    cert.rank c = (cert.remaining c).toNat := by
+  unfold LoopMeasureCert.rank LoopMeasureCert.remaining
+  cases cert.dir <;> dsimp only <;> split <;> omega
+
+private theorem LoopMeasureCert.exited_iff_remaining (cert : LoopMeasureCert) (c : Int) :
+    cert.exited c ↔ cert.remaining c ≤ 0 := by
+  unfold LoopMeasureCert.exited LoopMeasureCert.remaining
+  cases cert.dir <;> dsimp only <;> omega
+
+private theorem LoopMeasureCert.remaining_step (cert : LoopMeasureCert) {c c' : Int}
+    (h : cert.validStep c c') : cert.remaining c' ≤ cert.remaining c - cert.stepDelta := by
+  unfold LoopMeasureCert.validStep at h; unfold LoopMeasureCert.remaining
+  cases hdir : cert.dir <;> simp only [hdir] at h ⊢ <;> omega
+
+private theorem LoopMeasureCert.remaining_init (cert : LoopMeasureCert) {c0 : Int}
+    (h : cert.validInit c0) : cert.remaining c0 ≤ cert.remaining cert.initBound := by
+  unfold LoopMeasureCert.validInit at h; unfold LoopMeasureCert.remaining
+  cases hdir : cert.dir <;> simp only [hdir] at h ⊢ <;> omega
+
+private theorem LoopMeasureCert.maxSteps_eq (cert : LoopMeasureCert) :
+    cert.maxSteps = cert.stepsFrom cert.initBound := by
+  unfold LoopMeasureCert.maxSteps LoopMeasureCert.stepsFrom LoopMeasureCert.rank
+  cases cert.dir <;> rfl
+
 theorem LoopMeasureCert.rank_eq_zero_iff_exited (cert : LoopMeasureCert) (c : Int) :
     cert.rank c = 0 ↔ cert.exited c := by
-  unfold LoopMeasureCert.rank LoopMeasureCert.exited
-  cases cert.dir <;> simp only [] <;> split <;> omega
+  rw [cert.rank_eq_remaining, cert.exited_iff_remaining]; omega
 
 
 /-- **Well-founded ranking decrease**: every non-exited valid step of a checked loop strictly
@@ -378,15 +351,10 @@ theorem checkLoopTerminatesB_wf_decreases (cert : LoopMeasureCert)
     (h : checkLoopTerminatesB cert = true)
     (c c' : Int) (hne : ¬ cert.exited c) (hstep : cert.validStep c c') :
     cert.rank c' < cert.rank c := by
-  unfold checkLoopTerminatesB at h
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-  have hpos : 0 < cert.stepDelta := h.1.1
-  unfold LoopMeasureCert.exited at hne
-  unfold LoopMeasureCert.validStep at hstep
-  unfold LoopMeasureCert.rank
-  cases hdir : cert.dir <;> simp only [hdir] at hne hstep ⊢
-  · split <;> split <;> omega
-  · split <;> split <;> omega
+  simp only [checkLoopTerminatesB, Bool.and_eq_true, decide_eq_true_eq] at h
+  rw [cert.rank_eq_remaining, cert.rank_eq_remaining]
+  rw [cert.exited_iff_remaining] at hne
+  have := cert.remaining_step hstep; omega
 
 
 private theorem rank_step_le_mul (cert : LoopMeasureCert) (hpos : 0 < cert.stepDelta)
@@ -394,20 +362,10 @@ private theorem rank_step_le_mul (cert : LoopMeasureCert) (hpos : 0 < cert.stepD
     (hne : ¬ cert.exited c) (hstep : cert.validStep c c')
     (hle : cert.rank c ≤ (m + 1) * cert.stepDelta.toNat) :
     cert.rank c' ≤ m * cert.stepDelta.toNat := by
-  have hd : cert.stepDelta = (cert.stepDelta.toNat : Int) := by omega
-  have hmul : (m + 1) * cert.stepDelta.toNat = m * cert.stepDelta.toNat + cert.stepDelta.toNat := by
-    rw [Nat.add_mul, Nat.one_mul]
-  rw [hmul] at hle
-  unfold LoopMeasureCert.exited at hne
-  unfold LoopMeasureCert.validStep at hstep
-  unfold LoopMeasureCert.rank at hle ⊢
-  cases hdir : cert.dir <;> simp only [hdir] at hne hstep hle ⊢
-  · split at hle
-    · split <;> omega
-    · omega
-  · split at hle
-    · split <;> omega
-    · omega
+  rw [Nat.add_mul, Nat.one_mul, cert.rank_eq_remaining] at hle
+  rw [cert.rank_eq_remaining]
+  rw [cert.exited_iff_remaining] at hne
+  have := cert.remaining_step hstep; omega
 
 
 private theorem loop_terminates_by_steps (cert : LoopMeasureCert) (hpos : 0 < cert.stepDelta) :
@@ -415,28 +373,38 @@ private theorem loop_terminates_by_steps (cert : LoopMeasureCert) (hpos : 0 < ce
       cert.rank (trace 0) ≤ m * cert.stepDelta.toNat →
       (∀ k, ¬ cert.exited (trace k) → cert.validStep (trace k) (trace (k + 1))) →
       ∃ k ≤ m, cert.exited (trace k)
-  | 0, trace, hle, _ => by
-    have hr0 : cert.rank (trace 0) = 0 := by omega
-    exact ⟨0, Nat.le_refl 0, (cert.rank_eq_zero_iff_exited (trace 0)).mp hr0⟩
+  | 0, trace, hle, _ =>
+    ⟨0, Nat.le_refl 0, (cert.rank_eq_zero_iff_exited (trace 0)).mp (by omega)⟩
   | m + 1, trace, hle, hsteps => by
     by_cases hex : cert.exited (trace 0)
     · exact ⟨0, Nat.zero_le _, hex⟩
-    · have hst0 : cert.validStep (trace 0) (trace 1) := hsteps 0 hex
-      have hle1 : cert.rank (trace 1) ≤ m * cert.stepDelta.toNat :=
-        rank_step_le_mul cert hpos hex hst0 hle
-      have hsteps1 : ∀ k, ¬ cert.exited (trace (k + 1)) →
-          cert.validStep (trace (k + 1)) (trace (k + 1 + 1)) :=
-        fun k hk => hsteps (k + 1) hk
-      obtain ⟨k', hk', hex'⟩ := loop_terminates_by_steps cert hpos m (fun j => trace (j + 1)) hle1 hsteps1
+    · have hle1 := rank_step_le_mul cert hpos hex (hsteps 0 hex) hle
+      obtain ⟨k', hk', hex'⟩ :=
+        loop_terminates_by_steps cert hpos m (fun j => trace (j + 1)) hle1 (fun k => hsteps (k + 1))
       exact ⟨k' + 1, by omega, hex'⟩
 
 
 private theorem le_ceil_div_mul (span d : Nat) (hd : 0 < d) :
     span ≤ ((span + d - 1) / d) * d := by
   have hmod := Nat.div_add_mod (span + d - 1) d
-  have hlt : (span + d - 1) % d < d := Nat.mod_lt _ hd
-  rw [Nat.mul_comm] at hmod
-  omega
+  have := Nat.mod_lt (span + d - 1) hd
+  rw [Nat.mul_comm] at hmod; omega
+
+
+/-- **Universal termination from ANY arbitrary initial state `c0 : Int`** (no `initBound`
+assumption required): terminates in at most `cert.stepsFrom (trace 0)` steps. -/
+theorem checkLoopTerminatesB_terminates_any_init (cert : LoopMeasureCert)
+    (h : checkLoopTerminatesB cert = true)
+    (trace : Nat → Int)
+    (hsteps : ∀ k, ¬ cert.exited (trace k) → cert.validStep (trace k) (trace (k + 1))) :
+    ∃ k ≤ cert.stepsFrom (trace 0), cert.exited (trace k) := by
+  simp only [checkLoopTerminatesB, Bool.and_eq_true, decide_eq_true_eq] at h
+  have hpos : 0 < cert.stepDelta := h.1.1
+  have hsfEq : cert.stepsFrom (trace 0) =
+      (cert.rank (trace 0) + cert.stepDelta.toNat - 1) / cert.stepDelta.toNat := by
+    simp only [LoopMeasureCert.stepsFrom, show ¬ cert.stepDelta ≤ 0 by omega, ↓reduceIte]
+  exact loop_terminates_by_steps cert hpos (cert.stepsFrom (trace 0)) trace
+    (hsfEq ▸ le_ceil_div_mul (cert.rank (trace 0)) cert.stepDelta.toNat (by omega)) hsteps
 
 
 /-- **Headline Soundness of `checkLoopTerminatesB`**: every loop passing `checkLoopTerminatesB`
@@ -448,51 +416,16 @@ theorem checkLoopTerminatesB_sound (cert : LoopMeasureCert)
     (hinit : cert.validInit (trace 0))
     (hsteps : ∀ k, ¬ cert.exited (trace k) → cert.validStep (trace k) (trace (k + 1))) :
     ∃ k ≤ cert.maxSteps, cert.exited (trace k) := by
-  unfold checkLoopTerminatesB at h
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-  have hpos : 0 < cert.stepDelta := h.1.1
-  have hdPos : 0 < cert.stepDelta.toNat := by omega
-  have hnotLe : ¬ cert.stepDelta ≤ 0 := by omega
-  let span : Nat := match cert.dir with
-    | .ascending => if cert.initBound < cert.exitBound then (cert.exitBound - cert.initBound).toNat else 0
-    | .descending => if cert.exitBound < cert.initBound then (cert.initBound - cert.exitBound).toNat else 0
-  have hmaxEq : cert.maxSteps = (span + cert.stepDelta.toNat - 1) / cert.stepDelta.toNat := by
-    unfold LoopMeasureCert.maxSteps
-    simp only [hnotLe, ↓reduceIte, span]
-    rfl
-  have hrankLeSpan : cert.rank (trace 0) ≤ span := by
-    unfold LoopMeasureCert.validInit at hinit
-    unfold LoopMeasureCert.rank
-    dsimp only [span]
-    cases hdir : cert.dir <;> simp only [hdir] at hinit ⊢
-    · split <;> split <;> omega
-    · split <;> split <;> omega
-  have hle : cert.rank (trace 0) ≤ cert.maxSteps * cert.stepDelta.toNat := by
-    rw [hmaxEq]
-    exact Nat.le_trans hrankLeSpan (le_ceil_div_mul span cert.stepDelta.toNat hdPos)
-  exact loop_terminates_by_steps cert hpos cert.maxSteps trace hle hsteps
-
-
-/-- **Universal termination from ANY arbitrary initial state `c0 : Int`** (no `initBound`
-assumption required): terminates in at most `cert.stepsFrom (trace 0)` steps. -/
-theorem checkLoopTerminatesB_terminates_any_init (cert : LoopMeasureCert)
-    (h : checkLoopTerminatesB cert = true)
-    (trace : Nat → Int)
-    (hsteps : ∀ k, ¬ cert.exited (trace k) → cert.validStep (trace k) (trace (k + 1))) :
-    ∃ k ≤ cert.stepsFrom (trace 0), cert.exited (trace k) := by
-  unfold checkLoopTerminatesB at h
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-  have hpos : 0 < cert.stepDelta := h.1.1
-  have hdPos : 0 < cert.stepDelta.toNat := by omega
-  have hnotLe : ¬ cert.stepDelta ≤ 0 := by omega
-  have hsfEq : cert.stepsFrom (trace 0) =
-      (cert.rank (trace 0) + cert.stepDelta.toNat - 1) / cert.stepDelta.toNat := by
-    unfold LoopMeasureCert.stepsFrom
-    simp only [hnotLe, ↓reduceIte]
-  have hle : cert.rank (trace 0) ≤ cert.stepsFrom (trace 0) * cert.stepDelta.toNat := by
-    rw [hsfEq]
-    exact le_ceil_div_mul (cert.rank (trace 0)) cert.stepDelta.toNat hdPos
-  exact loop_terminates_by_steps cert hpos (cert.stepsFrom (trace 0)) trace hle hsteps
+  obtain ⟨k, hk, hex⟩ := checkLoopTerminatesB_terminates_any_init cert h trace hsteps
+  have hle : cert.stepsFrom (trace 0) ≤ cert.maxSteps := by
+    rw [cert.maxSteps_eq]; unfold LoopMeasureCert.stepsFrom
+    split
+    · exact Nat.le_refl 0
+    · have := cert.remaining_init hinit
+      have hr : cert.rank (trace 0) ≤ cert.rank cert.initBound := by
+        rw [cert.rank_eq_remaining, cert.rank_eq_remaining]; omega
+      exact Nat.div_le_div_right (by omega)
+  exact ⟨k, Nat.le_trans hk hle, hex⟩
 
 
 /-- **Signed 32-bit loop counter wrap-freedom** (reusing `Overflow.loopCounterCanWrap32B_safe`):
@@ -524,32 +457,30 @@ def ValidCfgPath (g : CFG.Graph) (path : Nat → Option Nat) : Prop :=
     | some v => v ∈ (g[b]!).toList
 
 
+private theorem checkTopoOrderB_spec {g : CFG.Graph} {topo : Array Nat}
+    (htopo : checkTopoOrderB g topo = true) :
+    ∀ u < g.size, topo[u]! < g.size ∧ ∀ v ∈ (g[u]!).toList, topo[u]! < topo[v]! := by
+  simp only [checkTopoOrderB, Bool.and_eq_true, CFG.allBelow_iff, List.all_eq_true,
+    decide_eq_true_eq] at htopo
+  exact fun u hu => ⟨(htopo.2 u hu).1, fun v hv => ((htopo.2 u hu).2 v hv).2⟩
+
+
 private theorem validCfgPath_rank_ge (g : CFG.Graph) (topo : Array Nat)
     (htopo : checkTopoOrderB g topo = true)
     (path : Nat → Option Nat) (hpath : ValidCfgPath g path) :
     ∀ k b, path k = some b → k ≤ topo[b]! := by
-  unfold checkTopoOrderB at htopo
-  simp only [Bool.and_eq_true, beq_iff_eq, CFG.allBelow_iff, List.all_eq_true,
-    decide_eq_true_eq] at htopo
-  obtain ⟨_, hall⟩ := htopo
-  intro k
-  induction k with
-  | zero =>
-    intro b _
-    exact Nat.zero_le _
+  have hspec := checkTopoOrderB_spec htopo
+  intro k; induction k with
+  | zero => intro _ _; exact Nat.zero_le _
   | succ k ih =>
     intro v hv
     have hstep := hpath k
     cases hpk : path k with
-    | none =>
-      rw [hpk] at hstep
-      rw [hv] at hstep
-      cases hstep
+    | none => simp_all
     | some u =>
-      rw [hpk, hv] at hstep
-      obtain ⟨huLt, hvMem⟩ := hstep
-      have hku : k ≤ topo[u]! := ih u hpk
-      have huv : topo[u]! < topo[v]! := ((hall u huLt).2 v hvMem).2
+      simp only [hpk, hv] at hstep
+      have := ih u hpk
+      have := (hspec u hstep.1).2 v hstep.2
       omega
 
 
@@ -563,13 +494,9 @@ theorem checkTopoOrderB_sound (g : CFG.Graph) (topo : Array Nat)
   cases hpg : path g.size with
   | none => rfl
   | some b =>
-    exfalso
-    have hge : g.size ≤ topo[b]! := validCfgPath_rank_ge g topo htopo path hpath g.size b hpg
-    have hstep := hpath g.size
-    rw [hpg] at hstep
-    unfold checkTopoOrderB at htopo
-    simp only [Bool.and_eq_true, CFG.allBelow_iff, decide_eq_true_eq] at htopo
-    have hlt : topo[b]! < g.size := (htopo.2 b hstep.1).1
+    have hge := validCfgPath_rank_ge g topo htopo path hpath g.size b hpg
+    have hstep := hpath g.size; rw [hpg] at hstep
+    have hlt := (checkTopoOrderB_spec htopo b hstep.1).1
     omega
 
 

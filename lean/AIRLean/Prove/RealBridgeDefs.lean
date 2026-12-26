@@ -25,20 +25,6 @@ inductive ExpRealExpr where
   | foldProd (xs : List ExpRealExpr)
   deriving Repr, BEq, Inhabited
 
-
-/-- Embed a pure algebraic `RealExpr` into `ExpRealExpr`. -/
-def ExpRealExpr.ofRealExpr : RealExpr → ExpRealExpr
-  | .const q => .const q
-  | .var id => .var id
-  | .neg a => .neg (ofRealExpr a)
-  | .add a b => .add (ofRealExpr a) (ofRealExpr b)
-  | .sub a b => .sub (ofRealExpr a) (ofRealExpr b)
-  | .mul a b => .mul (ofRealExpr a) (ofRealExpr b)
-  | .fma a b c => .fma (ofRealExpr a) (ofRealExpr b) (ofRealExpr c)
-  | .foldSum xs => .foldSum (xs.map ofRealExpr)
-  | .foldProd xs => .foldProd (xs.map ofRealExpr)
-
-
 /-- Abstract exponential-field interpretation over `Rat` (completely axiom-free):
 any additive-to-multiplicative homomorphisms `expFn`, `exp2Fn : (Rat, +, 0) → (Rat, *, 1)`
 and arbitrary `rsqrtFn : Rat → Rat`, plus variable and opaque-atom valuations. -/
@@ -52,7 +38,6 @@ structure ExpEnv where
   exp_add   : ∀ a b, expFn (a + b) = expFn a * expFn b
   exp2_zero : exp2Fn 0 = 1
   exp2_add  : ∀ a b, exp2Fn (a + b) = exp2Fn a * exp2Fn b
-
 
 /-- Exact evaluation of `ExpRealExpr` under an `ExpEnv`. -/
 def ExpRealExpr.eval (env : ExpEnv) : ExpRealExpr → Rat
@@ -77,13 +62,11 @@ where
     | [] => 1
     | x :: xs => x.eval env * evalProd env xs
 
-
 /-- Total comparison on `Rat` with a trivial equality characterization. -/
 def ratCmp (a b : Rat) : Ordering :=
   if a < b then .lt
   else if a == b then .eq
   else .gt
-
 
 /- Mutually inductive canonical polynomial representation over variables, opaque atoms,
 `exp(expArg)`, `exp2(exp2Arg)`, and `rsqrtAtom(rsqrts)`.
@@ -110,7 +93,6 @@ mutual
     deriving Repr
 end
 
-
 instance : Inhabited ExpTerms := ⟨.nil⟩
 
 instance : Inhabited ExpPoly := ⟨.mk .nil⟩
@@ -118,7 +100,6 @@ instance : Inhabited ExpPoly := ⟨.mk .nil⟩
 instance : Inhabited ExpPolyList := ⟨.nil⟩
 
 instance : Inhabited ExpMono := ⟨.mk [] [] (.mk .nil) (.mk .nil) .nil⟩
-
 
 /- Structural total comparison across `ExpPoly`, `ExpTerms`, `ExpMono`, `ExpPolyList`. -/
 mutual
@@ -162,14 +143,11 @@ mutual
       | o => o
 end
 
-
 instance : BEq ExpPoly where
   beq a b := ExpPoly.cmp a b == .eq
 
-
 instance : BEq ExpMono where
   beq a b := ExpMono.cmp a b == .eq
-
 
 /- Exact evaluation of `ExpPoly`, `ExpTerms`, `ExpMono`, `ExpPolyList` under `ExpEnv`. -/
 mutual
@@ -191,39 +169,30 @@ mutual
     | .cons p rest => env.rsqrtFn (ExpPoly.eval env p) * ExpPolyList.eval env rest
 end
 
-
 def ExpPoly.zero : ExpPoly := .mk .nil
 
-
 def ExpMono.one : ExpMono := .mk [] [] ExpPoly.zero ExpPoly.zero .nil
-
 
 def ExpPoly.const (q : Rat) : ExpPoly :=
   if q == 0 then ExpPoly.zero else .mk (.cons ExpMono.one q .nil)
 
-
 def ExpPoly.var (id : Nat) : ExpPoly :=
   .mk (.cons (.mk [id] [] ExpPoly.zero ExpPoly.zero .nil) 1 .nil)
 
-
 def ExpPoly.atom (id : Nat) : ExpPoly :=
   .mk (.cons (.mk [] [id] ExpPoly.zero ExpPoly.zero .nil) 1 .nil)
-
 
 /-- Canonical `exp(p)`: note that when `p = ExpPoly.zero`, this is literally `ExpPoly.const 1`. -/
 def ExpPoly.mkExp (p : ExpPoly) : ExpPoly :=
   .mk (.cons (.mk [] [] p ExpPoly.zero .nil) 1 .nil)
 
-
 /-- Canonical `exp2(p)`: when `p = ExpPoly.zero`, this is literally `ExpPoly.const 1`. -/
 def ExpPoly.mkExp2 (p : ExpPoly) : ExpPoly :=
   .mk (.cons (.mk [] [] ExpPoly.zero p .nil) 1 .nil)
 
-
 /-- Canonical `rsqrtAtom(p)`. -/
 def ExpPoly.mkRsqrt (p : ExpPoly) : ExpPoly :=
   .mk (.cons (.mk [] [] ExpPoly.zero ExpPoly.zero (.cons p .nil)) 1 .nil)
-
 
 /-- Merge two canonically sorted `ExpTerms`, coalescing equal monomials and dropping zeros. -/
 def ExpTerms.add : ExpTerms → ExpTerms → ExpTerms
@@ -238,22 +207,17 @@ def ExpTerms.add : ExpTerms → ExpTerms → ExpTerms
       if c == 0 then ExpTerms.add xs ys
       else .cons m1 c (ExpTerms.add xs ys)
 
-
 def ExpPoly.add : ExpPoly → ExpPoly → ExpPoly
   | .mk xs, .mk ys => .mk (ExpTerms.add xs ys)
-
 
 def ExpTerms.neg : ExpTerms → ExpTerms
   | .nil => .nil
   | .cons m c rest => .cons m (-c) (ExpTerms.neg rest)
 
-
 def ExpPoly.neg : ExpPoly → ExpPoly
   | .mk xs => .mk (ExpTerms.neg xs)
 
-
 def ExpPoly.sub (p q : ExpPoly) : ExpPoly := p.add q.neg
-
 
 /-- Merge two `ExpPoly.cmp`-sorted `ExpPolyList`s (for multiplying `rsqrtAtom` factors). -/
 def ExpPolyList.merge : ExpPolyList → ExpPolyList → ExpPolyList
@@ -264,13 +228,11 @@ def ExpPolyList.merge : ExpPolyList → ExpPolyList → ExpPolyList
     | .gt => .cons p2 (ExpPolyList.merge (.cons p1 xs) ys)
     | _ => .cons p1 (ExpPolyList.merge xs (.cons p2 ys))
 
-
 /-- Multiply two canonical monomials, applying `exp(a) * exp(b) = exp(a + b)` and
 `exp2(a) * exp2(b) = exp2(a + b)` directly via `ExpPoly.add`! -/
 def ExpMono.mul : ExpMono → ExpMono → ExpMono
   | .mk v1 a1 e1 e21 r1, .mk v2 a2 e2 e22 r2 =>
     .mk (mulMono v1 v2) (mulMono a1 a2) (e1.add e2) (e21.add e22) (r1.merge r2)
-
 
 /-- Multiply canonical `ExpTerms` by a single term `(m, c)`, inserting canonically via `ExpTerms.add`. -/
 def ExpTerms.scaleAux (m : ExpMono) (c : Rat) : ExpTerms → ExpTerms → ExpTerms
@@ -280,10 +242,8 @@ def ExpTerms.scaleAux (m : ExpMono) (c : Rat) : ExpTerms → ExpTerms → ExpTer
     let acc' := if c' == 0 then acc else ExpTerms.add acc (.cons (m.mul m2) c' .nil)
     ExpTerms.scaleAux m c ys acc'
 
-
 def ExpTerms.scale (m : ExpMono) (c : Rat) (ys : ExpTerms) : ExpTerms :=
   if c == 0 then .nil else ExpTerms.scaleAux m c ys .nil
-
 
 /-- Multiply two canonical `ExpTerms`. -/
 def ExpTerms.mulAux (ys : ExpTerms) : ExpTerms → ExpTerms → ExpTerms
@@ -291,14 +251,11 @@ def ExpTerms.mulAux (ys : ExpTerms) : ExpTerms → ExpTerms → ExpTerms
   | .cons m c xs, acc =>
     ExpTerms.mulAux ys xs (ExpTerms.add acc (ExpTerms.scale m c ys))
 
-
 def ExpTerms.mul (xs ys : ExpTerms) : ExpTerms :=
   ExpTerms.mulAux ys xs .nil
 
-
 def ExpPoly.mul : ExpPoly → ExpPoly → ExpPoly
   | .mk xs, .mk ys => .mk (ExpTerms.mul xs ys)
-
 
 /-- Normalize an `ExpRealExpr` into its canonical `ExpPoly`. -/
 def ExpPoly.ofExpr : ExpRealExpr → ExpPoly
@@ -323,12 +280,10 @@ where
     | [] => ExpPoly.const 1
     | x :: xs => (ExpPoly.ofExpr x).mul (ofProd xs)
 
-
 /-- Decidable equivalence checker for `ExpRealExpr` modulo ring laws, `exp`/`exp2` homomorphisms,
 and `rsqrtAtom` / opaque-atom congruence (strictly opt-in `EquivTier.idealReal`). -/
 def expPolyEquivB (e1 e2 : ExpRealExpr) : Bool :=
   ExpPoly.ofExpr e1 == ExpPoly.ofExpr e2
-
 
 /-- Canonical structural key for non-algebraic `Dag` subexpressions interned into `AtomTable`. -/
 inductive AtomKey where
@@ -340,7 +295,6 @@ inductive AtomKey where
   | rawImm (k : Option FKind) (bits : Nat)
   | fuelLimit (side : Bool) (nodeIdx : Nat)
   deriving Inhabited
-
 
 /-- Classify an AIR transcendental intrinsic name into `(canonicalBaseName, isFast)` so that
 exact vs fast variants (`air.exp` ≠ `air.fast_exp`, `air.exp2` ≠ `air.fast_exp2`,
@@ -354,12 +308,10 @@ def classifyTranscendental (name : String) : String × Bool :=
   else if name == "air.rsqrt" || name.startsWith "air.rsqrt." then ("rsqrt", false)
   else (name, name.startsWith "air.fast_")
 
-
 /-- Construct a canonical transcendental `AtomKey` keeping exact and `fast_*` variants distinct. -/
 def transcendentalAtomKey (name : String) (args : List ExpPoly) : AtomKey :=
   let (base, isFast) := classifyTranscendental name
   .transcendental base isFast args
-
 
 def AtomKey.beq : AtomKey → AtomKey → Bool
   | .opq o1 a1, .opq o2 a2 => o1 == o2 && a1 == a2
@@ -372,10 +324,8 @@ def AtomKey.beq : AtomKey → AtomKey → Bool
   | .fuelLimit s1 n1, .fuelLimit s2 n2 => s1 == s2 && n1 == n2
   | _, _ => false
 
-
 instance : BEq AtomKey where
   beq := AtomKey.beq
-
 
 /-- Canonical interning table mapping structurally/algebraically identical non-algebraic `Dag`
 nodes to identical `atom id`s. -/
@@ -384,11 +334,9 @@ structure AtomTable where
   nextId  : Nat := 0
   deriving Inhabited
 
-
 /-- Look up an `AtomKey` in an `AtomTable`. -/
 def AtomTable.lookup? (tbl : AtomTable) (k : AtomKey) : Option Nat :=
   (tbl.entries.find? fun p => p.1 == k).map Prod.snd
-
 
 /-- Intern an `AtomKey`, returning its existing canonical `atom id` if present or allocating a
 fresh ID otherwise. -/
@@ -398,7 +346,6 @@ def AtomTable.intern (tbl : AtomTable) (k : AtomKey) : AtomTable × Nat :=
   | none =>
     let id := tbl.nextId
     ({ entries := (k, id) :: tbl.entries, nextId := id + 1 }, id)
-
 
 /-- True when `bits` encodes an IEEE-754 NaN in format `k` (`exp = all 1s` and `frac ≠ 0`). -/
 def isFloatNaNBits (k : FKind) (bits : Nat) : Bool :=
@@ -413,7 +360,6 @@ def isFloatNaNBits (k : FKind) (bits : Nat) : Bool :=
   let frac := bits &&& fracMask
   exp == expMask && frac != 0
 
-
 /-- Insert `p` into a strictly `ExpPoly.cmp`-sorted list, deduplicating equal entries
 (associativity + commutativity + idempotence). -/
 def insertSortedUnique (p : ExpPoly) : List ExpPoly → List ExpPoly
@@ -424,12 +370,10 @@ def insertSortedUnique (p : ExpPoly) : List ExpPoly → List ExpPoly
     | .eq => q :: qs
     | .gt => q :: insertSortedUnique p qs
 
-
 /-- Canonicalize a list of `ExpPoly` operands under AC+I (sort by `ExpPoly.cmp` and deduplicate). -/
 def canonACIList : List ExpPoly → List ExpPoly
   | [] => []
   | p :: ps => insertSortedUnique p (canonACIList ps)
-
 
 /-- Evaluate a list of `ExpPoly`s under `max` (0 for empty list). -/
 def evalMaxList (env : ExpEnv) : List ExpPoly → Rat
@@ -437,13 +381,11 @@ def evalMaxList (env : ExpEnv) : List ExpPoly → Rat
   | [p] => p.eval env
   | p :: q :: rest => max (p.eval env) (evalMaxList env (q :: rest))
 
-
 /-- Evaluate a list of `ExpPoly`s under `min` (0 for empty list). -/
 def evalMinList (env : ExpEnv) : List ExpPoly → Rat
   | [] => 0
   | [p] => p.eval env
   | p :: q :: rest => min (p.eval env) (evalMinList env (q :: rest))
-
 
 /-- Lattice expression AST for AC+I `max`/`min` trees over `ExpRealExpr` leaves. -/
 inductive LatticeOp where
@@ -451,18 +393,15 @@ inductive LatticeOp where
   | fmin
   deriving BEq, DecidableEq, Repr, Inhabited
 
-
 inductive LatticeExpr where
   | leaf (e : ExpRealExpr)
   | bin (op : LatticeOp) (a b : LatticeExpr)
   deriving Repr, Inhabited
 
-
 def LatticeExpr.eval (env : ExpEnv) : LatticeExpr → Rat
   | .leaf e => e.eval env
   | .bin .fmax a b => max (a.eval env) (b.eval env)
   | .bin .fmin a b => min (a.eval env) (b.eval env)
-
 
 /-- Flatten all nested nodes of the same `op` into a list of canonical `ExpPoly` leaves (stopping
 at opposite-op nodes, which are not flattened across). Returns `none` if mixed ops occur. -/
@@ -475,13 +414,11 @@ def LatticeExpr.flattenSame? (op : LatticeOp) : LatticeExpr → Option (List Exp
       pure (la ++ lb)
     else none
 
-
 /-- Decidable AC+I equivalence check for pure `max` or pure `min` lattice trees over `ExpRealExpr`. -/
 def latticeEquivB (op : LatticeOp) (e1 e2 : LatticeExpr) : Bool :=
   match e1.flattenSame? op, e2.flattenSame? op with
   | some l1, some l2 => canonACIList l1 == canonACIList l2
   | _, _ => false
-
 
 /-- Exact rational expression `numer / denom` over `ExpPoly` (strictly under opt-in
 `EquivTier.idealReal`, never bit-exact). -/
@@ -490,29 +427,20 @@ structure ExpRat where
   denom : ExpPoly
   deriving Repr, Inhabited
 
-
 /-- Exact rational evaluation `numer / denom` under `ExpEnv`. -/
 def ExpRat.eval (env : ExpEnv) (r : ExpRat) : Rat :=
   r.numer.eval env / r.denom.eval env
 
-
-def ExpRat.ofPoly (p : ExpPoly) : ExpRat := ⟨p, ExpPoly.const 1⟩
-
-
 def ExpRat.neg (a : ExpRat) : ExpRat := ⟨a.numer.neg, a.denom⟩
-
 
 def ExpRat.add (a b : ExpRat) : ExpRat :=
   if a.denom == b.denom then ⟨a.numer.add b.numer, a.denom⟩
   else ⟨(a.numer.mul b.denom).add (b.numer.mul a.denom), a.denom.mul b.denom⟩
 
-
 def ExpRat.sub (a b : ExpRat) : ExpRat := a.add b.neg
-
 
 def ExpRat.mul (a b : ExpRat) : ExpRat :=
   ⟨a.numer.mul b.numer, a.denom.mul b.denom⟩
-
 
 /-- Monomial-denominator folding: folds `numer / (c * exp(ea) * exp2(e2a))` (with `c ≠ 0` and no
 variable/atom/rsqrt factors in the denominator) into `(numer * (c⁻¹ * exp(-ea) * exp2(-e2a))) / 1`,
@@ -526,13 +454,11 @@ def ExpRat.foldMonoDenom (r : ExpRat) : ExpRat :=
       ⟨r.numer.mul invMono, ExpPoly.const 1⟩
   | _ => r
 
-
 /-- Fail-closed division on `ExpRat` (returns `none` on syntactically zero divisor), folding
 monomial denominators immediately. -/
 def ExpRat.div (a b : ExpRat) : Option ExpRat :=
   if b.numer == ExpPoly.zero then none
   else some (ExpRat.foldMonoDenom ⟨a.numer.mul b.denom, a.denom.mul b.numer⟩)
-
 
 /-- `O(|p1|)` monomial-quotient fast path: checks whether `p2 = (dc * dm) * p1` for a single
 exponential monomial factor `(dm, dc)` extracted in `O(1)` from the leading terms of `p1` and `p2`. -/
@@ -547,7 +473,6 @@ def ExpPoly.monoQuotient? (p1 p2 : ExpPoly) : Option (ExpMono × Rat) :=
       if scaled == p2 then some (dm, dc) else none
     else none
   | _, _ => none
-
 
 /-- Decidable equivalence checker for `ExpRat` (strictly under `EquivTier.idealReal`):
 1. Folds monomial denominators (`1 / (c * e^p) = c⁻¹ * e^{-p}`).
@@ -568,7 +493,6 @@ def expRatEquivB (r1 r2 : ExpRat) : Bool :=
       if ExpPoly.mk (ExpTerms.scale dm dc aNumTerms) == b.numer then true
       else a.numer.mul b.denom == b.numer.mul a.denom
     | none => a.numer.mul b.denom == b.numer.mul a.denom
-
 
 /-- Exact dyadic rational decoding of a finite IEEE-754 bit pattern (`float`, `half`, `bfloat`,
 `double`). Returns `none` for Inf/NaN so non-finite constants are never decoded as finite rationals. -/
@@ -595,7 +519,6 @@ def floatBitsToRat? (k : FKind) (bits : Nat) : Option Rat :=
       else ((mant : Rat) / ((2 ^ (-e).toNat : Nat) : Rat))
     some (if sign == 1 then -mag else mag)
 
-
 /-- Active operand arity of an `Opq` node (so unused `.imm 0` slots do not pollute `AtomKey`). -/
 def opqArity : Opq → Nat
   | .fneg _ | .fpext .. | .fptrunc .. | .itof .. | .ftoiOk .. | .ftoi ..
@@ -605,7 +528,6 @@ def opqArity : Opq → Nat
   | .fdivide .. | .fpick .. => 2
   | .fma .. | .fclamp .. | .fmax3 .. | .fmedian3 .. | .mmaFma32 _ => 3
 
-
 /-- Active operand arity of a `Symb.Node` bit-vector op. -/
 def symbOpArity : Symb.Op → Nat
   | .var | .const _ => 0
@@ -613,15 +535,12 @@ def symbOpArity : Symb.Op → Nat
   | .ite => 3
   | _ => 2
 
-
 /-- Memoization table for linear-time DAG lifting across shared diamond subgraphs. -/
 abbrev LiftMemo := Std.HashMap (Nat × Option FKind) ExpRealExpr
-
 
 /-- Look up the `AtomKey` of an already-interned `.atom id` in `tbl`. -/
 def AtomTable.keyOf? (tbl : AtomTable) (id : Nat) : Option AtomKey :=
   (tbl.entries.find? fun p => p.2 == id).map Prod.fst
-
 
 /-- Collect flattened AC+I `ExpPoly` operands when lifting `fminmax isMax k ftz`: if a lifted child
 is an `.atom id` whose key in `tbl` is `.opq (.fminmax isMax k ftz) subArgs`, splice `subArgs` in
@@ -635,7 +554,6 @@ def flattenFminmaxArg (tbl : AtomTable) (isMax : Bool) (k : FKind) (ftz : Bool)
       if isMax' == isMax && k' == k && ftz' == ftz then subArgs else [ExpPoly.ofExpr e]
     | _ => [ExpPoly.ofExpr e]
   | _ => [ExpPoly.ofExpr e]
-
 
 /-- Fuel-bounded, memoized, fail-closed lifting from `Prove.Dag` (`Arg`) into `ExpRealExpr`,
 threading a canonical `AtomTable` and per-DAG `LiftMemo` (so diamond DAGs lift in linear time):
@@ -760,7 +678,6 @@ def dagToExpRealAux (d : Dag) (side : Bool) :
                 pure (tbl, memo, .atom id)
         pure (tbl, memo.insert (i, fk?) e, e)
 
-
 /-- Fail-closed lifting of a single `Prove.Dag` node/arg into `ExpRealExpr` using a canonical
 `AtomTable` and linear-time memoization. Returns `.error` on fuel exhaustion, dangling nodes, or
 NaN/non-finite float immediates. -/
@@ -769,7 +686,6 @@ def dagToExpReal? (d : Dag) (arg : Arg) (fk? : Option FKind := some .float)
   let (tbl', _, e) ← dagToExpRealAux d side (d.nodes.size + 1) fk? tbl {} arg
   pure (tbl', e)
 
-
 /-- Fail-closed lifting of a pair of `Dag` outputs `(d1, a1)` and `(d2, a2)` sharing ONE canonical
 `AtomTable` (with distinct `side` tags `false`/`true` and independent per-DAG memo tables). -/
 def dagPairToExpReal? (d1 : Dag) (a1 : Arg) (d2 : Dag) (a2 : Arg)
@@ -777,7 +693,6 @@ def dagPairToExpReal? (d1 : Dag) (a1 : Arg) (d2 : Dag) (a2 : Arg)
   let (tbl1, e1) ← dagToExpReal? d1 a1 fk? {} false
   let (tbl2, e2) ← dagToExpReal? d2 a2 fk? tbl1 true
   pure (tbl2, e1, e2)
-
 
 /-- Backwards-compatible wrapper over `dagToExpReal?` (allocates a side-tagged `.fuelLimit` atom
 on error; prefer `dagToExpReal?` / `dagIdealRealEquivB` for strict fail-closed handling). -/
@@ -790,7 +705,6 @@ def dagToExpReal (d : Dag) (arg : Arg) (fk? : Option FKind := some .float)
     let (tbl', id) := tbl.intern (.fuelLimit side idx)
     (tbl', .atom id)
 
-
 /-- Backwards-compatible wrapper over `dagPairToExpReal?` with distinct side tags `false`/`true`
 so error fallback atoms can NEVER alias across DAGs. -/
 def dagPairToExpReal (d1 : Dag) (a1 : Arg) (d2 : Dag) (a2 : Arg)
@@ -798,7 +712,6 @@ def dagPairToExpReal (d1 : Dag) (a1 : Arg) (d2 : Dag) (a2 : Arg)
   let (tbl1, e1) := dagToExpReal d1 a1 fk? {} false
   let (tbl2, e2) := dagToExpReal d2 a2 fk? tbl1 true
   (tbl2, e1, e2)
-
 
 /-- Opt-in `ideal_real` equivalence check between two `Dag` float outputs (with shared canonical
 abstraction of non-algebraic `Opq` subgraphs). Strictly fails closed (`false`) if lifting either
@@ -809,7 +722,6 @@ def dagIdealRealEquivB (d1 : Dag) (a1 : Arg) (d2 : Dag) (a2 : Arg)
   | .ok (_, e1, e2) => expPolyEquivB e1 e2
   | .error _ => false
 
-
 /-- Deterministic small-prime rational seed generator for fast Schwartz-Zippel refutation.
 Produces `count` distinct total variable assignments `Nat → Rat` with coprime rational values. -/
 def defaultSchwartzZippelSeeds (count : Nat := 8) : List (Nat → Rat) :=
@@ -818,7 +730,6 @@ def defaultSchwartzZippelSeeds (count : Nat := 8) : List (Nat → Rat) :=
       let num : Int := ((2 * s + 3) * (v + 1) + (7 * s + 5) : Nat)
       let den : Nat := 2 * v + s + 3
       (num : Rat) / (den : Rat)
-
 
 /-- Deterministic multi-seed rational Schwartz-Zippel fast refutation checker for `RealExpr`.
 Returns the first assignment `some env` from `seeds` at which `e1.eval env ≠ e2.eval env`,
@@ -830,7 +741,6 @@ def schwartzZippelRefuteB (e1 e2 : RealExpr) (seeds : List (Nat → Rat)) : Opti
     if e1.eval env != e2.eval env then some env
     else schwartzZippelRefuteB e1 e2 rest
 
-
 /-- Deterministic multi-seed Schwartz-Zippel fast refutation checker for `ExpRealExpr`. -/
 def schwartzZippelRefuteExpB (e1 e2 : ExpRealExpr) (seeds : List ExpEnv) : Option ExpEnv :=
   match seeds with
@@ -839,7 +749,6 @@ def schwartzZippelRefuteExpB (e1 e2 : ExpRealExpr) (seeds : List ExpEnv) : Optio
     if e1.eval env != e2.eval env then some env
     else schwartzZippelRefuteExpB e1 e2 rest
 
-
 /-- Truncated power series ring `Q[ε] / (ε³)` (`c0 + c1*ε + c2*ε²`, `ε³ = 0`). -/
 structure Dual3 where
   c0 : Rat
@@ -847,10 +756,8 @@ structure Dual3 where
   c2 : Rat
   deriving DecidableEq, Repr, Inhabited
 
-
 instance : BEq Dual3 where
   beq a b := decide (a = b)
-
 
 def Dual3.ofRat (q : Rat) : Dual3 := ⟨q, 0, 0⟩
 
@@ -869,7 +776,6 @@ def Dual3.mul (x y : Dual3) : Dual3 :=
    x.c0 * y.c1 + x.c1 * y.c0,
    x.c0 * y.c2 + x.c1 * y.c1 + x.c2 * y.c0⟩
 
-
 /-- Non-constant exponential homomorphism `(Dual3, +, 0) → (Dual3, *, 1)` parameterized by
 rational base-scale `k` (`exp(k * (c0*ε + c1*ε²)) mod ε³`). -/
 def Dual3.homExp (k : Rat) (x : Dual3) : Dual3 :=
@@ -877,17 +783,14 @@ def Dual3.homExp (k : Rat) (x : Dual3) : Dual3 :=
   let v := k * x.c1
   ⟨1, u, u * u / 2 + v⟩
 
-
 theorem Dual3.homExp_zero (k : Rat) : Dual3.homExp k Dual3.zero = Dual3.one := by
   simp only [Dual3.homExp, Dual3.zero, Dual3.one, Dual3.mk.injEq]
   exact ⟨trivial, by grind, by grind⟩
-
 
 theorem Dual3.homExp_add (k : Rat) (x y : Dual3) :
     Dual3.homExp k (x.add y) = (Dual3.homExp k x).mul (Dual3.homExp k y) := by
   simp only [Dual3.homExp, Dual3.add, Dual3.mul, Dual3.mk.injEq]
   exact ⟨by grind, by grind, by grind⟩
-
 
 /-- Non-constant exponential-field environment over `Dual3 = Q[ε]/(ε³)`. -/
 structure ExpDualEnv where
@@ -900,7 +803,6 @@ structure ExpDualEnv where
   exp_add   : ∀ a b, expFn (a.add b) = (expFn a).mul (expFn b)
   exp2_zero : exp2Fn Dual3.zero = Dual3.one
   exp2_add  : ∀ a b, exp2Fn (a.add b) = (exp2Fn a).mul (exp2Fn b)
-
 
 def ExpRealExpr.evalDual (env : ExpDualEnv) : ExpRealExpr → Dual3
   | .const q => Dual3.ofRat q
@@ -924,11 +826,9 @@ where
     | [] => Dual3.one
     | x :: xs => (x.evalDual env).mul (evalDualProd env xs)
 
-
 def evalMonoDual (ρ : Nat → Dual3) : List Nat → Dual3
   | [] => Dual3.one
   | v :: vs => (ρ v).mul (evalMonoDual ρ vs)
-
 
 mutual
   def ExpPoly.evalDual (env : ExpDualEnv) : ExpPoly → Dual3
@@ -950,7 +850,6 @@ mutual
     | .cons p rest => (env.rsqrtFn (ExpPoly.evalDual env p)).mul (ExpPolyList.evalDual env rest)
 end
 
-
 /-- Deterministic multi-seed non-constant `ExpDualEnv` generator using distinct non-zero base
 scales for `expFn` and `exp2Fn` over `Q[ε]/(ε³)`, so `schwartzZippelRefuteExpDualB` refutes
 `exp(a) ≠ exp(b)`, `exp2(a) ≠ exp2(b)`, `exp(a) ≠ exp2(a)`, and `exp(a)^2 ≠ 2*exp(a) - 1`. -/
@@ -971,7 +870,6 @@ def defaultExpDualSeeds (count : Nat := 8) : List ExpDualEnv :=
       exp_add := Dual3.homExp_add kExp
       exp2_zero := Dual3.homExp_zero kExp2
       exp2_add := Dual3.homExp_add kExp2 }
-
 
 /-- Deterministic multi-seed Schwartz-Zippel fast refutation checker for `ExpRealExpr` using
 non-constant `Dual3` exponential homomorphisms. -/

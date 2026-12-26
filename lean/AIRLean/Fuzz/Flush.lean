@@ -269,13 +269,9 @@ theorem flushX_mono {n : Nat} {u uo η ηo ηl ηlo G Go : Rat} (hu : 0 ≤ u) (
 
 theorem flushX_nonneg {n : Nat} {u η ηl G : Rat} (hu : 0 ≤ u) (he : 0 ≤ η) (hl : 0 ≤ ηl)
     (hG : 0 ≤ G) (hn : 1 ≤ n) : 0 ≤ flushX n u η ηl G := by
-  have hn' : (1 : Rat) ≤ n := by exact_mod_cast hn
-  unfold flushX
-  have k := nn (show 0 ≤ (n : Rat) - 1 by grind) (show (0 : Rat) ≤ n by grind)
-  have := nn (nn k hu) hl
-  have := nn (nn (show 0 ≤ (n : Rat) - 1 by grind) he) hG
-  have := nn (show (0 : Rat) ≤ n by grind) hl
-  grind
+  have h := flushX_mono (u := 0) (η := 0) (ηl := 0) (G := 0) Rat.le_refl hu Rat.le_refl he
+    Rat.le_refl hl Rat.le_refl hG hn
+  unfold flushX at h ⊢; grind
 
 /-! ## The output rounding -/
 
@@ -283,25 +279,21 @@ theorem flushX_nonneg {n : Nat} {u η ηl G : Rat} (hu : 0 ≤ u) (he : 0 ≤ η
 theorem clamp {v s E X : Rat} (hE : 0 ≤ E) (hX : 0 ≤ X) (h : ab (v - s) ≤ E + X) :
     ∃ v', ab (v' - s) ≤ E ∧ ab (v - v') ≤ X := by
   by_cases c : ab (v - s) ≤ E
-  · exact ⟨v, c, by have : v - v = 0 := by grind
-                    rw [this]; simp [ab]; exact hX⟩
+  · exact ⟨v, c, by rw [show v - v = 0 by grind]; simp [ab]; exact hX⟩
   by_cases c2 : s ≤ v
-  · refine ⟨s + E, ?_, ?_⟩
-    · rw [show s + E - s = E by grind, ab_of_nonneg hE]; exact Rat.le_refl
-    · have : ab (v - s) = v - s := ab_of_nonneg (by grind)
-      rw [ab_of_nonneg (by grind)]; grind
-  · refine ⟨s - E, ?_, ?_⟩
-    · rw [show s - E - s = -E by grind]; unfold ab; split <;> grind
-    · have : ab (v - s) = s - v := by unfold ab; split <;> grind
-      have : ab (v - (s - E)) = s - E - v := by unfold ab; split <;> grind
-      grind
+  · refine ⟨s + E, by rw [show s + E - s = E by grind, ab_of_nonneg hE]; exact Rat.le_refl, ?_⟩
+    have : ab (v - s) = v - s := ab_of_nonneg (by grind)
+    rw [ab_of_nonneg (by grind)]; grind
+  · refine ⟨s - E, by rw [show s - E - s = -E by grind]; unfold ab; split <;> grind, ?_⟩
+    have : ab (v - s) = s - v := by unfold ab; split <;> grind
+    have : ab (v - (s - E)) = s - E - v := by unfold ab; split <;> grind
+    grind
 
 /-- Replace `v` by a value `v'` within `E` of `s`: the output rounding `r = v (1 + ε) + ρ₂`
 moves by at most `(1 + uo) X + τ`. -/
 theorem shift {v v' s ε ρ₂ uo X τ r : Rat} (hvv : ab (v - v') ≤ X) (hε : ab ε ≤ uo)
     (hr : r = v + v * ε + ρ₂) (hρ₂ : ab ρ₂ ≤ τ) :
     ab (r - s) ≤ ab (v' + v' * ε - s) + (1 + uo) * X + τ := by
-  have e : r - s = (v' + v' * ε - s) + (v - v') * (1 + ε) + ρ₂ := by subst hr; grind
   have h1 : ab ((v - v') * (1 + ε)) ≤ X * (1 + uo) := by
     rw [ab_mul]
     have h1ε : ab (1 + ε) ≤ 1 + uo := by
@@ -309,59 +301,82 @@ theorem shift {v v' s ε ρ₂ uo X τ r : Rat} (hvv : ab (v - v') ≤ X) (hε :
     have := Rat.mul_le_mul_of_nonneg_right hvv (ab_nonneg (1 + ε))
     have := mul_le_l h1ε (show 0 ≤ X by have := ab_nonneg (v - v'); grind)
     grind
-  rw [e]
+  rw [show r - s = (v' + v' * ε - s) + (v - v') * (1 + ε) + ρ₂ by subst hr; grind]
   have := ab_add (v' + v' * ε - s + (v - v') * (1 + ε)) ρ₂
   have := ab_add (v' + v' * ε - s) ((v - v') * (1 + ε))
   grind
+
+private theorem round_of_err_quad {u uo c₁ c₂ d₁ v s A r ρ : Rat}
+    (hu : 0 ≤ u) (huo : u ≤ uo) (huo1 : uo ≤ 1)
+    (hc₁ : 0 ≤ c₁) (hc₂ : 0 ≤ c₂) (hd₁ : c₁ + 1 ≤ d₁) (hA : 0 ≤ A) (hs : ab s ≤ A)
+    (e : ab (v - s) ≤ (c₁ * u + c₂ * u * u) * A)
+    (hr : r = v + ρ) (hρ : ab ρ ≤ uo * ab v) (hcase : ρ = 0 ∨ 2 * u ≤ uo) :
+    ab (r - s) ≤ (d₁ * uo + c₂ * uo * uo) * A := by
+  have huo0 : 0 ≤ uo := by grind
+  have k₁ := nn hc₁ hA; have k₂ := nn hc₂ hA
+  have huoA := nn huo0 hA
+  rcases hcase with h0 | h2
+  · subst h0
+    have hrv : r = v := by grind
+    subst hrv
+    have a1 := mul_le_l huo k₁
+    have a2 : u * u ≤ uo * uo := by
+      have := mul_le_l huo hu; have := Rat.mul_le_mul_of_nonneg_right huo huo0; grind
+    have a3 := mul_le_l a2 k₂
+    have := nn (show 0 ≤ d₁ - c₁ by grind) huoA
+    grind
+  · have := round_out e hs huo0 hr hρ
+    have b1 := mul_le_l h2 k₁
+    have b2 : 4 * (u * u) ≤ uo * uo := by
+      have := mul_le_l h2 (show 0 ≤ 2 * u by grind); have := Rat.mul_le_mul_of_nonneg_right h2 huo0; grind
+    have b2' := mul_le_l b2 k₂
+    have c1 := mul_le_l huo1 (nn k₁ huo0)
+    have c2 := mul_le_l huo1 (nn (nn k₂ huo0) huo0)
+    have d1 := mul_le_l b1 huo0; have d2 := mul_le_l b2' huo0
+    have := nn (nn k₂ huo0) huo0
+    have := nn (show 0 ≤ d₁ - c₁ - 1 by grind) huoA
+    grind
 
 /-- `FormatBounds.dot_any` from the error of `v` alone. -/
 theorem dot_round {u uo n v s A r ρ : Rat} (hu : 0 ≤ u) (huo : u ≤ uo) (huo1 : uo ≤ 1)
     (hn : 1 ≤ n) (hA : 0 ≤ A) (hs : ab s ≤ A) (e : ab (v - s) ≤ (n * u + (n - 1) * u * u) * A)
     (hr : r = v + ρ) (hρ : ab ρ ≤ uo * ab v) (hcase : ρ = 0 ∨ 2 * u ≤ uo) :
-    ab (r - s) ≤ ((n + 2) * uo + (n - 1) * uo * uo) * A := by
-  have k1 := nn (nn (show 0 ≤ n - 1 by grind) hA) (show 0 ≤ uo by grind)
-  have k2 := nn (show 0 ≤ n by grind) hA
-  rcases hcase with h0 | h2
-  · subst h0; have : r = v := by grind
-    subst this
-    have a1 := mul_le_l huo k2
-    have := nn (show (0:Rat) ≤ 2 by grind) (nn (show 0 ≤ uo by grind) hA)
-    have : (n - 1) * A * (u * u) ≤ (n - 1) * A * (uo * u) := by
-      have := mul_le_l (Rat.mul_le_mul_of_nonneg_right huo hu) (nn (show 0 ≤ n - 1 by grind) hA)
-      grind
-    have : (n - 1) * A * (uo * u) ≤ (n - 1) * A * uo * uo := by
-      have := mul_le_l huo (nn (nn (show 0 ≤ n - 1 by grind) hA) (show 0 ≤ uo by grind))
-      grind
-    grind
-  · have := round_out e hs (by grind) hr hρ
-    have b1 := mul_le_l h2 k2
-    have b2 : 4 * ((n - 1) * u * u * A) ≤ (n - 1) * uo * uo * A := by
-      have := mul_le_l h2 (nn (nn (show 0 ≤ n - 1 by grind) hA) hu)
-      have := mul_le_l h2 (nn (nn (show 0 ≤ n - 1 by grind) hA) (show 0 ≤ uo by grind))
-      grind
-    have c1 := mul_le_l huo1 (nn (nn (show 0 ≤ n by grind) hA) (show 0 ≤ uo by grind))
-    have c2 := mul_le_l huo1 (nn (nn (nn (show 0 ≤ n - 1 by grind) hA) (show 0 ≤ uo by grind))
-      (show 0 ≤ uo by grind))
-    have := nn (show (0:Rat) ≤ uo by grind) hA
-    have d1 := mul_le_l b1 (show 0 ≤ uo by grind)
-    have d2 := mul_le_l b2 (show 0 ≤ uo by grind)
-    have := nn (nn (nn (show 0 ≤ n - 1 by grind) hA) (show 0 ≤ uo by grind)) (show 0 ≤ uo by grind)
-    grind
+    ab (r - s) ≤ ((n + 2) * uo + (n - 1) * uo * uo) * A :=
+  round_of_err_quad hu huo huo1 (by grind) (by grind) (by grind) hA hs e hr hρ hcase
 
 /-- `ErrorBounds.sum_python` from the error of `v` alone. -/
 theorem sum_round {u uo n v s A r ρ : Rat} (huo : u ≤ uo) (huo1 : uo ≤ 1)
     (hn : 1 ≤ n) (hA : 0 ≤ A) (hs : ab s ≤ A) (e : ab (v - s) ≤ (n - 1) * u * A)
     (hr : r = v + ρ) (hρ : ab ρ ≤ uo * ab v) (hcase : ρ = 0 ∨ 2 * u ≤ uo) (hu : 0 ≤ u) :
     ab (r - s) ≤ (n + 2) * uo * A := by
-  have := round_out e hs (by grind) hr hρ
-  have k := mul_le_l huo (nn (show 0 ≤ n - 1 by grind) hA)
-  rcases hcase with h0 | h2
-  · subst h0; have : r = v := by grind
-    subst this; have := nn (nn (show (0:Rat) ≤ 3 by grind) (show 0 ≤ uo by grind)) hA; grind
-  · have a1 := mul_le_l h2 (nn (nn (show 0 ≤ n - 1 by grind) hA) (show 0 ≤ 1 + uo by grind))
-    have a2 := mul_le_l huo1 (nn (nn (show 0 ≤ n - 1 by grind) hA) (show 0 ≤ uo by grind))
-    have := nn (show (0:Rat) ≤ uo by grind) hA
-    grind
+  have h := round_of_err_quad (c₁ := n - 1) (c₂ := 0) (d₁ := n + 2) hu huo huo1
+    (by grind) Rat.le_refl (by grind) hA hs (by grind) hr hρ hcase
+  grind
+
+private theorem evU_output_bound {u uo w η ηo ηl ηlo τ ε v p P s s' A' D r ρ₂ G E B : Rat} {n : Nat}
+    (hu : 0 ≤ u) (huo : u ≤ uo) (huo1 : uo ≤ 1) (hw : 0 ≤ w) (he : 0 ≤ η) (heo : η ≤ ηo)
+    (hl : 0 ≤ ηl) (hlo : ηl ≤ ηlo)
+    (h : EvU u w η ηl n v p P s' A') (hd : ab (s' - s) ≤ D)
+    (hr : r = v + v * ε + ρ₂) (hε : ab ε ≤ uo) (hρ₂ : ab ρ₂ ≤ τ)
+    (hG : (1 + 2 * uo) ^ (n - 1) ≤ G)
+    (hE0 : 0 ≤ E) (hE : (((n : Rat) - 1) * u * (1 + w) + w) * A' ≤ E)
+    (hround : ∀ v', ab (v' - s') ≤ E → ab s' ≤ A' → 0 ≤ A' → (1 : Rat) ≤ n →
+      ab (v' + v' * ε - s') ≤ B) :
+    ab (r - s) ≤ B + D + (1 + uo) * flushX n uo ηo ηlo G + τ := by
+  obtain ⟨hn, hA', hs, -⟩ := leavesU hw hl h
+  have hn' : (1 : Rat) ≤ n := by exact_mod_cast hn
+  have t := totalU hu (by grind) hw hl he h
+  have hg0 : 0 ≤ gU u n := Rat.pow_nonneg (by grind)
+  have hX := flushX_nonneg (n := n) (G := gU u n) hu he hl hg0 hn
+  obtain ⟨v', hv', hvv⟩ := clamp (v := v) (s := s') hE0 hX (by grind)
+  have hb := shift (s := s') hvv hε hr hρ₂
+  have hd' := hround v' hv' hs hA' hn'
+  have hgm : gU u n ≤ G :=
+    Rat.le_trans (pow_mono_base (by grind) (show 1 + 2 * u ≤ 1 + 2 * uo by grind) _) hG
+  have hm' := mul_le_l (flushX_mono (n := n) (G := gU u n) hu huo he heo hl hlo hg0 hgm hn)
+    (show 0 ≤ 1 + uo by grind)
+  have := ab_add (r - s') (s' - s)
+  rw [show r - s = r - s' + (s' - s) by grind]; grind
 
 /-- **Dot products with underflow** (`Check.kDot`, `mm`): the computed `v` over terms of exact
 value `s'` (`|s' - s| ≤ D`, `A' ≤ A`), rounded to the output (`ε` relative, `ρ₂ ≤ τ`). -/
@@ -371,37 +386,20 @@ theorem dotU_sound {u uo η ηo τ ε v p P s s' A A' D r ρ₂ G : Rat} {K : Na
     (hr : r = v + v * ε + ρ₂) (hε : ab ε ≤ uo) (hcase : ε = 0 ∨ 2 * u ≤ uo)
     (hρ₂ : ab ρ₂ ≤ τ) (hG : (1 + 2 * uo) ^ (K - 1) ≤ G) :
     ab (r - s) ≤ dotB K uo A + D + (1 + uo) * flushX K uo ηo ηo G + τ := by
-  obtain ⟨hn, hA', hs, -⟩ := leavesU hu he h
+  obtain ⟨hn, hA', -⟩ := leavesU hu he h
   have hn' : (1 : Rat) ≤ K := by exact_mod_cast hn
-  have t := totalU hu (by grind) hu he he h
-  have hX := flushX_nonneg (n := K) (G := gU u K) hu he he
-    (by have := one_le_pow (show 1 ≤ 1 + 2 * u by grind) (K - 1); unfold gU; grind) hn
-  have hE : 0 ≤ (K * u + ((K : Rat) - 1) * u * u) * A' :=
+  have hE0 : 0 ≤ (K * u + ((K : Rat) - 1) * u * u) * A' :=
     nn (by have := nn (nn (show 0 ≤ (K : Rat) - 1 by grind) hu) hu
            have := nn (show 0 ≤ (K : Rat) by grind) hu; grind) hA'
-  obtain ⟨v', hv', hvv⟩ := clamp (v := v) (s := s') hE hX (by grind)
-  have hb := shift (s := s') hvv hε hr (Rat.le_refl)
+  refine evU_output_bound hu huo huo1 hu he heo he heo h hd hr hε hρ₂ hG hE0 (by grind)
+    (fun v' hv' hs hA' hn' => ?_)
   have hd' := dot_round hu huo huo1 hn' hA' hs hv' (r := v' + v' * ε) (ρ := v' * ε) rfl
     (by rw [ab_mul, Rat.mul_comm]; exact Rat.mul_le_mul_of_nonneg_right hε (ab_nonneg v'))
-    (by rcases hcase with h0 | h2
-        · left; rw [h0]; simp
-        · right; exact h2)
-  have hgm : (1 + 2 * u) ^ (K - 1) ≤ G :=
-    Rat.le_trans (pow_mono_base (by grind) (show 1 + 2 * u ≤ 1 + 2 * uo by grind) _) hG
-  have hm := flushX_mono (n := K) (G := gU u K) hu huo he heo he heo
-    (show 0 ≤ (1 + 2 * u) ^ (K - 1) by exact Rat.pow_nonneg (by grind)) hgm hn
-  have hm' := mul_le_l hm (show 0 ≤ 1 + uo by grind)
-  have hAm : dotB K uo A' ≤ dotB K uo A := by
-    unfold dotB
-    exact mul_le_l hA (by have := nn (nn (show 0 ≤ (K : Rat) - 1 by grind) (show 0 ≤ uo by grind))
-                            (show 0 ≤ uo by grind)
-                          have := nn (show 0 ≤ (K : Rat) + 2 by grind) (show 0 ≤ uo by grind)
-                          grind) |>.trans (by grind)
-  have := ab_add (r - s') (s' - s)
-  have hrs : r - s = r - s' + (s' - s) := by grind
-  rw [hrs]
-  unfold dotB at hAm ⊢
-  grind
+    (hcase.imp (fun h0 => by simp [h0]) id)
+  have hAm := mul_le_l hA (show 0 ≤ ((K : Rat) + 2) * uo + ((K : Rat) - 1) * uo * uo by
+    have := nn (nn (show 0 ≤ (K : Rat) - 1 by grind) (show 0 ≤ uo by grind)) (show 0 ≤ uo by grind)
+    have := nn (show 0 ≤ (K : Rat) + 2 by grind) (show 0 ≤ uo by grind); grind)
+  unfold dotB; grind
 
 /-- **Sums with underflow** (`Check.kSum`): as `dotU_sound`, exact summands (`w = 0`, `ηl = 0`). -/
 theorem sumU_sound {u uo η ηo τ ε v p P s s' A A' D r ρ₂ G : Rat} {n : Nat}
@@ -410,33 +408,15 @@ theorem sumU_sound {u uo η ηo τ ε v p P s s' A A' D r ρ₂ G : Rat} {n : Na
     (hr : r = v + v * ε + ρ₂) (hε : ab ε ≤ uo) (hcase : ε = 0 ∨ 2 * u ≤ uo)
     (hρ₂ : ab ρ₂ ≤ τ) (hG : (1 + 2 * uo) ^ (n - 1) ≤ G) :
     ab (r - s) ≤ sumB n uo A + D + (1 + uo) * flushX n uo ηo 0 G + τ := by
-  have h0 : (0 : Rat) ≤ 0 := Rat.le_refl
-  obtain ⟨hn, hA', hs, -⟩ := leavesU h0 h0 h
+  obtain ⟨hn, hA', -⟩ := leavesU Rat.le_refl Rat.le_refl h
   have hn' : (1 : Rat) ≤ n := by exact_mod_cast hn
-  have t := totalU hu (by grind) h0 h0 he h
-  have hX := flushX_nonneg (n := n) (G := gU u n) hu he h0
-    (by have := one_le_pow (show 1 ≤ 1 + 2 * u by grind) (n - 1); unfold gU; grind) hn
-  have hE : 0 ≤ ((n : Rat) - 1) * u * A' := nn (nn (by grind) hu) hA'
-  obtain ⟨v', hv', hvv⟩ := clamp (v := v) (s := s') hE hX (by grind)
-  have hb := shift (s := s') hvv hε hr (Rat.le_refl)
+  refine evU_output_bound hu huo huo1 Rat.le_refl he heo Rat.le_refl Rat.le_refl h hd hr hε hρ₂ hG
+    (E := ((n : Rat) - 1) * u * A') (nn (nn (by grind) hu) hA') (by grind) (fun v' hv' hs hA' hn' => ?_)
   have hd' := sum_round huo huo1 hn' hA' hs hv' (r := v' + v' * ε) (ρ := v' * ε) rfl
     (by rw [ab_mul, Rat.mul_comm]; exact Rat.mul_le_mul_of_nonneg_right hε (ab_nonneg v'))
-    (by rcases hcase with h0 | h2
-        · left; rw [h0]; simp
-        · right; exact h2) hu
-  have hgm : (1 + 2 * u) ^ (n - 1) ≤ G :=
-    Rat.le_trans (pow_mono_base (by grind) (show 1 + 2 * u ≤ 1 + 2 * uo by grind) _) hG
-  have hm := flushX_mono (n := n) (G := gU u n) hu huo he heo h0 h0
-    (show 0 ≤ (1 + 2 * u) ^ (n - 1) by exact Rat.pow_nonneg (by grind)) hgm hn
-  have hm' := mul_le_l hm (show 0 ≤ 1 + uo by grind)
-  have hAm : sumB n uo A' ≤ sumB n uo A := by
-    unfold sumB
-    exact mul_le_l hA (nn (show 0 ≤ (n : Rat) + 2 by grind) (show 0 ≤ uo by grind))
-  have := ab_add (r - s') (s' - s)
-  have hrs : r - s = r - s' + (s' - s) := by grind
-  rw [hrs]
-  unfold sumB at hAm ⊢
-  grind
+    (hcase.imp (fun h0 => by simp [h0]) id) hu
+  have hAm := mul_le_l hA (nn (show 0 ≤ (n : Rat) + 2 by grind) (show 0 ≤ uo by grind))
+  unfold sumB; grind
 
 /-- **Means with underflow** (`Check.kSum`, mean): `m̂ = fl(v / n)`, stated as
 `n m̂ = v (1 + ε) + n ρ₂`, with the accumulator the output type (as `meanB_sound`). -/
@@ -447,35 +427,22 @@ theorem meanU_sound {u η ηo τ ε v p P s s' A A' D m mh ρ₂ G : Rat} {n : N
     (hρ₂ : ab ρ₂ ≤ τ) (hG : (1 + 2 * u) ^ (n - 1) ≤ G) :
     n * ab (mh - m) ≤ ((n + 2) * u + ((n : Rat) - 1) * u * u) * A + D
       + (1 + u) * flushX n u ηo 0 G + n * τ := by
-  have h0 : (0 : Rat) ≤ 0 := Rat.le_refl
-  obtain ⟨hn, hA', hs, -⟩ := leavesU h0 h0 h
+  obtain ⟨hn, hA', -⟩ := leavesU Rat.le_refl Rat.le_refl h
   have hn' : (1 : Rat) ≤ n := by exact_mod_cast hn
-  have t := totalU hu hu1 h0 h0 he h
-  have hX := flushX_nonneg (n := n) (G := gU u n) hu he h0
-    (by have := one_le_pow (show 1 ≤ 1 + 2 * u by grind) (n - 1); unfold gU; grind) hn
-  have hE : 0 ≤ ((n : Rat) - 1) * u * A' := nn (nn (by grind) hu) hA'
-  obtain ⟨v', hv', hvv⟩ := clamp (v := v) (s := s') hE hX (by grind)
   have hnρ : ab (n * ρ₂) ≤ n * τ := by
-    rw [ab_mul, ab_of_nonneg (show (0 : Rat) ≤ n by grind)]
-    exact mul_le_l hρ₂ (by grind)
-  have hb := shift (s := s') (r := v * (1 + ε) + n * ρ₂) hvv hε (by grind) hnρ
+    rw [ab_mul, ab_of_nonneg (show (0 : Rat) ≤ n by grind)]; exact mul_le_l hρ₂ (by grind)
+  have e : (n : Rat) * ab (mh - m) = ab (v * (1 + ε) + n * ρ₂ - s) := by
+    rw [show v * (1 + ε) + n * ρ₂ - s = (n : Rat) * (mh - m) by grind, ab_mul,
+        ab_of_nonneg (show (0 : Rat) ≤ n by grind)]
+  rw [e]
+  refine evU_output_bound (uo := u) (ρ₂ := n * ρ₂) (τ := n * τ) hu Rat.le_refl hu1 Rat.le_refl he heo
+    Rat.le_refl Rat.le_refl h hd (by grind) hε hnρ hG (E := ((n : Rat) - 1) * u * A')
+    (nn (nn (by grind) hu) hA') (by grind) (fun v' hv' hs hA' hn' => ?_)
   have ro := round_out hv' hs hu (r := v' + v' * ε) (ρ := v' * ε) rfl
     (by rw [ab_mul, Rat.mul_comm]; exact Rat.mul_le_mul_of_nonneg_right hε (ab_nonneg v'))
-  have hm2 := flushX_mono (n := n) (G := gU u n) hu (Rat.le_refl) he heo h0 h0
-    (show 0 ≤ (1 + 2 * u) ^ (n - 1) by exact Rat.pow_nonneg (by grind)) hG hn
-  have hm' := mul_le_l hm2 (show 0 ≤ 1 + u by grind)
-  -- (n - 1) u A' + u (A' + (n - 1) u A') ≤ ((n + 2) u + (n - 1) u²) A
-  have c := nn (nn (show 0 ≤ (n : Rat) - 1 by grind) hu) hu
   have hc : 0 ≤ ((n : Rat) + 2) * u + ((n : Rat) - 1) * u * u := by
+    have := nn (nn (show 0 ≤ (n : Rat) - 1 by grind) hu) hu
     have := nn (show 0 ≤ (n : Rat) + 2 by grind) hu; grind
-  have hAm := mul_le_l hA hc
-  have := nn hu hA'
-  have e : (n : Rat) * ab (mh - m) = ab (v * (1 + ε) + n * ρ₂ - s) := by
-    have : v * (1 + ε) + n * ρ₂ - s = (n : Rat) * (mh - m) := by grind
-    rw [this, ab_mul, ab_of_nonneg (show (0 : Rat) ≤ n by grind)]
-  have := ab_add (v * (1 + ε) + n * ρ₂ - s') (s' - s)
-  have hrs : v * (1 + ε) + n * ρ₂ - s = v * (1 + ε) + n * ρ₂ - s' + (s' - s) := by grind
-  rw [e, hrs]
-  grind
+  have hAm := mul_le_l hA hc; have := nn hu hA'; grind
 
 end AIRLean.Fuzz

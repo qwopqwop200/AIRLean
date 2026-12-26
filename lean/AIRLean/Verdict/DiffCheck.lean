@@ -337,17 +337,10 @@ private theorem lookupKey_mem_of_nodup :
   | [], _, _, _, hMem => by cases hMem
   | (k', v') :: rest, k, v, hNodup, hMem => by
     simp only [List.map_cons, List.nodup_cons] at hNodup
-    obtain ⟨hNotIn, hRestNodup⟩ := hNodup
     rcases List.mem_cons.mp hMem with hEq | hTail
-    · cases hEq
-      simp [lookupKey]
-    · have hNe : k' ≠ k := by
-        intro hEq
-        subst hEq
-        exact hNotIn (List.mem_map.mpr ⟨(k', v), hTail, rfl⟩)
-      have hBeqFalse : (k' == k) = false := beq_false_of_ne hNe
-      simp only [lookupKey, hBeqFalse, Bool.false_eq_true, ↓reduceIte]
-      exact lookupKey_mem_of_nodup rest k v hRestNodup hTail
+    · cases hEq; simp [lookupKey]
+    · have hNe : k' ≠ k := fun h => hNodup.1 (h ▸ List.mem_map.mpr ⟨(k, v), hTail, rfl⟩)
+      simp [lookupKey, beq_false_of_ne hNe, lookupKey_mem_of_nodup rest k v hNodup.2 hTail]
 
 private theorem mem_map_fst_upsertStrongest (k : String) (item : FindingEntry)
     (xs : List (String × FindingEntry)) (x : String) :
@@ -358,23 +351,9 @@ private theorem mem_map_fst_upsertStrongest (k : String) (item : FindingEntry)
     rcases p with ⟨k', prev⟩
     simp only [upsertStrongest]
     by_cases hEq : k' = k
-    · subst hEq
-      by_cases hLt : item.tier.rank < prev.tier.rank
-      · simp [hLt]
-      · simp [hLt]
-    · have hBeq : (k' == k) = false := beq_false_of_ne hEq
-      simp only [hBeq, Bool.false_eq_true, ↓reduceIte, List.map_cons, List.mem_cons, ih]
-      constructor
-      · intro hOr
-        rcases hOr with h1 | h2 | h3
-        · exact Or.inr (Or.inl h1)
-        · exact Or.inl h2
-        · exact Or.inr (Or.inr h3)
-      · intro hOr
-        rcases hOr with h1 | h2 | h3
-        · exact Or.inr (Or.inl h1)
-        · exact Or.inl h2
-        · exact Or.inr (Or.inr h3)
+    · subst hEq; simp only [beq_self_eq_true, ↓reduceIte]; split <;> simp
+    · simp only [beq_false_of_ne hEq, Bool.false_eq_true, ↓reduceIte, List.map_cons, List.mem_cons, ih]
+      grind
 
 private theorem nodup_upsertStrongest (k : String) (item : FindingEntry)
     (xs : List (String × FindingEntry)) (h : (xs.map Prod.fst).Nodup) :
@@ -384,21 +363,12 @@ private theorem nodup_upsertStrongest (k : String) (item : FindingEntry)
   | cons p rest ih =>
     rcases p with ⟨k', prev⟩
     simp only [List.map_cons, List.nodup_cons] at h
-    obtain ⟨hNotIn, hRest⟩ := h
     simp only [upsertStrongest]
     by_cases hEq : k' = k
-    · subst hEq
-      by_cases hLt : item.tier.rank < prev.tier.rank
-      · simp [hLt, hNotIn, hRest]
-      · simp [hLt, hNotIn, hRest]
-    · have hBeq : (k' == k) = false := beq_false_of_ne hEq
-      simp only [hBeq, Bool.false_eq_true, ↓reduceIte, List.map_cons, List.nodup_cons]
-      refine ⟨?_, ih hRest⟩
-      rw [mem_map_fst_upsertStrongest]
-      intro hOr
-      rcases hOr with rfl | hIn
-      · exact hEq rfl
-      · exact hNotIn hIn
+    · subst hEq; simp only [beq_self_eq_true, ↓reduceIte]; split <;> simp [h.1, h.2]
+    · simp only [beq_false_of_ne hEq, Bool.false_eq_true, ↓reduceIte, List.map_cons, List.nodup_cons,
+        mem_map_fst_upsertStrongest]
+      exact ⟨fun hOr => hOr.elim hEq h.1, ih h.2⟩
 
 private theorem nodup_indexFindingsAux (includeSuppressed : Bool)
     (acc : List (String × FindingEntry)) (fs : List FindingEntry)
@@ -419,15 +389,9 @@ private theorem nodup_indexFindings (fs : List FindingEntry) (includeSuppressed 
 private theorem computeCoverageDrop_self (c : CoverageSummary) :
     computeCoverageDrop c c = false := by
   unfold computeCoverageDrop
-  have h2 : (c.crashed && !c.crashed) = false := by cases c.crashed <;> rfl
-  have h3 : c.recordingGaps.any (fun g => !c.recordingGaps.contains g) = false := by
-    rw [List.any_eq_false]
-    intro g hg
-    have hMem : c.recordingGaps.contains g = true := List.contains_iff_mem.mpr hg
-    rw [hMem]
-    decide
-  rw [h2, h3]
-  simp
+  have h3 : c.recordingGaps.any (fun g => !c.recordingGaps.contains g) = false :=
+    List.any_eq_false.mpr fun g hg => by simp [hg]
+  cases c.crashed <;> simp [h3]
 
 /-- **Identity theorem (`diff_identical_no_regressions`)**: diffing a findings document against
 itself produces empty `added`, `escalated`, `demoted`, and `resolved`, `coverageDrop = false`,
@@ -440,44 +404,27 @@ theorem diff_identical_no_regressions (doc : FindingsDoc)
     d.added = [] ∧ d.escalated = [] ∧ d.demoted = [] ∧ d.resolved = [] ∧
       d.coverageDrop = false ∧ decideDiffExit failOnTiers failOnCoverageDrop d = 0 := by
   dsimp only
-  have hNodup : ((indexFindings doc.findings includeSuppressed).map Prod.fst).Nodup :=
-    nodup_indexFindings doc.findings includeSuppressed
   have hLookup : ∀ p ∈ indexFindings doc.findings includeSuppressed,
       lookupKey (indexFindings doc.findings includeSuppressed) p.1 = some p.2 := fun p hp =>
-    lookupKey_mem_of_nodup (indexFindings doc.findings includeSuppressed) p.1 p.2 hNodup hp
-  have hAdded : (diffDocs doc doc includeSuppressed).added = [] := by
-    unfold diffDocs
-    dsimp only
-    rw [List.filterMap_eq_nil_iff]
-    intro p hp
-    simp [hLookup p hp]
-  have hResolved : (diffDocs doc doc includeSuppressed).resolved = [] := by
-    unfold diffDocs
-    dsimp only
-    rw [List.filterMap_eq_nil_iff]
-    intro p hp
-    simp [hLookup p hp]
-  have hEscalated : (diffDocs doc doc includeSuppressed).escalated = [] := by
-    unfold diffDocs
-    dsimp only
-    rw [List.filterMap_eq_nil_iff]
-    intro p hp
-    rw [hLookup p hp]
-    simp
-  have hDemoted : (diffDocs doc doc includeSuppressed).demoted = [] := by
-    unfold diffDocs
-    dsimp only
-    rw [List.filterMap_eq_nil_iff]
-    intro p hp
-    rw [hLookup p hp]
-    simp
-  have hCov : (diffDocs doc doc includeSuppressed).coverageDrop = false := by
-    unfold diffDocs
-    exact computeCoverageDrop_self doc.coverage
-  have hExit : decideDiffExit failOnTiers failOnCoverageDrop (diffDocs doc doc includeSuppressed) = 0 := by
-    unfold decideDiffExit
-    simp [hAdded, hEscalated, hCov]
-  exact ⟨hAdded, hEscalated, hDemoted, hResolved, hCov, hExit⟩
+    lookupKey_mem_of_nodup _ p.1 p.2 (nodup_indexFindings doc.findings includeSuppressed) hp
+  have hNone : (indexFindings doc.findings includeSuppressed).filterMap
+      (fun (k, item) => if (lookupKey (indexFindings doc.findings includeSuppressed) k).isNone then some item else none) = [] :=
+    List.filterMap_eq_nil_iff.mpr fun p hp => by simp [hLookup p hp]
+  have hMove (cmp : Nat → Nat → Bool) (hirr : ∀ n, cmp n n = false) :
+      (indexFindings doc.findings includeSuppressed).filterMap (fun (k, item) =>
+        (lookupKey (indexFindings doc.findings includeSuppressed) k).bind fun oldItem =>
+          if cmp item.tier.rank oldItem.tier.rank then some (mkTierMove k oldItem item) else none) = [] :=
+    List.filterMap_eq_nil_iff.mpr fun p hp => by simp [hLookup p hp, hirr]
+  have hAdded : (diffDocs doc doc includeSuppressed).added = [] := hNone
+  have hEsc : (diffDocs doc doc includeSuppressed).escalated = [] := hMove (· < ·) (fun n => by simp)
+  have hDem : (diffDocs doc doc includeSuppressed).demoted = [] := hMove (fun n o => o < n) (fun n => by simp)
+  have hCov : (diffDocs doc doc includeSuppressed).coverageDrop = false := computeCoverageDrop_self doc.coverage
+  exact ⟨hAdded, hEsc, hDem, hNone, hCov, by simp [decideDiffExit, hAdded, hEsc, hCov]⟩
+
+private theorem strong_defaultFailOn {sup : Bool} {t : Tier}
+    (hUnsup : sup = false) (hStrong : t = .confirmed ∨ t = .definite) :
+    (!sup && defaultFailOnTiers.contains t) = true := by
+  rcases hStrong with rfl | rfl <;> simp [hUnsup, defaultFailOnTiers] <;> decide
 
 /-- **Regression gate soundness (added findings)**: any unsuppressed added `CONFIRMED` or
 `DEFINITE` finding under `defaultFailOnTiers` exits `1`. -/
@@ -487,13 +434,9 @@ theorem decideDiffExit_added_strong_exits_one
     (hUnsup : f.isUserSuppressed = false)
     (hStrong : f.tier = .confirmed ∨ f.tier = .definite) :
     decideDiffExit defaultFailOnTiers failOnCoverageDrop diff = 1 := by
-  have hPred : isFailingAdded defaultFailOnTiers f = true := by
-    unfold isFailingAdded defaultFailOnTiers
-    rcases hStrong with h | h <;> rw [hUnsup, h] <;> decide
   have hAny : diff.added.any (isFailingAdded defaultFailOnTiers) = true :=
-    List.any_eq_true.mpr ⟨f, hMem, hPred⟩
-  unfold decideDiffExit
-  simp [hAny]
+    List.any_eq_true.mpr ⟨f, hMem, strong_defaultFailOn hUnsup hStrong⟩
+  simp [decideDiffExit, hAny]
 
 /-- **Regression gate soundness (escalated findings)**: any unsuppressed escalated finding
 landing in `CONFIRMED` or `DEFINITE` under `defaultFailOnTiers` exits `1`. -/
@@ -503,15 +446,9 @@ theorem decideDiffExit_escalated_strong_exits_one
     (hUnsup : isUserSuppressedStr m.suppressed = false)
     (hStrong : m.newTier = .confirmed ∨ m.newTier = .definite) :
     decideDiffExit defaultFailOnTiers failOnCoverageDrop diff = 1 := by
-  have hPred : isFailingEscalated defaultFailOnTiers m = true := by
-    unfold isFailingEscalated defaultFailOnTiers
-    rcases hStrong with h | h <;> rw [hUnsup, h] <;> decide
   have hAny : diff.escalated.any (isFailingEscalated defaultFailOnTiers) = true :=
-    List.any_eq_true.mpr ⟨m, hMem, hPred⟩
-  unfold decideDiffExit
-  by_cases hAdd : diff.added.any (isFailingAdded defaultFailOnTiers) = true
-  · simp [hAdd]
-  · simp [hAdd, hAny]
+    List.any_eq_true.mpr ⟨m, hMem, strong_defaultFailOn hUnsup hStrong⟩
+  unfold decideDiffExit; split <;> simp [hAny]
 
 /-- **Coverage-drop gate soundness**: when no added or escalated findings fail `failOnTiers`,
 `failOnCoverageDrop = true`, and `diff.coverageDrop = true`, `decideDiffExit` returns `3`. -/
@@ -521,7 +458,6 @@ theorem decideDiffExit_coverage_drop_exits_three
     (hNoEsc : diff.escalated.any (isFailingEscalated failOnTiers) = false)
     (hDrop : diff.coverageDrop = true) :
     decideDiffExit failOnTiers true diff = 3 := by
-  unfold decideDiffExit
-  simp [hNoAdded, hNoEsc, hDrop]
+  simp [decideDiffExit, hNoAdded, hNoEsc, hDrop]
 
 end AIRLean.Verdict.DiffCheck

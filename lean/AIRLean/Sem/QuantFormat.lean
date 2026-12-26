@@ -44,65 +44,45 @@ private def checkTree : Nat → Nat → (Nat → Bool) → Bool
 
 private theorem checkTree_spec : ∀ {d base : Nat} {p : Nat → Bool},
     checkTree d base p = true → ∀ k, base ≤ k → k < base + 2 ^ d → p k = true
-  | 0, base, p, h, k, hlo, hhi => by
-    have hk : k = base := by omega
-    subst hk; exact h
+  | 0, base, _, h, k, hlo, hhi => by simp only [show k = base by omega]; exact h
   | d + 1, base, p, h, k, hlo, hhi => by
     simp only [checkTree, Bool.and_eq_true] at h
     by_cases hlt : k < base + 2 ^ d
     · exact checkTree_spec h.1 k hlo hlt
-    · have hhi' : k < (base + 2 ^ d) + 2 ^ d := by
-        have : 2 ^ (d + 1) = 2 ^ d + 2 ^ d := by omega
-        omega
-      exact checkTree_spec h.2 k (by omega) hhi'
+    · exact checkTree_spec h.2 k (by omega) (by rw [Nat.pow_succ] at hhi; omega)
+
+private theorem checkTree_fin {d n : Nat} (p : Nat → Bool) (b : Fin n) (hn : n ≤ 2 ^ d)
+    (h : checkTree d 0 p = true) : p b.val = true :=
+  checkTree_spec h b.val (Nat.zero_le _) (by have := b.isLt; omega)
 
 /-! ## Exhaustive 256-entry (`UE4M3`) and 64-entry (`FP6`) proofs -/
 
 /-- **Exhaustive 256-entry `UE4M3` non-NaN theorem**: every byte `0..255` decodes to a non-NaN
 binary32 value. -/
 theorem fp8UE4M3_nonnan :
-    ∀ b : Fin 256, Float.isNaN .float (fp8UE4M3ToF32 (UInt8.ofNat b.val)) = false := by
-  have hall : checkTree 8 0 (fun k =>
-      !Float.isNaN .float (fp8UE4M3ToF32 (UInt8.ofNat k))) = true := by
-    decide
-  intro b
-  have h := checkTree_spec hall b.val (Nat.zero_le _) (by simp [b.isLt])
-  simp only [Bool.not_eq_true'] at h
-  exact h
+    ∀ b : Fin 256, Float.isNaN .float (fp8UE4M3ToF32 (UInt8.ofNat b.val)) = false :=
+  fun b => (Bool.not_eq_true' _).mp (checkTree_fin (d := 8)
+    (fun k => !Float.isNaN .float (fp8UE4M3ToF32 (UInt8.ofNat k))) b (by omega) (by decide))
 
 /-- **Exhaustive 256-entry `UE4M3` non-negativity theorem**: every byte `0..255` decodes to a
 non-negative (`sign = 0`) binary32 value. -/
 theorem fp8UE4M3_nonneg :
-    ∀ b : Fin 256, Float.neg .float (fp8UE4M3ToF32 (UInt8.ofNat b.val)) = false := by
-  have hall : checkTree 8 0 (fun k =>
-      !Float.neg .float (fp8UE4M3ToF32 (UInt8.ofNat k))) = true := by
-    decide
-  intro b
-  have h := checkTree_spec hall b.val (Nat.zero_le _) (by simp [b.isLt])
-  simp only [Bool.not_eq_true'] at h
-  exact h
+    ∀ b : Fin 256, Float.neg .float (fp8UE4M3ToF32 (UInt8.ofNat b.val)) = false :=
+  fun b => (Bool.not_eq_true' _).mp (checkTree_fin (d := 8)
+    (fun k => !Float.neg .float (fp8UE4M3ToF32 (UInt8.ofNat k))) b (by omega) (by decide))
 
 /-- **Exhaustive 256-entry `UE4M3` finiteness theorem**: no byte decodes to `±Inf`. -/
 theorem fp8UE4M3_finite :
-    ∀ b : Fin 256, Float.isInf .float (fp8UE4M3ToF32 (UInt8.ofNat b.val)) = false := by
-  have hall : checkTree 8 0 (fun k =>
-      !Float.isInf .float (fp8UE4M3ToF32 (UInt8.ofNat k))) = true := by
-    decide
-  intro b
-  have h := checkTree_spec hall b.val (Nat.zero_le _) (by simp [b.isLt])
-  simp only [Bool.not_eq_true'] at h
-  exact h
+    ∀ b : Fin 256, Float.isInf .float (fp8UE4M3ToF32 (UInt8.ofNat b.val)) = false :=
+  fun b => (Bool.not_eq_true' _).mp (checkTree_fin (d := 8)
+    (fun k => !Float.isInf .float (fp8UE4M3ToF32 (UInt8.ofNat k))) b (by omega) (by decide))
 
 /-- Every canonical 7-bit `UE4M3` scale code (`0x00..0x7F`) round-trips exactly through f32 decode
 and RNE encode. -/
 theorem fp8UE4M3_roundtrip :
-    ∀ b : Fin 128, f32ToFp8UE4M3 (fp8UE4M3ToF32 (UInt8.ofNat b.val)) 0 = UInt8.ofNat b.val := by
-  have hall : checkTree 7 0 (fun k =>
-      f32ToFp8UE4M3 (fp8UE4M3ToF32 (UInt8.ofNat k)) 0 == UInt8.ofNat k) = true := by
-    decide
-  intro b
-  have h := checkTree_spec hall b.val (Nat.zero_le _) (by simp [b.isLt])
-  simpa [beq_iff_eq] using h
+    ∀ b : Fin 128, f32ToFp8UE4M3 (fp8UE4M3ToF32 (UInt8.ofNat b.val)) 0 = UInt8.ofNat b.val :=
+  fun b => beq_iff_eq.1 (checkTree_fin (d := 7)
+    (fun k => f32ToFp8UE4M3 (fp8UE4M3ToF32 (UInt8.ofNat k)) 0 == UInt8.ofNat k) b (by omega) (by decide))
 
 /-- **Signed-vs-unsigned scale bug theorem**: on every byte with bit 7 set (`b ≥ 128`), unsigned
 `UE4M3` and signed `E4M3FN` disagree (`fp8UE4M3ToF32 b ≠ fp8E4M3ToF32 b`), because signed `E4M3FN`
@@ -111,12 +91,10 @@ and finite. -/
 theorem ue4m3_vs_e4m3_differs_on_high_bit :
     ∀ b : Fin 256, 128 ≤ b.val →
       fp8UE4M3ToF32 (UInt8.ofNat b.val) ≠ PackedFloat.fp8E4M3ToF32 (UInt8.ofNat b.val) := by
-  have hall : checkTree 8 0 (fun k =>
-      decide (k < 128) ||
-        (fp8UE4M3ToF32 (UInt8.ofNat k) != PackedFloat.fp8E4M3ToF32 (UInt8.ofNat k))) = true := by
-    decide
   intro b hb
-  have h := checkTree_spec hall b.val (Nat.zero_le _) (by simp [b.isLt])
+  have h := checkTree_fin (d := 8) (fun k =>
+      decide (k < 128) || (fp8UE4M3ToF32 (UInt8.ofNat k) != PackedFloat.fp8E4M3ToF32 (UInt8.ofNat k)))
+    b (by omega) (by decide)
   simp only [Bool.or_eq_true, decide_eq_true_eq, bne_iff_ne] at h
   exact h.resolve_left (by omega)
 
@@ -124,78 +102,55 @@ theorem ue4m3_vs_e4m3_differs_on_high_bit :
 theorem ue4m3_agrees_e4m3_low_finite :
     ∀ b : Fin 127,
       fp8UE4M3ToF32 (UInt8.ofNat b.val) = PackedFloat.fp8E4M3ToF32 (UInt8.ofNat b.val) := by
-  have hall : checkTree 7 0 (fun k =>
-      decide (k ≥ 127) ||
-        (fp8UE4M3ToF32 (UInt8.ofNat k) == PackedFloat.fp8E4M3ToF32 (UInt8.ofNat k))) = true := by
-    decide
   intro b
-  have h := checkTree_spec hall b.val (Nat.zero_le _) (by have := b.isLt; omega)
+  have h := checkTree_fin (d := 7) (fun k =>
+      decide (k ≥ 127) || (fp8UE4M3ToF32 (UInt8.ofNat k) == PackedFloat.fp8E4M3ToF32 (UInt8.ofNat k)))
+    b (by omega) (by decide)
   simp only [Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq] at h
   exact h.resolve_left (by have := b.isLt; omega)
 
 /-- **Exhaustive 64-entry OCP FP6 `E2M3` non-NaN theorem**. -/
 theorem fp6E2M3_nonnan :
-    ∀ b : Fin 64, Float.isNaN .float (fp6E2M3ToF32 (UInt8.ofNat b.val)) = false := by
-  decide
+    ∀ b : Fin 64, Float.isNaN .float (fp6E2M3ToF32 (UInt8.ofNat b.val)) = false := by decide
 
 /-- **Exhaustive 64-entry OCP FP6 `E3M2` non-NaN theorem**. -/
 theorem fp6E3M2_nonnan :
-    ∀ b : Fin 64, Float.isNaN .float (fp6E3M2ToF32 (UInt8.ofNat b.val)) = false := by
-  decide
+    ∀ b : Fin 64, Float.isNaN .float (fp6E3M2ToF32 (UInt8.ofNat b.val)) = false := by decide
 
 /-- **Exhaustive 64-entry OCP FP6 `E2M3` finiteness theorem**. -/
 theorem fp6E2M3_finite :
-    ∀ b : Fin 64, Float.isInf .float (fp6E2M3ToF32 (UInt8.ofNat b.val)) = false := by
-  decide
+    ∀ b : Fin 64, Float.isInf .float (fp6E2M3ToF32 (UInt8.ofNat b.val)) = false := by decide
 
 /-- **Exhaustive 64-entry OCP FP6 `E3M2` finiteness theorem**. -/
 theorem fp6E3M2_finite :
-    ∀ b : Fin 64, Float.isInf .float (fp6E3M2ToF32 (UInt8.ofNat b.val)) = false := by
-  decide
+    ∀ b : Fin 64, Float.isInf .float (fp6E3M2ToF32 (UInt8.ofNat b.val)) = false := by decide
 
 /-! ## Binary32 dequantization scale-zero theorem -/
 
-private theorem isNaN_zero_f32 : Float.isNaN .float 0 = false := by decide
-private theorem isInf_zero_f32 : Float.isInf .float 0 = false := by decide
-private theorem mant_zero_f32 : Float.mant .float 0 = 0 := by decide
-
 private theorem roundE_f32_zero_isZero (s : Bool) (e : Int) :
     Float.isZero .float (Float.roundE .float s 0 e false) = true := by
-  simp only [Float.roundE, Float.roundG, beq_self_eq_true, ↓reduceIte]
-  cases s <;> decide
+  simp only [Float.roundE, Float.roundG, beq_self_eq_true, ↓reduceIte]; cases s <;> decide
 
-private theorem roundE_f32_zero_isFinite (s : Bool) (e : Int) :
-    isFiniteF32 (Float.roundE .float s 0 e false) = true := by
-  simp only [Float.roundE, Float.roundG, beq_self_eq_true, ↓reduceIte]
-  cases s <;> decide
-
-private theorem mask_abs_inf_f32 : ((0x7FFFFFFF : UInt64) &&& 0x7F800000) = 0x7F800000 := by decide
-private theorem mask_abs_frac_f32 : ((0x7FFFFFFF : UInt64) &&& 0x7FFFFF) = 0x7FFFFF := by decide
+private theorem and_submask_eq_zero {x m k : UInt64} (hx : x &&& m = 0) (hmk : m &&& k = k) :
+    x &&& k = 0 := by rw [← hmk, ← UInt64.and_assoc, hx, UInt64.zero_and]
 
 private theorem isZero_f32_props {x : UInt64} (hx : Float.isZero .float x = true) :
     Float.isNaN .float x = false ∧ Float.isInf .float x = false ∧ Float.mant .float x = 0 := by
   simp only [Float.isZero, Float.absMask, beq_iff_eq] at hx
-  have hlo : x &&& 0x7FFFFFFF = 0 := hx
-  have hinf : x &&& 0x7F800000 = 0 := by
-    have h1 : (x &&& 0x7FFFFFFF) &&& 0x7F800000 = 0 := by rw [hlo]; rfl
-    rw [UInt64.and_assoc, mask_abs_inf_f32] at h1
-    exact h1
-  have hfrac : x &&& 0x7FFFFF = 0 := by
-    have h1 : (x &&& 0x7FFFFFFF) &&& 0x7FFFFF = 0 := by rw [hlo]; rfl
-    rw [UInt64.and_assoc, mask_abs_frac_f32] at h1
-    exact h1
+  have hinf : x &&& 0x7F800000 = 0 := and_submask_eq_zero hx (by decide)
+  have hfrac : x &&& 0x7FFFFF = 0 := and_submask_eq_zero hx (by decide)
   refine ⟨?_, ?_, ?_⟩
-  · simp only [Float.isNaN, Float.absMask, Float.infBits, hlo]; decide
-  · simp only [Float.isInf, Float.absMask, Float.infBits, hlo]; decide
+  · simp only [Float.isNaN, Float.absMask, Float.infBits, hx]; decide
+  · simp only [Float.isInf, Float.absMask, Float.infBits, hx]; decide
   · simp only [Float.mant, Float.infBits, Float.fracMask, hinf, hfrac]; decide
 
 /-- Multiplying any finite binary32 value by `+0.0` produces a zero (`±0.0`). -/
 theorem mulF32_zero_right {x : UInt64} (hx : isFiniteF32 x = true) :
     Float.isZero .float (mulF32 x 0) = true := by
   simp only [isFiniteF32, Bool.and_eq_true, Bool.not_eq_true'] at hx
+  have hz := isZero_f32_props (x := 0) (by decide)
   unfold mulF32 Float.mulR
-  simp only [hx.1, hx.2, isNaN_zero_f32, isInf_zero_f32, mant_zero_f32,
-    Bool.or_self, Bool.false_eq_true, ↓reduceIte, UInt64.mul_zero]
+  simp only [hx.1, hx.2, hz.1, hz.2.1, hz.2.2, Bool.or_self, Bool.false_eq_true, ↓reduceIte, UInt64.mul_zero]
   exact roundE_f32_zero_isZero _ _
 
 /-- Multiplying any zero (`±0.0`) by a finite binary32 value produces a zero (`±0.0`). -/
@@ -205,18 +160,17 @@ theorem mulF32_zero_left {x y : UInt64} (hx : Float.isZero .float x = true)
   have hxFin := isZero_f32_props hx
   simp only [isFiniteF32, Bool.and_eq_true, Bool.not_eq_true'] at hy
   unfold mulF32 Float.mulR
-  simp only [hxFin.1, hxFin.2.1, hxFin.2.2, hy.1, hy.2,
-    Bool.or_self, Bool.false_eq_true, ↓reduceIte, UInt64.zero_mul]
+  simp only [hxFin.1, hxFin.2.1, hxFin.2.2, hy.1, hy.2, Bool.or_self, Bool.false_eq_true, ↓reduceIte, UInt64.zero_mul]
   exact roundE_f32_zero_isZero _ _
 
 /-- Adding `+0.0` to any binary32 zero (`±0.0`) produces a zero (`±0.0`). -/
 theorem addF32_zero_right {x : UInt64} (hx : Float.isZero .float x = true) :
     Float.isZero .float (addF32 x 0) = true := by
   have hxFin := isZero_f32_props hx
+  have hz := isZero_f32_props (x := 0) (by decide)
   unfold addF32 Float.addR
-  simp only [hxFin.1, hxFin.2.1, isNaN_zero_f32, isInf_zero_f32,
-    Bool.or_self, Bool.false_eq_true, ↓reduceIte, Float.addFin, hxFin.2.2, mant_zero_f32,
-    beq_self_eq_true]
+  simp only [hxFin.1, hxFin.2.1, hz.1, hz.2.1, Bool.or_self, Bool.false_eq_true, ↓reduceIte,
+    Float.addFin, hxFin.2.2, hz.2.2, beq_self_eq_true]
   exact roundE_f32_zero_isZero _ _
 
 /-- **Zero-scale preservation theorem**: across every `QuantBlockSpec` mode (`nvfp4TwoTier`,
@@ -230,17 +184,11 @@ theorem quantFormat_scale_zero_preserves_zero (spec : QuantBlockSpec)
     (hsup : isFiniteF32 superScaleBits = true)
     (hglob : isFiniteF32 globalScaleBits = true) :
     Float.isZero .float (dequantF32 spec qBits 0 superScaleBits globalScaleBits 0) = true := by
-  unfold dequantF32
-  cases spec.mode with
-  | nvfp4TwoTier =>
-    exact mulF32_zero_left (mulF32_zero_right hq) hglob
-  | nvfp4ThreeTier =>
-    exact mulF32_zero_left (mulF32_zero_left (mulF32_zero_right hq) hsup) hglob
-  | affineSubZp =>
-    exact mulF32_zero_right hsub
-  | affineAddMin =>
-    exact addF32_zero_right (mulF32_zero_right hq)
-  | codebookLut =>
-    exact mulF32_zero_right hq
+  unfold dequantF32; cases spec.mode with
+  | nvfp4TwoTier => exact mulF32_zero_left (mulF32_zero_right hq) hglob
+  | nvfp4ThreeTier => exact mulF32_zero_left (mulF32_zero_left (mulF32_zero_right hq) hsup) hglob
+  | affineSubZp => exact mulF32_zero_right hsub
+  | affineAddMin => exact addF32_zero_right (mulF32_zero_right hq)
+  | codebookLut => exact mulF32_zero_right hq
 
 end AIRLean.Sem.QuantFormat

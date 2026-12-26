@@ -84,14 +84,6 @@ def equivCanonIdx (c1 c : Ctx) (al : Nat) : Option Nat := do
   let (b, _, _) ← findBufByAlloc c al
   findBufIdxByName c1 b.name
 
-/-- True when location `l` belongs to a compared (non-threadgroup, non-uncompared) spec buffer
-of `c`. -/
-def isComparedLoc (c : Ctx) (uncompared : List String) (l : Loc) : Bool :=
-  if c.isTg l then false
-  else match findBufByAlloc c l.alloc with
-    | some (b, as, _) => comparedBuf uncompared b && l.space == as
-    | none => false
-
 /-- If `l1` lies in a compared spec buffer of `c1`, return the matching `(l1, l2)` pair where `l2`
 has `c2`'s allocation ID for the same spec buffer and the same `space` and `off`. -/
 def comparedPairOf1 (c1 c2 : Ctx) (uncompared : List String) (l1 : Loc) : Option (Loc × Loc) := do
@@ -125,11 +117,6 @@ def equivPairs (c1 c2 : Ctx) (uncompared : List String) (res1 res2 : GRes) :
   let s1 := res1.mem.toList.foldl (fun acc (l1, _) => step acc (comparedPairOf1 c1 c2 uncompared l1)) (#[], {})
   let s2 := res2.mem.toList.foldl (fun acc (l2, _) => step acc (comparedPairOf2 c1 c2 uncompared l2)) s1
   s2.1
-
-/-- Canonical (`c1`-side) compared spec-buffer locations written in either `res1.mem` or
-`res2.mem`, deduplicated in deterministic order. -/
-def equivLocs (c1 c2 : Ctx) (uncompared : List String := []) (res1 res2 : GRes) : Array Loc :=
-  (equivPairs c1 c2 uncompared res1 res2).map Prod.fst
 
 /-- Look up `(Buf, as, baseAlloc, byteOff)` in `c.setup.aliasAt` by aliased view buffer name. -/
 def findAliasByName (c : Ctx) (name : String) : Option (Buf × Nat × Nat × Nat) :=
@@ -344,10 +331,5 @@ structure EquivSegmentPlan where
   prefixSym : EquivSym
   regionKind : EquivRegionKind
   contSym : EquivSym
-
-/-- Check both bounded LRAT segments (`prefixSym` and `contSym`) of a compositional equivalence plan. -/
-def proveEquivSegmentPlanOK (plan : EquivSegmentPlan)
-    (prefixProof contProof : Array Std.Tactic.BVDecide.LRAT.IntAction) : Bool :=
-  proveEquivOKSym plan.prefixSym prefixProof && proveEquivOKSym plan.contSym contProof
 
 end AIRLean.Prove

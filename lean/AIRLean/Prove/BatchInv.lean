@@ -116,14 +116,9 @@ def checkBatchIndependent (singleLaunch : List OrderedRedTree)
 
 /-! ## Bit-exactness & batch-independence soundness theorems -/
 
-private theorem fpDtype_beq_iff (a b : FpDtype) : (a == b) = true ↔ a = b := by
-  cases a <;> cases b <;> decide
-
-private theorem fastMathMode_beq_iff (a b : FastMathMode) : (a == b) = true ↔ a = b := by
-  cases a <;> cases b <;> decide
-
-private theorem redBinOp_beq_iff (a b : RedBinOp) : (a == b) = true ↔ a = b := by
-  cases a <;> cases b <;> decide
+deriving instance ReflBEq, LawfulBEq for FpDtype
+deriving instance ReflBEq, LawfulBEq for FastMathMode
+deriving instance ReflBEq, LawfulBEq for RedBinOp
 
 /-- **Bit-exact ordered reduction-tree congruence (`orderedRedTree_congruent_bitExact`)**:
 if `t1` and `t2` are structurally congruent for batch indices `(b1, b2)` and the two launches
@@ -135,52 +130,12 @@ theorem orderedRedTree_congruent_bitExact {b1 b2 : Nat} {t1 t2 : OrderedRedTree}
     (sem : FpSemantics) (inp1 inp2 : BatchInput)
     (hinp : ∀ innerIdx, inp1 b1 innerIdx = inp2 b2 innerIdx) :
     t1.eval sem inp1 = t2.eval sem inp2 := by
-  induction t1 generalizing t2 with
-  | leaf bi1 idx1 dt1 =>
-    cases t2 with
-    | leaf bi2 idx2 dt2 =>
-      simp only [OrderedRedTree.congruentFor, Bool.and_eq_true, beq_iff_eq] at hcong
-      obtain ⟨⟨⟨hbi1, hbi2⟩, hidx⟩, _⟩ := hcong
-      subst hbi1; subst hbi2; subst hidx
-      simp only [OrderedRedTree.eval]
-      exact hinp idx1
-    | constBits _ _ => cases hcong
-    | bin _ _ _ _ _ => cases hcong
-    | ffma _ _ _ _ _ => cases hcong
-  | constBits bits1 dt1 =>
-    cases t2 with
-    | constBits bits2 dt2 =>
-      simp only [OrderedRedTree.congruentFor, Bool.and_eq_true, beq_iff_eq] at hcong
-      obtain ⟨hbits, _⟩ := hcong
-      subst hbits
-      rfl
-    | leaf _ _ _ => cases hcong
-    | bin _ _ _ _ _ => cases hcong
-    | ffma _ _ _ _ _ => cases hcong
-  | bin op1 dt1 fm1 l1 r1 ihl ihr =>
-    cases t2 with
-    | bin op2 dt2 fm2 l2 r2 =>
-      simp only [OrderedRedTree.congruentFor, Bool.and_eq_true,
-        redBinOp_beq_iff, fpDtype_beq_iff, fastMathMode_beq_iff] at hcong
-      obtain ⟨⟨⟨⟨hop, hdt⟩, hfm⟩, hl⟩, hr⟩ := hcong
-      subst hop; subst hdt; subst hfm
-      simp only [OrderedRedTree.eval]
-      rw [ihl hl, ihr hr]
-    | leaf _ _ _ => cases hcong
-    | constBits _ _ => cases hcong
-    | ffma _ _ _ _ _ => cases hcong
-  | ffma dt1 fm1 a1 b1' c1 iha ihb ihc =>
-    cases t2 with
-    | ffma dt2 fm2 a2 b2' c2 =>
-      simp only [OrderedRedTree.congruentFor, Bool.and_eq_true,
-        fpDtype_beq_iff, fastMathMode_beq_iff] at hcong
-      obtain ⟨⟨⟨⟨hdt, hfm⟩, ha⟩, hb⟩, hc⟩ := hcong
-      subst hdt; subst hfm
-      simp only [OrderedRedTree.eval]
-      rw [iha ha, ihb hb, ihc hc]
-    | leaf _ _ _ => cases hcong
-    | constBits _ _ => cases hcong
-    | bin _ _ _ _ _ => cases hcong
+  induction t1 generalizing t2 <;> cases t2 <;>
+    simp only [OrderedRedTree.congruentFor, OrderedRedTree.eval, Bool.and_eq_true, beq_iff_eq,
+      Bool.false_eq_true] at hcong ⊢
+  all_goals try (obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, _⟩ := hcong; exact hinp _)
+  all_goals try exact hcong.1
+  all_goals grind
 
 private theorem listCongruentFor_bitExact {b1 b2 : Nat} :
     ∀ {xs ys : List OrderedRedTree},
@@ -322,6 +277,12 @@ private def jsonToNat? : Json → Except String Nat
     else .error s!"BatchInv: expected non-negative integer, got {n}"
   | other => .error s!"BatchInv: expected non-negative integer, got {other.compress}"
 
+private def parseFastMath? (j : Json) : Except String FastMathMode :=
+  let fmStr := (j.getObjValAs? String "fast_math").toOption.getD "strict"
+  match FastMathMode.ofString? fmStr with
+  | some fm => .ok fm
+  | none => .error s!"BatchInv: unknown fast_math {fmStr}"
+
 /-- Fuel-bounded total parser for `OrderedRedTree` (zero `partial def`). -/
 def OrderedRedTree.ofJsonFuel? : Nat → Json → Except String OrderedRedTree
   | 0, _ => .error "BatchInv: tree depth limit exceeded"
@@ -342,16 +303,12 @@ def OrderedRedTree.ofJsonFuel? : Nat → Json → Except String OrderedRedTree
       let opStr ← j.getObjValAs? String "op"
       let some op := RedBinOp.ofString? opStr
         | .error s!"BatchInv: unknown op {opStr}"
-      let fmStr := (j.getObjValAs? String "fast_math").toOption.getD "strict"
-      let some fm := FastMathMode.ofString? fmStr
-        | .error s!"BatchInv: unknown fast_math {fmStr}"
+      let fm ← parseFastMath? j
       let lhs ← j.getObjVal? "lhs" >>= OrderedRedTree.ofJsonFuel? fuel
       let rhs ← j.getObjVal? "rhs" >>= OrderedRedTree.ofJsonFuel? fuel
       .ok (.bin op dt fm lhs rhs)
     | "ffma" =>
-      let fmStr := (j.getObjValAs? String "fast_math").toOption.getD "strict"
-      let some fm := FastMathMode.ofString? fmStr
-        | .error s!"BatchInv: unknown fast_math {fmStr}"
+      let fm ← parseFastMath? j
       let a ← j.getObjVal? "a" >>= OrderedRedTree.ofJsonFuel? fuel
       let b ← j.getObjVal? "b" >>= OrderedRedTree.ofJsonFuel? fuel
       let c ← j.getObjVal? "c" >>= OrderedRedTree.ofJsonFuel? fuel
@@ -360,21 +317,6 @@ def OrderedRedTree.ofJsonFuel? : Nat → Json → Except String OrderedRedTree
 
 def OrderedRedTree.ofJson? (j : Json) : Except String OrderedRedTree :=
   OrderedRedTree.ofJsonFuel? 1024 j
-
-private def parseTreeList : List Json → Except String (List OrderedRedTree)
-  | [] => .ok []
-  | j :: rest => do
-    let t ← OrderedRedTree.ofJson? j
-    let ts ← parseTreeList rest
-    .ok (t :: ts)
-
-private def parseBatchList : List Json → Except String (List (List OrderedRedTree))
-  | [] => .ok []
-  | (.arr a) :: rest => do
-    let ts ← parseTreeList a.toList
-    let more ← parseBatchList rest
-    .ok (ts :: more)
-  | other :: _ => .error s!"BatchInv: expected array of trees per batch item, got {other.compress}"
 
 /-- JSON entrypoint for checking batch independence (`B = 1` vs `B = k`). -/
 def checkBatchIndependentJson (j : Json) : Json :=
@@ -385,8 +327,10 @@ def checkBatchIndependentJson (j : Json) : Json :=
     let batchedArr ← match j.getObjVal? "batched_launch" with
       | .ok (.arr a) => .ok a.toList
       | _ => .error "BatchInv: missing batched_launch array"
-    let single ← parseTreeList singleArr
-    let batched ← parseBatchList batchedArr
+    let single ← singleArr.mapM OrderedRedTree.ofJson?
+    let batched ← batchedArr.mapM fun
+      | .arr a => a.toList.mapM OrderedRedTree.ofJson?
+      | other => .error s!"BatchInv: expected array of trees per batch item, got {other.compress}"
     .ok (single, batched)
   match parsed with
   | .error err =>

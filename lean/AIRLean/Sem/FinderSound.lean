@@ -4,6 +4,7 @@ import AIRLean.Sem.MemShadowSound
 import AIRLean.Sem.FinderSoundFnext
 import AIRLean.Sem.Int
 import AIRLean.Sem.Mem
+import AIRLean.Sem.ProofUtil
 
 /-!
 # Soundness of the finder's tiers, access sets, and run loop
@@ -45,7 +46,7 @@ open AIRLean.IR AIRLean.Sem AIRLean.Sem.Shadow AIRLean.Sem.Rules AIRLean.Sem.Mon
 open AIRLean.Sem.Group (Loc SIMD sgLanes bestSite collLanes)
 open AIRLean.Sem.Finder
 open AIRLean.Sem.MemShadowSound (byteAt_fillBytes byteAt_setBytes size_fillBytes size_setBytes)
-open AIRLean.Sem.FinderSoundFnext
+open AIRLean.Sem.FinderSoundFnext AIRLean.Sem.ProofUtil
 
 attribute [local irreducible] AIRLean.Sem.Finder.fnext
 
@@ -57,10 +58,8 @@ theorem accessFnd_definite {ctx : ThreadCtx} {kind : String} {line : Nat} {pa : 
     {q : Ptr} {n : Nat} {f : Fnd} (h : accessFnd ctx kind line pa a q n = .ok f) :
     f.kind = kind ∧ f.alloc = some q.alloc ∧ f.offset = q.off ∧ f.bytes = n ∧
       (f.definite = true → (Basis.access pa a).Holds) := by
-  unfold accessFnd at h
-  cases h
-  refine ⟨rfl, rfl, rfl, rfl, fun hd => ?_⟩
-  exact (Finding.access kind line pa a).sound (by simpa using hd)
+  unfold accessFnd at h; cases h
+  exact ⟨rfl, rfl, rfl, rfl, fun hd => (Finding.access kind line pa a).sound (by simpa using hd)⟩
 
 /-- An access through null (or the interpreter's `WILD` address) that is not a raw GPU address
 faults `nullDeref` in the replay's memory, and its finding is DEFINITE only on the monitor's
@@ -70,20 +69,15 @@ theorem nullFnd_definite {ctx : ThreadCtx} {kind : String} {line : Nat} {pa : Pa
     (hraw : isRaw q = false) (m : Mem) (w : Bool) :
     m.access q n w = .error (.nullDeref w) ∧ f.alloc = some 0 ∧ f.bytes = n ∧
       (f.definite = true → (Basis.access pa a).Holds) := by
-  unfold nullFnd? at h
-  dsimp only at h
-  split at h
+  unfold nullFnd? at h; dsimp only at h; split at h
   · next hc =>
     cases h
     simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, decide_eq_true_eq] at hc
-    obtain ⟨⟨h0, hc⟩, -⟩ := hc
     have hlt : q.off < 2 ^ 32 := by
-      simp only [isRaw, h0, beq_self_eq_true, Bool.true_and, Bool.and_eq_false_iff,
+      simp only [isRaw, hc.1.1, beq_self_eq_true, Bool.true_and, Bool.and_eq_false_iff,
         decide_eq_false_iff_not, Int.not_le, Int.not_lt] at hraw
-      unfold wild at hc
-      omega
-    refine ⟨access_null m q n w h0 hlt, rfl, rfl, fun hd => ?_⟩
-    exact (Finding.access kind line pa a).sound (by simpa using hd)
+      unfold wild at hc; omega
+    exact ⟨access_null m q n w hc.1.1 hlt, rfl, rfl, fun hd => (Finding.access kind line pa a).sound (by simpa using hd)⟩
   · cases h
 
 /-- An access through a raw GPU address the recording does not map is never DEFINITE
@@ -91,12 +85,9 @@ theorem nullFnd_definite {ctx : ThreadCtx} {kind : String} {line : Nat} {pa : Pa
 theorem rawAcc_suspect {c : Cfg} {ctx : ThreadCtx} {w : Bool} {line : Nat} {pa : Path} {a : Sh}
     {q : Ptr} {n : Nat} {f : Fnd} (h : rawAcc c ctx w line pa a q n = some (.inl f)) :
     f.definite = false := by
-  unfold rawAcc at h
-  split at h
-  · cases h
-  · split at h
-    · cases h
-    · cases h; rfl
+  unfold rawAcc at h; split at h; · cases h
+  split at h; · cases h
+  cases h; rfl
 
 /-- A misaligned access is DEFINITE only on an untainted path through an exact address that
 holds no poison-like value, and only when some element is not at its natural alignment. -/
@@ -106,17 +97,14 @@ theorem misFnd_definite {L : Layout} {ctx : ThreadCtx} {line : Nat} {pa : Path} 
     pa.high = false ∧ a.isExact = true ∧ a.bad = none ∧
       (misFnd L ctx line pa a ty id off n abase al).elemAligned = 0 := by
   unfold misFnd at h ⊢
-  simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true,
-    Option.isNone_iff_eq_none] at h
-  obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
-  exact ⟨h1, h2, h3, by simp [h4]⟩
+  simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true, Option.isNone_iff_eq_none] at h
+  exact ⟨h.1.1.1, h.1.1.2, h.1.2, by simp [h.2]⟩
 
 /-- A texture access out of range is never DEFINITE (a texture fault is defined behaviour). -/
 theorem texFnd_oob_suspect {ann : Std.HashSet Nat} {ft : FT} {line : Nat} {w : Bool} {k : Nat}
     {coord : Array Nat} {lod sl : Nat} {f : Fnd}
     (h : texFnd ann ft line (.oob w k coord lod sl) = .ok f) : f.definite = false := by
-  unfold texFnd at h
-  cases h; rfl
+  unfold texFnd at h; cases h; rfl
 
 /-- A texture race finding is DEFINITE only when emitted with `exact = true` (untainted
 coordinates/paths, exact texel match, and differing bytes for write/write) and carries rule
@@ -126,9 +114,7 @@ theorem texFnd_race_definite {ann : Std.HashSet Nat} {ft : FT} {line : Nat} {w o
     (h : texFnd ann ft line (.race w ow k coord lod sl otg olid oline exact) = .ok f)
     (hd : f.definite = true) :
     exact = true ∧ f.rule = "race-texture" ∧ f.kind = "race" := by
-  unfold texFnd at h
-  cases h
-  exact ⟨hd, rfl, rfl⟩
+  unfold texFnd at h; cases h; exact ⟨hd, rfl, rfl⟩
 
 /-- A monitor finding converted to the interpreter's is DEFINITE only when the monitor's is
 (so on its basis), except the use of an untainted racing read's value, which is DEFINITE on an
@@ -140,67 +126,35 @@ theorem conv_definite {ann : Std.HashSet Nat} {ft : FT} {useLine : Nat} {useAllo
       (g.kind = "race" ∧ ∃ p s u b, f.basis = .use p s u ∧ s.bad = some b ∧
         p.high = false ∧ b.taint = false) := by
   have hb : (f.tier == .definite) = true → f.basis.Holds := fun e => f.sound (by simpa using e)
-  unfold conv at h
-  cases hbas : f.basis with
+  unfold conv at h; cases hbas : f.basis with
   | use p s u =>
     rw [hbas] at h hb; dsimp only at h
     cases hbad : s.bad with
     | none => simp only [hbad, stop, reduceCtorEq] at h
     | some b =>
-      simp only [hbad] at h
-      cases hr : (b.kind == .race) with
-      | true =>
-        simp only [hr, ↓reduceIte] at h
-        cases hloc : b.loc with
-        | none => simp only [hloc, stop, reduceCtorEq] at h
-        | some loc =>
-          simp only [hloc, Except.ok.injEq] at h
-          subst h
-          dsimp only at hd
-          simp only [Bool.and_eq_true, Bool.not_eq_true'] at hd
+      rw [hbad] at h; dsimp only at h
+      split at h
+      · split at h
+        · cases h; simp only [Bool.and_eq_true, Bool.not_eq_true'] at hd
           exact .inr ⟨rfl, p, s, u, b, rfl, hbad, hd.1, hd.2⟩
-      | false =>
-        simp only [hr, Bool.false_eq_true, ↓reduceIte] at h
-        cases hus : (b.kind == .uninit || b.kind == .stale) with
-        | false =>
-          simp only [hus, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq] at h
-          subst h; exact .inl (hb hd)
-        | true =>
-          simp only [hus, ↓reduceIte] at h
-          cases hpl : ft.partLines.contains b.line with
-          | true => simp only [hpl, ↓reduceIte, stop, reduceCtorEq] at h
-          | false =>
-            simp only [hpl, Bool.false_eq_true, ↓reduceIte] at h
-            cases ho : originOf ft b with
-            | none => simp only [ho, stop, reduceCtorEq] at h
-            | some o =>
-              simp only [ho, Except.ok.injEq] at h
-              subst h; exact .inl (hb hd)
-  | div _ _ =>
-    rw [hbas] at h hb; cases h; exact .inl (hb hd)
-  | divOverflow _ _ _ =>
-    rw [hbas] at h hb; cases h; exact .inl (hb hd)
-  | unreachable _ =>
-    rw [hbas] at h hb; cases h; exact .inl (hb hd)
-  | access _ _ =>
-    rw [hbas] at h; simp only [stop, reduceCtorEq] at h
+        · simp only [stop, reduceCtorEq] at h
+      · split at h
+        · split at h; · simp only [stop, reduceCtorEq] at h
+          split at h
+          · cases h; exact .inl (hb hd)
+          · simp only [stop, reduceCtorEq] at h
+        · cases h; exact .inl (hb hd)
+  | div _ _ | divOverflow _ _ _ | unreachable _ => rw [hbas] at h hb; cases h; exact .inl (hb hd)
+  | access _ _ => rw [hbas] at h; simp only [stop, reduceCtorEq] at h
   | unknown =>
     rw [hbas] at h hb; dsimp only at h
-    cases hg : gep with
-    | none => simp only [hg, stop, reduceCtorEq] at h
-    | some g0 =>
-      simp only [hg] at h
-      cases hk : (f.kind == "oob-read" || f.kind == "oob-write") with
-      | true => simp only [hk, ↓reduceIte, Except.ok.injEq] at h; subst h; exact .inl (hb hd)
-      | false => simp only [hk, Bool.false_eq_true, ↓reduceIte, stop, reduceCtorEq] at h
+    split at h
+    · split at h
+      · cases h; exact .inl (hb hd)
+      · simp only [stop, reduceCtorEq] at h
+    · simp only [stop, reduceCtorEq] at h
 
-
-/-! ## The run's table of findings
-
-`Run.add1` keeps one finding per kind and line, the first witness, a DEFINITE one replacing a
-SUSPECT one. Whatever a property `P` of the findings the rules make DEFINITE (it must not depend
-on the count and the may-write fallback the table stamps), the table's DEFINITE findings keep
-it: the table never makes a finding DEFINITE. -/
+/-! ## The run's table of findings -/
 
 /-- `P` does not read the fields the table stamps. -/
 def Stable (P : Fnd → Prop) : Prop := ∀ f c m, P f → P { f with count := c, mw := m }
@@ -210,20 +164,17 @@ def DefOK (P : Fnd → Prop) (r : Run) : Prop :=
   ∀ k g, r.found.get? k = some g → g.definite = true → P g
 
 theorem Stable.count {P : Fnd → Prop} (hP : Stable P) {f : Fnd} (c : Nat) (h : P f) :
-    P { f with count := c } := by
-  have := hP f c f.mw h; simpa using this
+    P { f with count := c } := by simpa using hP f c f.mw h
 
 theorem Stable.mw {P : Fnd → Prop} (hP : Stable P) {f : Fnd} (m : Option UInt8) (h : P f) :
-    P { f with mw := m } := by
-  have := hP f f.count m h; simpa using this
+    P { f with mw := m } := by simpa using hP f f.count m h
 
 theorem unbenign_defOK {P : Fnd → Prop} {r : Run} (hr : DefOK P r) (line : Nat) :
     DefOK P (r.unbenign line) := by
-  intro k g hk hd
-  unfold Run.unbenign at hk
+  intro k g hk hd; unfold Run.unbenign at hk
   split at hk
   · split at hk
-    · simp only [Std.HashMap.get?_erase] at hk
+    · dsimp only at hk; rw [Std.HashMap.get?_erase] at hk
       split at hk
       · cases hk
       · exact hr k g hk hd
@@ -233,122 +184,61 @@ theorem unbenign_defOK {P : Fnd → Prop} {r : Run} (hr : DefOK P r) (line : Nat
 /-- `Run.add1` keeps `DefOK P` when the finding it adds has `P` if DEFINITE. -/
 theorem add1_defOK {P : Fnd → Prop} (hP : Stable P) {r : Run} (hr : DefOK P r) {f : Fnd}
     (hf : f.definite = true → P f) : DefOK P (r.add1 f) := by
+  intro k g hk hd; unfold Run.add1 at hk; dsimp only at hk
   have hr1 : DefOK P (if f.kind == "race" && !(f.race.any (·.benign)) then r.unbenign f.line else r) := by
-    cases (f.kind == "race" && !(f.race.any (·.benign))) with
-    | true => exact unbenign_defOK hr _
-    | false => exact hr
-  have hf' : ∀ l : UInt8, (if f.mw.isNone then { f with mw := some l } else f).definite = true →
-      P (if f.mw.isNone then { f with mw := some l } else f) := by
-    intro l
-    cases f.mw.isNone with
-    | true => intro hd; exact hP.mw _ (hf hd)
-    | false => exact hf
-  intro k g hk hd
-  unfold Run.add1 at hk
-  dsimp only at hk
+    split
+    · exact unbenign_defOK hr _
+    · exact hr
   generalize (if f.kind == "race" && !(f.race.any (·.benign)) then r.unbenign f.line else r) = r1 at hk hr1
-  cases hdrop : (!f.definite && !r1.reportSuspect) with
-  | true =>
-    simp only [hdrop, ↓reduceIte] at hk
-    exact hr1 k g hk hd
-  | false =>
-    simp only [hdrop, Bool.false_eq_true, ↓reduceIte] at hk
-    have hfound : (if f.kind == "oob-write" then { r1 with oobw := true } else r1).found = r1.found ∧
-        (if f.kind == "oob-write" then { r1 with oobw := true } else r1).mwLvl = r1.mwLvl := by
-      cases (f.kind == "oob-write") <;> exact ⟨rfl, rfl⟩
-    generalize (if f.kind == "oob-write" then { r1 with oobw := true } else r1) = r2 at hk hfound
-    obtain ⟨hfo, hml⟩ := hfound
-    have hf2 := hf' r2.mwLvl
-    generalize (if f.mw.isNone then { f with mw := some r2.mwLvl } else f) = f2 at hk hf2
-    cases hg0 : r2.found.get? (f2.kind, f2.line) with
-    | some g0 =>
-      simp only [hg0, Std.HashMap.get?_insert] at hk
-      cases hkeq : ((f2.kind, f2.line) == k) with
-      | true =>
-        simp only [hkeq, ↓reduceIte, Option.some.injEq] at hk
-        subst hk
-        cases hc : (!g0.definite && f2.definite) with
-        | true =>
-          simp only [↓reduceIte]
-          simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true] at hc
-          exact hP.count _ (hf2 hc.2)
-        | false =>
-          simp only [hc, Bool.false_eq_true, ↓reduceIte] at hd ⊢
-          rw [hfo] at hg0
-          exact hP.count _ (hr1 _ _ hg0 hd)
-      | false =>
-        simp only [hkeq, Bool.false_eq_true, ↓reduceIte] at hk
-        rw [hfo] at hk; exact hr1 k g hk hd
-    | none =>
-      simp only [hg0, Std.HashMap.get?_insert] at hk
-      cases hkeq : ((f2.kind, f2.line) == k) with
-      | true =>
-        simp only [hkeq, ↓reduceIte, Option.some.injEq] at hk
-        subst hk; exact hf2 hd
-      | false =>
-        simp only [hkeq, Bool.false_eq_true, ↓reduceIte] at hk
-        rw [hfo] at hk; exact hr1 k g hk hd
+  split at hk
+  · exact hr1 k g hk hd
+  have hfo : (if f.kind == "oob-write" then { r1 with oobw := true } else r1).found = r1.found := by split <;> rfl
+  generalize (if f.kind == "oob-write" then { r1 with oobw := true } else r1) = r2 at hk hfo
+  have hf2 : (if f.mw.isNone then { f with mw := some r2.mwLvl } else f).definite = true →
+      P (if f.mw.isNone then { f with mw := some r2.mwLvl } else f) := by
+    split
+    · exact fun hd => hP.mw _ (hf hd)
+    · exact hf
+  generalize (if f.mw.isNone then { f with mw := some r2.mwLvl } else f) = f2 at hk hf2
+  cases hg0 : r2.found.get? (f2.kind, f2.line) with
+  | none =>
+    simp only [hg0, Std.HashMap.get?_insert] at hk
+    cases hkeq : ((f2.kind, f2.line) == k) <;> simp only [hkeq, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hk
+    · rw [hfo] at hk; exact hr1 k g hk hd
+    · subst hk; exact hf2 hd
+  | some g0 =>
+    simp only [hg0, Std.HashMap.get?_insert] at hk
+    cases hkeq : ((f2.kind, f2.line) == k) <;> simp only [hkeq, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hk
+    · rw [hfo] at hk; exact hr1 k g hk hd
+    · subst hk; cases hc : (!g0.definite && f2.definite)
+      · simp only [hc, Bool.false_eq_true, ↓reduceIte] at hd ⊢; rw [hfo] at hg0; exact hP.count _ (hr1 _ _ hg0 hd)
+      · simp only [↓reduceIte]; simp only [Bool.and_eq_true] at hc; exact hP.count _ (hf2 hc.2)
 
-private theorem unbenign_pres (r : Run) (line : Nat) :
-    let r' := r.unbenign line
-    r'.racy = r.racy ∧ r'.hz = r.hz ∧ r'.pending = r.pending ∧ r'.rd = r.rd := by
-  unfold Run.unbenign
-  cases r.found.get? ("race", line) with
-  | none => exact ⟨rfl, rfl, rfl, rfl⟩
-  | some g => dsimp only; cases (g.race.any (·.benign)) <;> exact ⟨rfl, rfl, rfl, rfl⟩
+private abbrev RunPres (r r' : Run) : Prop :=
+  r'.racy = r.racy ∧ r'.hz = r.hz ∧ r'.pending = r.pending ∧ r'.rd = r.rd
 
-private theorem add1_pres (r : Run) (f : Fnd) :
-    let r' := r.add1 f
-    r'.racy = r.racy ∧ r'.hz = r.hz ∧ r'.pending = r.pending ∧ r'.rd = r.rd := by
-  unfold Run.add1
-  dsimp only
-  have h1 : let r1 := if f.kind == "race" && !(f.race.any (·.benign)) then r.unbenign f.line else r
-      r1.racy = r.racy ∧ r1.hz = r.hz ∧ r1.pending = r.pending ∧ r1.rd = r.rd := by
-    cases (f.kind == "race" && !(f.race.any (·.benign))) with
-    | true => exact unbenign_pres r f.line
-    | false => exact ⟨rfl, rfl, rfl, rfl⟩
+private theorem RunPres.refl (r : Run) : RunPres r r := ⟨rfl, rfl, rfl, rfl⟩
+private theorem RunPres.trans {a b c : Run} (h1 : RunPres a b) (h2 : RunPres b c) : RunPres a c :=
+  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1, h2.2.2.2.trans h1.2.2.2⟩
+
+private theorem unbenign_pres (r : Run) (line : Nat) : RunPres r (r.unbenign line) := by
+  unfold Run.unbenign; repeat' (first | exact RunPres.refl _ | dsimp only | split)
+
+private theorem add1_pres (r : Run) (f : Fnd) : RunPres r (r.add1 f) := by
+  unfold Run.add1; dsimp only
+  have h1 : RunPres r (if f.kind == "race" && !(f.race.any (·.benign)) then r.unbenign f.line else r) := by
+    split; exact unbenign_pres r f.line; exact RunPres.refl r
   generalize (if f.kind == "race" && !(f.race.any (·.benign)) then r.unbenign f.line else r) = r1 at h1 ⊢
-  cases (!f.definite && !r1.reportSuspect) with
-  | true => exact h1
-  | false =>
-    have h2 : let r2 := if f.kind == "oob-write" then { r1 with oobw := true } else r1
-        r2.racy = r.racy ∧ r2.hz = r.hz ∧ r2.pending = r.pending ∧ r2.rd = r.rd := by
-      cases (f.kind == "oob-write") <;> exact h1
-    generalize (if f.kind == "oob-write" then { r1 with oobw := true } else r1) = r2 at h2 ⊢
-    cases r2.found.get? ((if f.mw.isNone then { f with mw := some r2.mwLvl } else f).kind,
-        (if f.mw.isNone then { f with mw := some r2.mwLvl } else f).line) <;> exact h2
+  split; · exact h1
+  have h2 : RunPres r (if f.kind == "oob-write" then { r1 with oobw := true } else r1) := by split <;> exact h1
+  generalize (if f.kind == "oob-write" then { r1 with oobw := true } else r1) = r2 at h2 ⊢
+  cases r2.found.get? _ <;> exact h2
 
-private theorem add_pres (r : Run) (f : Fnd) :
-    let r' := r.add f
-    r'.racy = r.racy ∧ r'.hz = r.hz ∧ r'.pending = r.pending ∧ r'.rd = r.rd := by
-  unfold Run.add
-  cases f.raceUse with
-  | none => exact add1_pres r f
-  | some ru =>
-    dsimp only
-    cases ((r.found.get? ("race", f.line)).any (·.definite)) with
-    | true => exact ⟨rfl, rfl, rfl, rfl⟩
-    | false =>
-      cases r.racy[ru.1]? with
-      | none => exact ⟨rfl, rfl, rfl, rfl⟩
-      | some _ => exact add1_pres r _
+private theorem add_pres (r : Run) (f : Fnd) : RunPres r (r.add f) := by
+  unfold Run.add; repeat' (first | exact RunPres.refl _ | exact add1_pres r _ | dsimp only | split)
 
-private theorem traced_pres (r : Run) (f : Fnd) (drop : Bool) :
-    let r' := r.traced f drop
-    r'.racy = r.racy ∧ r'.hz = r.hz ∧ r'.pending = r.pending ∧ r'.rd = r.rd := by
-  unfold Run.traced
-  cases r.tr with
-  | none => exact ⟨rfl, rfl, rfl, rfl⟩
-  | some w => dsimp only; cases (w.stops f.kind f.line f.tg f.lid) <;> exact ⟨rfl, rfl, rfl, rfl⟩
-
-theorem unbenign_racy (r : Run) (line : Nat) : (r.unbenign line).racy = r.racy :=
-  (unbenign_pres r line).1
-
-theorem add1_racy (r : Run) (f : Fnd) : (r.add1 f).racy = r.racy :=
-  (add1_pres r f).1
-
-theorem add_racy (r : Run) (f : Fnd) : (r.add f).racy = r.racy :=
-  (add_pres r f).1
+private theorem traced_pres (r : Run) (f : Fnd) (drop : Bool) : RunPres r (r.traced f drop) := by
+  unfold Run.traced; repeat' (first | exact RunPres.refl _ | dsimp only | split)
 
 /-- What the finding `f` adds when DEFINITE has `P`: itself, or for the use of a racing read's
 value (`Fnd.raceUse`) the race with that use (`Run.add`). -/
@@ -360,33 +250,27 @@ def AddOK (P : Fnd → Prop) (racy : Array RaceDet.Info) (f : Fnd) : Prop :=
 
 theorem add_defOK {P : Fnd → Prop} (hP : Stable P) {r : Run} (hr : DefOK P r) {f : Fnd}
     (hf : AddOK P r.racy f) : DefOK P (r.add f) := by
-  unfold Run.add
-  split
+  unfold Run.add; split
   · next i what ul hu =>
+    split; · exact hr
     split
+    · next info hi =>
+      refine add1_defOK hP hr fun hd => ?_
+      simp only [raceFnd, Bool.and_eq_true] at hd
+      have e : (f.definite && f.note.isEmpty) = true := by simp [hd.1, hd.2]
+      rw [e]; exact hP.mw _ (hf.2 i what ul info hu hi (by simpa using hd.1) (by simpa using hd.2))
     · exact hr
-    · split
-      · next info hi =>
-        apply add1_defOK hP hr
-        intro hd
-        simp only [raceFnd, Bool.and_eq_true] at hd
-        have := hf.2 i what ul info hu hi (by simpa using hd.1) (by simpa using hd.2)
-        have e : (f.definite && f.note.isEmpty) = true := by simp [hd.1, hd.2]
-        rw [e]
-        exact hP.mw _ this
-      · exact hr
   · next hu => exact add1_defOK hP hr (hf.1 hu)
 
 /-- An element of `Array.partition`'s second part is an element of the array. -/
 theorem mem_partition_snd {α : Type} {p : α → Bool} {as : Array α} {x : α}
     (h : x ∈ (as.partition p).2) : x ∈ as := by
-  unfold Array.partition at h
-  simp only [Id.run, bind_pure_comp] at h
+  unfold Array.partition at h; simp only [Id.run, bind_pure_comp] at h
   have e : (fun (a : α) (s : Array α × Array α) =>
       (if p a = true then pure (ForInStep.yield (s.fst.push a, s.snd))
        else pure (ForInStep.yield (s.fst, s.snd.push a)) : Id _)) =
-      fun a s => pure (ForInStep.yield (if p a then (s.fst.push a, s.snd) else (s.fst, s.snd.push a))) := by
-    funext a s; split <;> rfl
+      fun a s => pure (ForInStep.yield (if p a then (s.fst.push a, s.snd) else (s.fst, s.snd.push a))) :=
+    funext fun a => funext fun s => by split <;> rfl
   rw [e, Array.forIn_pure_yield_eq_foldl, ← Array.foldl_toList] at h
   simp only [Functor.map] at h
   suffices ∀ (l : List α) (s : Array α × Array α), x ∈ (l.foldl (fun s a =>
@@ -394,76 +278,64 @@ theorem mem_partition_snd {α : Type} {p : α → Bool} {as : Array α} {x : α}
     rcases this _ _ h with h | h
     · simp at h
     · simpa using h
-  intro l
-  induction l with
+  intro l; induction l with
   | nil => intro s h; exact .inl h
   | cons a l ih =>
-    intro s h
-    rcases ih _ h with h | h
-    · dsimp only at h
-      split at h
+    intro s h; rcases ih _ h with h | h
+    · dsimp only at h; split at h
       · exact .inl h
-      · rcases Array.mem_push.1 h with h | h
+      · rcases Array.mem_push.1 h with h | rfl
         · exact .inl h
-        · subst h; exact .inr List.mem_cons_self
-    · exact .inr (List.mem_cons_of_mem _ h)
+        · exact .inr List.mem_cons_self
+    · exact .inr (List.mem_cons_of_mem a h)
+
+private theorem addAll_fold_inv {I : Run → Prop} {r r' : Run} {fs : Array Fnd} {defer drop : Bool}
+    (hI : I r)
+    (huses : ∀ uses : Array Fnd, I r → I { r with hz := { r.hz with uses := r.hz.uses ++ uses } })
+    (hpend : ∀ r0 f, I r0 → f ∈ fs → defer = true → I { r0 with pending := r0.pending.push f })
+    (hadd : ∀ r0 f, I r0 → f ∈ fs → I ((r0.add f).traced f drop))
+    (hdone : ∀ r0 d, I r0 → I { r0 with done := d })
+    (h : r.addAll fs defer drop = .ok r') : I r' := by
+  unfold Run.addAll at h; simp only [Except.ok.injEq] at h; subst h
+  have hsub : ∀ f ∈ (if r.hz.seeded.isEmpty then ((#[] : Array Fnd), fs) else fs.partition fun f =>
+      f.kind == "uninit-read" && f.origin.any (r.hz.seeded.contains ·.alloc)).2, f ∈ fs := by
+    split
+    · exact fun _ hf => hf
+    · exact fun _ hf => mem_partition_snd hf
+  generalize (if r.hz.seeded.isEmpty then ((#[] : Array Fnd), fs) else fs.partition fun f =>
+      f.kind == "uninit-read" && f.origin.any (r.hz.seeded.contains ·.alloc)) = pr at hsub ⊢
+  obtain ⟨uses, fs'⟩ := pr
+  have hr1 : I (if uses.isEmpty then r else { r with hz := { r.hz with uses := r.hz.uses ++ uses } }) := by
+    split
+    · exact hI
+    · exact huses uses hI
+  generalize (if uses.isEmpty then r else { r with hz := { r.hz with uses := r.hz.uses ++ uses } }) = r1 at hr1 ⊢
+  apply hdone; rw [← Array.foldl_toList]
+  have hfold : ∀ (l : List Fnd) (acc : Run), I acc → (∀ f ∈ l, f ∈ fs) →
+      I (l.foldl (fun r0 f => if defer && r0.tgUninit f then { r0 with pending := r0.pending.push f } else (r0.add f).traced f drop) acc) := by
+    intro l; induction l with
+    | nil => intro acc h0 _; exact h0
+    | cons f rest ih =>
+      intro acc h0 hmem
+      have hfm : f ∈ fs := hmem f List.mem_cons_self
+      refine ih _ ?_ (fun g hg => hmem g (List.mem_cons_of_mem f hg))
+      cases hd : (defer && acc.tgUninit f) with
+      | true => simp only [hd, ↓reduceIte]; simp only [Bool.and_eq_true] at hd; exact hpend acc f h0 hfm hd.1
+      | false => simp only [hd, Bool.false_eq_true, ↓reduceIte]; exact hadd acc f h0 hfm
+  exact hfold fs'.toList r1 hr1 (fun f hf => hsub f (Array.mem_toList_iff.1 hf))
 
 /-- `Run.addAll` keeps `DefOK P`: a finding it does not add (a use of a seeded byte, a use of
 uninitialised threadgroup memory held to the end of the threadgroup) adds nothing yet. -/
 theorem addAll_defOK {P : Fnd → Prop} (hP : Stable P) {r r' : Run} (hr : DefOK P r)
     {fs : Array Fnd} {defer drop : Bool} (hf : ∀ f ∈ fs, AddOK P r.racy f)
-    (h : r.addAll fs defer drop = .ok r') : DefOK P r' := by
-  unfold Run.addAll at h
-  simp only [Except.ok.injEq] at h
-  subst h
-  -- the uses of seeded bytes are taken out (`Hz.uses`)
-  have hsub : ∀ f ∈ (if r.hz.seeded.isEmpty then ((#[] : Array Fnd), fs) else fs.partition fun f =>
-      f.kind == "uninit-read" && f.origin.any (r.hz.seeded.contains ·.alloc)).2, f ∈ fs := by
-    split
-    · exact fun f hf => hf
-    · intro f hf
-      exact mem_partition_snd hf
-  generalize (if r.hz.seeded.isEmpty then ((#[] : Array Fnd), fs) else fs.partition fun f =>
-      f.kind == "uninit-read" && f.origin.any (r.hz.seeded.contains ·.alloc)) = pr at hsub ⊢
-  obtain ⟨uses, fs'⟩ := pr
-  have hr1 : DefOK P (if uses.isEmpty then r else { r with hz := { r.hz with uses := r.hz.uses ++ uses } }) := by
-    split
-    · exact hr
-    · exact hr
-  have hracy : (if uses.isEmpty then r else { r with hz := { r.hz with uses := r.hz.uses ++ uses } }).racy = r.racy := by
-    split <;> rfl
-  generalize (if uses.isEmpty then r else { r with hz := { r.hz with uses := r.hz.uses ++ uses } }) = r1 at hr1 hracy
-  -- the fold keeps `DefOK P` and the racy reads
-  suffices ∀ (l : List Fnd), (∀ f ∈ l, f ∈ fs) → ∀ r0 : Run, DefOK P r0 → r0.racy = r.racy →
-      DefOK P (l.foldl (fun r f => if defer && r.tgUninit f then { r with pending := r.pending.push f }
-        else (r.add f).traced f drop) r0) ∧
-      (l.foldl (fun r f => if defer && r.tgUninit f then { r with pending := r.pending.push f }
-        else (r.add f).traced f drop) r0).racy = r.racy by
-    intro k g hk hd
-    rw [← Array.foldl_toList] at hk
-    exact (this fs'.toList (fun f hf => hsub f (by simpa using hf)) r1 hr1 hracy).1 k g hk hd
-  intro l
-  induction l with
-  | nil => intro _ r0 h0 h1; exact ⟨h0, h1⟩
-  | cons f l ih =>
-    intro hl r0 h0 h1
-    simp only [List.foldl_cons]
-    apply ih (fun g hg => hl g (List.mem_cons_of_mem _ hg))
-    · split
-      · exact h0
-      · have hadd := add_defOK hP h0 (f := f) (by rw [h1]; exact hf f (hl f List.mem_cons_self))
-        intro k g hk hd
-        unfold Run.traced at hk
-        split at hk
-        · split at hk <;> exact hadd k g hk hd
-        · exact hadd k g hk hd
-    · split
-      · exact h1
-      · have := add_racy r0 f
-        unfold Run.traced
-        split
-        · split <;> simp [this, h1]
-        · simp [this, h1]
+    (h : r.addAll fs defer drop = .ok r') : DefOK P r' :=
+  (addAll_fold_inv (I := fun x => DefOK P x ∧ x.racy = r.racy) ⟨hr, rfl⟩
+    (fun _ h0 => h0) (fun _ _ h0 _ _ => h0)
+    (fun r0 f ⟨h0, h1⟩ hfm => by
+      have hadd := add_defOK hP h0 (h1 ▸ hf f hfm)
+      refine ⟨fun k g hk hd => ?_, (traced_pres _ _ _).1.trans ((add_pres r0 f).1.trans h1)⟩
+      unfold Run.traced at hk; repeat' (first | exact hadd k g hk hd | split at hk))
+    (fun _ _ h0 => h0) h).1
 
 /-! ## Bounds of shared memory against the replay's memory -/
 
@@ -471,19 +343,12 @@ theorem addAll_defOK {P : Fnd → Prop} (hP : Stable P) {r r' : Run} (hr : DefOK
 theorem sharedAcc_eq_some (c : Cfg) (q : Ptr) (n : Nat) (i : AInfo) :
     sharedAcc c q n = some i ↔
       c.shared.get? q.alloc = some i ∧ 0 ≤ q.off ∧ q.off + n ≤ i.size := by
-  unfold sharedAcc
-  split
+  unfold sharedAcc; split
   · next j hj =>
     split
-    · next hin => simp only [Option.some.injEq]; constructor
-                  · rintro rfl; exact ⟨hj, hin⟩
-                  · rintro ⟨e, -⟩; rw [hj] at e; exact Option.some.inj e
-    · next hout => simp only [reduceCtorEq, false_iff, not_and]
-                   intro e; rw [hj] at e; cases e; exact fun h1 h2 => hout ⟨h1, h2⟩
-  · next hj =>
-    constructor
-    · intro h; cases h
-    · rintro ⟨e, -⟩; rw [hj] at e; cases e
+    · next hin => simp only [Option.some.injEq]; exact ⟨fun e => e ▸ ⟨hj, hin⟩, fun ⟨e, _⟩ => Option.some.inj (hj.symm.trans e)⟩
+    · next hout => simp only [reduceCtorEq, false_iff, not_and]; intro e h1 h2; rw [hj] at e; cases e; exact hout ⟨h1, h2⟩
+  · next hj => exact ⟨fun h => (by cases h), fun ⟨e, _⟩ => (by rw [hj] at e; cases e)⟩
 
 /-- The finder's table of shared allocations has the memory's sizes (the setup's: `LeanEval`
 builds both from the case). -/
@@ -497,72 +362,45 @@ theorem sharedAcc_replay {c : Cfg} {m : Mem} (hc : SizesAgree c m) {q : Ptr} {n 
     (sharedAcc c q n = none ↔ m.access q n w = .error (.oob q.alloc q.off n i.size w)) ∧
       (sharedAcc c q n = some i → ∃ k o, m.access q n w = .ok (k, o)) := by
   obtain ⟨a, ha, hl, hs⟩ := hc _ _ hq
-  have hacc := access_live m q n w a ha hl
-  rw [hs] at hacc
+  have hacc := access_live m q n w a ha hl; rw [hs] at hacc
   have hspec := sharedAcc_eq_some c q n i
-  constructor
-  · rw [hacc]
-    constructor
-    · intro hn
-      have : ¬(0 ≤ q.off ∧ q.off + n ≤ i.size) := fun hin =>
-        by rw [(hspec.2 ⟨hq, hin⟩)] at hn; cases hn
+  refine ⟨?_, fun hsome => ?_⟩
+  · rw [hacc]; constructor
+    · intro hn; have : ¬(0 ≤ q.off ∧ q.off + n ≤ i.size) := fun hin => by rw [hspec.2 ⟨hq, hin⟩] at hn; cases hn
       simp [this]
-    · intro he
-      split at he
-      · cases he
-      · next hout =>
+    · intro he; split at he; · cases he
+      next hout =>
         cases e : sharedAcc c q n with
         | none => rfl
-        | some j =>
-          obtain ⟨hj, hin⟩ := (sharedAcc_eq_some c q n j).1 e
-          rw [hq] at hj; cases hj; exact absurd hin hout
-  · intro hsome
-    obtain ⟨-, hin⟩ := hspec.1 hsome
-    rw [hacc]
-    simp only [hin, and_self, ↓reduceIte]
-    exact ⟨_, _, rfl⟩
+        | some j => obtain ⟨hj, hin⟩ := (sharedAcc_eq_some c q n j).1 e; rw [hq] at hj; cases hj; exact absurd hin hout
+  · obtain ⟨-, hin⟩ := hspec.1 hsome; rw [hacc]; simp only [hin, and_self, ↓reduceIte]; exact ⟨_, _, rfl⟩
 
-/-! ## Stops
-
-A thread that faults where the finder does not answer the fault itself ends the run with an
-error (the launch is not taken: no finding of it is used); an interpreter stop (`stopMark`: a
-call of a function outside the kernel's AIR) ends it as stopped, which `airlean.lean.stageb` reports as
-`unsupported`, so `monitor_covers` sends its tiers to `monitorcheck`. -/
+/-! ## Stops -/
 
 theorem act_fault {c : Cfg} {st : GSt} {r : Run} {j : Nat} {f : Fault} {line : Nat} {s : FT}
     (h : st.ths[j]! = .fault f line s) (hf : ∀ w, f = .unsupported w → w.startsWith stopMark = false) :
     ∃ e, act c st r j = .error e := by
-  unfold act
-  simp only [h]
-  cases f with
-  | unsupported w =>
-    simp only [hf w rfl, Bool.false_eq_true, ↓reduceIte]
-    exact ⟨_, rfl⟩
+  unfold act; simp only [h]; cases f with
+  | unsupported w => simp only [hf w rfl, Bool.false_eq_true, ↓reduceIte]; exact ⟨_, rfl⟩
   | _ => exact ⟨_, rfl⟩
 
 theorem act_stop {c : Cfg} {st : GSt} {r : Run} {j : Nat} {w : String} {line : Nat} {s : FT}
     (h : st.ths[j]! = .fault (.unsupported w) line s) (hw : w.startsWith stopMark = true) :
     ∃ st' r', act c st r j = .ok (st', r') ∧ r'.stopped.isSome ∧ r'.done = true ∧
       r'.found = r.found := by
-  unfold act
-  simp only [h, hw, ↓reduceIte]
-  exact ⟨_, _, rfl, rfl, rfl, rfl⟩
+  unfold act; simp only [h, hw, ↓reduceIte]; exact ⟨_, _, rfl, rfl, rfl, rfl⟩
 
 /-! ## Access sets (`Run.hzRec`, `Run.access`) -/
 
 /-- Byte `j` of access-set mask `k = (alloc, kind)` (0 if the mask has not been allocated yet). -/
 def hzByte (hz : Hz) (k : Nat × Nat) (j : Nat) : UInt8 :=
-  match hz.masks.get? k with
-  | some m => byteAt m j
-  | none => 0
+  match hz.masks.get? k with | some m => byteAt m j | none => 0
 
 /-- Access-set kind code: 2 for atomic, 1 for write, 0 for read. -/
-def hzKind (write atomic : Bool) : Nat :=
-  if atomic then 2 else if write then 1 else 0
+def hzKind (write atomic : Bool) : Nat := if atomic then 2 else if write then 1 else 0
 
 /-- Access-set bit: 2 for tainted, 1 for exact. -/
-def hzBit (taint : Bool) : UInt8 :=
-  if taint then 2 else 1
+def hzBit (taint : Bool) : UInt8 := if taint then 2 else 1
 
 /-- Direct mask mode (`hz.log = none`) with all tracked sizes and existing masks below `USize.size`,
 and existing masks matching their tracked allocation sizes. -/
@@ -578,86 +416,59 @@ def HzMono (h1 h2 : Hz) : Prop :=
   h1.log = none ∧ h2.log = none ∧ h2.track = h1.track ∧
   ∀ k j, (hzByte h1 k j &&& hzByte h2 k j) = hzByte h1 k j
 
-private theorem uint8_and_self (a : UInt8) : a &&& a = a := by
-  apply UInt8.eq_of_toBitVec_eq
-  apply BitVec.eq_of_getLsbD_eq
-  intro i _
-  simp only [UInt8.toBitVec_and, BitVec.getLsbD_and]
-  cases a.toBitVec.getLsbD i <;> rfl
+private theorem u8_or_two_and_one (a : UInt8) : (a ||| 2) &&& 1 = a &&& 1 := by sem_u8_ext
 
-private theorem uint8_and_assoc (a b c : UInt8) : (a &&& b) &&& c = a &&& (b &&& c) := by
-  apply UInt8.eq_of_toBitVec_eq
-  apply BitVec.eq_of_getLsbD_eq
-  intro i _
-  simp only [UInt8.toBitVec_and, BitVec.getLsbD_and, Bool.and_assoc]
-
-private theorem uint8_and_ff (a : UInt8) : a &&& 0xFF = a := by
-  apply UInt8.eq_of_toBitVec_eq
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
-  simp only [UInt8.toBitVec_and, BitVec.getLsbD_and]
-  have hff : (0xFF : UInt8).toBitVec.getLsbD i = true := by
-    have : (0xFF : UInt8).toBitVec = BitVec.allOnes 8 := rfl
-    rw [this, BitVec.getLsbD_allOnes]
-    exact decide_eq_true hi
-  rw [hff, Bool.and_true]
-
-private theorem uint8_and_or_self (a b : UInt8) : a &&& (a ||| b) = a := by
-  apply UInt8.eq_of_toBitVec_eq
-  apply BitVec.eq_of_getLsbD_eq
-  intro i _
-  simp only [UInt8.toBitVec_and, UInt8.toBitVec_or, BitVec.getLsbD_and, BitVec.getLsbD_or]
-  cases a.toBitVec.getLsbD i <;> cases b.toBitVec.getLsbD i <;> rfl
-
-private theorem uint8_or_and_right (a b : UInt8) : (a ||| b) &&& b = b := by
-  apply UInt8.eq_of_toBitVec_eq
-  apply BitVec.eq_of_getLsbD_eq
-  intro i _
-  simp only [UInt8.toBitVec_and, UInt8.toBitVec_or, BitVec.getLsbD_and, BitVec.getLsbD_or]
-  cases a.toBitVec.getLsbD i <;> cases b.toBitVec.getLsbD i <;> rfl
-
-private theorem uint8_or_two_and_one (a : UInt8) : (a ||| 2) &&& 1 = a &&& 1 := by
-  apply UInt8.eq_of_toBitVec_eq
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
-  simp only [UInt8.toBitVec_and, UInt8.toBitVec_or, BitVec.getLsbD_and, BitVec.getLsbD_or]
-  rcases (show i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 by omega) with
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-    cases a.toBitVec.getLsbD _ <;> decide
-
-theorem HzMono.refl {h : Hz} (hl : h.log = none) : HzMono h h :=
-  ⟨hl, hl, rfl, fun _ _ => uint8_and_self _⟩
+theorem HzMono.refl {h : Hz} (hl : h.log = none) : HzMono h h := ⟨hl, hl, rfl, fun _ _ => u8_and_self _⟩
 
 theorem HzMono.trans {h1 h2 h3 : Hz} (h12 : HzMono h1 h2) (h23 : HzMono h2 h3) : HzMono h1 h3 := by
   refine ⟨h12.1, h23.2.1, h23.2.2.1.trans h12.2.2.1, fun k j => ?_⟩
-  have a := h12.2.2.2 k j
-  have b := h23.2.2.2 k j
-  calc hzByte h1 k j &&& hzByte h3 k j
-      = (hzByte h1 k j &&& hzByte h2 k j) &&& hzByte h3 k j := by rw [a]
-    _ = hzByte h1 k j &&& (hzByte h2 k j &&& hzByte h3 k j) := uint8_and_assoc _ _ _
-    _ = hzByte h1 k j &&& hzByte h2 k j := by rw [b]
-    _ = hzByte h1 k j := a
+  have a := h12.2.2.2 k j; have b := h23.2.2.2 k j
+  rw [← a, u8_and_assoc, b]
 
 private theorem hzValid_of_fields {h1 h2 : Hz} (hv : HzValid h1)
-    (hm : h2.masks = h1.masks) (ht : h2.track = h1.track) (hl : h2.log = h1.log) :
-    HzValid h2 := by
-  refine ⟨hl.trans hv.1, ?_, ?_, ?_⟩
-  · rw [ht]; exact hv.2.1
-  · rw [hm]; exact hv.2.2.1
-  · rw [ht, hm]; exact hv.2.2.2
+    (hm : h2.masks = h1.masks) (ht : h2.track = h1.track) (hl : h2.log = h1.log) : HzValid h2 :=
+  ⟨hl.trans hv.1, ht ▸ hv.2.1, hm ▸ hv.2.2.1, ht ▸ hm ▸ hv.2.2.2⟩
 
 private theorem hzMono_of_fields {h1 h2 : Hz} (hl1 : h1.log = none)
-    (hm : h2.masks = h1.masks) (ht : h2.track = h1.track) (hl : h2.log = h1.log) :
-    HzMono h1 h2 := by
-  refine ⟨hl1, hl.trans hl1, ht, fun k j => ?_⟩
-  have hbyte : hzByte h2 k j = hzByte h1 k j := by simp only [hzByte, hm]
-  rw [hbyte, uint8_and_self]
+    (hm : h2.masks = h1.masks) (ht : h2.track = h1.track) (hl : h2.log = h1.log) : HzMono h1 h2 :=
+  ⟨hl1, hl.trans hl1, ht, fun k j => by simp only [hzByte, hm, u8_and_self]⟩
 
 private theorem map_get?_insert_erase {α β : Type} [BEq α] [Hashable α] [LawfulBEq α]
     (ms : Std.HashMap α β) (key k : α) (v : β) :
     ((ms.erase key).insert key v).get? k = if key == k then some v else ms.get? k := by
   simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert, Std.HashMap.getElem?_erase]
   cases (key == k) <;> simp
+
+private theorem hzRec_cases {r : Run} (hv : HzValid r.hz) (l : Loc) (n : Nat) (write atomic taint : Bool) :
+    (match r.hz.track.get? l.alloc with
+     | none => (r.hzRec l n write atomic taint) = r
+     | some size =>
+       if n == 0 || (l.space == 2 && r.viewHolders.contains l.alloc) then
+         (r.hzRec l n write atomic taint) = r
+       else
+         let key := (l.alloc, hzKind write atomic)
+         let m0 := (r.hz.masks.get? key).getD (Shadow.fillBytes 0 size)
+         let m' := Shadow.setBytes m0 l.off (l.off + n) 0xFF (hzBit taint)
+         r.hzRec l n write atomic taint = { r with hz := { r.hz with masks := (r.hz.masks.erase key).insert key m' } } ∧
+         m0.size = size ∧ m0.size < USize.size ∧ m'.size = size ∧ ∀ j, byteAt m0 j = hzByte r.hz key j) := by
+  unfold Run.hzRec
+  cases htrk : r.hz.track.get? l.alloc with
+  | none => rfl
+  | some size =>
+    dsimp only
+    cases hcond : (n == 0 || (l.space == 2 && r.viewHolders.contains l.alloc)) with
+    | true => simp only [↓reduceIte]
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, hv.1]
+      let key := (l.alloc, hzKind write atomic)
+      let m0 := (r.hz.masks.get? key).getD (Shadow.fillBytes 0 size)
+      have hm0_sz : m0.size = size := by
+        dsimp only [m0]; cases hcur : r.hz.masks.get? key with
+        | none => exact size_fillBytes 0 size
+        | some cur => exact hv.2.2.2 l.alloc _ size cur htrk hcur
+      have hm0_lt : m0.size < USize.size := hm0_sz ▸ hv.2.1 l.alloc size htrk
+      refine ⟨rfl, hm0_sz, hm0_lt, by rw [size_setBytes m0 _ _ _ _ hm0_lt, hm0_sz], fun j => ?_⟩
+      dsimp only [m0, hzByte]; cases r.hz.masks.get? key with | none => simp [byteAt_fillBytes] | some _ => rfl
 
 private theorem hzRec_byte {r : Run} (hv : HzValid r.hz) (l : Loc) (n : Nat)
     (write atomic taint : Bool) (k : Nat × Nat) (j : Nat) :
@@ -669,93 +480,44 @@ private theorem hzRec_byte {r : Run} (hv : HzValid r.hz) (l : Loc) (n : Nat)
         else if k = (l.alloc, hzKind write atomic) ∧ l.off ≤ j ∧ j < min (l.off + n) size then
           hzByte r.hz k j ||| hzBit taint
         else hzByte r.hz k j := by
-  unfold Run.hzRec
+  have hc := hzRec_cases hv l n write atomic taint
   cases htrk : r.hz.track.get? l.alloc with
-  | none => rfl
+  | none => rw [htrk] at hc; rw [hc]
   | some size =>
-    dsimp only
+    rw [htrk] at hc; dsimp only at hc ⊢
     cases hcond : (n == 0 || (l.space == 2 && r.viewHolders.contains l.alloc)) with
-    | true => simp only [↓reduceIte]
+    | true => simp only [hcond, ↓reduceIte] at hc ⊢; rw [hc]
     | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte, hv.1]
-      let key := (l.alloc, hzKind write atomic)
-      let bit := hzBit taint
-      let m0 := (r.hz.masks.get? key).getD (Shadow.fillBytes 0 size)
-      have hm0_sz : m0.size = size := by
-        dsimp only [m0]
-        cases hcur : r.hz.masks.get? key with
-        | none => exact size_fillBytes 0 size
-        | some cur => exact hv.2.2.2 l.alloc _ size cur htrk hcur
-      have hm0_lt : m0.size < USize.size := by rw [hm0_sz]; exact hv.2.1 l.alloc size htrk
-      have hm0_byte : byteAt m0 j = hzByte r.hz key j := by
-        dsimp only [m0, hzByte]
-        cases hcur : r.hz.masks.get? key with
-        | none => simp [byteAt_fillBytes]
-        | some cur => rfl
-      simp only [hzByte, map_get?_insert_erase]
-      by_cases hk : k = key
-      · subst hk
-        have hbeq : (key == key) = true := beq_self_eq_true key
-        have hkind : (l.alloc, if atomic then 2 else if write then 1 else 0) = key := rfl
-        have hbit : (if taint then (2 : UInt8) else 1) = bit := rfl
-        rw [hkind, hbit, hbeq]
-        simp only [↓reduceIte]
-        rw [byteAt_setBytes m0 l.off (l.off + n) 0xFF bit j hm0_lt, hm0_sz, hm0_byte, uint8_and_ff]
-        by_cases hrange : l.off ≤ j ∧ j < min (l.off + n) size <;> simp [hrange, key, bit, hzByte]
-      · have hbeq : (key == k) = false := beq_false_of_ne (Ne.symm hk)
-        have hkind : (l.alloc, if atomic then 2 else if write then 1 else 0) = key := rfl
-        rw [hkind, hbeq]
-        dsimp only [key] at hk
-        simp only [Bool.false_eq_true, ↓reduceIte, hk, false_and]
+      simp only [hcond, Bool.false_eq_true, ↓reduceIte] at hc ⊢
+      obtain ⟨heq, hm0_sz, hm0_lt, _, hm0_byte⟩ := hc
+      rw [heq]; simp only [hzByte, map_get?_insert_erase]
+      by_cases hk : k = (l.alloc, hzKind write atomic)
+      · subst hk; simp only [beq_self_eq_true, ↓reduceIte]
+        rw [byteAt_setBytes _ _ _ _ _ j hm0_lt, hm0_sz, hm0_byte, u8_and_ff]
+        by_cases hrange : l.off ≤ j ∧ j < min (l.off + n) size <;> simp [hrange, hzByte]
+      · simp only [beq_false_of_ne (Ne.symm hk), Bool.false_eq_true, ↓reduceIte, hk, false_and]
 
 theorem hzRec_valid {r : Run} (hv : HzValid r.hz) (l : Loc) (n : Nat) (write atomic taint : Bool) :
     HzValid (r.hzRec l n write atomic taint).hz := by
-  unfold Run.hzRec
+  have hc := hzRec_cases hv l n write atomic taint
   cases htrk : r.hz.track.get? l.alloc with
-  | none => exact hv
+  | none => rw [htrk] at hc; rw [hc]; exact hv
   | some size =>
-    dsimp only
+    rw [htrk] at hc; dsimp only at hc
     cases hcond : (n == 0 || (l.space == 2 && r.viewHolders.contains l.alloc)) with
-    | true => simp only [↓reduceIte]; exact hv
+    | true => simp only [hcond, ↓reduceIte] at hc; rw [hc]; exact hv
     | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte, hv.1]
-      let key := (l.alloc, if atomic then 2 else if write then 1 else 0)
-      let bit : UInt8 := if taint then 2 else 1
-      let m0 := (r.hz.masks.get? key).getD (Shadow.fillBytes 0 size)
-      have hm0_sz : m0.size = size := by
-        dsimp only [m0]
-        cases hcur : r.hz.masks.get? key with
-        | none => exact size_fillBytes 0 size
-        | some cur => exact hv.2.2.2 l.alloc _ size cur htrk hcur
-      have hm0_lt : m0.size < USize.size := by rw [hm0_sz]; exact hv.2.1 l.alloc size htrk
-      have hm'_sz : (Shadow.setBytes m0 l.off (l.off + n) 0xFF bit).size = size := by
-        rw [size_setBytes m0 l.off (l.off + n) 0xFF bit hm0_lt, hm0_sz]
-      refine ⟨rfl, hv.2.1, ?_, ?_⟩
-      · intro k m hm
-        rw [map_get?_insert_erase] at hm
-        cases heq : ((l.alloc, if atomic then 2 else if write then 1 else 0) == k) with
-        | true =>
-          simp only [heq, ↓reduceIte, Option.some.injEq] at hm
-          subst hm
-          rw [hm'_sz]; exact hv.2.1 l.alloc size htrk
-        | false =>
-          simp only [heq, Bool.false_eq_true, ↓reduceIte] at hm
-          exact hv.2.2.1 k m hm
-      · intro id kind sz m htid hm
-        rw [map_get?_insert_erase] at hm
-        cases heq : ((l.alloc, if atomic then 2 else if write then 1 else 0) == (id, kind)) with
-        | true =>
-          simp only [heq, ↓reduceIte, Option.some.injEq] at hm
-          subst hm
-          have hpair := eq_of_beq heq
-          have hid : l.alloc = id := congrArg Prod.fst hpair
-          subst hid
-          rw [htrk] at htid
-          injection htid with hsz
-          rw [hm'_sz, hsz]
-        | false =>
-          simp only [heq, Bool.false_eq_true, ↓reduceIte] at hm
-          exact hv.2.2.2 id kind sz m htid hm
+      simp only [hcond, Bool.false_eq_true, ↓reduceIte] at hc
+      obtain ⟨heq, _, _, hm'_sz, _⟩ := hc; rw [heq]
+      refine ⟨hv.1, hv.2.1, fun k m hm => ?_, fun id kind sz m htid hm => ?_⟩
+      · rw [map_get?_insert_erase] at hm; split at hm
+        · cases hm; exact hm'_sz.symm ▸ hv.2.1 l.alloc size htrk
+        · exact hv.2.2.1 k m hm
+      · rw [map_get?_insert_erase] at hm; split at hm
+        · next heqb =>
+          cases hm; have hid : l.alloc = id := congrArg Prod.fst (eq_of_beq heqb)
+          subst hid; rw [htrk] at htid; cases htid; exact hm'_sz
+        · exact hv.2.2.2 id kind sz m htid hm
 
 /-- For a tracked allocation in direct mask mode (`r.hz.log = none`), `Run.hzRec` sets bit `1`
 (`taint = false`) or bit `2` (`taint = true`) at every byte `j ∈ [l.off, min (l.off + n) size)`. -/
@@ -764,16 +526,11 @@ theorem hzRec_sets {r : Run} {l : Loc} {n size : Nat} {write atomic taint : Bool
     (hview : !(l.space == 2 && r.viewHolders.contains l.alloc) = true) :
     ∀ j, l.off ≤ j → j < min (l.off + n) size →
       (hzByte (r.hzRec l n write atomic taint).hz (l.alloc, hzKind write atomic) j &&& hzBit taint) =
-        hzBit taint := by
-  intro j hlo hhi
+        hzBit taint := fun j hlo hhi => by
   have hcond : (n == 0 || (l.space == 2 && r.viewHolders.contains l.alloc)) = false := by
-    have hn0 : (n == 0) = false := beq_false_of_ne (Nat.ne_of_gt hn)
-    have hv0 : (l.space == 2 && r.viewHolders.contains l.alloc) = false := by
-      cases hc : (l.space == 2 && r.viewHolders.contains l.alloc) <;> simp_all
-    simp [hn0, hv0]
+    cases h1 : (l.space == 2 && r.viewHolders.contains l.alloc) <;> simp_all [Nat.ne_of_gt hn]
   rw [hzRec_byte hv l n write atomic taint (l.alloc, hzKind write atomic) j, htrk]
-  simp only [hcond, Bool.false_eq_true, ↓reduceIte, hlo, hhi, and_self]
-  exact uint8_or_and_right _ _
+  simp only [hcond, Bool.false_eq_true, ↓reduceIte, hlo, hhi, and_self]; exact u8_or_and_right _ _
 
 /-- `Run.hzRec` is monotone on `Hz.masks` (never clears any recorded bit) and leaves every other
 key and every byte outside `[l.off, l.off + n)` unchanged. -/
@@ -784,41 +541,24 @@ theorem hzRec_mono {r : Run} (hv : HzValid r.hz) (l : Loc) (n : Nat) (write atom
     (∀ j, ¬(l.off ≤ j ∧ j < l.off + n) →
       hzByte (r.hzRec l n write atomic taint).hz (l.alloc, hzKind write atomic) j =
         hzByte r.hz (l.alloc, hzKind write atomic) j) := by
-  have hlog : (r.hzRec l n write atomic taint).hz.log = none := (hzRec_valid hv l n write atomic taint).1
   have htrk_eq : (r.hzRec l n write atomic taint).hz.track = r.hz.track := by
-    unfold Run.hzRec
-    cases r.hz.track.get? l.alloc with
-    | none => rfl
-    | some _ => dsimp only; cases (n == 0 || (l.space == 2 && r.viewHolders.contains l.alloc)) <;> simp [hv.1]
-  refine ⟨⟨hv.1, hlog, htrk_eq, fun k j => ?_⟩, fun k j hk => ?_, fun j hout => ?_⟩
-  · rw [hzRec_byte hv l n write atomic taint k j]
-    cases r.hz.track.get? l.alloc with
-    | none => exact uint8_and_self _
-    | some size =>
-      dsimp only
-      split
-      · exact uint8_and_self _
-      · split
-        · exact uint8_and_or_self _ _
-        · exact uint8_and_self _
-  · rw [hzRec_byte hv l n write atomic taint k j]
-    cases r.hz.track.get? l.alloc with
-    | none => rfl
-    | some size =>
-      dsimp only
-      split
-      · rfl
-      · simp only [hk, false_and, ↓reduceIte]
-  · rw [hzRec_byte hv l n write atomic taint (l.alloc, hzKind write atomic) j]
-    cases r.hz.track.get? l.alloc with
-    | none => rfl
-    | some size =>
-      dsimp only
-      split
-      · rfl
-      · have hnot : ¬(l.off ≤ j ∧ j < min (l.off + n) size) := fun ⟨h1, h2⟩ =>
-          hout ⟨h1, Nat.lt_of_lt_of_le h2 (Nat.min_le_left _ _)⟩
-        simp only [true_and, hnot, ↓reduceIte]
+    have hc := hzRec_cases hv l n write atomic taint
+    cases htrk : r.hz.track.get? l.alloc <;> rw [htrk] at hc
+    · rw [hc]
+    · dsimp only at hc; split at hc
+      · rw [hc]
+      · rw [hc.1]
+  refine ⟨⟨hv.1, (hzRec_valid hv l n write atomic taint).1, htrk_eq, fun k j => ?_⟩, fun k j hk => ?_, fun j hout => ?_⟩
+  · rw [hzRec_byte hv]; repeat' (first | exact u8_and_self _ | exact u8_and_or_self _ _ | dsimp only | split)
+  · rw [hzRec_byte hv]; cases r.hz.track.get? l.alloc <;> try rfl
+    dsimp only; split
+    · rfl
+    · simp only [hk, false_and, ↓reduceIte]
+  · rw [hzRec_byte hv]; cases r.hz.track.get? l.alloc <;> try rfl
+    next size =>
+      dsimp only; split; · rfl
+      have hnot : ¬(l.off ≤ j ∧ j < min (l.off + n) size) := fun ⟨h1, h2⟩ => hout ⟨h1, Nat.lt_of_lt_of_le h2 (Nat.min_le_left _ _)⟩
+      simp only [true_and, hnot, ↓reduceIte]
 
 /-- Bit `1` (exact access) is set at `(k, j)` after `Run.hzRec` only if it was already set before,
 or the call itself was exact (`taint = false`) on key `k` covering byte `j`. -/
@@ -827,421 +567,63 @@ theorem hzRec_exact_bit {r : Run} (hv : HzValid r.hz) (l : Loc) (n : Nat)
     (h1 : (hzByte (r.hzRec l n write atomic taint).hz k j &&& 1) ≠ 0) :
     (hzByte r.hz k j &&& 1) ≠ 0 ∨
       (taint = false ∧ k = (l.alloc, hzKind write atomic) ∧ l.off ≤ j ∧ j < l.off + n) := by
-  by_cases hprev : (hzByte r.hz k j &&& 1) ≠ 0
-  · exact .inl hprev
-  · right
-    rw [hzRec_byte hv l n write atomic taint k j] at h1
-    cases htrk : r.hz.track.get? l.alloc with
-    | none => rw [htrk] at h1; exact absurd h1 hprev
-    | some size =>
-      rw [htrk] at h1; dsimp only at h1
-      cases hcond : (n == 0 || (l.space == 2 && r.viewHolders.contains l.alloc)) with
-      | true => simp only [hcond, ↓reduceIte] at h1; exact absurd h1 hprev
-      | false =>
-        simp only [hcond, Bool.false_eq_true, ↓reduceIte] at h1
-        by_cases hhit : k = (l.alloc, hzKind write atomic) ∧ l.off ≤ j ∧ j < min (l.off + n) size
-        · simp only [hhit, and_self, ↓reduceIte] at h1
-          cases ht : taint with
-          | false => exact ⟨rfl, hhit.1, hhit.2.1, Nat.lt_of_lt_of_le hhit.2.2 (Nat.min_le_left _ _)⟩
-          | true =>
-            have hbit : hzBit true = 2 := rfl
-            rw [ht, hbit, uint8_or_two_and_one] at h1
-            rw [hhit.1] at hprev
-            exact absurd h1 hprev
-        · simp only [hhit, ↓reduceIte] at h1
-          exact absurd h1 hprev
+  by_cases hprev : (hzByte r.hz k j &&& 1) ≠ 0; · exact .inl hprev
+  right; rw [hzRec_byte hv] at h1
+  split at h1; · exact absurd h1 hprev
+  split at h1; · exact absurd h1 hprev
+  split at h1
+  · next hhit =>
+    cases ht : taint with
+    | false => exact ⟨rfl, hhit.1, hhit.2.1, Nat.lt_of_lt_of_le hhit.2.2 (Nat.min_le_left _ _)⟩
+    | true => rw [ht] at h1; change (hzByte r.hz k j ||| 2) &&& 1 ≠ 0 at h1; rw [u8_or_two_and_one] at h1; exact absurd h1 hprev
+  · exact absurd h1 hprev
 
 private theorem addAll_pres {r r' : Run} {fs : Array Fnd} {defer drop : Bool}
     (h : r.addAll fs defer drop = .ok r') :
     r'.hz.masks = r.hz.masks ∧ r'.hz.track = r.hz.track ∧ r'.hz.log = r.hz.log ∧
-    r'.racy = r.racy ∧ r'.rd = r.rd := by
-  unfold Run.addAll at h
-  simp only [Except.ok.injEq] at h
-  subst h
-  generalize (if r.hz.seeded.isEmpty then ((#[] : Array Fnd), fs) else fs.partition fun f =>
-      f.kind == "uninit-read" && f.origin.any (r.hz.seeded.contains ·.alloc)) = pr
-  obtain ⟨uses, fs'⟩ := pr
-  have h1 : let r1 := if uses.isEmpty then r else { r with hz := { r.hz with uses := r.hz.uses ++ uses } }
-      r1.hz.masks = r.hz.masks ∧ r1.hz.track = r.hz.track ∧ r1.hz.log = r.hz.log ∧
-      r1.racy = r.racy ∧ r1.rd = r.rd := by
-    cases uses.isEmpty <;> exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-  generalize (if uses.isEmpty then r else { r with hz := { r.hz with uses := r.hz.uses ++ uses } }) = r1 at h1 ⊢
-  suffices ∀ (l : List Fnd) (r0 : Run),
-      let res := l.foldl (fun r f => if defer && r.tgUninit f then { r with pending := r.pending.push f }
-        else (r.add f).traced f drop) r0
-      res.hz = r0.hz ∧ res.racy = r0.racy ∧ res.rd = r0.rd by
-    have hf := this fs'.toList r1
-    rw [← Array.foldl_toList]
-    exact ⟨hf.1 ▸ h1.1, hf.1 ▸ h1.2.1, hf.1 ▸ h1.2.2.1, hf.2.1.trans h1.2.2.2.1, hf.2.2.trans h1.2.2.2.2⟩
-  intro l
-  induction l with
-  | nil => intro r0; exact ⟨rfl, rfl, rfl⟩
-  | cons f l ih =>
-    intro r0
-    simp only [List.foldl_cons]
-    have hstep : let r' := if defer && r0.tgUninit f then { r0 with pending := r0.pending.push f }
-        else (r0.add f).traced f drop
-        r'.hz = r0.hz ∧ r'.racy = r0.racy ∧ r'.rd = r0.rd := by
-      cases (defer && r0.tgUninit f) with
-      | true => exact ⟨rfl, rfl, rfl⟩
-      | false =>
-        have ha := add_pres r0 f
-        have ht := traced_pres (r0.add f) f drop
-        exact ⟨ht.2.1.trans ha.2.1, ht.1.trans ha.1, ht.2.2.2.trans ha.2.2.2⟩
-    have hrest := ih (if defer && r0.tgUninit f then { r0 with pending := r0.pending.push f }
-        else (r0.add f).traced f drop)
-    exact ⟨hrest.1.trans hstep.1, hrest.2.1.trans hstep.2.1, hrest.2.2.trans hstep.2.2⟩
+    r'.racy = r.racy ∧ r'.rd = r.rd :=
+  addAll_fold_inv (I := fun x => x.hz.masks = r.hz.masks ∧ x.hz.track = r.hz.track ∧ x.hz.log = r.hz.log ∧ x.racy = r.racy ∧ x.rd = r.rd)
+    ⟨rfl, rfl, rfl, rfl, rfl⟩ (fun _ h0 => h0) (fun _ _ h0 _ _ => h0)
+    (fun r0 f ⟨hm, ht, hl, hr, hrd⟩ _ =>
+      let hp := (add_pres r0 f).trans (traced_pres (r0.add f) f drop)
+      ⟨hp.2.1 ▸ hm, hp.2.1 ▸ ht, hp.2.1 ▸ hl, hp.1.trans hr, hp.2.2.2.trans hrd⟩)
+    (fun _ _ h0 => h0) h
 
 private theorem addAll_hz_fields {r r' : Run} {fs : Array Fnd} {defer drop : Bool}
     (h : r.addAll fs defer drop = .ok r') :
     r'.hz.masks = r.hz.masks ∧ r'.hz.track = r.hz.track ∧ r'.hz.log = r.hz.log :=
   let hp := addAll_pres h; ⟨hp.1, hp.2.1, hp.2.2.1⟩
 
+private theorem addAll_rd {r r' : Run} {fs : Array Fnd} {defer drop : Bool}
+    (h : r.addAll fs defer drop = .ok r') : r'.rd = r.rd := (addAll_pres h).2.2.2.2
+
 private theorem if_err_ok {α β : Type} {c : Bool} {e : α} {k : Except α β} {v : β}
     (h : (if c = true then Except.error e else k) = Except.ok v) : k = Except.ok v := by
-  cases c with
-  | true => simp only [↓reduceIte] at h; cases h
-  | false => simp only [Bool.false_eq_true, ↓reduceIte] at h; exact h
+  cases c <;> simp_all
 
 private theorem pfRec_pres (r : Run) (s : FT) (l : Loc) (n : Nat) (write atomic trk : Bool) (line : Nat) :
     let r' := r.pfRec s l n write atomic trk line
-    r'.hz = r.hz ∧ r'.found = r.found ∧ r'.pending = r.pending ∧ r'.racy = r.racy := by
-  unfold Run.pfRec
-  cases r.pf with
-  | none => exact ⟨rfl, rfl, rfl, rfl⟩
-  | some pf =>
-    dsimp only
-    cases (atomic || n == 0 || r.init || !trk || !(l.space == 1 || l.space == 3)) <;>
-      exact ⟨rfl, rfl, rfl, rfl⟩
+    r'.hz = r.hz ∧ r'.found = r.found ∧ r'.pending = r.pending ∧ r'.racy = r.racy ∧ r'.rd = r.rd := by
+  unfold Run.pfRec; repeat' (first | exact ⟨rfl, rfl, rfl, rfl, rfl⟩ | dsimp only | split)
 
-/-- `Run.access` always records the access via `Run.hzRec` with `taint = s.rtaint` (including
-quiet texture writes into a backing buffer), and preserves `HzValid` and `HzMono`. -/
-theorem access_hzRec {r r' : Run} {j : Nat} {s s' : FT} {l : Loc} {n : Nat}
-    {write atomic : Bool} {line : Nat} {m : Mem}
-    (hv : HzValid r.hz) (h : r.access j s l n write atomic line m = .ok (r', s')) :
-    r'.hz.masks = (r.hzRec l n write atomic s.rtaint).hz.masks ∧
-    (r'.hz.track = r.hz.track ∧ r'.hz.log = r.hz.log) ∧
-    HzValid r'.hz ∧ HzMono r.hz r'.hz := by
-  have hr_hz : (r.hzRec l n write atomic s.rtaint).hz.track = r.hz.track ∧
-      (r.hzRec l n write atomic s.rtaint).hz.log = r.hz.log := by
-    have hm := (hzRec_mono hv l n write atomic s.rtaint).1
-    exact ⟨hm.2.2.1, hm.2.1.trans hv.1.symm⟩
-  have hv1 : HzValid (r.hzRec l n write atomic s.rtaint).hz := hzRec_valid hv l n write atomic s.rtaint
-  have hm1 : HzMono r.hz (r.hzRec l n write atomic s.rtaint).hz := (hzRec_mono hv l n write atomic s.rtaint).1
-  unfold Run.access at h
-  generalize hr1_eq : r.hzRec l n write atomic s.rtaint = r1 at hv1 hm1 hr_hz h
-  cases hq : s.quiet with
-  | true =>
-    simp only [hq, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, _⟩ := h
-    exact ⟨rfl, hr_hz, hv1, hm1⟩
-  | false =>
-    simp only [hq, Bool.false_eq_true, ↓reduceIte] at h
-    have hr2_hz : (r1.pfRec { s with quiet := false, via := none } l n write atomic
-        (if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
-         else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) line).hz = r1.hz :=
-      (pfRec_pres r1 _ l n write atomic _ line).1
-    generalize hr2_def : r1.pfRec { s with quiet := false, via := none } l n write atomic
-        (if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
-         else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) line = r2 at hr2_hz h
-    suffices hfields : r'.hz.masks = r1.hz.masks ∧ r'.hz.track = r1.hz.track ∧ r'.hz.log = r1.hz.log by
-      have hv' := hzValid_of_fields hv1 hfields.1 hfields.2.1 hfields.2.2
-      have hm1' := hzMono_of_fields hv1.1 hfields.1 hfields.2.1 hfields.2.2
-      exact ⟨hfields.1, ⟨hfields.2.1.trans hr_hz.1, hfields.2.2.trans hr_hz.2⟩,
-             hv', hm1.trans hm1'⟩
-    cases hcond : (!r2.races || n == 0 || l.space > 3 ||
-        !(if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
-          else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) ||
-        (l.space == 2 && r2.viewHolders.contains l.alloc)) with
-    | true =>
-      simp only [hcond, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, _⟩ := h; rw [hr2_hz]; exact ⟨rfl, rfl, rfl⟩
-    | false =>
-      simp only [hcond, Bool.false_eq_true, ↓reduceIte, bind, Except.bind] at h
-      cases hacc : RaceDet.access r2.rc r2.rd _ l.space l.alloc l.off n _ with
-      | error e => rw [hacc] at h; cases h
-      | ok res =>
-        rw [hacc] at h
-        obtain ⟨rd, outs⟩ := res
-        dsimp only at h
-        simp only [throw, throwThe, MonadExceptOf.throw] at h
-        replace h := if_err_ok (if_err_ok h)
-        have hloop : ∀ (xs : List RaceDet.Out) (cur : Run) (rcy : Option Nat)
-                (cur' : Run) (rcy' : Option Nat) (sh : Shd),
-                cur.hz.masks = r1.hz.masks → cur.hz.track = r1.hz.track → cur.hz.log = r1.hz.log →
-                forIn (m := Except String) xs (cur, rcy) (fun o st => do
-                  if o.deferrable && o.definite && sh.summary.bad.isNone then
-                    let f := if (st.1.found.get? ("race", line)).any (·.definite) then raceFnd o.info true
-                      else raceFnd { o.info with suffix := .unused } false
-                    let r ← st.1.addAll #[f]
-                    if st.2.isNone then
-                      pure (ForInStep.yield ({ r with racy := r.racy.push o.info }, some r.racy.size))
-                    else pure (ForInStep.yield (r, st.2))
-                  else
-                    let r ← st.1.addAll #[raceFnd o.info o.definite]
-                    pure (ForInStep.yield (r, st.2))) = .ok (cur', rcy') →
-                cur'.hz.masks = r1.hz.masks ∧ cur'.hz.track = r1.hz.track ∧ cur'.hz.log = r1.hz.log := by
-              intro xs
-              induction xs with
-              | nil =>
-                intro cur rcy cur' rcy' _ hm ht hl hfl
-                simp only [List.forIn_nil, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hfl
-                obtain ⟨rfl, _⟩ := hfl; exact ⟨hm, ht, hl⟩
-              | cons o xs ih =>
-                intro cur rcy cur' rcy' sh hm ht hl hfl
-                rw [List.forIn_cons] at hfl
-                simp only [bind, Except.bind] at hfl
-                cases hd : (o.deferrable && o.definite && sh.summary.bad.isNone) with
-                | true =>
-                  simp only [hd, ↓reduceIte] at hfl
-                  cases haa : cur.addAll #[if (cur.found.get? ("race", line)).any (·.definite) then raceFnd o.info true
-                      else raceFnd { o.info with suffix := .unused } false] with
-                  | error e => rw [haa] at hfl; cases hfl
-                  | ok rnext =>
-                    rw [haa] at hfl; dsimp only at hfl
-                    have hf := addAll_hz_fields haa
-                    cases hrc : rcy.isNone with
-                    | true =>
-                      simp only [hrc, ↓reduceIte, pure, Except.pure] at hfl
-                      exact ih { rnext with racy := rnext.racy.push o.info } (some rnext.racy.size) cur' rcy' sh (hf.1.trans hm) (hf.2.1.trans ht) (hf.2.2.trans hl) hfl
-                    | false =>
-                      simp only [hrc, Bool.false_eq_true, ↓reduceIte, pure, Except.pure] at hfl
-                      exact ih rnext rcy cur' rcy' sh (hf.1.trans hm) (hf.2.1.trans ht) (hf.2.2.trans hl) hfl
-                | false =>
-                  simp only [hd, Bool.false_eq_true, ↓reduceIte] at hfl
-                  cases haa : cur.addAll #[raceFnd o.info o.definite] with
-                  | error e => rw [haa] at hfl; cases hfl
-                  | ok rnext =>
-                    rw [haa] at hfl; dsimp only [pure, Except.pure] at hfl
-                    have hf := addAll_hz_fields haa
-                    exact ih rnext rcy cur' rcy' sh (hf.1.trans hm) (hf.2.1.trans ht) (hf.2.2.trans hl) hfl
-        rw [← Array.forIn_toList] at h
-        cases hfor : forIn (m := Except String) outs.toList ({ r2 with rd }, (none : Option Nat)) _ with
-        | error e => rw [hfor] at h; cases h
-        | ok pair =>
-          rw [hfor] at h
-          obtain ⟨r3, rcy⟩ := pair
-          have hr3 : r3.hz.masks = r1.hz.masks ∧ r3.hz.track = r1.hz.track ∧ r3.hz.log = r1.hz.log :=
-            hloop outs.toList { r2 with rd } none r3 rcy _
-              (by simp [hr2_hz]) (by simp [hr2_hz]) (by simp [hr2_hz]) hfor
-          dsimp only at h
-          cases rcy with
-          | none =>
-            simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, _⟩ := h; exact hr3
-          | some idx =>
-            cases hstg : s.g.stage with
-            | mload _ _ _ _ got =>
-              simp only [hstg] at h
-              cases hwa : (write || atomic) with
-              | true =>
-                simp only [hwa, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-                obtain ⟨rfl, _⟩ := h; exact hr3
-              | false =>
-                simp only [hwa, Bool.false_eq_true, ↓reduceIte] at h
-                cases hreg : s.sh.regs.getD s.g.t.pending .exact with
-                | many xs =>
-                  simp only [hreg, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-                  obtain ⟨rfl, _⟩ := h; exact hr3
-                | one _ =>
-                  simp only [hreg] at h; cases h
-            | _ =>
-              simp only [hstg, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-              obtain ⟨rfl, _⟩ := h; exact hr3
+private theorem hzRec_pres_def {r : Run} (l : Loc) (n : Nat) (write atomic taint : Bool) :
+    (r.hzRec l n write atomic taint).found = r.found ∧
+    (r.hzRec l n write atomic taint).pending = r.pending ∧
+    (r.hzRec l n write atomic taint).racy = r.racy ∧
+    (r.hzRec l n write atomic taint).rd = r.rd := by
+  unfold Run.hzRec; repeat' (first | exact ⟨rfl, rfl, rfl, rfl⟩ | dsimp only | split)
 
-/-! ## Run loop invariants (`flush`, `finalize`, `barrierCheck`, `runTgStep`) -/
-
-/-- Finding `f` satisfies `AddOK P racy` and any `raceUse` index it carries is in bounds of `racy`
-(so pushing new entries to `racy` preserves `AddOK`). -/
-def ValidAdd (P : Fnd → Prop) (racy : Array RaceDet.Info) (f : Fnd) : Prop :=
-  AddOK P racy f ∧ ∀ i what ul, f.raceUse = some (i, what, ul) → i < racy.size
-
-/-- Every deferred finding in `r.pending` satisfies `ValidAdd P r.racy`. -/
-def PendingOK (P : Fnd → Prop) (r : Run) : Prop :=
-  ∀ f ∈ r.pending, ValidAdd P r.racy f
-
-theorem ValidAdd.of_no_raceUse {P : Fnd → Prop} {racy : Array RaceDet.Info} {f : Fnd}
-    (hru : f.raceUse = none) (hd : f.definite = true → P f) : ValidAdd P racy f :=
-  ⟨⟨fun _ => hd, fun _ _ _ _ h => by rw [hru] at h; cases h⟩,
-   fun _ _ _ h => by rw [hru] at h; cases h⟩
-
-theorem ValidAdd.push_racy {P : Fnd → Prop} {racy : Array RaceDet.Info} {f : Fnd}
-    (hv : ValidAdd P racy f) (info : RaceDet.Info) : ValidAdd P (racy.push info) f := by
-  refine ⟨⟨hv.1.1, fun i what ul inf hru hget hd hn => ?_⟩, fun i what ul hru => ?_⟩
-  · have hlt := hv.2 i what ul hru
-    rw [Array.getElem?_push_lt (x := info) hlt] at hget
-    rw [← Array.getElem?_eq_getElem hlt] at hget
-    exact hv.1.2 i what ul inf hru hget hd hn
-  · rw [Array.size_push]
-    exact Nat.lt_succ_of_lt (hv.2 i what ul hru)
-
-theorem ValidAdd.mw {P : Fnd → Prop} (hP : Stable P) {racy : Array RaceDet.Info} {f : Fnd}
-    (hv : ValidAdd P racy f) (m : Option UInt8) : ValidAdd P racy { f with mw := m } :=
-  ⟨⟨fun hru hd => hP.mw m (hv.1.1 hru hd), fun i what ul inf hru hget hd hn => hv.1.2 i what ul inf hru hget hd hn⟩,
-   hv.2⟩
-
-private theorem addAll_inv {P : Fnd → Prop} (hP : Stable P) {r r' : Run}
-    (hr : DefOK P r) (hp : PendingOK P r)
-    {fs : Array Fnd} {defer drop : Bool} (hf : ∀ f ∈ fs, ValidAdd P r.racy f)
-    (h : r.addAll fs defer drop = .ok r') :
-    DefOK P r' ∧ PendingOK P r' ∧ r'.racy = r.racy ∧
-      (defer = false → r'.pending = r.pending) := by
-  have hdef : DefOK P r' := addAll_defOK hP hr (fun f hm => (hf f hm).1) h
-  refine ⟨hdef, ?_⟩
-  unfold Run.addAll at h
-  simp only [Except.ok.injEq] at h
-  subst h
-  have hsub : ∀ f ∈ (if r.hz.seeded.isEmpty then ((#[] : Array Fnd), fs) else fs.partition fun f =>
-      f.kind == "uninit-read" && f.origin.any (r.hz.seeded.contains ·.alloc)).2, f ∈ fs := by
-    split
-    · exact fun f hf => hf
-    · intro f hf; exact mem_partition_snd hf
-  generalize (if r.hz.seeded.isEmpty then ((#[] : Array Fnd), fs) else fs.partition fun f =>
-      f.kind == "uninit-read" && f.origin.any (r.hz.seeded.contains ·.alloc)) = pr at hsub ⊢
-  obtain ⟨uses, fs'⟩ := pr
-  have hr1_eq : (if uses.isEmpty then r else { r with hz := { r.hz with uses := r.hz.uses ++ uses } }).racy = r.racy ∧
-      (if uses.isEmpty then r else { r with hz := { r.hz with uses := r.hz.uses ++ uses } }).pending = r.pending := by
-    split <;> exact ⟨rfl, rfl⟩
-  generalize (if uses.isEmpty then r else { r with hz := { r.hz with uses := r.hz.uses ++ uses } }) = r1 at hr1_eq ⊢
-  have hp1 : PendingOK P r1 := by
-    intro f hm; rw [hr1_eq.1]; exact hp f (hr1_eq.2 ▸ hm)
-  suffices ∀ (l : List Fnd), (∀ f ∈ l, f ∈ fs) → ∀ r0 : Run, PendingOK P r0 → r0.racy = r.racy →
-      let res := l.foldl (fun r f => if defer && r.tgUninit f then { r with pending := r.pending.push f }
-        else (r.add f).traced f drop) r0
-      PendingOK P res ∧ res.racy = r.racy ∧ (defer = false → res.pending = r0.pending) by
-    have hfold := this fs'.toList (fun f hm => hsub f (by simpa using hm)) r1 hp1 hr1_eq.1
-    refine ⟨?_, ?_, ?_⟩
-    · change PendingOK P { (fs'.foldl _ r1) with done := _ }
-      rw [← Array.foldl_toList]; exact hfold.1
-    · change (fs'.foldl _ r1).racy = r.racy
-      rw [← Array.foldl_toList]; exact hfold.2.1
-    · intro hd
-      change (fs'.foldl _ r1).pending = r.pending
-      rw [← Array.foldl_toList]; exact (hfold.2.2 hd).trans hr1_eq.2
-  intro l
-  induction l with
-  | nil => intro _ r0 h0 h1; exact ⟨h0, h1, fun _ => rfl⟩
-  | cons f l ih =>
-    intro hl r0 h0 h1
-    simp only [List.foldl_cons]
-    have hstep_p : PendingOK P (if defer && r0.tgUninit f then { r0 with pending := r0.pending.push f }
-        else (r0.add f).traced f drop) ∧
-        (if defer && r0.tgUninit f then { r0 with pending := r0.pending.push f }
-        else (r0.add f).traced f drop).racy = r.racy ∧
-        (defer = false → (if defer && r0.tgUninit f then { r0 with pending := r0.pending.push f }
-        else (r0.add f).traced f drop).pending = r0.pending) := by
-      cases hdef : (defer && r0.tgUninit f) with
-      | true =>
-        simp only [↓reduceIte]
-        refine ⟨fun g hg => ?_, h1, fun hf0 => by simp [hf0] at hdef⟩
-        rcases Array.mem_push.1 hg with hg | hgf
-        · exact h0 g hg
-        · subst hgf; rw [h1]; exact hf g (hl g List.mem_cons_self)
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte]
-        have ha := add_pres r0 f
-        have ht := traced_pres (r0.add f) f drop
-        refine ⟨fun g hg => ?_, ?_, fun _ => ?_⟩
-        · rw [ht.1, ha.1]; rw [ht.2.2.1, ha.2.2.1] at hg; exact h0 g hg
-        · rw [ht.1, ha.1, h1]
-        · rw [ht.2.2.1, ha.2.2.1]
-    have hrest := ih (fun g hg => hl g (List.mem_cons_of_mem _ hg)) _ hstep_p.1 hstep_p.2.1
-    exact ⟨hrest.1, hrest.2.1, fun hd => (hrest.2.2 hd).trans (hstep_p.2.2 hd)⟩
-
-/-- `Run.flush` preserves `DefOK P` and `PendingOK P` whenever every DEFINITE write/write race
-emitted by `RaceDet.St.flushWW` satisfies `P`. -/
-theorem flush_defOK {P : Fnd → Prop} (hP : Stable P) {r r' : Run}
-    (hr : DefOK P r) (hp : PendingOK P r)
-    (hrace : ∀ rd' outs, RaceDet.St.flushWW r.rc r.rd = .ok (rd', outs) →
-      ∀ o ∈ outs, o.definite = true → P (raceFnd o.info true))
-    (h : r.flush = .ok r') :
-    DefOK P r' ∧ PendingOK P r' := by
-  unfold Run.flush at h
-  simp only [bind, Except.bind] at h
-  cases hww : RaceDet.St.flushWW r.rc r.rd with
-  | error e => rw [hww] at h; cases h
-  | ok res =>
-    rw [hww] at h
-    obtain ⟨rd, outs⟩ := res
-    dsimp only at h
-    have hinv := addAll_inv hP (r := { r with rd }) (r' := r') hr hp
-      (fun f hf => by
-        rcases Array.mem_map.1 hf with ⟨o, ho, rfl⟩
-        exact ValidAdd.of_no_raceUse rfl fun hd => by
-          have ho' : o.definite = true := hd
-          rw [ho']
-          exact hrace rd outs hww o ho ho') h
-    exact ⟨hinv.1, hinv.2.1⟩
-
-/-- `Run.finalize` preserves `DefOK P` and drains `r.pending` (so `PendingOK P r'` holds). -/
-theorem finalize_defOK {P : Fnd → Prop} (hP : Stable P) {r r' : Run}
-    (hr : DefOK P r) (hp : PendingOK P r)
-    (h : r.finalize = .ok r') :
-    DefOK P r' ∧ PendingOK P r' := by
-  unfold Run.finalize at h
-  have hkeep : ∀ f ∈ (r.pending.filter fun f => match f.origin with
-      | some o => !(0 ≤ o.off && r.rd.hit o.alloc o.off.toNat o.bytes)
-      | none => true).map (fun (f : Fnd) => { f with mw := none }), ValidAdd P r.racy f := by
-    intro f hf
-    rcases Array.mem_map.1 hf with ⟨f0, hf0, rfl⟩
-    have hm : f0 ∈ r.pending := (Array.mem_filter.1 hf0).1
-    exact (hp f0 hm).mw hP none
-  have hp0 : PendingOK P { r with pending := #[] } := fun _ hm => by simp at hm
-  have hinv := addAll_inv hP (r := { r with pending := #[] }) hr hp0 hkeep h
-  exact ⟨hinv.1, hinv.2.1⟩
-
-/-- `barrierCheck` preserves `DefOK P` and `PendingOK P` whenever DEFINITE barrier-divergence
-findings satisfy `P` (exit-before-barrier is always SUSPECT). -/
-theorem barrierCheck_defOK {P : Fnd → Prop} (hP : Stable P) {st : GSt} {r r' : Run}
-    (hr : DefOK P r) (hp : PendingOK P r)
-    (hbar : ∀ f : Fnd, f.kind = "barrier-divergence" → f.rule = "barrier-divergence" →
-      f.raceUse = none → f.definite = true → P f)
-    (h : barrierCheck st r = .ok r') :
-    DefOK P r' ∧ PendingOK P r' := by
-  have hstep2 : ∀ (r1 : Run) (gone waiting : List Nat) (site : Nat → Nat × Nat),
-      DefOK P r1 → PendingOK P r1 →
-      (match r1.exitBeforeBarrier, gone.head?, waiting.head? with
-       | true, some g, some w =>
-         let tw := st.ths[w]!.state.g.t.ctx
-         let tg := st.ths[g]!.state.g.t.ctx
-         let f : Fnd := { kind := "barrier-divergence", line := (site w).1, tg := tw.tg, lid := tw.lid,
-                          other := some (tg.tg, tg.lid), rule := "", definite := false,
-                          sizes := [gone.length, waiting.length] }
-         r1.addAll #[f] (drop := false)
-       | _, _, _ => .ok r1) = .ok r' → DefOK P r' ∧ PendingOK P r' := by
-    intro r1 gone waiting site hd1 hp1 h2
-    split at h2
-    · have hinv := addAll_inv hP hd1 hp1 (fun f hf => by
-        simp only [List.mem_toArray, List.mem_singleton] at hf
-        subst hf
-        exact ValidAdd.of_no_raceUse rfl fun hd => by cases hd) h2
-      exact ⟨hinv.1, hinv.2.1⟩
-    · cases h2; exact ⟨hd1, hp1⟩
-  unfold barrierCheck at h
-  dsimp only at h
-  simp only [bind, Except.bind, pure, Except.pure] at h
-  split at h
-  · split at h
-    · cases h1 : r.addAll _ (drop := false) with
-      | error e => rw [h1] at h; cases h
-      | ok r1 =>
-        rw [h1] at h
-        have hinv := addAll_inv hP hr hp (fun f hf => by
-          simp only [List.mem_toArray, List.mem_singleton] at hf
-          subst hf
-          exact ValidAdd.of_no_raceUse rfl fun hd => hbar _ rfl rfl rfl hd) h1
-        exact hstep2 r1 _ _ _ hinv.1 hinv.2.1 h
-    · exact hstep2 r _ _ _ hr hp h
-  · exact hstep2 r _ _ _ hr hp h
+private theorem recordDevRead_pres (r : Run) (m : Mem) (alloc lo hi : Nat) :
+    let r' := r.recordDevRead m alloc lo hi
+    r'.found = r.found ∧ r'.pending = r.pending ∧ r'.rd = r.rd ∧ r'.hz = r.hz := by
+  unfold Run.recordDevRead; repeat' (first | exact ⟨rfl, rfl, rfl, rfl⟩ | dsimp only | split)
 
 private theorem sparseAccess_pres {r r' : Run} {l : Loc} {n : Nat} {bs : Option ByteArray} {out : ByteArray}
     (h : r.sparseAccess l n bs = .ok (r', out)) :
     r'.found = r.found ∧ r'.pending = r.pending ∧ r'.racy = r.racy ∧ r'.hz = r.hz ∧ r'.rd = r.rd := by
-  unfold Run.sparseAccess at h
-  dsimp only at h
+  unfold Run.sparseAccess at h; dsimp only at h
   cases hget : (r.ms.modify l.alloc fun (c, a) => (c.setRange l.off (l.off + n) 0xFF 0, a)).get? l.alloc with
-  | none =>
-    simp only [hget, ↓reduceIte] at h; cases h
+  | none => simp only [hget, ↓reduceIte] at h; cases h
   | some p =>
     simp only [hget] at h
     cases hover : p.1.pg.any Paged.over with
@@ -1277,17 +659,13 @@ private theorem memLoad_pres {r r' : Run} {m : Mem} {l : Loc} {n : Nat} {why : F
         | ok _ => rw [hld] at h; cases h; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
       | false =>
         simp only [htg, Bool.false_eq_true, ↓reduceIte] at h
-        cases hacc : m.access ⟨l.alloc, l.off⟩ n false with
-        | error _ => rw [hacc] at h; cases h
+        cases ha : m.access ⟨l.alloc, l.off⟩ n false with
+        | error _ => rw [ha] at h; cases h
         | ok ko =>
-          rw [hacc] at h; dsimp only at h
-          cases h0 : (n == 0 || ov.pages.isEmpty) with
-          | true =>
-            simp only [h0, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, _⟩ := h; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-          | false =>
-            simp only [h0, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, _⟩ := h; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+          rw [ha] at h; dsimp only at h
+          cases h0 : (n == 0 || ov.pages.isEmpty) <;>
+            simp only [h0, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h <;>
+            (obtain ⟨rfl, _⟩ := h; exact ⟨rfl, rfl, rfl, rfl, rfl⟩)
 
 private theorem memStore_pres {r r' : Run} {m m' : Mem} {l : Loc} {bs : ByteArray} {why : Fault → String}
     (h : r.memStore m l bs why = .ok (r', m')) :
@@ -1297,10 +675,8 @@ private theorem memStore_pres {r r' : Run} {m m' : Mem} {l : Loc} {bs : ByteArra
   | true =>
     simp only [hsp, ↓reduceIte, Functor.map, Except.map] at h
     cases hsa : r.sparseAccess l bs.size (some bs) with
-    | error e => rw [hsa] at h; cases h
-    | ok pair =>
-      rw [hsa] at h; cases h
-      exact sparseAccess_pres hsa
+    | error _ => rw [hsa] at h; cases h
+    | ok _ => rw [hsa] at h; cases h; exact sparseAccess_pres hsa
   | false =>
     simp only [hsp, Bool.false_eq_true, ↓reduceIte] at h
     cases hov : r.devOv with
@@ -1319,30 +695,265 @@ private theorem memStore_pres {r r' : Run} {m m' : Mem} {l : Loc} {bs : ByteArra
         | ok _ => rw [hst] at h; cases h; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
       | false =>
         simp only [htg, Bool.false_eq_true, ↓reduceIte] at h
-        cases hacc : m.access ⟨l.alloc, l.off⟩ bs.size true with
-        | error _ => rw [hacc] at h; cases h
+        cases ha : m.access ⟨l.alloc, l.off⟩ bs.size true with
+        | error _ => rw [ha] at h; cases h
         | ok ko =>
-          rw [hacc] at h; dsimp only at h
-          cases h0 : (bs.size == 0) with
-          | true =>
-            simp only [h0, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, _⟩ := h; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-          | false =>
-            simp only [h0, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, _⟩ := h; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+          rw [ha] at h; dsimp only at h
+          cases h0 : (bs.size == 0) <;>
+            simp only [h0, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h <;>
+            (obtain ⟨rfl, _⟩ := h; exact ⟨rfl, rfl, rfl, rfl, rfl⟩)
 
-private theorem hzRec_pres_def {r : Run} (l : Loc) (n : Nat) (write atomic taint : Bool) :
-    (r.hzRec l n write atomic taint).found = r.found ∧
-    (r.hzRec l n write atomic taint).pending = r.pending ∧
-    (r.hzRec l n write atomic taint).racy = r.racy := by
-  unfold Run.hzRec
-  cases r.hz.track.get? l.alloc with
-  | none => exact ⟨rfl, rfl, rfl⟩
-  | some _ =>
-    dsimp only
-    split
-    · exact ⟨rfl, rfl, rfl⟩
-    · cases r.hz.log <;> exact ⟨rfl, rfl, rfl⟩
+private theorem ite_prop {α : Type} (P : α → Prop) {c : Prop} [Decidable c] {a b : α}
+    (ht : P a) (hf : P b) : P (if c then a else b) := by
+  split <;> assumption
+
+private abbrev ForInStepOK {ε α : Type} (I : α → Prop) : Except ε (ForInStep α) → Prop
+  | .ok (.yield a) | .ok (.done a) => I a
+  | .error _ => True
+
+private abbrev ForInStepYD {ε α : Type} (I Q : α → Prop) : Except ε (ForInStep α) → Prop
+  | .ok (.yield a) => I a
+  | .ok (.done a) => Q a
+  | .error _ => True
+
+/-! ## Shared `Run.access` preservation combinator -/
+
+private theorem access_run_pres {I : Run → Prop} {O : RaceDet.Out → Prop}
+    {r r' : Run} {j : Nat} {s s' : FT} {l : Loc} {n : Nat} {write atomic : Bool} {line : Nat} {m : Mem}
+    (hI1 : I (r.hzRec l n write atomic s.rtaint))
+    (hpf : ∀ r1 s1 trk, I r1 → I (r1.pfRec s1 l n write atomic trk line))
+    (hacc_rd : ∀ r2 a snapOf rd' outs,
+      RaceDet.access r2.rc r2.rd a l.space l.alloc l.off n snapOf = .ok (rd', outs) →
+      I r2 → I { r2 with rd := rd' } ∧ ∀ o ∈ outs, O o)
+    (hadd_race : ∀ cur rnext f o, I cur → O o →
+      (f.raceUse = none → f.definite = true → f = raceFnd o.info true) →
+      cur.addAll #[f] = .ok rnext → I rnext)
+    (hracy_push : ∀ rnext info, I rnext → I { rnext with racy := rnext.racy.push info })
+    (h : r.access j s l n write atomic line m = .ok (r', s')) :
+    I r' ∧ s'.pendAt = s.pendAt := by
+  unfold Run.access at h
+  generalize hr1_def : r.hzRec l n write atomic s.rtaint = r1 at hI1 h
+  cases hq : s.quiet with
+  | true =>
+    simp only [hq, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h; exact ⟨hI1, rfl⟩
+  | false =>
+    simp only [hq, Bool.false_eq_true, ↓reduceIte] at h
+    generalize hr2_def : r1.pfRec { s with quiet := false, via := none } l n write atomic
+      (if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
+       else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) line = r2 at h
+    have hI2 : I r2 := hr2_def ▸ hpf r1 _ _ hI1
+    cases hskip : (!r2.races || n == 0 || l.space > 3 ||
+        !(if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
+          else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) ||
+        (l.space == 2 && r2.viewHolders.contains l.alloc)) with
+    | true =>
+      simp only [hskip, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h; exact ⟨hI2, rfl⟩
+    | false =>
+      simp only [hskip, Bool.false_eq_true, ↓reduceIte] at h
+      cases hacc : RaceDet.access r2.rc r2.rd _ l.space l.alloc l.off n _ with
+      | error _ => rw [hacc] at h; cases h
+      | ok res =>
+        rw [hacc] at h; obtain ⟨rd, outs⟩ := res
+        obtain ⟨hI_rd, houts_ok⟩ := hacc_rd r2 _ _ rd outs hacc hI2
+        dsimp only [bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+        replace h := if_err_ok (if_err_ok h)
+        rw [← Array.forIn_toList] at h
+        cases hfor : (forIn (m := Except String) outs.toList ({ r2 with rd }, (none : Option Nat)) _) with
+        | error _ => rw [hfor] at h; cases h
+        | ok pair =>
+          rw [hfor] at h; obtain ⟨r3, rcy⟩ := pair
+          have hI3 : I r3 :=
+            forIn_except_list_pres (fun st : Run × Option Nat => I st.1) _ (fun o ho ⟨cur, rc⟩ hcur => by
+              have ho_ok := houts_ok o (Array.mem_toList_iff.1 ho)
+              dsimp only
+              refine ite_prop (ForInStepOK _) ?_ ?_
+              · dsimp only [ForInStepOK]
+                cases haa : cur.addAll #[if (cur.found.get? ("race", line)).any (·.definite) then raceFnd o.info true
+                    else raceFnd { o.info with suffix := .unused } false] with
+                | error _ => trivial
+                | ok rnext =>
+                  have hrn := hadd_race cur rnext _ o hcur ho_ok (fun _ hd => by
+                    by_cases hdef : (cur.found.get? ("race", line)).any (·.definite) = true
+                    · simp only [hdef, ↓reduceIte] at hd ⊢
+                    · simp only [hdef] at hd; cases hd) haa
+                  refine ite_prop (ForInStepOK _) (hracy_push rnext o.info hrn) hrn
+              · dsimp only [ForInStepOK]
+                cases haa : cur.addAll #[raceFnd o.info o.definite] with
+                | error _ => trivial
+                | ok rnext =>
+                  have hrn := hadd_race cur rnext _ o hcur ho_ok (fun _ hd => by have hdef : o.definite = true := hd; rw [hdef]) haa
+                  exact hrn) hI_rd hfor
+          dsimp only at h
+          cases rcy with
+          | none =>
+            simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+            obtain ⟨rfl, rfl⟩ := h
+            exact ⟨hI3, by unfold taintSuspect; split <;> rfl⟩
+          | some _ =>
+            dsimp only at h
+            simp only [pure, Except.pure] at h
+            split at h
+            · cases h; exact ⟨hI3, rfl⟩
+            · cases h
+            · cases h; exact ⟨hI3, rfl⟩
+
+/-- `Run.access` always records the access via `Run.hzRec` with `taint = s.rtaint` (including
+quiet texture writes into a backing buffer), and preserves `HzValid` and `HzMono`. -/
+theorem access_hzRec {r r' : Run} {j : Nat} {s s' : FT} {l : Loc} {n : Nat}
+    {write atomic : Bool} {line : Nat} {m : Mem}
+    (hv : HzValid r.hz) (h : r.access j s l n write atomic line m = .ok (r', s')) :
+    r'.hz.masks = (r.hzRec l n write atomic s.rtaint).hz.masks ∧
+    (r'.hz.track = r.hz.track ∧ r'.hz.log = r.hz.log) ∧
+    HzValid r'.hz ∧ HzMono r.hz r'.hz := by
+  have hv1 := hzRec_valid hv l n write atomic s.rtaint
+  have hm1 := (hzRec_mono hv l n write atomic s.rtaint).1
+  have hr_hz : (r.hzRec l n write atomic s.rtaint).hz.track = r.hz.track ∧
+      (r.hzRec l n write atomic s.rtaint).hz.log = r.hz.log := ⟨hm1.2.2.1, hm1.2.1.trans hv.1.symm⟩
+  let r1 := r.hzRec l n write atomic s.rtaint
+  have hfields := (access_run_pres (I := fun x => x.hz.masks = r1.hz.masks ∧ x.hz.track = r1.hz.track ∧ x.hz.log = r1.hz.log)
+    (O := fun _ => True) ⟨rfl, rfl, rfl⟩
+    (fun r0 s1 trk h0 => by have hp := (pfRec_pres r0 s1 l n write atomic trk line).1; exact ⟨hp ▸ h0.1, hp ▸ h0.2.1, hp ▸ h0.2.2⟩)
+    (fun _ _ _ _ _ _ h0 => ⟨h0, fun _ _ => trivial⟩)
+    (fun _ _ _ _ h0 _ _ haa => let hf := addAll_hz_fields haa; ⟨hf.1.trans h0.1, hf.2.1.trans h0.2.1, hf.2.2.trans h0.2.2⟩)
+    (fun _ _ h0 => h0) h).1
+  exact ⟨hfields.1, ⟨hfields.2.1.trans hr_hz.1, hfields.2.2.trans hr_hz.2⟩,
+    hzValid_of_fields hv1 hfields.1 hfields.2.1 hfields.2.2,
+    hm1.trans (hzMono_of_fields hv1.1 hfields.1 hfields.2.1 hfields.2.2)⟩
+
+/-! ## Run loop invariants (`flush`, `finalize`, `barrierCheck`, `simdBarCheck`) -/
+
+/-- Finding `f` satisfies `AddOK P racy` and any `raceUse` index it carries is in bounds of `racy`
+(so pushing new entries to `racy` preserves `AddOK`). -/
+def ValidAdd (P : Fnd → Prop) (racy : Array RaceDet.Info) (f : Fnd) : Prop :=
+  AddOK P racy f ∧ ∀ i what ul, f.raceUse = some (i, what, ul) → i < racy.size
+
+/-- Every deferred finding in `r.pending` satisfies `ValidAdd P r.racy`. -/
+def PendingOK (P : Fnd → Prop) (r : Run) : Prop :=
+  ∀ f ∈ r.pending, ValidAdd P r.racy f
+
+theorem ValidAdd.of_no_raceUse {P : Fnd → Prop} {racy : Array RaceDet.Info} {f : Fnd}
+    (hru : f.raceUse = none) (hd : f.definite = true → P f) : ValidAdd P racy f :=
+  ⟨⟨fun _ => hd, fun _ _ _ _ h => by rw [hru] at h; cases h⟩, fun _ _ _ h => by rw [hru] at h; cases h⟩
+
+theorem ValidAdd.mw {P : Fnd → Prop} (hP : Stable P) {racy : Array RaceDet.Info} {f : Fnd}
+    (hv : ValidAdd P racy f) (m : Option UInt8) : ValidAdd P racy { f with mw := m } :=
+  ⟨⟨fun hru hd => hP.mw m (hv.1.1 hru hd), fun i what ul inf hru hget hd hn => hv.1.2 i what ul inf hru hget hd hn⟩, hv.2⟩
+
+/-- Parametric `Run.addAll` invariant for any pending-finding predicate `Q` implying `AddOK P`. -/
+private theorem addAll_pending_inv {P : Fnd → Prop} {Q : Array RaceDet.Info → Fnd → Prop}
+    (hP : Stable P) (hQ : ∀ racy f, Q racy f → AddOK P racy f) {r r' : Run}
+    (hr : DefOK P r) (hp : ∀ f ∈ r.pending, Q r.racy f)
+    {fs : Array Fnd} {defer drop : Bool} (hf : ∀ f ∈ fs, Q r.racy f)
+    (h : r.addAll fs defer drop = .ok r') :
+    DefOK P r' ∧ (∀ f ∈ r'.pending, Q r'.racy f) ∧ r'.racy = r.racy ∧ r'.rd = r.rd ∧
+      (defer = false → r'.pending = r.pending) :=
+  addAll_fold_inv
+    (I := fun x => DefOK P x ∧ (∀ f ∈ x.pending, Q x.racy f) ∧ x.racy = r.racy ∧ x.rd = r.rd ∧
+      (defer = false → x.pending = r.pending))
+    ⟨hr, hp, rfl, rfl, fun _ => rfl⟩
+    (fun _ h0 => h0)
+    (fun r0 f ⟨hd0, hp0, hr0, hrd0, _⟩ hfm hdt =>
+      ⟨hd0, fun g hg => (Array.mem_push.1 hg).elim (hp0 g) (fun e => by subst e; exact hr0 ▸ hf g hfm), hr0, hrd0, fun hf0 => by rw [hf0] at hdt; cases hdt⟩)
+    (fun r0 f ⟨hd0, hp0, hr0, hrd0, hpf0⟩ hfm => by
+      have hadd := add_defOK hP hd0 (hr0 ▸ hQ r.racy f (hf f hfm))
+      have hp' := (add_pres r0 f).trans (traced_pres (r0.add f) f drop)
+      refine ⟨fun k g hk hd => ?_, fun g hg => ?_, hp'.1.trans hr0, hp'.2.2.2.trans hrd0, fun h => hp'.2.2.1.trans (hpf0 h)⟩
+      · unfold Run.traced at hk; repeat' (first | exact hadd k g hk hd | split at hk)
+      · rw [hp'.1]; exact hp0 g (hp'.2.2.1 ▸ hg))
+    (fun _ _ h0 => h0) h
+
+/-- `Run.flush` preserves `DefOK P` and `PendingOK P` whenever every DEFINITE write/write race
+emitted by `RaceDet.St.flushWW` satisfies `P`. -/
+theorem flush_defOK {P : Fnd → Prop} (hP : Stable P) {r r' : Run}
+    (hr : DefOK P r) (hp : PendingOK P r)
+    (hrace : ∀ rd' outs, RaceDet.St.flushWW r.rc r.rd = .ok (rd', outs) →
+      ∀ o ∈ outs, o.definite = true → P (raceFnd o.info true))
+    (h : r.flush = .ok r') : DefOK P r' ∧ PendingOK P r' := by
+  unfold Run.flush at h; sem_bind_cases h with res hww
+  have hinv := addAll_pending_inv (Q := ValidAdd P) hP (fun _ _ hv => hv.1) (r := { r with rd := res.1 }) hr hp
+    (fun f hf => by
+      rcases Array.mem_map.1 hf with ⟨o, ho, rfl⟩
+      exact ValidAdd.of_no_raceUse rfl fun hd => by have ho' : o.definite = true := hd; rw [ho']; exact hrace res.1 res.2 hww o ho ho') h
+  exact ⟨hinv.1, hinv.2.1⟩
+
+/-- `Run.finalize` preserves `DefOK P` and drains `r.pending` (so `PendingOK P r'` holds). -/
+theorem finalize_defOK {P : Fnd → Prop} (hP : Stable P) {r r' : Run}
+    (hr : DefOK P r) (hp : PendingOK P r) (h : r.finalize = .ok r') : DefOK P r' ∧ PendingOK P r' := by
+  unfold Run.finalize at h
+  have hinv := addAll_pending_inv (Q := ValidAdd P) hP (fun _ _ hv => hv.1) (r := { r with pending := #[] })
+    hr (fun _ hm => by simp at hm)
+    (fun f hf => let ⟨f0, hf0, he⟩ := Array.mem_map.1 hf; he ▸ (hp f0 (Array.mem_filter.1 hf0).1).mw hP none) h
+  exact ⟨hinv.1, hinv.2.1⟩
+
+private theorem barrierCheck_cases {st : GSt} {r r' : Run} (h : barrierCheck st r = .ok r') :
+    ∃ r1,
+      (r1 = r ∨ ∃ f : Fnd, f.kind = "barrier-divergence" ∧ f.rule = "barrier-divergence" ∧ f.raceUse = none ∧ r.addAll #[f] (drop := false) = .ok r1) ∧
+      (r' = r1 ∨ ∃ f : Fnd, f.definite = false ∧ f.raceUse = none ∧ r1.addAll #[f] (drop := false) = .ok r') := by
+  unfold barrierCheck at h; dsimp only at h
+  simp only [pure, Except.pure] at h
+  split at h
+  · split at h
+    · sem_bind_cases h with r1 h1
+      split at h
+      · exact ⟨r1, .inr ⟨_, rfl, rfl, rfl, h1⟩, .inr ⟨_, rfl, rfl, h⟩⟩
+      · cases h; exact ⟨r', .inr ⟨_, rfl, rfl, rfl, h1⟩, .inl rfl⟩
+    · split at h
+      · exact ⟨r, .inl rfl, .inr ⟨_, rfl, rfl, h⟩⟩
+      · cases h; exact ⟨r, .inl rfl, .inl rfl⟩
+  · split at h
+    · exact ⟨r, .inl rfl, .inr ⟨_, rfl, rfl, h⟩⟩
+    · cases h; exact ⟨r, .inl rfl, .inl rfl⟩
+
+private theorem simdBarCheckOne_cases {ths : Array (Group.Yield FT Mem)} {r r' : Run} {g : Nat}
+    (h : simdBarCheckOne ths r g = .ok r') :
+    r' = r ∨ ∃ f : Fnd, f.kind = "barrier-divergence" ∧ f.rule = "simdgroup-barrier-divergence" ∧
+      f.raceUse = none ∧ r.addAll #[f] (drop := false) = .ok r' := by
+  unfold simdBarCheckOne at h; dsimp only at h; simp only [pure, Except.pure] at h
+  split at h; · cases h; exact .inl rfl
+  split at h; · exact .inr ⟨_, rfl, rfl, rfl, h⟩
+  split at h; · exact .inr ⟨_, rfl, rfl, rfl, h⟩
+  cases h; exact .inl rfl
+
+/-- `barrierCheck` preserves `DefOK P` and `PendingOK P` whenever DEFINITE barrier-divergence
+findings satisfy `P` (exit-before-barrier is always SUSPECT). -/
+theorem barrierCheck_defOK {P : Fnd → Prop} (hP : Stable P) {st : GSt} {r r' : Run}
+    (hr : DefOK P r) (hp : PendingOK P r)
+    (hbar : ∀ f : Fnd, f.kind = "barrier-divergence" → f.rule = "barrier-divergence" →
+      f.raceUse = none → f.definite = true → P f)
+    (h : barrierCheck st r = .ok r') : DefOK P r' ∧ PendingOK P r' := by
+  obtain ⟨r1, h1, h2⟩ := barrierCheck_cases h
+  have hr1 : DefOK P r1 ∧ PendingOK P r1 := by
+    rcases h1 with rfl | ⟨f, hk, hrl, hru, haa⟩
+    · exact ⟨hr, hp⟩
+    · have hi := addAll_pending_inv (Q := ValidAdd P) hP (fun _ _ hv => hv.1) hr hp (fun g hg => by
+        simp only [List.mem_toArray, List.mem_singleton] at hg; subst hg
+        exact ValidAdd.of_no_raceUse hru (hbar g hk hrl hru)) haa
+      exact ⟨hi.1, hi.2.1⟩
+  rcases h2 with rfl | ⟨f, hdef, hru, haa⟩
+  · exact hr1
+  · have hi := addAll_pending_inv (Q := ValidAdd P) hP (fun _ _ hv => hv.1) hr1.1 hr1.2 (fun g hg => by
+      simp only [List.mem_toArray, List.mem_singleton] at hg; subst hg
+      exact ValidAdd.of_no_raceUse hru (fun hd => by rw [hdef] at hd; cases hd)) haa
+    exact ⟨hi.1, hi.2.1⟩
+
+/-- `simdBarCheck` preserves `DefOK P` and `PendingOK P` whenever DEFINITE
+`simdgroup-barrier-divergence` findings satisfy `P`. -/
+theorem simdBarCheck_defOK {P : Fnd → Prop} (hP : Stable P) {st : GSt} {r r' : Run}
+    (hr : DefOK P r) (hp : PendingOK P r)
+    (hbar : ∀ f : Fnd, f.kind = "barrier-divergence" → f.rule = "simdgroup-barrier-divergence" →
+      f.raceUse = none → f.definite = true → P f)
+    (h : simdBarCheck st r = .ok r') : DefOK P r' ∧ PendingOK P r' := by
+  unfold simdBarCheck at h
+  exact foldlM_except_pres (fun a => DefOK P a ∧ PendingOK P a) (simdBarCheckOne st.ths) _ r r'
+    (fun g _ acc acc' ⟨ha, hp'⟩ h1 => by
+      rcases simdBarCheckOne_cases h1 with rfl | ⟨f, hk, hrl, hru, haa⟩
+      · exact ⟨ha, hp'⟩
+      · have hi := addAll_pending_inv (Q := ValidAdd P) hP (fun _ _ hv => hv.1) ha hp' (fun x hx => by
+          simp only [List.mem_toArray, List.mem_singleton] at hx; subst hx
+          exact ValidAdd.of_no_raceUse hru (hbar x hk hrl hru)) haa
+        exact ⟨hi.1, hi.2.1⟩) ⟨hr, hp⟩ h
 
 private theorem tensorUniform_cases {st : GSt} {r r' : Run} {js scope : List Nat} {site : Nat}
     (h : tensorUniform st r js scope site = .ok (some r')) :
@@ -1350,22 +961,12 @@ private theorem tensorUniform_cases {st : GSt} {r r' : Run} {js scope : List Nat
     ∃ f : Fnd, f.kind = "barrier-divergence" ∧ f.rule = "tensor-op-uniform" ∧ f.raceUse = none ∧
       ∃ r1, r.addAll #[f] = .ok r1 ∧
         r'.found = r1.found ∧ r'.pending = r1.pending ∧ r'.rd = r1.rd ∧ r'.hz = r1.hz := by
-  unfold tensorUniform at h
-  dsimp only at h
-  simp only [bind, Except.bind, pure, Except.pure] at h
-  split at h
-  · cases h
-  · split at h
-    · cases h; exact .inl ⟨rfl, rfl, rfl, rfl⟩
-    · split at h
-      · simp only [throw, throwThe, MonadExceptOf.throw] at h; cases h
-      · cases haa : r.addAll _ with
-        | error e => rw [haa] at h; cases h
-        | ok r1 =>
-          rw [haa] at h
-          simp only [Except.ok.injEq, Option.some.injEq] at h
-          subst h
-          exact .inr ⟨_, rfl, rfl, rfl, r1, haa, rfl, rfl, rfl, rfl⟩
+  unfold tensorUniform at h; dsimp only at h
+  simp only [pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  split at h; · cases h
+  split at h; · cases h; exact .inl ⟨rfl, rfl, rfl, rfl⟩
+  split at h; · cases h
+  sem_bind_cases h with r1 haa; cases h; exact .inr ⟨_, rfl, rfl, rfl, r1, haa, rfl, rfl, rfl, rfl⟩
 
 private theorem tensorUniform_hz {st : GSt} {r r' : Run} {js scope : List Nat} {site : Nat}
     (h : tensorUniform st r js scope site = .ok (some r')) :
@@ -1376,617 +977,71 @@ private theorem tensorUniform_hz {st : GSt} {r r' : Run} {js scope : List Nat} {
 
 private theorem flush_hz {r r' : Run} (h : r.flush = .ok r') :
     r'.hz.masks = r.hz.masks ∧ r'.hz.track = r.hz.track ∧ r'.hz.log = r.hz.log := by
-  unfold Run.flush at h
-  simp only [bind, Except.bind] at h
-  cases hww : RaceDet.St.flushWW r.rc r.rd with
-  | error e => rw [hww] at h; cases h
-  | ok res =>
-    rw [hww] at h
-    exact addAll_hz_fields (r := { r with rd := res.1 }) h
+  unfold Run.flush at h; sem_bind_cases h with res hfl; exact addAll_hz_fields (r := { r with rd := res.1 }) h
 
 private theorem finalize_hz {r r' : Run} (h : r.finalize = .ok r') :
-    r'.hz.masks = r.hz.masks ∧ r'.hz.track = r.hz.track ∧ r'.hz.log = r.hz.log := by
-  unfold Run.finalize at h
-  exact addAll_hz_fields (r := { r with pending := #[] }) h
-
-private theorem simdBarCheckOne_defOK {P : Fnd → Prop} (hP : Stable P) {ths : Array (Group.Yield FT Mem)}
-    {r r' : Run} {g : Nat} (hr : DefOK P r) (hp : PendingOK P r)
-    (hbar : ∀ f : Fnd, f.kind = "barrier-divergence" → f.rule = "simdgroup-barrier-divergence" →
-      f.raceUse = none → f.definite = true → P f)
-    (h : simdBarCheckOne ths r g = .ok r') :
-    DefOK P r' ∧ PendingOK P r' := by
-  unfold simdBarCheckOne at h
-  dsimp only at h
-  split at h
-  · cases h; exact ⟨hr, hp⟩
-  · split at h
-    · have hinv := addAll_inv hP hr hp (fun f hf => by
-        simp only [List.mem_toArray, List.mem_singleton] at hf
-        subst hf
-        exact ValidAdd.of_no_raceUse rfl fun hd => hbar _ rfl rfl rfl hd) h
-      exact ⟨hinv.1, hinv.2.1⟩
-    · split at h
-      · have hinv := addAll_inv hP hr hp (fun f hf => by
-          simp only [List.mem_toArray, List.mem_singleton] at hf
-          subst hf
-          exact ValidAdd.of_no_raceUse rfl fun hd => hbar _ rfl rfl rfl hd) h
-        exact ⟨hinv.1, hinv.2.1⟩
-      · cases h; exact ⟨hr, hp⟩
-
-/-- `simdBarCheck` preserves `DefOK P` and `PendingOK P` whenever DEFINITE
-`simdgroup-barrier-divergence` findings satisfy `P`. -/
-theorem simdBarCheck_defOK {P : Fnd → Prop} (hP : Stable P) {st : GSt} {r r' : Run}
-    (hr : DefOK P r) (hp : PendingOK P r)
-    (hbar : ∀ f : Fnd, f.kind = "barrier-divergence" → f.rule = "simdgroup-barrier-divergence" →
-      f.raceUse = none → f.definite = true → P f)
-    (h : simdBarCheck st r = .ok r') :
-    DefOK P r' ∧ PendingOK P r' := by
-  unfold simdBarCheck at h
-  have hfold : ∀ (xs : List Nat) (acc : Run), DefOK P acc → PendingOK P acc →
-      xs.foldlM (simdBarCheckOne st.ths) acc = .ok r' → DefOK P r' ∧ PendingOK P r' := by
-    intro xs
-    induction xs with
-    | nil => intro acc ha hp' hf; cases hf; exact ⟨ha, hp'⟩
-    | cons g gs ih =>
-      intro acc ha hp' hf
-      simp only [List.foldlM_cons, bind, Except.bind] at hf
-      cases h1 : simdBarCheckOne st.ths acc g with
-      | error e => rw [h1] at hf; cases hf
-      | ok acc1 =>
-        rw [h1] at hf
-        obtain ⟨hd1, hp1⟩ := simdBarCheckOne_defOK hP ha hp' hbar h1
-        exact ih acc1 hd1 hp1 hf
-  exact hfold _ r hr hp h
-
-private theorem simdBarCheckOne_hz {ths : Array (Group.Yield FT Mem)} {r r' : Run} {g : Nat}
-    (h : simdBarCheckOne ths r g = .ok r') :
-    r'.hz.masks = r.hz.masks ∧ r'.hz.track = r.hz.track ∧ r'.hz.log = r.hz.log := by
-  unfold simdBarCheckOne at h
-  dsimp only at h
-  split at h
-  · cases h; exact ⟨rfl, rfl, rfl⟩
-  · split at h
-    · exact addAll_hz_fields h
-    · split at h
-      · exact addAll_hz_fields h
-      · cases h; exact ⟨rfl, rfl, rfl⟩
+    r'.hz.masks = r.hz.masks ∧ r'.hz.track = r.hz.track ∧ r'.hz.log = r.hz.log :=
+  addAll_hz_fields (r := { r with pending := #[] }) h
 
 private theorem simdBarCheck_hz {st : GSt} {r r' : Run} (h : simdBarCheck st r = .ok r') :
     r'.hz.masks = r.hz.masks ∧ r'.hz.track = r.hz.track ∧ r'.hz.log = r.hz.log := by
   unfold simdBarCheck at h
-  have hfold : ∀ (xs : List Nat) (acc : Run),
-      xs.foldlM (simdBarCheckOne st.ths) acc = .ok r' →
-      r'.hz.masks = acc.hz.masks ∧ r'.hz.track = acc.hz.track ∧ r'.hz.log = acc.hz.log := by
-    intro xs
-    induction xs with
-    | nil => intro acc hf; cases hf; exact ⟨rfl, rfl, rfl⟩
-    | cons g gs ih =>
-      intro acc hf
-      simp only [List.foldlM_cons, bind, Except.bind] at hf
-      cases h1 : simdBarCheckOne st.ths acc g with
-      | error e => rw [h1] at hf; cases hf
-      | ok acc1 =>
-        rw [h1] at hf
-        have ha := simdBarCheckOne_hz h1
-        have hb := ih acc1 hf
-        exact ⟨hb.1.trans ha.1, hb.2.1.trans ha.2.1, hb.2.2.trans ha.2.2⟩
-  exact hfold _ r h
+  exact foldlM_except_pres (fun a => a.hz.masks = r.hz.masks ∧ a.hz.track = r.hz.track ∧ a.hz.log = r.hz.log)
+    (simdBarCheckOne st.ths) _ r r' (fun _ _ acc acc' h0 h1 => by
+      rcases simdBarCheckOne_cases h1 with rfl | ⟨_, _, _, _, haa⟩
+      · exact h0
+      · have hf := addAll_hz_fields haa; exact ⟨hf.1.trans h0.1, hf.2.1.trans h0.2.1, hf.2.2.trans h0.2.2⟩) ⟨rfl, rfl, rfl⟩ h
 
 private theorem barrierCheck_hz {st : GSt} {r r' : Run} (h : barrierCheck st r = .ok r') :
     r'.hz.masks = r.hz.masks ∧ r'.hz.track = r.hz.track ∧ r'.hz.log = r.hz.log := by
-  have hstep2 : ∀ (r1 : Run) (gone waiting : List Nat) (site : Nat → Nat × Nat),
-      r1.hz.masks = r.hz.masks ∧ r1.hz.track = r.hz.track ∧ r1.hz.log = r.hz.log →
-      (match r1.exitBeforeBarrier, gone.head?, waiting.head? with
-       | true, some g, some w =>
-         let tw := st.ths[w]!.state.g.t.ctx
-         let tg := st.ths[g]!.state.g.t.ctx
-         let f : Fnd := { kind := "barrier-divergence", line := (site w).1, tg := tw.tg, lid := tw.lid,
-                          other := some (tg.tg, tg.lid), rule := "", definite := false,
-                          sizes := [gone.length, waiting.length] }
-         r1.addAll #[f] (drop := false)
-       | _, _, _ => .ok r1) = .ok r' →
-      r'.hz.masks = r.hz.masks ∧ r'.hz.track = r.hz.track ∧ r'.hz.log = r.hz.log := by
-    intro r1 gone waiting site hr1 h2
-    split at h2
-    · have hf := addAll_hz_fields h2
-      exact ⟨hf.1.trans hr1.1, hf.2.1.trans hr1.2.1, hf.2.2.trans hr1.2.2⟩
-    · cases h2; exact hr1
-  unfold barrierCheck at h
-  dsimp only at h
-  simp only [bind, Except.bind, pure, Except.pure] at h
-  split at h
-  · split at h
-    · cases h1 : r.addAll _ (drop := false) with
-      | error e => rw [h1] at h; cases h
-      | ok r1 =>
-        rw [h1] at h
-        exact hstep2 r1 _ _ _ (addAll_hz_fields h1) (by exact h)
-    · exact hstep2 r _ _ _ ⟨rfl, rfl, rfl⟩ (by exact h)
-  · exact hstep2 r _ _ _ ⟨rfl, rfl, rfl⟩ (by exact h)
+  obtain ⟨r1, h1, h2⟩ := barrierCheck_cases h
+  have hf1 : r1.hz.masks = r.hz.masks ∧ r1.hz.track = r.hz.track ∧ r1.hz.log = r.hz.log := by
+    rcases h1 with rfl | ⟨_, _, _, _, haa⟩; exact ⟨rfl, rfl, rfl⟩; exact addAll_hz_fields haa
+  rcases h2 with rfl | ⟨_, _, _, haa⟩
+  · exact hf1
+  · have hf2 := addAll_hz_fields haa; exact ⟨hf2.1.trans hf1.1, hf2.2.1.trans hf1.2.1, hf2.2.2.trans hf1.2.2⟩
 
 private theorem tdone_hz {ts : TS} {stop : Option String} {r' : Run} (h : tdone ts stop = .ok r') :
     r'.hz.masks = ts.r.hz.masks ∧ r'.hz.track = ts.r.hz.track ∧ r'.hz.log = ts.r.hz.log := by
-  unfold tdone at h
-  dsimp only at h
-  simp only [bind, Except.bind, pure, Except.pure] at h
+  unfold tdone at h; dsimp only at h; simp only [pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
   split at h
-  · simp only [throw, throwThe, MonadExceptOf.throw] at h; cases h
-  · cases haa : Run.addAll _ _ with
-    | error e => rw [haa] at h; cases h
-    | ok r1 =>
-      rw [haa] at h
-      have hf := addAll_hz_fields haa
-      cases stop <;> (cases h; exact hf)
-
-private theorem tport_ld_hz_mono (c : Cfg) :
-    ∀ j line p sp ty (s : TS), HzValid s.r.hz →
-      match ((tport c).ld j line p sp ty).run s with
-      | .ok _ s' | .error _ s' => HzValid s'.r.hz ∧ HzMono s.r.hz s'.r.hz := by
-  intro j line p sp ty s hv
-  dsimp only [tport]
-  simp only [EStateM.run, get, MonadState.get, getThe, MonadStateOf.get,
-    EStateM.get, bind, EStateM.bind, pure, set, MonadStateOf.set,
-    Tensor.fb, throw, throwThe, MonadExceptOf.throw, tlift]
-  cases s.fts.get? j with
-  | none => exact ⟨hv, HzMono.refl hv.1⟩
-  | some ft =>
-    cases p with
-    | ptr _ q =>
-      dsimp only
-      cases privOf ft q with
-      | true =>
-        simp only [↓reduceIte]
-        cases Tensor.isSet sp with
-        | true => simp only [↓reduceIte]; exact ⟨hv, HzMono.refl hv.1⟩
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte]
-          cases nanLoad c.env.layout s.acc ty (.ptr _ q) with
-          | true => simp only [↓reduceIte]; exact ⟨hv, HzMono.refl hv.1⟩
-          | false =>
-            simp only [Bool.false_eq_true, ↓reduceIte]
-            cases c.ops.load ft.g.pm ty (.ptr 0 q) none with
-            | error _ => exact ⟨hv, HzMono.refl hv.1⟩
-            | ok v =>
-              dsimp only
-              cases ltree c.env.layout 64 ty 0 <;> cases s.r.ms.get? q.alloc <;> dsimp only
-              · exact ⟨hv, HzMono.refl hv.1⟩
-              · exact ⟨hv, HzMono.refl hv.1⟩
-              · exact ⟨hv, HzMono.refl hv.1⟩
-              · cases (loadSh _ q.alloc q.off.toNat line _).summary.bad.isSome with
-                | true => simp only [↓reduceIte]; exact ⟨hv, HzMono.refl hv.1⟩
-                | false =>
-                  simp only [Bool.false_eq_true, ↓reduceIte]
-                  cases (!s.acc.rt) <;> simp only [↓reduceIte, Bool.false_eq_true] <;> exact ⟨hv, HzMono.refl hv.1⟩
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte]
-        cases elemLoad c ft sp ty (sharedAt c q) line s.r.ms s.acc with
-        | error _ => simp only [EStateM.bind, EStateM.throw]; exact ⟨hv, HzMono.refl hv.1⟩
-        | ok res =>
-          simp only [EStateM.bind, EStateM.pure]
-          cases ((res.2.1.fs.extract s.acc.fs.size res.2.1.fs.size).any (fun x => x.rule == "misaligned")) with
-          | true => simp only [↓reduceIte, EStateM.bind, EStateM.throw]; exact ⟨hv, HzMono.refl hv.1⟩
-          | false =>
-            simp only [Bool.false_eq_true, ↓reduceIte]
-            cases res.2.2.1.summary.bad.isSome with
-            | true => simp only [↓reduceIte, EStateM.bind, EStateM.throw]; exact ⟨hv, HzMono.refl hv.1⟩
-            | false =>
-              simp only [Bool.false_eq_true, ↓reduceIte]
-              cases res.2.2.2 with
-              | none =>
-                dsimp only
-                cases (c.zero ty).mapError faultText <;> exact ⟨hv, HzMono.refl hv.1⟩
-              | some loc =>
-                dsimp only
-                cases hml : s.r.memLoad s.mem loc (c.cd.size ty) faultText with
-                | error _ => simp only [EStateM.bind, EStateM.throw]; exact ⟨hv, HzMono.refl hv.1⟩
-                | ok ml =>
-                  simp only [EStateM.bind, EStateM.pure]
-                  have hml_hz := (memLoad_pres hml).2.2.2.1
-                  cases (c.cd.dec ty ml.2).mapError faultText with
-                  | error _ => simp only [EStateM.throw]; exact ⟨hv, HzMono.refl hv.1⟩
-                  | ok v =>
-                    simp only [EStateM.pure]
-                    cases hacc : ml.1.access j res.1 loc (c.cd.size ty) false false line s.mem with
-                    | error _ => simp only [EStateM.throw]; exact ⟨hv, HzMono.refl hv.1⟩
-                    | ok accRes =>
-                      simp only [EStateM.pure]
-                      have hvml : HzValid ml.1.hz := by rw [hml_hz]; exact hv
-                      have ha := access_hzRec hvml hacc
-                      rw [hml_hz] at ha
-                      exact ⟨ha.2.2.1, ha.2.2.2⟩
-    | _ => exact ⟨hv, HzMono.refl hv.1⟩
-
-private theorem tport_st_hz_mono (c : Cfg) :
-    ∀ j line p sp ty v sv (s : TS), HzValid s.r.hz →
-      match ((tport c).st j line p sp ty v sv).run s with
-      | .ok _ s' | .error _ s' => HzValid s'.r.hz ∧ HzMono s.r.hz s'.r.hz := by
-  intro j line p sp ty v sv s hv
-  dsimp only [tport]
-  simp only [EStateM.run, get, MonadState.get, getThe, MonadStateOf.get,
-    EStateM.get, bind, EStateM.bind, pure, set, MonadStateOf.set,
-    Tensor.fb, throw, throwThe, MonadExceptOf.throw, tlift]
-  cases s.fts.get? j with
-  | none => exact ⟨hv, HzMono.refl hv.1⟩
-  | some ft =>
-    cases p with
-    | ptr _ q =>
-      dsimp only
-      cases Tensor.isSet sp with
-      | true => simp only [↓reduceIte]; exact ⟨hv, HzMono.refl hv.1⟩
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte]
-        cases privOf ft q with
-        | true =>
-          simp only [↓reduceIte]
-          cases c.ops.store ft.g.pm ty v (.ptr 0 q) none with
-          | error _ => exact ⟨hv, HzMono.refl hv.1⟩
-          | ok pm =>
-            dsimp only
-            cases ltree c.env.layout 64 ty 0 <;> cases s.r.ms.get? q.alloc <;>
-              exact ⟨hv, HzMono.refl hv.1⟩
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte]
-          cases elemStore c ft sp (.const Eval.unset) ty v (.one sv) (sharedAt c q) line s.r.ms s.acc with
-          | error _ => simp only [EStateM.bind, EStateM.throw]; exact ⟨hv, HzMono.refl hv.1⟩
-          | ok res =>
-            simp only [EStateM.bind, EStateM.pure]
-            cases ((res.2.1.fs.extract s.acc.fs.size res.2.1.fs.size).any (fun x => x.rule == "misaligned")) with
-            | true => simp only [↓reduceIte, EStateM.bind, EStateM.throw]; exact ⟨hv, HzMono.refl hv.1⟩
-            | false =>
-              simp only [Bool.false_eq_true, ↓reduceIte, EStateM.bind]
-              suffices ∀ (xs : List (Loc × ByteArray)) (cur : TS) (st0 : TS),
-                  HzValid cur.r.hz → HzMono s.r.hz cur.r.hz →
-                  HzValid st0.r.hz → HzMono s.r.hz st0.r.hz →
-                  match (tportStores j line ft xs cur) st0 with
-                  | .ok s' _ | .error _ s' => HzValid s'.r.hz ∧ HzMono s.r.hz s'.r.hz by
-                have hloop := this (res.2.2.getD []) { s with r := { s.r with ms := res.1 }, acc := res.2.1 } s hv (HzMono.refl hv.1) hv (HzMono.refl hv.1)
-                simp only [EStateM.set]
-                cases hts : tportStores j line ft (res.2.2.getD []) { s with r := { s.r with ms := res.1 }, acc := res.2.1 } s with
-                | ok a st'' => rw [hts] at hloop; exact hloop
-                | error e st'' => rw [hts] at hloop; exact hloop
-              intro xs
-              induction xs with
-              | nil =>
-                intro cur st0 hvc hmc _ _
-                simp only [tportStores, pure, EStateM.pure]
-                exact ⟨hvc, hmc⟩
-              | cons x xs ih =>
-                intro cur st0 hvc hmc hvs hms0
-                simp only [tportStores, tlift, bind, EStateM.bind, pure,
-                  throw, throwThe, MonadExceptOf.throw]
-                cases hms : cur.r.memStore cur.mem x.1 x.2 faultText with
-                | error _ => simp only [EStateM.throw]; exact ⟨hvs, hms0⟩
-                | ok msRes =>
-                  simp only [EStateM.pure]
-                  have hms_hz := (memStore_pres hms).2.2.2.1
-                  have hvms : HzValid msRes.1.hz := by rw [hms_hz]; exact hvc
-                  cases hacc : msRes.1.access j (cur.fts.getD j ft) x.1 x.2.size true false line msRes.2 with
-                  | error _ => simp only [EStateM.throw]; exact ⟨hvs, hms0⟩
-                  | ok accRes =>
-                    simp only [EStateM.pure]
-                    have ha := access_hzRec hvms hacc
-                    rw [hms_hz] at ha
-                    exact ih { cur with mem := msRes.2, r := accRes.1, fts := cur.fts.insert j accRes.2 }
-                      st0 ha.2.2.1 (hmc.trans ha.2.2.2) hvs hms0
-    | _ => exact ⟨hv, HzMono.refl hv.1⟩
-
-private theorem tport_edge_hz_mono (c : Cfg) :
-    ∀ j line what (s : TS), HzValid s.r.hz →
-      match ((tport c).edge j line what).run s with
-      | .ok _ s' | .error _ s' => HzValid s'.r.hz ∧ HzMono s.r.hz s'.r.hz := by
-  intro j line what s hv
-  dsimp only [tport]
-  simp only [EStateM.run, get, MonadState.get, getThe, MonadStateOf.get,
-    EStateM.get, bind, EStateM.bind, set, MonadStateOf.set, EStateM.set]
-  exact ⟨hv, HzMono.refl hv.1⟩
-
-/-- Every memory operation of the finder's tensor port (`tport c`) preserves `HzValid` and `HzMono`. -/
-theorem tport_hz_mono (c : Cfg) :
-    (∀ j line p sp ty (s : TS), HzValid s.r.hz →
-      match ((tport c).ld j line p sp ty).run s with
-      | .ok _ s' | .error _ s' => HzValid s'.r.hz ∧ HzMono s.r.hz s'.r.hz) ∧
-    (∀ j line p sp ty v sv (s : TS), HzValid s.r.hz →
-      match ((tport c).st j line p sp ty v sv).run s with
-      | .ok _ s' | .error _ s' => HzValid s'.r.hz ∧ HzMono s.r.hz s'.r.hz) ∧
-    (∀ j line what (s : TS), HzValid s.r.hz →
-      match ((tport c).edge j line what).run s with
-      | .ok _ s' | .error _ s' => HzValid s'.r.hz ∧ HzMono s.r.hz s'.r.hz) :=
-  ⟨tport_ld_hz_mono c, tport_st_hz_mono c, tport_edge_hz_mono c⟩
-
-/-- `tensorStep` preserves `HzValid` and `HzMono` unconditionally (discharging `htensStep` via
-`Tensor.anyCall_preserves` + `tport_hz_mono` + `tdone_hz`). -/
-theorem tensorStep_hz_mono {c : Cfg} {st0 st' : GSt} {r0 r' : Run} {j : Nat} {s s' : FT}
-    (hv : HzValid r0.hz) (h : tensorStep c st0 r0 j s = .ok (s', st', r')) :
-    HzValid r'.hz ∧ HzMono r0.hz r'.hz := by
-  unfold tensorStep at h
-  dsimp only at h
-  have hp := tport_hz_mono c
-  have hld : ∀ j l p sp ty (ts : TS), HzValid ts.r.hz →
-      Tensor.ResPres (fun a : TS => HzValid a.r.hz) (fun a b : TS => HzMono a.r.hz b.r.hz) ts
-        (((tport c).ld j l p sp ty).run ts) := by
-    intro j l p sp ty ts hts; have := hp.1 j l p sp ty ts hts
-    cases hr : ((tport c).ld j l p sp ty).run ts <;> (rw [hr] at this; exact this)
-  have hst : ∀ j l p sp ty v sv (ts : TS), HzValid ts.r.hz →
-      Tensor.ResPres (fun a : TS => HzValid a.r.hz) (fun a b : TS => HzMono a.r.hz b.r.hz) ts
-        (((tport c).st j l p sp ty v sv).run ts) := by
-    intro j l p sp ty v sv ts hts; have := hp.2.1 j l p sp ty v sv ts hts
-    cases hr : ((tport c).st j l p sp ty v sv).run ts <;> (rw [hr] at this; exact this)
-  have hedge : ∀ j l w (ts : TS), HzValid ts.r.hz →
-      Tensor.ResPres (fun a : TS => HzValid a.r.hz) (fun a b : TS => HzMono a.r.hz b.r.hz) ts
-        (((tport c).edge j l w).run ts) := by
-    intro j l w ts hts; have := hp.2.2 j l w ts hts
-    cases hr : ((tport c).edge j l w).run ts <;> (rw [hr] at this; exact this)
-  have hcall := Tensor.anyCall_preserves (fun ts : TS => HzValid ts.r.hz)
-    (fun a b : TS => HzMono a.r.hz b.r.hz)
-    (fun _ h => HzMono.refl h.1) (fun _ _ _ h1 h2 => h1.trans h2)
-    (tport c) hld hst hedge j
-    { name := (targs c s).2.2.2, args := (targs c s).1, shs := (targs c s).2.1,
-      rty := (targs c s).2.2.1, lane := s.g.t.ctx.tidx % Tensor.SIMD,
-      tidx := s.g.t.ctx.tidx, line := (insAt c s.g.t).line }
-    (tstate st0 r0 (({} : Std.HashMap Nat FT).insert j s)) hv
-  cases hc : (Tensor.anyCall (tport c) j _).run (tstate st0 r0 (({} : Std.HashMap Nat FT).insert j s)) with
-  | ok v ts =>
-    rw [hc] at h hcall
-    simp only [bind, Except.bind, pure, Except.pure] at h
-    cases htd : tdone ts none with
-    | error e => rw [htd] at h; cases h
-    | ok r1 =>
-      rw [htd] at h; cases h
-      have hf := tdone_hz htd
-      exact ⟨hzValid_of_fields hcall.1 hf.1 hf.2.1 hf.2.2,
-             hcall.2.trans (hzMono_of_fields hcall.1.1 hf.1 hf.2.1 hf.2.2)⟩
-  | error e ts =>
-    rw [hc] at h hcall
-    cases e with
-    | fallback w => simp only [throw, throwThe, MonadExceptOf.throw] at h; cases h
-    | stop w =>
-      simp only [bind, Except.bind, pure, Except.pure] at h
-      cases htd : tdone ts (some w) with
-      | error e => rw [htd] at h; cases h
-      | ok r1 =>
-        rw [htd] at h; cases h
-        have hf := tdone_hz htd
-        exact ⟨hzValid_of_fields hcall.1 hf.1 hf.2.1 hf.2.2,
-               hcall.2.trans (hzMono_of_fields hcall.1.1 hf.1 hf.2.1 hf.2.2)⟩
-
-private theorem forIn_except_list_pres {ε α β : Type} (I : β → Prop)
-    (f : α → β → Except ε (ForInStep β))
-    (hf : ∀ a b, I b → match f a b with
-      | .ok (.yield b') | .ok (.done b') => I b'
-      | .error _ => True) :
-    ∀ (xs : List α) (b b' : β), I b → forIn (m := Except ε) xs b f = .ok b' → I b'
-  | [], b, b', hb, h => by
-    simp only [List.forIn_nil, pure, Except.pure, Except.ok.injEq] at h; subst h; exact hb
-  | a :: xs, b, b', hb, h => by
-    rw [List.forIn_cons] at h
-    simp only [bind, Except.bind] at h
-    have hfa := hf a b hb
-    cases hstep : f a b with
-    | error _ => rw [hstep] at h; cases h
-    | ok step =>
-      rw [hstep] at h hfa
-      cases step with
-      | done b1 => simp only [pure, Except.pure, Except.ok.injEq] at h; subst h; exact hfa
-      | yield b1 => exact forIn_except_list_pres I f hf xs b1 b' hfa h
-
-private theorem forIn_except_list_yield_done {ε α β : Type} (I Q : β → Prop)
-    (f : α → β → Except ε (ForInStep β))
-    (hf : ∀ a b, I b → match f a b with
-      | .ok (.yield b') => I b'
-      | .ok (.done b') => Q b'
-      | .error _ => True) :
-    ∀ (xs : List α) (b b' : β), I b → forIn (m := Except ε) xs b f = .ok b' → I b' ∨ Q b'
-  | [], b, b', hb, h => by
-    simp only [List.forIn_nil, pure, Except.pure, Except.ok.injEq] at h; subst h; exact .inl hb
-  | a :: xs, b, b', hb, h => by
-    rw [List.forIn_cons] at h
-    simp only [bind, Except.bind] at h
-    have hfa := hf a b hb
-    cases hstep : f a b with
-    | error _ => rw [hstep] at h; cases h
-    | ok step =>
-      rw [hstep] at h hfa
-      cases step with
-      | done b1 => simp only [pure, Except.pure, Except.ok.injEq] at h; subst h; exact .inr hfa
-      | yield b1 => exact forIn_except_list_yield_done I Q f hf xs b1 b' hfa h
-
-private theorem tensorRunPost_hz_mono {c : Cfg} {st0 st' : GSt} {r0 r' : Run} {js : List Nat}
-    {res : EStateM.Result Tensor.Err TS Unit}
-    (hres : Tensor.ResPres (fun a : TS => HzValid a.r.hz) (fun a b : TS => HzMono a.r.hz b.r.hz)
-      (tstate st0 r0 (js.foldl (fun m j => m.insert j st0.ths[j]!.state) {})) res)
-    (h : tensorRunPost c st0 js res = .ok (st', r')) :
-    HzValid r'.hz ∧ HzMono r0.hz r'.hz := by
-  cases res with
-  | error e ts =>
-    cases e with
-    | fallback _ => simp [tensorRunPost, throw, throwThe, MonadExceptOf.throw] at h
-    | stop w =>
-      simp only [tensorRunPost, bind, Except.bind, pure, Except.pure] at h
-      cases htd : tdone ts (some w) with
-      | error _ => rw [htd] at h; cases h
-      | ok r1 =>
-        rw [htd] at h; cases h
-        have hf := tdone_hz htd
-        exact ⟨hzValid_of_fields hres.1 hf.1 hf.2.1 hf.2.2,
-               hres.2.trans (hzMono_of_fields hres.1.1 hf.1 hf.2.1 hf.2.2)⟩
-  | ok _ ts =>
-    simp only [tensorRunPost, bind, Except.bind, pure, Except.pure] at h
-    cases htd : tdone ts none with
-    | error _ => rw [htd] at h; cases h
-    | ok r1 =>
-      rw [htd] at h; dsimp only at h
-      split at h
-      · cases h
-      · next ths _ =>
-        split at h
-        · cases h
-        · next r2 h2 =>
-          cases h
-          have hhz : r'.hz = r1.hz :=
-            forIn_except_list_pres (fun cur : Run => cur.hz = r1.hz) _
-              (fun _ _ hb => hb) _ r1 r' rfl h2
-          have hf := tdone_hz htd
-          rw [hhz]
-          exact ⟨hzValid_of_fields hres.1 hf.1 hf.2.1 hf.2.2,
-                 hres.2.trans (hzMono_of_fields hres.1.1 hf.1 hf.2.1 hf.2.2)⟩
-
-/-- `tensorRun` preserves `HzValid` and `HzMono` unconditionally (discharging `htensRun` via
-`Tensor.runConv_preserves` / `Tensor.runMatmul_preserves` + `tport_hz_mono` + `tdone_hz`). -/
-theorem tensorRun_hz_mono {c : Cfg} {st0 st' : GSt} {r0 r' : Run} {js : List Nat} {site : Nat}
-    (hv : HzValid r0.hz) (h : tensorRun c st0 r0 js site = .ok (st', r')) :
-    HzValid r'.hz ∧ HzMono r0.hz r'.hz := by
-  unfold tensorRun at h
-  dsimp only at h
-  simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
-  have hp := tport_hz_mono c
-  have hld : ∀ j l p sp ty (ts : TS), HzValid ts.r.hz →
-      Tensor.ResPres (fun a : TS => HzValid a.r.hz) (fun a b : TS => HzMono a.r.hz b.r.hz) ts
-        (((tport c).ld j l p sp ty).run ts) := by
-    intro j l p sp ty ts hts; have := hp.1 j l p sp ty ts hts
-    cases hr : ((tport c).ld j l p sp ty).run ts <;> (rw [hr] at this; exact this)
-  have hst : ∀ j l p sp ty v sv (ts : TS), HzValid ts.r.hz →
-      Tensor.ResPres (fun a : TS => HzValid a.r.hz) (fun a b : TS => HzMono a.r.hz b.r.hz) ts
-        (((tport c).st j l p sp ty v sv).run ts) := by
-    intro j l p sp ty v sv ts hts; have := hp.2.1 j l p sp ty v sv ts hts
-    cases hr : ((tport c).st j l p sp ty v sv).run ts <;> (rw [hr] at this; exact this)
-  have hedge : ∀ j l w (ts : TS), HzValid ts.r.hz →
-      Tensor.ResPres (fun a : TS => HzValid a.r.hz) (fun a b : TS => HzMono a.r.hz b.r.hz) ts
-        (((tport c).edge j l w).run ts) := by
-    intro j l w ts hts; have := hp.2.2 j l w ts hts
-    cases hr : ((tport c).edge j l w).run ts <;> (rw [hr] at this; exact this)
-  split at h
-  · next ta tw td coop _ =>
-    refine tensorRunPost_hz_mono (r0 := r0) ?_ h
-    exact Tensor.runConv_preserves (fun ts : TS => HzValid ts.r.hz)
-      (fun a b : TS => HzMono a.r.hz b.r.hz)
-      (fun _ h => HzMono.refl h.1) (fun _ _ _ h1 h2 => h1.trans h2)
-      (tport c) hld hst hedge ta tw td coop site _ _ hv
-  · next ops slots v2 _ _ =>
-    refine tensorRunPost_hz_mono (r0 := r0) ?_ h
-    exact Tensor.runMatmul_preserves (fun ts : TS => HzValid ts.r.hz)
-      (fun a b : TS => HzMono a.r.hz b.r.hz)
-      (fun _ h => HzMono.refl h.1) (fun _ _ _ h1 h2 => h1.trans h2)
-      (tport c) hld hst hedge ops slots v2 site _ _ hv
   · cases h
+  · sem_bind_cases h with r1 haa
+    have hhz := addAll_hz_fields haa
+    cases stop <;> (cases h; exact hhz)
 
 /-- The resulting `Run` of a `TgStep` (whether continuing or stopping). -/
-def stepRun : TgStep → Run
-  | .cont _ r => r
-  | .stop _ r _ => r
+def stepRun : TgStep → Run | .cont _ r => r | .stop _ r _ => r
 
 /-- The resulting `GSt` of a `TgStep` (whether continuing or stopping). -/
-def stepSt : TgStep → GSt
-  | .cont st _ => st
-  | .stop st _ _ => st
+def stepSt : TgStep → GSt | .cont st _ => st | .stop st _ _ => st
 
-/-! ## Discharged `DefOK` / `PendingFndOK` / `ThsOK` closure (no `fnext` or `Tensor` hypotheses) -/
-
-private theorem recordDevRead_pres (r : Run) (m : Mem) (alloc lo hi : Nat) :
-    let r' := r.recordDevRead m alloc lo hi
-    r'.found = r.found ∧ r'.pending = r.pending ∧ r'.rd = r.rd ∧ r'.hz = r.hz := by
-  unfold Run.recordDevRead
-  cases r.devOv with
-  | none => exact ⟨rfl, rfl, rfl, rfl⟩
-  | some ov =>
-    dsimp only
-    split
-    · exact ⟨rfl, rfl, rfl, rfl⟩
-    · split <;> exact ⟨rfl, rfl, rfl, rfl⟩
-
-private theorem pfRec_rd (r : Run) (s : FT) (l : Loc) (n : Nat) (write atomic trk : Bool) (line : Nat) :
-    (r.pfRec s l n write atomic trk line).rd = r.rd := by
-  unfold Run.pfRec
-  cases r.pf with
-  | none => rfl
-  | some _ =>
-    dsimp only
-    cases (atomic || n == 0 || r.init || !trk || !(l.space == 1 || l.space == 3)) <;> rfl
-
-private theorem sparseAccess_rd {r r' : Run} {l : Loc} {n : Nat} {bs : Option ByteArray} {out : ByteArray}
-    (h : r.sparseAccess l n bs = .ok (r', out)) : r'.rd = r.rd :=
-  (sparseAccess_pres h).2.2.2.2
-
-private theorem memLoad_rd {r r' : Run} {m : Mem} {l : Loc} {n : Nat} {why : Fault → String} {bs : ByteArray}
-    (h : r.memLoad m l n why = .ok (r', bs)) : r'.rd = r.rd :=
-  (memLoad_pres h).2.2.2.2
-
-private theorem memStore_rd {r r' : Run} {m m' : Mem} {l : Loc} {bs : ByteArray} {why : Fault → String}
-    (h : r.memStore m l bs why = .ok (r', m')) : r'.rd = r.rd :=
-  (memStore_pres h).2.2.2.2
-
-private theorem hzRec_rd {r : Run} (l : Loc) (n : Nat) (write atomic taint : Bool) :
-    (r.hzRec l n write atomic taint).rd = r.rd := by
-  unfold Run.hzRec
-  cases r.hz.track.get? l.alloc with
-  | none => rfl
-  | some _ =>
-    dsimp only
-    split
-    · rfl
-    · cases r.hz.log <;> rfl
+/-! ## Discharged `DefOK` / `PendingFndOK` / `ThsOK` / `WwOK` closure -/
 
 /-- Every deferred finding in `r.pending` satisfies `FndOK P`. -/
-def PendingFndOK (P : Fnd → Prop) (r : Run) : Prop :=
-  ∀ f ∈ r.pending, FndOK P f
+def PendingFndOK (P : Fnd → Prop) (r : Run) : Prop := ∀ f ∈ r.pending, FndOK P f
 
 /-- Every deferred write/write entry in `S.ww` has a non-`.wwBenign` suffix. -/
-def StWwOK (S : RaceDet.St) : Prop :=
-  ∀ p ∈ S.ww, ∀ e ∈ p.lines, (!(e.1.suffix matches .wwBenign)) = true
+def StWwOK (S : RaceDet.St) : Prop := ∀ p ∈ S.ww, ∀ e ∈ p.lines, (!(e.1.suffix matches .wwBenign)) = true
 
 /-- Every deferred write/write entry in `r.rd.ww` has a non-`.wwBenign` suffix. -/
 def WwOK (r : Run) : Prop := StWwOK r.rd
 
-private def ForInStepOK {ε β : Type} (I : β → Prop) : Except ε (ForInStep β) → Prop
-  | .ok (.yield b') | .ok (.done b') => I b'
-  | .error _ => True
+/-- Under `RuleOK P`, any `FndOK P` finding satisfies `AddOK P racy` regardless of `racy`. -/
+theorem FndOK.toAddOK {P : Fnd → Prop} (hR : RuleOK P) {racy : Array RaceDet.Info} {f : Fnd}
+    (hf : FndOK P f) : AddOK P racy f := ⟨hf, fun _ _ _ _ _ _ _ _ => hR.race _ rfl⟩
 
-private theorem forIn_except_list_mem_pres {ε α β : Type} (I : β → Prop) :
-    ∀ (xs : List α) (f : α → β → Except ε (ForInStep β))
-      (_hf : ∀ a ∈ xs, ∀ b, I b → ForInStepOK I (f a b))
-      (b b' : β), I b → forIn (m := Except ε) xs b f = .ok b' → I b'
-  | [], _, _, b, b', hb, h => by
-    simp only [List.forIn_nil, pure, Except.pure, Except.ok.injEq] at h; subst h; exact hb
-  | a :: xs, f, hf, b, b', hb, h => by
-    rw [List.forIn_cons] at h
-    simp only [bind, Except.bind] at h
-    have hfa := hf a List.mem_cons_self b hb
-    cases hstep : f a b with
-    | error _ => rw [hstep] at h; cases h
-    | ok step =>
-      rw [hstep] at h hfa
-      cases step with
-      | done b1 => simp only [pure, Except.pure, Except.ok.injEq] at h; subst h; exact hfa
-      | yield b1 =>
-        exact forIn_except_list_mem_pres I xs f
-          (fun x hx => hf x (List.mem_cons_of_mem a hx)) b1 b' hfa h
-
-private theorem forIn_id_list_pres {α β : Type} (I : β → Prop)
-    (f : α → β → Id (ForInStep β))
-    (hf : ∀ a b, I b → match f a b with
-      | .yield b' | .done b' => I b') :
-    ∀ (xs : List α) (b : β), I b → I (forIn (m := Id) xs b f)
-  | [], b, hb => by simpa [List.forIn_nil, pure] using hb
-  | a :: xs, b, hb => by
-    rw [List.forIn_cons]
-    have hfa := hf a b hb
-    cases hstep : f a b with
-    | done b1 =>
-      rw [hstep] at hfa
-      simpa [bind, pure, hstep] using hfa
-    | yield b1 =>
-      rw [hstep] at hfa
-      simpa [bind, pure, hstep] using forIn_id_list_pres I f hf xs b1 hfa
+theorem FndOK.mw {P : Fnd → Prop} (hR : RuleOK P) {f : Fnd} (m : Option UInt8) (hf : FndOK P f) :
+    FndOK P { f with mw := m } := fun hru hd => (Stable.mw hR.stable m) (hf hru hd)
 
 private theorem array_setBang_mem {α : Type} {a : Array α} {i : Nat} {v x : α}
     (hx : x ∈ a.set! i v) : x ∈ a ∨ x = v := by
-  change x ∈ a.setIfInBounds i v at hx
-  rw [Array.mem_iff_getElem] at hx
-  obtain ⟨k, hk, rfl⟩ := hx
+  change x ∈ a.setIfInBounds i v at hx; obtain ⟨k, hk, rfl⟩ := Array.mem_iff_getElem.1 hx
   have hk0 : k < a.size := by simpa [Array.size_setIfInBounds] using hk
   rw [Array.getElem_setIfInBounds]
   · split
-    · exact Or.inr rfl
-    · exact Or.inl (Array.getElem_mem hk0)
+    · exact .inr rfl
+    · exact .inl (Array.getElem_mem hk0)
   · exact hk0
 
 private theorem deferWW_wwOK {S : RaceDet.St} {k : UInt64} {info : RaceDet.Info} {definite : Bool}
@@ -2002,11 +1057,9 @@ private theorem deferWW_wwOK {S : RaceDet.St} {k : UInt64} {info : RaceDet.Info}
     intro S1 i hS1
     have hp1 : ∀ e ∈ S1.ww[i]!.lines, (!(e.1.suffix matches .wwBenign)) = true := by
       by_cases hi : i < S1.ww.size
-      · have heq : S1.ww[i]! = S1.ww[i] := by simp [hi]
-        rw [heq]; exact hS1 _ (Array.getElem_mem hi)
-      · have heq : S1.ww[i]! = default := by simp [hi]
-        have hdl : (default : RaceDet.WW).lines = #[] := rfl
-        rw [heq, hdl]; intro e he; simp at he
+      · simp only [hi, getElem!_pos]; exact hS1 _ (Array.getElem_mem hi)
+      · simp only [hi, not_false_eq_true, getElem!_neg]
+        intro _ he; have hdef : (default : RaceDet.WW).lines = #[] := rfl; rw [hdef] at he; simp at he
     split
     · split
       · exact hS1
@@ -2025,19 +1078,19 @@ private theorem deferWW_wwOK {S : RaceDet.St} {k : UInt64} {info : RaceDet.Info}
   cases S.wwAt.get? k with
   | some i => exact hstep S i hS
   | none =>
-    refine hstep _ S.ww.size (fun p hp e he => ?_)
+    refine hstep _ S.ww.size fun p hp e he => ?_
     rcases Array.mem_push.1 hp with hp | rfl
     · exact hS p hp e he
     · simp at he
 
 private theorem conflict_wwOK {C : RaceDet.Cfg} {S S' : RaceDet.St} {space alloc w : Nat}
     {r : RaceDet.Rec} {a : RaceDet.Access} {mask : UInt8} {snap : UInt32} {full : Bool}
-    {o : Option RaceDet.Out}
-    (hS : StWwOK S)
+    {o : Option RaceDet.Out} (hS : StWwOK S)
     (h : RaceDet.conflict C S space alloc w r a mask snap full = .ok (S', o)) :
     StWwOK S' ∧ ∀ x, o = some x → (!(x.info.suffix matches .wwBenign)) = true := by
   unfold RaceDet.conflict at h
   simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  generalize (if C.usesAtomics then S.hbLevel space r a.th else none) = hb at h
   cases htg : (r.tg == S.tg) with
   | true =>
     simp only [htg, ↓reduceIte] at h
@@ -2047,37 +1100,23 @@ private theorem conflict_wwOK {C : RaceDet.Cfg} {S S' : RaceDet.St} {space alloc
     cases hep : (r.epoch != S1.epoch) with
     | true =>
       simp only [hep, ↓reduceIte] at h
-      cases hstr : (C.strict && r.mep == (if space == 3 then S1.mep3 else if space == 1 then S1.mep1 else 0) &&
-          (if C.usesAtomics then S.hbLevel space r a.th else none) != some 0) with
-      | true =>
-        simp only [hstr, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
-      | false =>
-        simp only [hstr, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx⟩
+      cases hstr : (C.strict && r.mep == (if space == 3 then S1.mep3 else if space == 1 then S1.mep1 else 0) && hb != some 0) with
+      | true => simp only [hstr, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
+      | false => simp only [hstr, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx⟩
     | false =>
       simp only [hep, Bool.false_eq_true, ↓reduceIte] at h
-      cases hhb : (if C.usesAtomics then S.hbLevel space r a.th else none) with
+      generalize (a.write && r.write && !a.atomic && !r.atomic) = ww at h
+      cases hb with
       | some n =>
         cases n with
-        | zero =>
-          simp only [hhb, Except.ok.injEq, Prod.mk.injEq] at h
-          obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx⟩
-        | succ m =>
-          simp only [hhb] at h
-          cases hww : (a.write && r.write && !a.atomic && !r.atomic) with
-          | true =>
-            simp only [hww, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, rfl⟩ := h; exact ⟨deferWW_wwOK hS1 rfl, fun _ hx => by cases hx⟩
-          | false =>
-            simp only [hww, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
+        | zero => cases h; exact ⟨hS1, fun _ hx => by cases hx⟩
+        | succ _ =>
+          cases ww <;> (simp only [Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h)
+          · exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
+          · exact ⟨deferWW_wwOK hS1 rfl, fun _ hx => by cases hx⟩
       | none =>
-        simp only [hhb] at h
         cases hsv : RaceDet.sameValue r mask a snap with
-        | true =>
-          simp only [hsv, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-          obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
+        | true => simp only [hsv, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
         | false =>
           simp only [hsv, Bool.false_eq_true, ↓reduceIte] at h
           cases hsg : (r.th / 32 == a.th / 32) with
@@ -2086,65 +1125,39 @@ private theorem conflict_wwOK {C : RaceDet.Cfg} {S S' : RaceDet.St} {space alloc
             cases hord : (r.phase != S1.phase.getD (a.th / 32) 0 &&
                 RaceDet.sgOrdered (S1.fired.getD (a.th / 32) #[]) (S1.phase.getD (a.th / 32) 0) r.phase
                   (S1.phase.getD (a.th / 32) 0) (r.th % 32) (a.th % 32)) with
-            | true =>
-              simp only [hord, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-              obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx⟩
+            | true => simp only [hord, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx⟩
             | false =>
               simp only [hord, Bool.false_eq_true, ↓reduceIte] at h
-              cases hww : (a.write && r.write && !a.atomic && !r.atomic) with
-              | true =>
-                simp only [hww, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-                obtain ⟨rfl, rfl⟩ := h; exact ⟨deferWW_wwOK hS1 rfl, fun _ hx => by cases hx⟩
-              | false =>
-                simp only [hww, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-                obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
+              cases ww <;> (simp only [Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h)
+              · exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
+              · exact ⟨deferWW_wwOK hS1 rfl, fun _ hx => by cases hx⟩
           | false =>
             simp only [hsg, Bool.false_eq_true, ↓reduceIte] at h
             cases hfl : RaceDet.flagSet C r a with
-            | none => simp only [hfl] at h; cases h
+            | none => rw [hfl] at h; cases h
             | some b =>
-              cases b with
-              | true =>
-                simp only [hfl, Except.ok.injEq, Prod.mk.injEq] at h
-                obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
+              rw [hfl] at h; cases b with
+              | true => cases h; exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
               | false =>
-                simp only [hfl] at h
-                cases hww : (a.write && r.write && !a.atomic && !r.atomic) with
-                | true =>
-                  simp only [hww, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-                  obtain ⟨rfl, rfl⟩ := h; exact ⟨deferWW_wwOK hS1 rfl, fun _ hx => by cases hx⟩
-                | false =>
-                  simp only [hww, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-                  obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
+                cases ww <;> (simp only [Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h)
+                · exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
+                · exact ⟨deferWW_wwOK hS1 rfl, fun _ hx => by cases hx⟩
   | false =>
     simp only [htg, Bool.false_eq_true, ↓reduceIte] at h
-    cases hhb : (if C.usesAtomics then S.hbLevel space r a.th else none) with
+    cases hb with
     | some n =>
       cases n with
-      | zero =>
-        simp only [hhb, Except.ok.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl⟩ := h; exact ⟨hS, fun _ hx => by cases hx⟩
-      | succ m =>
-        simp only [hhb, Except.ok.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl⟩ := h; exact ⟨hS, fun _ hx => by cases hx; rfl⟩
+      | zero => cases h; exact ⟨hS, fun _ hx => by cases hx⟩
+      | succ _ => cases h; exact ⟨hS, fun _ hx => by cases hx; rfl⟩
     | none =>
-      simp only [hhb] at h
       cases hsv : RaceDet.sameValue r mask a snap with
-      | true =>
-        simp only [hsv, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl⟩ := h; exact ⟨hS, fun _ hx => by cases hx; rfl⟩
+      | true => simp only [hsv, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨hS, fun _ hx => by cases hx; rfl⟩
       | false =>
         simp only [hsv, Bool.false_eq_true, ↓reduceIte] at h
         cases hfl : RaceDet.flagSet C r a with
-        | none => simp only [hfl] at h; cases h
+        | none => rw [hfl] at h; cases h
         | some b =>
-          cases b with
-          | true =>
-            simp only [hfl, Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, rfl⟩ := h; exact ⟨hS, fun _ hx => by cases hx; rfl⟩
-          | false =>
-            simp only [hfl, Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, rfl⟩ := h; exact ⟨hS, fun _ hx => by cases hx; rfl⟩
+          rw [hfl] at h; cases b <;> (cases h; exact ⟨hS, fun _ hx => by cases hx; rfl⟩)
 
 private theorem recStep_wwOK {C : RaceDet.Cfg} {space alloc w : Nat} {mask : UInt8}
     {a : RaceDet.Access} {snap : UInt32} {full : Bool} {S S' : RaceDet.St}
@@ -2152,60 +1165,30 @@ private theorem recStep_wwOK {C : RaceDet.Cfg} {space alloc w : Nat} {mask : UIn
     (hS : StWwOK S) (houts : ∀ o ∈ outs, (!(o.info.suffix matches .wwBenign)) = true)
     (h : RaceDet.recStep C space alloc w mask a snap full S outs m i r = .ok (S', outs', m')) :
     StWwOK S' ∧ ∀ o ∈ outs', (!(o.info.suffix matches .wwBenign)) = true := by
-  unfold RaceDet.recStep at h
-  simp only [bind, Except.bind, pure, Except.pure] at h
-  cases h1 : (r.tg == S.tg && r.th == a.th) with
-  | true =>
-    simp only [h1, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl, _⟩ := h; exact ⟨hS, houts⟩
-  | false =>
-    simp only [h1, Bool.false_eq_true, ↓reduceIte] at h
-    cases h2 : (r.mask &&& mask == 0 || !(a.write || r.write) ||
-        (a.atomic && r.atomic && RaceDet.atomicExempt a.scope a.off a.size r.scope r.off r.size (r.tg == S.tg))) with
-    | true =>
-      simp only [h2, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, rfl, _⟩ := h; exact ⟨hS, houts⟩
-    | false =>
-      simp only [h2, Bool.false_eq_true, ↓reduceIte] at h
-      cases hc : RaceDet.conflict C S space alloc w r a mask snap full with
-      | error _ => rw [hc] at h; cases h
-      | ok res =>
-        rw [hc] at h
-        simp only [Except.ok.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl, _⟩ := h
-        obtain ⟨hS1, ho1⟩ := conflict_wwOK hS hc
-        refine ⟨hS1, fun o ho => ?_⟩
-        cases hres : res.2 with
-        | none => rw [hres] at ho; exact houts o ho
-        | some x =>
-          rw [hres] at ho
-          rcases Array.mem_push.1 ho with ho | rfl
-          · exact houts o ho
-          · exact ho1 o hres
+  unfold RaceDet.recStep at h; simp only [pure, Except.pure] at h
+  split at h; · cases h; exact ⟨hS, houts⟩
+  split at h; · cases h; exact ⟨hS, houts⟩
+  sem_bind_cases h with res hc; cases h
+  obtain ⟨hS1, ho1⟩ := conflict_wwOK hS hc
+  refine ⟨hS1, fun o ho => ?_⟩
+  cases hres : res.2 <;> rw [hres] at ho
+  · exact houts o ho
+  · rcases Array.mem_push.1 ho with ho | rfl; exact houts o ho; exact ho1 o hres
 
 private theorem recWordMany_wwOK {C : RaceDet.Cfg} {space alloc w : Nat} {mask : UInt8}
     {a : RaceDet.Access} {snap : UInt32} {full : Bool} {rs : Array RaceDet.Rec} :
     ∀ (k i : Nat) {S S' : RaceDet.St} {outs outs' : Array RaceDet.Out} {m m' : Option Nat},
-    rs.size - i = k →
-    StWwOK S → (∀ o ∈ outs, (!(o.info.suffix matches .wwBenign)) = true) →
+    rs.size - i = k → StWwOK S → (∀ o ∈ outs, (!(o.info.suffix matches .wwBenign)) = true) →
     RaceDet.recWordMany C space alloc w mask a snap full rs i S outs m = .ok (S', outs', m') →
     StWwOK S' ∧ ∀ o ∈ outs', (!(o.info.suffix matches .wwBenign)) = true
-  | 0, i, S, S', outs, outs', m, m', hk, hS, houts, h => by
+  | 0, i, _, _, _, _, _, _, hk, hS, houts, h => by
     unfold RaceDet.recWordMany at h
-    have hge : ¬ i < rs.size := by omega
-    simp only [hge, ↓reduceDIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+    simp only [show ¬ i < rs.size by omega, ↓reduceDIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl, _⟩ := h; exact ⟨hS, houts⟩
-  | k + 1, i, S, S', outs, outs', m, m', hk, hS, houts, h => by
-    unfold RaceDet.recWordMany at h
-    have hlt : i < rs.size := by omega
-    simp only [hlt, ↓reduceDIte, bind, Except.bind] at h
-    cases hs : RaceDet.recStep C space alloc w mask a snap full S outs m i rs[i] with
-    | error _ => rw [hs] at h; cases h
-    | ok res =>
-      rw [hs] at h
-      dsimp only [Except.bind] at h
-      obtain ⟨hS1, houts1⟩ := recStep_wwOK hS houts hs
-      exact recWordMany_wwOK k (i + 1) (by omega) hS1 houts1 h
+  | k + 1, i, _, _, _, _, _, _, hk, hS, houts, h => by
+    unfold RaceDet.recWordMany at h; simp only [show i < rs.size by omega, ↓reduceDIte] at h
+    sem_bind_cases h with res hs; obtain ⟨hS1, houts1⟩ := recStep_wwOK hS houts hs
+    exact recWordMany_wwOK k (i + 1) (by omega) hS1 houts1 h
 
 private theorem recWord_wwOK {C : RaceDet.Cfg} {S S' : RaceDet.St} {space alloc w : Nat}
     {ent ent' : RaceDet.WordSlot} {mask : UInt8} {a : RaceDet.Access} {snap : UInt32}
@@ -2213,168 +1196,95 @@ private theorem recWord_wwOK {C : RaceDet.Cfg} {S S' : RaceDet.St} {space alloc 
     (hS : StWwOK S) (houts : ∀ o ∈ outs, (!(o.info.suffix matches .wwBenign)) = true)
     (h : RaceDet.recWord C S space alloc w ent mask a snap outs = .ok (S', ent', outs')) :
     StWwOK S' ∧ ∀ o ∈ outs', (!(o.info.suffix matches .wwBenign)) = true := by
-  unfold RaceDet.recWord at h
-  dsimp only at h
-  simp only [bind, Except.bind, pure, Except.pure] at h
+  unfold RaceDet.recWord at h; dsimp only at h
   cases ent with
-  | empty =>
-    simp only [Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, _, rfl⟩ := h; exact ⟨hS, houts⟩
-  | one r0 =>
-    dsimp only at h
-    cases hs : RaceDet.recStep C space alloc w mask a snap _ S outs none 0 r0 with
-    | error _ => rw [hs] at h; cases h
-    | ok res =>
-      rw [hs] at h
-      simp only [Except.ok.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, _, rfl⟩ := h
-      exact recStep_wwOK hS houts hs
-  | two r0 r1 =>
-    dsimp only at h
-    cases hs1 : RaceDet.recStep C space alloc w mask a snap _ S outs none 0 r0 with
-    | error _ => rw [hs1] at h; cases h
-    | ok res1 =>
-      rw [hs1] at h
-      dsimp only at h
-      cases hs2 : RaceDet.recStep C space alloc w mask a snap _ res1.1 res1.2.1 res1.2.2 1 r1 with
-      | error _ => rw [hs2] at h; cases h
-      | ok res2 =>
-        rw [hs2] at h
-        simp only [Except.ok.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, _, rfl⟩ := h
-        obtain ⟨hS1, houts1⟩ := recStep_wwOK hS houts hs1
-        exact recStep_wwOK hS1 houts1 hs2
-  | many rs =>
-    dsimp only at h
-    cases hm : RaceDet.recWordMany C space alloc w mask a snap _ rs 0 S outs none with
-    | error _ => rw [hm] at h; cases h
-    | ok res =>
-      rw [hm] at h
-      simp only [Except.ok.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, _, rfl⟩ := h
-      exact recWordMany_wwOK rs.size 0 (by omega) hS houts hm
+  | empty => cases h; exact ⟨hS, houts⟩
+  | one _ => sem_bind_cases h with res hs; cases h; exact recStep_wwOK hS houts hs
+  | two _ _ =>
+    sem_bind_cases h with res1 hs1
+    obtain ⟨res2, hs2, h⟩ := h; cases h
+    obtain ⟨hS1, houts1⟩ := recStep_wwOK hS houts hs1; exact recStep_wwOK hS1 houts1 hs2
+  | many rs => sem_bind_cases h with res hm; cases h; exact recWordMany_wwOK rs.size 0 (by omega) hS houts hm
 
 private theorem accessLoop_wwOK {C : RaceDet.Cfg} {a : RaceDet.Access} {space alloc off n : Nat}
     {snapOf : Nat → UInt32} {hiW : Nat} :
     ∀ (k w : Nat) {tbl tbl' : Std.HashMap UInt64 RaceDet.WordSlot} {S S' : RaceDet.St}
       {outs outs' : Array RaceDet.Out},
-    hiW - w = k →
-    StWwOK S → (∀ o ∈ outs, (!(o.info.suffix matches .wwBenign)) = true) →
+    hiW - w = k → StWwOK S → (∀ o ∈ outs, (!(o.info.suffix matches .wwBenign)) = true) →
     RaceDet.accessLoop C a space alloc off n snapOf w hiW tbl S outs = .ok (tbl', S', outs') →
     StWwOK S' ∧ ∀ o ∈ outs', (!(o.info.suffix matches .wwBenign)) = true
-  | 0, w, tbl, tbl', S, S', outs, outs', hk, hS, houts, h => by
-    unfold RaceDet.accessLoop at h
-    have hge : ¬ w < hiW := by omega
-    simp only [hge, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨_, rfl, rfl⟩ := h; exact ⟨hS, houts⟩
-  | k + 1, w, tbl, tbl', S, S', outs, outs', hk, hS, houts, h => by
-    unfold RaceDet.accessLoop at h
-    have hlt : w < hiW := by omega
-    simp only [hlt, ↓reduceIte, bind, Except.bind] at h
-    cases hrw : RaceDet.recWord C S space alloc w ((tbl.get? (RaceDet.key alloc w)).getD .empty) _ a _ outs with
-    | error _ => rw [hrw] at h; cases h
-    | ok res =>
-      rw [hrw] at h
-      dsimp only [Except.bind] at h
-      obtain ⟨hS1, houts1⟩ := recWord_wwOK hS houts hrw
+  | 0, w, _, _, _, _, _, _, hk, hS, houts, h => by
+    unfold RaceDet.accessLoop at h; split at h
+    · omega
+    · cases h; exact ⟨hS, houts⟩
+  | k + 1, w, _, _, _, _, _, _, hk, hS, houts, h => by
+    unfold RaceDet.accessLoop at h; split at h
+    · sem_bind_cases h with res hrw; obtain ⟨hS1, houts1⟩ := recWord_wwOK hS houts hrw
       exact accessLoop_wwOK k (w + 1) (by omega) hS1 houts1 h
+    · omega
 
 private theorem access_wwOK {C : RaceDet.Cfg} {S S' : RaceDet.St} {a : RaceDet.Access}
     {space alloc off n : Nat} {snapOf : Nat → UInt32} {outs : Array RaceDet.Out}
     (hS : StWwOK S) (h : RaceDet.access C S a space alloc off n snapOf = .ok (S', outs)) :
     StWwOK S' ∧ ∀ o ∈ outs, (!(o.info.suffix matches .wwBenign)) = true := by
-  unfold RaceDet.access at h
-  dsimp only at h
-  simp only [bind, Except.bind, pure, Except.pure] at h
+  unfold RaceDet.access at h; dsimp only at h
   split at h
-  · simp only [Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h
-    exact ⟨hS, fun _ ho => by simp at ho⟩
-  · have hS0 : StWwOK (if space == 3 then { S with tgm := {} } else { S with dev := {} }) := by
-      split <;> exact hS
+  · cases h; exact ⟨hS, fun _ ho => by simp at ho⟩
+  · have hS0 : StWwOK (if space == 3 then { S with tgm := {} } else { S with dev := {} }) := by split <;> exact hS
     cases hloop : RaceDet.accessLoop C a space alloc off n snapOf (off / 4) ((off + n - 1) / 4 + 1)
         (if space == 3 then S.tgm else S.dev)
         (if space == 3 then { S with tgm := {} } else { S with dev := {} }) #[] with
     | error _ => rw [hloop] at h; cases h
     | ok res =>
-      rw [hloop] at h
-      simp only [Except.ok.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, rfl⟩ := h
+      rw [hloop] at h; cases h
       obtain ⟨hS1, houts1⟩ := accessLoop_wwOK _ _ rfl hS0 (fun _ ho => by simp at ho) hloop
       exact ⟨by split <;> exact hS1, houts1⟩
-
-private theorem ite_prop {α : Type} (Q : α → Prop) {p : Prop} {d : Decidable p} {a b : α}
-    (ha : Q a) (hb : Q b) : Q (@ite α p d a b) := by
-  cases d with
-  | isTrue _ => exact ha
-  | isFalse _ => exact hb
 
 private theorem flushWW_wwOK {C : RaceDet.Cfg} {S S' : RaceDet.St} {outs : Array RaceDet.Out}
     (hS : StWwOK S) (h : RaceDet.St.flushWW C S = .ok (S', outs)) :
     StWwOK S' ∧ ∀ o ∈ outs, o.definite = true → (!(o.info.suffix matches .wwBenign)) = true := by
-  unfold RaceDet.St.flushWW at h
-  dsimp only at h
-  simp only [bind, Except.bind, pure, Except.pure] at h
+  unfold RaceDet.St.flushWW at h; dsimp only at h; simp only [bind, Except.bind, pure, Except.pure] at h
   rw [← Array.forIn_toList] at h
   cases hfor : forIn (m := Except String) S.ww.toList (#[] : Array RaceDet.Out) _ with
-  | error e => rw [hfor] at h; cases h
+  | error _ => rw [hfor] at h; cases h
   | ok os =>
-    rw [hfor] at h
-    simp only [Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h
+    rw [hfor] at h; simp only [Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h
     refine ⟨fun _ hp => by simp at hp, ?_⟩
-    refine forIn_except_list_mem_pres
-      (fun os : Array RaceDet.Out =>
-        ∀ o ∈ os, o.definite = true → (!(o.info.suffix matches .wwBenign)) = true)
-      S.ww.toList _ (fun p hp os hos => ?_) #[] os (fun _ ho => by simp at ho) hfor
-    have hp' : p ∈ S.ww := by simpa using hp
+    refine forIn_except_list_pres (fun os : Array RaceDet.Out => ∀ o ∈ os, o.definite = true → (!(o.info.suffix matches .wwBenign)) = true)
+      _ (fun p hp os hos => ?_) (fun _ ho => by simp at ho) hfor
+    have hp' : p ∈ S.ww := Array.mem_toList_iff.1 hp
     rw [← Array.forIn_toList]
-    cases hin : forIn (m := Except String) p.lines.toList os _ with
+    cases hin : (forIn (m := Except String) p.lines.toList os _) with
     | error _ => trivial
     | ok os' =>
       dsimp only
-      refine forIn_except_list_mem_pres
-        (fun os : Array RaceDet.Out =>
-          ∀ o ∈ os, o.definite = true → (!(o.info.suffix matches .wwBenign)) = true)
-        p.lines.toList _ (fun e he os1 hos1 => ?_) os os' hos hin
-      have he' : e ∈ p.lines := by simpa using he
-      rcases e with ⟨info, definite⟩
-      dsimp only
+      refine forIn_except_list_pres
+        (fun os : Array RaceDet.Out => ∀ o ∈ os, o.definite = true → (!(o.info.suffix matches .wwBenign)) = true)
+        _ (fun e he os1 hos1 => ?_) hos hin
+      have he' : e ∈ p.lines := Array.mem_toList_iff.1 he
+      rcases e with ⟨info, definite⟩; dsimp only
       refine ite_prop (ForInStepOK _) ?_ (ite_prop (ForInStepOK _) ?_ (ite_prop (ForInStepOK _) ?_ ?_))
       · intro o ho hd; rcases Array.mem_push.1 ho with ho | rfl; exact hos1 o ho hd; cases hd
       · intro o ho hd; rcases Array.mem_push.1 ho with ho | rfl; exact hos1 o ho hd; cases hd
       · intro o ho hd; rcases Array.mem_push.1 ho with ho | rfl; exact hos1 o ho hd; cases hd
       · intro o ho hd; rcases Array.mem_push.1 ho with ho | rfl; exact hos1 o ho hd; exact hS p hp' (info, definite) he'
 
-private theorem collective_ww (S : RaceDet.St) (sg : Nat) (lanes : UInt32) :
-    (S.collective sg lanes).ww = S.ww := rfl
+private theorem collective_ww (S : RaceDet.St) (sg : Nat) (lanes : UInt32) : (S.collective sg lanes).ww = S.ww := rfl
+private theorem syncFence_ww (S : RaceDet.St) (th : Nat) (sem : RaceDet.Sem) : (S.syncFence th sem).ww = S.ww := rfl
+private theorem syncAtomic_ww (S : RaceDet.St) (th : Nat) (key : Nat × Nat × Nat) (k : RaceDet.AKind) (sem : RaceDet.Sem) :
+    (S.syncAtomic th key k sem).ww = S.ww := by unfold RaceDet.St.syncAtomic; cases k <;> rfl
 
-private theorem syncFence_ww (S : RaceDet.St) (th : Nat) (sem : RaceDet.Sem) :
-    (S.syncFence th sem).ww = S.ww := rfl
-
-private theorem syncAtomic_ww (S : RaceDet.St) (th : Nat) (key : Nat × Nat × Nat)
-    (k : RaceDet.AKind) (sem : RaceDet.Sem) :
-    (S.syncAtomic th key k sem).ww = S.ww := by
-  unfold RaceDet.St.syncAtomic
-  dsimp only
-  cases k <;> rfl
-
-private theorem barrier_ww (S : RaceDet.St) (flags : Nat) (hasSync : Bool) (ths : List Nat)
-    (all : Nat) (strict : Bool) :
+private theorem barrier_ww (S : RaceDet.St) (flags : Nat) (hasSync : Bool) (ths : List Nat) (all : Nat) (strict : Bool) :
     (S.barrier flags hasSync ths all strict).ww = S.ww := by
-  have hfold : ∀ (f : RaceDet.St → Nat → RaceDet.St),
-      (∀ S0 lv, (f S0 lv).ww = S0.ww) →
-      ∀ (lvs : List Nat) (S0 : RaceDet.St), (lvs.foldl f S0).ww = S0.ww := by
-    intro f hf lvs
-    induction lvs with
-    | nil => intro S0; rfl
-    | cons lv rest ih => intro S0; simp only [List.foldl_cons]; rw [ih, hf]
-  unfold RaceDet.St.barrier
-  dsimp only
-  cases hasSync with
+  unfold RaceDet.St.barrier; dsimp only; cases hasSync with
   | false => rfl
   | true =>
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    have hfold : ∀ (f : RaceDet.St → Nat → RaceDet.St), (∀ S0 th, (f S0 th).ww = S0.ww) →
+        ∀ (l : List Nat) (S0 : RaceDet.St), (l.foldl f S0).ww = S0.ww := by
+      intro f hf l; induction l with
+      | nil => intro _; rfl
+      | cons _ rest ih => intro S0; rw [List.foldl_cons, ih, hf]
     refine hfold _ (fun S0 lv => ?_) _ _
     cases (ths.foldl (fun J j =>
       let v := let h := S.hb.getD j {}; if lv == 0 then h.vc0 else h.vc1
@@ -2382,175 +1292,65 @@ private theorem barrier_ww (S : RaceDet.St) (flags : Nat) (hasSync : Bool) (ths 
 
 private theorem fired_ww (before : Array UInt32) (st' : GSt) (rd : RaceDet.St) :
     (fired before st' rd).ww = rd.ww := by
-  unfold fired
-  dsimp only [Id.run, bind, pure]
-  rw [Std.Legacy.Range.forIn_eq_forIn_range']
-  refine forIn_id_list_pres (fun s : RaceDet.St => s.ww = rd.ww) _ (fun g s hs => ?_) _ rd rfl
-  cases hb0 : (before[g]! == 0) with
-  | true => simp only [↓reduceIte]; exact hs
-  | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    cases hln : ((List.range SIMD).foldl (fun (m : UInt32) i =>
+  unfold fired; dsimp only [Id.run, bind, pure]; rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  refine (forIn_id_list_mem_yield_done (fun s : RaceDet.St => s.ww = rd.ww) (fun s : RaceDet.St => s.ww = rd.ww) _ _ rd
+    (fun (g : Nat) _ _ hs => ?_) rfl).elim id id
+  cases (before[g]! == 0)
+  · cases ((List.range SIMD).foldl (fun (m : UInt32) i =>
         let k := g * SIMD + i
         if (before[g]! >>> i.toUInt32) &&& 1 == 1 && !st'.ths[k]!.isColl then m ||| (1 <<< i.toUInt32)
-        else m) 0 != 0) with
-    | true => simp only [↓reduceIte]; rw [collective_ww]; exact hs
-    | false => simp only [Bool.false_eq_true, ↓reduceIte]; exact hs
-
-private theorem addAll_rd {r r' : Run} {fs : Array Fnd} {defer drop : Bool}
-    (h : r.addAll fs defer drop = .ok r') : r'.rd = r.rd :=
-  (addAll_pres h).2.2.2.2
-
-/-- Under `RuleOK P`, any `FndOK P` finding satisfies `AddOK P racy` regardless of `racy`. -/
-theorem FndOK.toAddOK {P : Fnd → Prop} (hR : RuleOK P) {racy : Array RaceDet.Info} {f : Fnd}
-    (hf : FndOK P f) : AddOK P racy f :=
-  ⟨hf, fun _ _ _ _ _ _ _ _ => hR.race _ rfl⟩
-
-theorem FndOK.mw {P : Fnd → Prop} (hR : RuleOK P) {f : Fnd} (m : Option UInt8) (hf : FndOK P f) :
-    FndOK P { f with mw := m } :=
-  fun hru hd => (Stable.mw hR.stable m) (hf hru hd)
+        else m) 0 != 0) <;> exact hs
+  · exact hs
 
 private theorem addAll_fnd_inv {P : Fnd → Prop} (hR : RuleOK P) {r r' : Run}
-    (hr : DefOK P r) (hp : PendingFndOK P r)
-    {fs : Array Fnd} {defer drop : Bool} (hf : ∀ f ∈ fs, FndOK P f)
-    (h : r.addAll fs defer drop = .ok r') :
+    (hr : DefOK P r) (hp : PendingFndOK P r) {fs : Array Fnd} {defer drop : Bool}
+    (hf : ∀ f ∈ fs, FndOK P f) (h : r.addAll fs defer drop = .ok r') :
     DefOK P r' ∧ PendingFndOK P r' := by
-  refine ⟨addAll_defOK hR.stable hr (fun f hm => FndOK.toAddOK hR (hf f hm)) h, ?_⟩
-  unfold Run.addAll at h
-  simp only [Except.ok.injEq] at h
-  subst h
-  have hsub : ∀ f ∈ (if r.hz.seeded.isEmpty then ((#[] : Array Fnd), fs) else fs.partition fun f =>
-      f.kind == "uninit-read" && f.origin.any (r.hz.seeded.contains ·.alloc)).2, f ∈ fs := by
-    split
-    · exact fun f hf => hf
-    · intro f hf; exact mem_partition_snd hf
-  generalize (if r.hz.seeded.isEmpty then ((#[] : Array Fnd), fs) else fs.partition fun f =>
-      f.kind == "uninit-read" && f.origin.any (r.hz.seeded.contains ·.alloc)) = pr at hsub ⊢
-  obtain ⟨uses, fs'⟩ := pr
-  have hp1 : PendingFndOK P (if uses.isEmpty then r else { r with hz := { r.hz with uses := r.hz.uses ++ uses } }) := by
-    split <;> exact hp
-  generalize (if uses.isEmpty then r else { r with hz := { r.hz with uses := r.hz.uses ++ uses } }) = r1 at hp1 ⊢
-  suffices ∀ (l : List Fnd), (∀ f ∈ l, f ∈ fs) → ∀ r0 : Run, PendingFndOK P r0 →
-      PendingFndOK P (l.foldl (fun r f => if defer && r.tgUninit f then { r with pending := r.pending.push f }
-        else (r.add f).traced f drop) r0) by
-    change PendingFndOK P { (fs'.foldl _ r1) with done := _ }
-    rw [← Array.foldl_toList]
-    exact this fs'.toList (fun f hm => hsub f (by simpa using hm)) r1 hp1
-  intro l
-  induction l with
-  | nil => intro _ r0 h0; exact h0
-  | cons f l ih =>
-    intro hl r0 h0
-    simp only [List.foldl_cons]
-    apply ih (fun g hg => hl g (List.mem_cons_of_mem _ hg))
-    cases (defer && r0.tgUninit f) with
-    | true =>
-      simp only [↓reduceIte]
-      intro g hg
-      rcases Array.mem_push.1 hg with hg | rfl
-      · exact h0 g hg
-      · exact hf g (hl g List.mem_cons_self)
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      have hp := (traced_pres (r0.add f) f drop).2.2.1.trans (add_pres r0 f).2.2.1
-      intro g hg; rw [hp] at hg; exact h0 g hg
+  have hi := addAll_pending_inv (Q := fun _ => FndOK P) hR.stable (fun _ _ => FndOK.toAddOK hR) hr hp hf h
+  exact ⟨hi.1, hi.2.1⟩
 
 private theorem flush_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {r r' : Run}
     (hr : DefOK P r) (hp : PendingFndOK P r) (hww : WwOK r) (h : r.flush = .ok r') :
     DefOK P r' ∧ PendingFndOK P r' ∧ WwOK r' := by
-  unfold Run.flush at h
-  simp only [bind, Except.bind] at h
-  cases hfl : RaceDet.St.flushWW r.rc r.rd with
-  | error e => rw [hfl] at h; cases h
-  | ok res =>
-    rw [hfl] at h
-    obtain ⟨hww', houts⟩ := flushWW_wwOK hww hfl
-    obtain ⟨hd', hp'⟩ := addAll_fnd_inv hR (r := { r with rd := res.1 }) hr hp (fun f hf => by
-      rcases Array.mem_map.1 hf with ⟨o, ho, rfl⟩
-      intro _ hd; have hdef : o.definite = true := hd; rw [hdef]; exact hR.race o.info (houts o ho hdef)) h
-    exact ⟨hd', hp', by unfold WwOK; rw [addAll_rd h]; exact hww'⟩
+  unfold Run.flush at h; sem_bind_cases h with res hfl
+  obtain ⟨hww', houts⟩ := flushWW_wwOK hww hfl
+  obtain ⟨hd', hp'⟩ := addAll_fnd_inv hR (r := { r with rd := res.1 }) hr hp (fun f hf => by
+    rcases Array.mem_map.1 hf with ⟨o, ho, rfl⟩
+    exact fun _ hd => by have hdef : o.definite = true := hd; rw [hdef]; exact hR.race o.info (houts o ho hdef)) h
+  exact ⟨hd', hp', by unfold WwOK; rw [addAll_rd h]; exact hww'⟩
 
 private theorem finalize_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {r r' : Run}
     (hr : DefOK P r) (hp : PendingFndOK P r) (hww : WwOK r) (h : r.finalize = .ok r') :
     DefOK P r' ∧ PendingFndOK P r' ∧ WwOK r' := by
   unfold Run.finalize at h
-  obtain ⟨hd', hp'⟩ := addAll_fnd_inv hR (r := { r with pending := #[] }) hr (fun _ hm => by simp at hm) (fun f hf => by
-    rcases Array.mem_map.1 hf with ⟨f0, hf0, rfl⟩
-    exact (hp f0 (Array.mem_filter.1 hf0).1).mw hR none) h
+  obtain ⟨hd', hp'⟩ := addAll_fnd_inv hR (r := { r with pending := #[] }) hr (fun _ hm => by simp at hm)
+    (fun f hf => let ⟨f0, hf0, he⟩ := Array.mem_map.1 hf; he ▸ (hp f0 (Array.mem_filter.1 hf0).1).mw hR none) h
   exact ⟨hd', hp', by unfold WwOK; rw [addAll_rd h]; exact hww⟩
 
 private theorem barrierCheck_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {st : GSt} {r r' : Run}
     (hr : DefOK P r) (hp : PendingFndOK P r) (h : barrierCheck st r = .ok r') :
     DefOK P r' ∧ PendingFndOK P r' ∧ r'.rd = r.rd := by
-  have hstep2 : ∀ (r1 : Run) (gone waiting : List Nat) (site : Nat → Nat × Nat),
-      DefOK P r1 → PendingFndOK P r1 → r1.rd = r.rd →
-      (match r1.exitBeforeBarrier, gone.head?, waiting.head? with
-       | true, some g, some w =>
-         let tw := st.ths[w]!.state.g.t.ctx
-         let tg := st.ths[g]!.state.g.t.ctx
-         let f : Fnd := { kind := "barrier-divergence", line := (site w).1, tg := tw.tg, lid := tw.lid,
-                          other := some (tg.tg, tg.lid), rule := "", definite := false,
-                          sizes := [gone.length, waiting.length] }
-         r1.addAll #[f] (drop := false)
-       | _, _, _ => .ok r1) = .ok r' → DefOK P r' ∧ PendingFndOK P r' ∧ r'.rd = r.rd := by
-    intro r1 gone waiting site hd1 hp1 hrd1 h2
-    split at h2
-    · obtain ⟨hd', hp'⟩ := addAll_fnd_inv hR hd1 hp1 (fun f hf => by
-        simp only [List.mem_toArray, List.mem_singleton] at hf; subst hf; exact FndOK.of_suspect rfl) h2
-      exact ⟨hd', hp', (addAll_rd h2).trans hrd1⟩
-    · cases h2; exact ⟨hd1, hp1, hrd1⟩
-  unfold barrierCheck at h
-  dsimp only at h
-  simp only [bind, Except.bind, pure, Except.pure] at h
-  split at h
-  · split at h
-    · cases h1 : r.addAll _ (drop := false) with
-      | error e => rw [h1] at h; cases h
-      | ok r1 =>
-        rw [h1] at h
-        obtain ⟨hd1, hp1⟩ := addAll_fnd_inv hR hr hp (fun f hf => by
-          simp only [List.mem_toArray, List.mem_singleton] at hf; subst hf
-          exact fun hru hd => hR.barrier _ rfl (.inl rfl) hru hd) h1
-        exact hstep2 r1 _ _ _ hd1 hp1 (addAll_rd h1) h
-    · exact hstep2 r _ _ _ hr hp rfl h
-  · exact hstep2 r _ _ _ hr hp rfl h
+  obtain ⟨r1, h1, h2⟩ := barrierCheck_cases h
+  have hr1 : DefOK P r1 ∧ PendingFndOK P r1 ∧ r1.rd = r.rd := by
+    rcases h1 with rfl | ⟨f, hk, hrl, hru, haa⟩; exact ⟨hr, hp, rfl⟩
+    obtain ⟨hd1, hp1⟩ := addAll_fnd_inv hR hr hp (fun g hg => by
+      simp only [List.mem_toArray, List.mem_singleton] at hg; rw [hg]; exact fun _ hd => hR.barrier f hk (.inl hrl) hru hd) haa
+    exact ⟨hd1, hp1, addAll_rd haa⟩
+  rcases h2 with rfl | ⟨f, hdef, _, haa⟩; exact hr1
+  obtain ⟨hd', hp'⟩ := addAll_fnd_inv hR hr1.1 hr1.2.1 (fun g hg => by
+    simp only [List.mem_toArray, List.mem_singleton] at hg; rw [hg]; exact FndOK.of_suspect hdef) haa
+  exact ⟨hd', hp', (addAll_rd haa).trans hr1.2.2⟩
 
 private theorem simdBarCheck_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {st : GSt} {r r' : Run}
     (hr : DefOK P r) (hp : PendingFndOK P r) (h : simdBarCheck st r = .ok r') :
     DefOK P r' ∧ PendingFndOK P r' ∧ r'.rd = r.rd := by
-  have hone : ∀ {acc acc' : Run} {g : Nat}, DefOK P acc → PendingFndOK P acc →
-      simdBarCheckOne st.ths acc g = .ok acc' → DefOK P acc' ∧ PendingFndOK P acc' ∧ acc'.rd = acc.rd := by
-    intro acc acc' g ha hp' h1
-    unfold simdBarCheckOne at h1; dsimp only at h1
-    split at h1
-    · cases h1; exact ⟨ha, hp', rfl⟩
-    · split at h1
-      · obtain ⟨hd', hp''⟩ := addAll_fnd_inv hR ha hp' (fun f hf => by
-          simp only [List.mem_toArray, List.mem_singleton] at hf; subst hf
-          exact fun hru hd => hR.barrier _ rfl (.inr (.inl rfl)) hru hd) h1
-        exact ⟨hd', hp'', addAll_rd h1⟩
-      · split at h1
-        · obtain ⟨hd', hp''⟩ := addAll_fnd_inv hR ha hp' (fun f hf => by
-            simp only [List.mem_toArray, List.mem_singleton] at hf; subst hf
-            exact fun hru hd => hR.barrier _ rfl (.inr (.inl rfl)) hru hd) h1
-          exact ⟨hd', hp'', addAll_rd h1⟩
-        · cases h1; exact ⟨ha, hp', rfl⟩
   unfold simdBarCheck at h
-  suffices ∀ (xs : List Nat) (acc : Run), DefOK P acc → PendingFndOK P acc → acc.rd = r.rd →
-      xs.foldlM (simdBarCheckOne st.ths) acc = .ok r' → DefOK P r' ∧ PendingFndOK P r' ∧ r'.rd = r.rd from
-    this _ r hr hp rfl h
-  intro xs
-  induction xs with
-  | nil => intro acc ha hp' hrd hf; cases hf; exact ⟨ha, hp', hrd⟩
-  | cons g gs ih =>
-    intro acc ha hp' hrd hf
-    simp only [List.foldlM_cons, bind, Except.bind] at hf
-    cases h1 : simdBarCheckOne st.ths acc g with
-    | error _ => rw [h1] at hf; cases hf
-    | ok acc1 =>
-      rw [h1] at hf
-      obtain ⟨hd1, hp1, hrd1⟩ := hone ha hp' h1
-      exact ih acc1 hd1 hp1 (hrd1.trans hrd) hf
+  exact foldlM_except_pres (fun a => DefOK P a ∧ PendingFndOK P a ∧ a.rd = r.rd) (simdBarCheckOne st.ths) _ r r'
+    (fun _ _ acc acc' ⟨ha, hp', hrd⟩ h1 => by
+      rcases simdBarCheckOne_cases h1 with rfl | ⟨f, hk, hrl, hru, haa⟩; exact ⟨ha, hp', hrd⟩
+      obtain ⟨hd', hp''⟩ := addAll_fnd_inv hR ha hp' (fun x hx => by
+        simp only [List.mem_toArray, List.mem_singleton] at hx; rw [hx]; exact fun _ hd => hR.barrier f hk (.inr (.inl hrl)) hru hd) haa
+      exact ⟨hd', hp'', (addAll_rd haa).trans hrd⟩) ⟨hr, hp, rfl⟩ h
 
 private theorem tensorUniform_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {st : GSt} {r r' : Run}
     {js scope : List Nat} {site : Nat}
@@ -2559,253 +1359,75 @@ private theorem tensorUniform_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {st :
   rcases tensorUniform_cases h with ⟨hf, hp', hrd, _⟩ | ⟨f, hk, hrl, hru, r1, haa, hf, hp', hrd, _⟩
   · exact ⟨fun k g hkg hd => hr k g (hf ▸ hkg) hd, fun x hx => hp x (hp' ▸ hx), hrd⟩
   · obtain ⟨hd1, hp1⟩ := addAll_fnd_inv hR hr hp (fun g hg => by
-      simp only [List.mem_toArray, List.mem_singleton] at hg; subst hg
-      exact fun _ hd => hR.barrier _ hk (.inr (.inr hrl)) hru hd) haa
-    exact ⟨fun k g hkg hd => hd1 k g (hf ▸ hkg) hd,
-           fun x hx => hp1 x (hp' ▸ hx),
-           hrd.trans (addAll_rd haa)⟩
+      simp only [List.mem_toArray, List.mem_singleton] at hg; rw [hg]; exact fun _ hd => hR.barrier f hk (.inr (.inr hrl)) hru hd) haa
+    exact ⟨fun k g hkg hd => hd1 k g (hf ▸ hkg) hd, fun x hx => hp1 x (hp' ▸ hx), hrd.trans (addAll_rd haa)⟩
 
 private theorem access_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {r r' : Run} {j : Nat} {s s' : FT}
     {l : Loc} {n : Nat} {write atomic : Bool} {line : Nat} {m : Mem}
     (hr : DefOK P r) (hp : PendingFndOK P r) (hww : WwOK r)
     (h : r.access j s l n write atomic line m = .ok (r', s')) :
     DefOK P r' ∧ PendingFndOK P r' ∧ s'.pendAt = s.pendAt ∧ WwOK r' := by
-  unfold Run.access at h
-  have hr1_eq := hzRec_pres_def (r := r) l n write atomic s.rtaint
-  have hr1_rd := hzRec_rd (r := r) l n write atomic s.rtaint
-  generalize hr1_def : r.hzRec l n write atomic s.rtaint = r1 at hr1_eq hr1_rd h
-  have hr1 : DefOK P r1 := by intro k g hk hd; rw [hr1_eq.1] at hk; exact hr k g hk hd
-  have hp1 : PendingFndOK P r1 := by intro f hf; exact hp f (hr1_eq.2.1 ▸ hf)
-  have hww1 : WwOK r1 := by unfold WwOK; rw [hr1_rd]; exact hww
-  cases hq : s.quiet with
-  | true =>
-    simp only [hq, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h; exact ⟨hr1, hp1, rfl, hww1⟩
-  | false =>
-    simp only [hq, Bool.false_eq_true, ↓reduceIte] at h
-    have hr2_eq := (pfRec_pres r1 { s with quiet := false, via := none } l n write atomic
-        (if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
-         else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) line).2
-    have hr2_rd := pfRec_rd r1 { s with quiet := false, via := none } l n write atomic
-        (if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
-         else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) line
-    generalize hr2_def : r1.pfRec { s with quiet := false, via := none } l n write atomic
-        (if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
-         else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) line = r2 at hr2_eq hr2_rd h
-    have hr2 : DefOK P r2 := by intro k g hk hd; rw [hr2_eq.1] at hk; exact hr1 k g hk hd
-    have hp2 : PendingFndOK P r2 := by intro f hf; exact hp1 f (hr2_eq.2.1 ▸ hf)
-    have hww2 : WwOK r2 := by unfold WwOK; rw [hr2_rd]; exact hww1
-    cases hcond : (!r2.races || n == 0 || l.space > 3 ||
-        !(if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
-          else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) ||
-        (l.space == 2 && r2.viewHolders.contains l.alloc)) with
-    | true =>
-      simp only [hcond, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, rfl⟩ := h; exact ⟨hr2, hp2, rfl, hww2⟩
-    | false =>
-      simp only [hcond, Bool.false_eq_true, ↓reduceIte, bind, Except.bind] at h
-      cases hacc : RaceDet.access r2.rc r2.rd _ l.space l.alloc l.off n _ with
-      | error e => rw [hacc] at h; cases h
-      | ok res =>
-        rw [hacc] at h
-        obtain ⟨rd, outs⟩ := res
-        obtain ⟨hww_rd, houts_ok⟩ := access_wwOK hww2 hacc
-        dsimp only at h
-        simp only [throw, throwThe, MonadExceptOf.throw] at h
-        replace h := if_err_ok (if_err_ok h)
-        have hloop : ∀ (xs : List RaceDet.Out) (cur : Run) (rcy : Option Nat)
-                (cur' : Run) (rcy' : Option Nat) (sh : Shd),
-                (∀ o ∈ xs, (!(o.info.suffix matches .wwBenign)) = true) →
-                DefOK P cur → PendingFndOK P cur → WwOK cur →
-                forIn (m := Except String) xs (cur, rcy) (fun o st => do
-                  if o.deferrable && o.definite && sh.summary.bad.isNone then
-                    let f := if (st.1.found.get? ("race", line)).any (·.definite) then raceFnd o.info true
-                      else raceFnd { o.info with suffix := .unused } false
-                    let r ← st.1.addAll #[f]
-                    if st.2.isNone then
-                      pure (ForInStep.yield ({ r with racy := r.racy.push o.info }, some r.racy.size))
-                    else pure (ForInStep.yield (r, st.2))
-                  else
-                    let r ← st.1.addAll #[raceFnd o.info o.definite]
-                    pure (ForInStep.yield (r, st.2))) = .ok (cur', rcy') →
-                DefOK P cur' ∧ PendingFndOK P cur' ∧ WwOK cur' := by
-          intro xs
-          induction xs with
-          | nil =>
-            intro cur rcy cur' rcy' _ _ hd0 hp0 hww0 hfl
-            simp only [List.forIn_nil, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hfl
-            obtain ⟨rfl, _⟩ := hfl; exact ⟨hd0, hp0, hww0⟩
-          | cons o xs ih =>
-            intro cur rcy cur' rcy' sh hxs hd0 hp0 hww0 hfl
-            have ho_ok := hxs o List.mem_cons_self
-            have hxs' : ∀ x ∈ xs, (!(x.info.suffix matches .wwBenign)) = true :=
-              fun x hx => hxs x (List.mem_cons_of_mem _ hx)
-            rw [List.forIn_cons] at hfl
-            simp only [bind, Except.bind] at hfl
-            cases hd : (o.deferrable && o.definite && sh.summary.bad.isNone) with
-            | true =>
-              simp only [hd, ↓reduceIte] at hfl
-              cases haa : cur.addAll #[if (cur.found.get? ("race", line)).any (·.definite) then raceFnd o.info true
-                  else raceFnd { o.info with suffix := .unused } false] with
-              | error e => rw [haa] at hfl; cases hfl
-              | ok rnext =>
-                rw [haa] at hfl; dsimp only at hfl
-                obtain ⟨hd1, hp1⟩ := addAll_fnd_inv hR hd0 hp0 (fun f hf => by
-                  simp only [List.mem_toArray, List.mem_singleton] at hf; subst hf
-                  split
-                  · exact fun _ _ => hR.race o.info ho_ok
-                  · exact FndOK.of_suspect rfl) haa
-                have hww1' : WwOK rnext := by unfold WwOK; rw [addAll_rd haa]; exact hww0
-                cases hrc : rcy.isNone with
-                | true =>
-                  simp only [hrc, ↓reduceIte, pure, Except.pure] at hfl
-                  exact ih { rnext with racy := rnext.racy.push o.info } (some rnext.racy.size) cur' rcy' sh hxs' hd1 hp1 hww1' hfl
-                | false =>
-                  simp only [hrc, Bool.false_eq_true, ↓reduceIte, pure, Except.pure] at hfl
-                  exact ih rnext rcy cur' rcy' sh hxs' hd1 hp1 hww1' hfl
-            | false =>
-              simp only [hd, Bool.false_eq_true, ↓reduceIte] at hfl
-              cases haa : cur.addAll #[raceFnd o.info o.definite] with
-              | error e => rw [haa] at hfl; cases hfl
-              | ok rnext =>
-                rw [haa] at hfl; dsimp only [pure, Except.pure] at hfl
-                obtain ⟨hd1, hp1⟩ := addAll_fnd_inv hR hd0 hp0 (fun f hf => by
-                  simp only [List.mem_toArray, List.mem_singleton] at hf; subst hf
-                  intro _ hdef; have ho : o.definite = true := hdef; rw [ho]; exact hR.race o.info ho_ok) haa
-                have hww1' : WwOK rnext := by unfold WwOK; rw [addAll_rd haa]; exact hww0
-                exact ih rnext rcy cur' rcy' sh hxs' hd1 hp1 hww1' hfl
-        rw [← Array.forIn_toList] at h
-        cases hfor : forIn (m := Except String) outs.toList ({ r2 with rd }, (none : Option Nat)) _ with
-        | error e => rw [hfor] at h; cases h
-        | ok pair =>
-          rw [hfor] at h
-          obtain ⟨r3, rcy⟩ := pair
-          obtain ⟨hd3, hp3, hww3⟩ := hloop outs.toList { r2 with rd } none r3 rcy _
-            (fun o ho => houts_ok o (by simpa using ho)) hr2 hp2 hww_rd hfor
-          dsimp only at h
-          cases rcy with
-          | none =>
-            simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, hs'⟩ := h
-            exact ⟨hd3, hp3, by subst hs'; unfold taintSuspect; cases (!(!write && !atomic && outs.any fun o => !o.definite)) <;> rfl, hww3⟩
-          | some idx =>
-            cases hstg : s.g.stage with
-            | mload _ _ _ _ got =>
-              simp only [hstg] at h
-              cases hwa : (write || atomic) with
-              | true =>
-                simp only [hwa, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-                obtain ⟨rfl, rfl⟩ := h; exact ⟨hd3, hp3, rfl, hww3⟩
-              | false =>
-                simp only [hwa, Bool.false_eq_true, ↓reduceIte] at h
-                cases hreg : s.sh.regs.getD s.g.t.pending .exact with
-                | many xs =>
-                  simp only [hreg, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-                  obtain ⟨rfl, rfl⟩ := h; exact ⟨hd3, hp3, rfl, hww3⟩
-                | one _ =>
-                  simp only [hreg] at h; cases h
-            | _ =>
-              simp only [hstg, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-              obtain ⟨rfl, rfl⟩ := h; exact ⟨hd3, hp3, rfl, hww3⟩
+  have hr1 := hzRec_pres_def (r := r) l n write atomic s.rtaint
+  have hres := access_run_pres (I := fun x => DefOK P x ∧ PendingFndOK P x ∧ WwOK x)
+    (O := fun o => (!(o.info.suffix matches .wwBenign)) = true)
+    ⟨fun k g hk hd => hr k g (hr1.1 ▸ hk) hd, fun f hf => hp f (hr1.2.1 ▸ hf), by unfold WwOK; rw [hr1.2.2.2]; exact hww⟩
+    (fun r0 s1 trk ⟨hd0, hp0, hww0⟩ =>
+      let hp' := pfRec_pres r0 s1 l n write atomic trk line
+      ⟨fun k g hk hd => hd0 k g (hp'.2.1 ▸ hk) hd, fun f hf => hp0 f (hp'.2.2.1 ▸ hf), by unfold WwOK; rw [hp'.2.2.2.2]; exact hww0⟩)
+    (fun _ _ _ _ _ hacc ⟨hd0, hp0, hww0⟩ =>
+      let ⟨hww', houts⟩ := access_wwOK hww0 hacc; ⟨⟨hd0, hp0, hww'⟩, houts⟩)
+    (fun cur rnext f o ⟨hd0, hp0, hww0⟩ ho_ok hf haa => by
+      obtain ⟨hd1, hp1⟩ := addAll_fnd_inv hR hd0 hp0 (fun g hg => by
+        simp only [List.mem_toArray, List.mem_singleton] at hg; subst hg
+        exact fun hru hd => by rw [hf hru hd]; exact hR.race o.info ho_ok) haa
+      exact ⟨hd1, hp1, by unfold WwOK; rw [addAll_rd haa]; exact hww0⟩)
+    (fun _ _ h0 => h0) h
+  exact ⟨hres.1.1, hres.1.2.1, hres.2, hres.1.2.2⟩
 
-/-! ## Thread-array `ThsOK` and tensor `DefOK` invariants -/
+/-! ## Thread-array `ThsOK` and unified `tport` / `tensor` combinators -/
 
 private theorem ths_getBang_ok {P : Fnd → Prop} {ths : Array (Group.Yield FT Mem)}
     (hth : ∀ y ∈ ths, YieldOK P y) (j : Nat) : YieldOK P ths[j]! := by
   by_cases hj : j < ths.size
-  · have heq : ths[j]! = ths[j] := by simp [hj]
-    rw [heq]; exact hth ths[j] (Array.getElem_mem hj)
-  · have heq : ths[j]! = default := by simp [hj]
-    rw [heq]; exact YieldOK.default_ok
+  · simp only [hj, getElem!_pos]; exact hth ths[j] (Array.getElem_mem hj)
+  · simp only [hj, not_false_eq_true, getElem!_neg]; exact YieldOK.default_ok
 
 private theorem ths_setBang_ok {P : Fnd → Prop} {ths : Array (Group.Yield FT Mem)}
     (hth : ∀ y ∈ ths, YieldOK P y) (j : Nat) {y : Group.Yield FT Mem} (hy : YieldOK P y) :
-    ∀ z ∈ ths.set! j y, YieldOK P z := by
-  intro z hz
-  change z ∈ ths.setIfInBounds j y at hz
-  rw [Array.mem_iff_getElem] at hz
-  obtain ⟨i, hi, rfl⟩ := hz
-  have hi0 : i < ths.size := by simpa [Array.size_setIfInBounds] using hi
-  rw [Array.getElem_setIfInBounds]
-  split
-  · exact hy
-  · exact hth ths[i] (Array.getElem_mem hi0)
+    ∀ z ∈ ths.set! j y, YieldOK P z := fun z hz => by
+  rcases array_setBang_mem hz with hz | rfl; exact hth z hz; exact hy
 
 private theorem ths_modify_ok {P : Fnd → Prop} {ths : Array (Group.Yield FT Mem)}
     (hth : ∀ y ∈ ths, YieldOK P y) (j : Nat) {fn : Group.Yield FT Mem → Group.Yield FT Mem}
-    (hfn : ∀ y, YieldOK P y → YieldOK P (fn y)) :
-    ∀ z ∈ ths.modify j fn, YieldOK P z := by
-  intro z hz
-  rw [Array.mem_iff_getElem] at hz
-  obtain ⟨i, hi, rfl⟩ := hz
+    (hfn : ∀ y, YieldOK P y → YieldOK P (fn y)) : ∀ z ∈ ths.modify j fn, YieldOK P z := fun z hz => by
+  obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.1 hz
   have hi0 : i < ths.size := by simpa [Array.size_modify] using hi
-  rw [Array.getElem_modify]
-  split
-  · exact hfn ths[i] (hth ths[i] (Array.getElem_mem hi0))
-  · exact hth ths[i] (Array.getElem_mem hi0)
+  rw [Array.getElem_modify]; split
+  · exact hfn _ (hth _ (Array.getElem_mem hi0))
+  · exact hth _ (Array.getElem_mem hi0)
 
 private theorem tpast_pendAt (c : Cfg) (ft : FT) (v : Option (Val × Sh)) (step : Bool := true) :
     (tpast c ft v step).pendAt = ft.pendAt := by
   unfold tpast; exact skip_pendAt ft (insAt c ft.g.t) (v.map (·.1)) (.one ((v.map (·.2)).getD {}))
-
 private theorem unseg_pendAt (ft : FT) : (unseg ft).pendAt = ft.pendAt := rfl
 
 private theorem wake_thsOK {P : Fnd → Prop} {st st' : GSt} (hth : ThsOK P st)
     (h : Group.wake lazyNext Concrete.bytes st = some st') : ThsOK P st' := by
-  unfold Group.wake at h
-  dsimp only at h
-  split at h
-  · cases h
-  · simp only [Option.some.injEq] at h
-    subst h
-    change ∀ z ∈ (List.filter _ _).foldl (fun a j => a.modify j (Group.spinSlot lazyNext)) st.ths, YieldOK P z
-    suffices ∀ (l : List Nat) (ths : Array (Group.Yield FT Mem)),
-        (∀ y ∈ ths, YieldOK P y) →
-        ∀ z ∈ l.foldl (fun a j => a.modify j (Group.spinSlot lazyNext)) ths, YieldOK P z from
-      this _ st.ths hth
-    intro l
-    induction l with
-    | nil => intro ths h0; exact h0
-    | cons j l ih =>
-      intro ths h0
-      simp only [List.foldl_cons]
-      apply ih
-      apply ths_modify_ok h0 j
-      intro y hy
-      cases y with
-      | spin _ _ _ s => exact YieldOK.lazyNext_ok hy
-      | _ => exact hy
+  unfold Group.wake at h; dsimp only at h; split at h; · cases h
+  simp only [Option.some.injEq] at h; subst h
+  exact foldl_modify_pres (fun ths => ∀ y ∈ ths, YieldOK P y) id (fun _ => Group.spinSlot lazyNext)
+    (fun ths j h0 => ths_modify_ok h0 j fun y hy => by cases y with | spin _ _ _ _ => exact YieldOK.lazyNext_ok hy | _ => exact hy) _ st.ths hth
 
 private theorem fireBarrier_thsOK {P : Fnd → Prop} {st st' : GSt} (hth : ThsOK P st)
     (h : Group.fireBarrier lazyNext st = .ok st') : ThsOK P st' := by
-  unfold Group.fireBarrier at h
-  dsimp only at h
-  split at h
-  · cases h
-  · simp only [Except.ok.injEq] at h
-    subst h
-    change ∀ z ∈ (List.range st.ths.size).foldl (fun a j => a.modify j (Group.barSlot lazyNext)) st.ths, YieldOK P z
-    suffices ∀ (l : List Nat) (ths : Array (Group.Yield FT Mem)),
-        (∀ y ∈ ths, YieldOK P y) →
-        ∀ z ∈ l.foldl (fun a j => a.modify j (Group.barSlot lazyNext)) ths, YieldOK P z from
-      this _ st.ths hth
-    intro l
-    induction l with
-    | nil => intro ths h0; exact h0
-    | cons j l ih =>
-      intro ths h0
-      simp only [List.foldl_cons]
-      apply ih
-      apply ths_modify_ok h0 j
-      intro y hy
-      cases y with
-      | barrier _ _ _ s => exact YieldOK.lazyNext_ok hy
-      | _ => exact hy
+  unfold Group.fireBarrier at h; dsimp only at h; split at h; · cases h
+  simp only [Except.ok.injEq] at h; subst h
+  exact foldl_modify_pres (fun ths => ∀ y ∈ ths, YieldOK P y) id (fun _ => Group.barSlot lazyNext)
+    (fun ths j h0 => ths_modify_ok h0 j fun y hy => by cases y with | barrier _ _ _ _ => exact YieldOK.lazyNext_ok hy | _ => exact hy) _ st.ths hth
 
 private theorem fireSg_thsOK {P : Fnd → Prop} {st st' : GSt} {g : Nat} (hth : ThsOK P st)
     (h : Group.fireSg lazyNext st g = .ok st') : ThsOK P st' := by
-  unfold Group.fireSg at h
-  dsimp only at h
+  unfold Group.fireSg at h; dsimp only at h
   cases hbs : bestSite st.ths (sgLanes st.ths.size g) with
   | none => rw [hbs] at h; cases h; exact hth
   | some site =>
@@ -2814,82 +1436,227 @@ private theorem fireSg_thsOK {P : Fnd → Prop} {st st' : GSt} {g : Nat} (hth : 
     | error _ => rw [hc] at h; cases h
     | ok outs =>
       rw [hc] at h; cases h
-      change ∀ z ∈ (sgLanes st.ths.size g).foldl
-          (fun a j => a.modify j (Group.fireSlot lazyNext site outs j)) st.ths, YieldOK P z
-      suffices ∀ (l : List Nat) (ths : Array (Group.Yield FT Mem)),
-          (∀ y ∈ ths, YieldOK P y) →
-          ∀ z ∈ l.foldl (fun a j => a.modify j (Group.fireSlot lazyNext site outs j)) ths, YieldOK P z from
-        this _ st.ths hth
-      intro l
-      induction l with
-      | nil => intro ths h0; exact h0
-      | cons j l ih =>
-        intro ths h0
-        simp only [List.foldl_cons]
-        apply ih
-        apply ths_modify_ok h0 j
-        intro y hy
-        cases y with
-        | coll s' _ _ _ s k =>
-          unfold Group.fireSlot; dsimp only
-          split
-          · exact YieldOK.lazyNext_ok (hy.2 s _ hy.1)
-          · exact hy
-        | _ => exact hy
+      exact foldl_modify_pres (fun ths => ∀ y ∈ ths, YieldOK P y) id (fun j => Group.fireSlot lazyNext site outs j)
+        (fun ths j h0 => ths_modify_ok h0 j fun y hy => by
+          cases y with
+          | coll _ _ _ _ s _ =>
+            unfold Group.fireSlot; dsimp only; split
+            · exact YieldOK.lazyNext_ok (hy.2 s _ hy.1)
+            · exact hy
+          | _ => exact hy) _ st.ths hth
 
 private theorem fireColl_thsOK {P : Fnd → Prop} {c : Cfg} {st st' : GSt} (hth : ThsOK P st)
     (h : fireColl c st = .ok st') : ThsOK P st' := by
-  unfold fireColl at h
-  dsimp only at h
-  simp only [bind, Except.bind, pure, Except.pure] at h
-  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at h
-  cases hfor : forIn (m := Except (Group.Stopped FT Mem))
-      (List.range' [0:(st.ths.size + SIMD - 1) / SIMD].start
-        [0:(st.ths.size + SIMD - 1) / SIMD].size
-        [0:(st.ths.size + SIMD - 1) / SIMD].step) st _ with
-  | error _ => rw [hfor] at h; cases h
-  | ok stMid =>
-    rw [hfor] at h; cases h
-    refine forIn_except_list_pres (ThsOK P) _ ?_ _ st st' hth hfor
-    intro g st1 hst1
-    cases hbs : bestSite st1.ths (sgLanes st1.ths.size g) with
-    | none => exact hst1
-    | some site =>
-      dsimp only
-      cases hfg : Group.fireSg lazyNext st1 g with
+  unfold fireColl at h; dsimp only at h; simp only [pure, Except.pure] at h
+  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at h; sem_bind_cases h with stMid hfor; cases h
+  refine forIn_except_list_pres (ThsOK P) _ (fun g _ st1 hst1 => ?_) hth hfor
+  cases hbs : bestSite st1.ths (sgLanes st1.ths.size g) with
+  | none => exact hst1
+  | some site =>
+    dsimp only; cases hfg : Group.fireSg lazyNext st1 g with
+    | error _ => trivial
+    | ok st2 =>
+      dsimp only [bind, Except.bind]
+      rw [← Array.forIn_toList]; generalize (Array.toList _) = dstsL
+      cases hinner : (forIn (m := Except (Group.Stopped FT Mem)) dstsL st2.ths _) with
       | error _ => trivial
-      | ok st2 =>
+      | ok ths' =>
         dsimp only
-        have hst2 : ThsOK P st2 := fireSg_thsOK hst1 hfg
-        rw [← Array.forIn_toList]
-        generalize (Array.toList _) = dstsL
-        cases hinner : forIn (m := Except (Group.Stopped FT Mem)) dstsL st2.ths _ with
-        | error _ => trivial
-        | ok ths' =>
-          refine forIn_except_list_pres (fun ths : Array (Group.Yield FT Mem) => ∀ y ∈ ths, YieldOK P y)
-            _ ?_ dstsL st2.ths ths' hst2 hinner
-          intro p ths h0
-          rcases p with ⟨j, d, x⟩
-          dsimp only
-          cases hd : (d == 0) with
-          | true => simp only [↓reduceIte]; exact h0
-          | false =>
-            simp only [Bool.false_eq_true, ↓reduceIte]
+        exact forIn_except_list_pres (fun ths : Array (Group.Yield FT Mem) => ∀ y ∈ ths, YieldOK P y) _
+          (fun ⟨j, d, x⟩ _ ths h0 => by
+            dsimp only
+            refine ite_prop (ForInStepOK _) h0 ?_
             have hs0 : PendAtOK P ths[j]!.state := (ths_getBang_ok h0 j).state_ok
             have hs1 : PendAtOK P (match c.dx with
-                | some dx =>
-                  let t := ths[j]!.state.g.t
-                  match DiffExec.coll dx site x (t.regs.getD d default) t.ctx t.steps with
-                  | (x, some v) => (x, { ths[j]!.state with g := { ths[j]!.state.g with t := { t with regs := t.regs.setIfInBounds d v } } })
+                | some dx => match DiffExec.coll dx site x (ths[j]!.state.g.t.regs.getD d default) ths[j]!.state.g.t.ctx ths[j]!.state.g.t.steps with
+                  | (x, some v) => (x, { ths[j]!.state with g := { ths[j]!.state.g with t := { ths[j]!.state.g.t with regs := ths[j]!.state.g.t.regs.setIfInBounds d v } } })
                   | (x, none) => (x, ths[j]!.state)
                 | none => (x, ths[j]!.state)).2 := by
-              cases c.dx with
-              | none => exact hs0
-              | some dx =>
-                dsimp only
-                cases DiffExec.coll dx site x _ _ _ with
-                | mk _ vo => cases vo <;> exact hs0
-            exact ths_setBang_ok (ths_setBang_ok h0 j YieldOK.default_ok) j (YieldOK.lazyNext_ok hs1)
+              cases c.dx with | none => exact hs0 | some dx => dsimp only; cases DiffExec.coll dx site x _ _ _ with | mk _ vo => cases vo <;> exact hs0
+            exact ths_setBang_ok (ths_setBang_ok h0 j YieldOK.default_ok) j (YieldOK.lazyNext_ok hs1)) (fireSg_thsOK hst1 hfg) hinner
+
+/-- Unified `tport c` preservation combinator covering both `HzValid`/`HzMono` and `TSOK P`. -/
+private theorem tport_pres {I : TS → Prop} {R : TS → TS → Prop} (c : Cfg)
+    (hrefl : ∀ s, I s → R s s) (htrans : ∀ a b d, R a b → R b d → R a d)
+    (hpriv_ld : ∀ (s : TS) j ft rt', I s → s.fts.get? j = some ft →
+      let s' : TS := { s with acc := { s.acc with rt := rt' } }
+      I s' ∧ R s s')
+    (hpriv_st : ∀ (s : TS) j ft pm v p ms', I s → s.fts.get? j = some ft →
+      let s' : TS := { s with r := { s.r with ms := ms' }, acc := nanStore s.acc v p,
+                              fts := s.fts.insert j { ft with g := { ft.g with pm } } }
+      I s' ∧ R s s')
+    (held_none : ∀ (s : TS) j ft sp ty q line res, I s → s.fts.get? j = some ft →
+      elemLoad c ft sp ty (sharedAt c q) line s.r.ms s.acc = .ok res →
+      let s' : TS := { s with acc := res.2.1, fts := s.fts.insert j res.1 }
+      I s' ∧ R s s')
+    (held_some : ∀ (s : TS) j ft sp ty q line res loc ml accRes, I s → s.fts.get? j = some ft →
+      elemLoad c ft sp ty (sharedAt c q) line s.r.ms s.acc = .ok res →
+      s.r.memLoad s.mem loc (c.cd.size ty) faultText = .ok ml →
+      ml.1.access j res.1 loc (c.cd.size ty) false false line s.mem = .ok accRes →
+      let s' : TS := { s with r := accRes.1, acc := res.2.1, fts := s.fts.insert j accRes.2 }
+      I s' ∧ R s s')
+    (hest_init : ∀ (s : TS) j ft sp ty v sv q line res, I s → s.fts.get? j = some ft →
+      elemStore c ft sp (.const Eval.unset) ty v (.one sv) (sharedAt c q) line s.r.ms s.acc = .ok res →
+      let s' : TS := { s with r := { s.r with ms := res.1 }, acc := res.2.1 }
+      I s' ∧ R s s')
+    (hest_step : ∀ (cur : TS) j ft loc bs line msRes accRes, I cur →
+      (∀ ft0, cur.fts.get? j = some ft0 → ft0.pendAt = ft.pendAt) →
+      (∃ s0, s0.fts.get? j = some ft ∧ I s0) →
+      cur.r.memStore cur.mem loc bs faultText = .ok msRes →
+      msRes.1.access j (cur.fts.getD j ft) loc bs.size true false line msRes.2 = .ok accRes →
+      let cur' : TS := { cur with mem := msRes.2, r := accRes.1, fts := cur.fts.insert j accRes.2 }
+      I cur' ∧ R cur cur' ∧ accRes.2.pendAt = (cur.fts.getD j ft).pendAt)
+    (hedge : ∀ (s : TS) j line what, I s →
+      let ctx := ((s.fts.get? j).map (·.g.t.ctx)).getD default
+      let f : Fnd := { kind := "oob-write", line, tg := ctx.tg, lid := ctx.lid, rule := "", definite := false, note := what }
+      let s' : TS := { s with acc := { s.acc with fs := s.acc.fs.push f } }
+      I s' ∧ R s s') :
+    (∀ j line p sp ty (s : TS), I s → Tensor.ResPres I R s (((tport c).ld j line p sp ty).run s)) ∧
+    (∀ j line p sp ty v sv (s : TS), I s → Tensor.ResPres I R s (((tport c).st j line p sp ty v sv).run s)) ∧
+    (∀ j line what (s : TS), I s → Tensor.ResPres I R s (((tport c).edge j line what).run s)) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro j line p sp ty s hs
+    dsimp only [tport]
+    simp only [EStateM.run, get, MonadState.get, getThe, MonadStateOf.get, EStateM.get, bind, EStateM.bind,
+      pure, set, MonadStateOf.set, Tensor.fb, throw, throwThe, MonadExceptOf.throw, tlift]
+    cases hget : s.fts.get? j with
+    | none => exact ⟨hs, hrefl s hs⟩
+    | some ft =>
+      cases p with
+      | ptr _ q =>
+        dsimp only; cases privOf ft q with
+        | true =>
+          simp only [↓reduceIte]
+          cases Tensor.isSet sp with | true => exact ⟨hs, hrefl s hs⟩ | false =>
+          cases nanLoad c.env.layout s.acc ty (.ptr _ q) with | true => exact ⟨hs, hrefl s hs⟩ | false =>
+          cases c.ops.load ft.g.pm ty (.ptr 0 q) none with | error _ => exact ⟨hs, hrefl s hs⟩ | ok _ =>
+          cases ltree c.env.layout 64 ty 0 <;> cases s.r.ms.get? q.alloc <;> dsimp only <;> try exact ⟨hs, hrefl s hs⟩
+          cases (loadSh _ q.alloc q.off.toNat line _).summary.bad.isSome with
+          | true => simp only [↓reduceIte]; exact ⟨hs, hrefl s hs⟩
+          | false =>
+            simp only [Bool.false_eq_true, ↓reduceIte, EStateM.bind, EStateM.pure]
+            cases (!s.acc.rt) with
+            | true => simp only [↓reduceIte, EStateM.bind, EStateM.set, EStateM.pure]; exact hpriv_ld s j ft _ hs hget
+            | false => simp only [Bool.false_eq_true, ↓reduceIte, EStateM.pure]; exact ⟨hs, hrefl s hs⟩
+        | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte]
+          cases hel : elemLoad c ft sp ty (sharedAt c q) line s.r.ms s.acc with
+          | error _ => simp only [EStateM.bind, EStateM.throw]; exact ⟨hs, hrefl s hs⟩
+          | ok res =>
+            simp only [EStateM.bind, EStateM.pure]
+            split; · simp only [EStateM.bind, EStateM.throw]; exact ⟨hs, hrefl s hs⟩
+            split; · simp only [EStateM.bind, EStateM.throw]; exact ⟨hs, hrefl s hs⟩
+            cases res.2.2.2 with
+            | none =>
+              dsimp only; cases (c.zero ty).mapError faultText <;> exact held_none s j ft sp ty q line res hs hget hel
+            | some loc =>
+              dsimp only; cases hml : s.r.memLoad s.mem loc (c.cd.size ty) faultText with
+              | error _ => simp only [EStateM.bind, EStateM.throw]; exact ⟨hs, hrefl s hs⟩
+              | ok ml =>
+                simp only [EStateM.bind, EStateM.pure]
+                cases (c.cd.dec ty ml.2).mapError faultText with
+                | error _ => simp only [EStateM.throw]; exact ⟨hs, hrefl s hs⟩
+                | ok _ =>
+                  simp only [EStateM.pure]
+                  cases hacc : ml.1.access j res.1 loc (c.cd.size ty) false false line s.mem with
+                  | error _ => simp only [EStateM.throw]; exact ⟨hs, hrefl s hs⟩
+                  | ok accRes => simp only [EStateM.pure]; exact held_some s j ft sp ty q line res loc ml accRes hs hget hel hml hacc
+      | _ => exact ⟨hs, hrefl s hs⟩
+  · intro j line p sp ty v sv s hs
+    dsimp only [tport]
+    simp only [EStateM.run, get, MonadState.get, getThe, MonadStateOf.get, EStateM.get, bind, EStateM.bind,
+      pure, set, MonadStateOf.set, Tensor.fb, throw, throwThe, MonadExceptOf.throw, tlift]
+    cases hget : s.fts.get? j with
+    | none => exact ⟨hs, hrefl s hs⟩
+    | some ft =>
+      cases p with
+      | ptr _ q =>
+        dsimp only
+        cases Tensor.isSet sp with | true => exact ⟨hs, hrefl s hs⟩ | false =>
+        cases privOf ft q with
+        | true =>
+          simp only [↓reduceIte]
+          cases c.ops.store ft.g.pm ty v (.ptr 0 q) none with | error _ => exact ⟨hs, hrefl s hs⟩ | ok pm =>
+          cases ltree c.env.layout 64 ty 0 <;> cases s.r.ms.get? q.alloc <;> try exact ⟨hs, hrefl s hs⟩
+          exact hpriv_st s j ft pm v _ _ hs hget
+        | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte]
+          cases hes : elemStore c ft sp (.const Eval.unset) ty v (.one sv) (sharedAt c q) line s.r.ms s.acc with
+          | error _ => simp only [EStateM.bind, EStateM.throw]; exact ⟨hs, hrefl s hs⟩
+          | ok res =>
+            simp only [EStateM.bind, EStateM.pure]
+            split; · simp only [EStateM.bind, EStateM.throw]; exact ⟨hs, hrefl s hs⟩
+            simp only [EStateM.bind]
+            have ⟨hcur0, hr0⟩ := hest_init s j ft sp ty v sv q line res hs hget hes
+            suffices ∀ (xs : List (Loc × ByteArray)) (cur st0 : TS),
+                I cur → R s cur → (∀ ft0, cur.fts.get? j = some ft0 → ft0.pendAt = ft.pendAt) →
+                I st0 → R s st0 →
+                match (tportStores j line ft xs cur) st0 with
+                | .ok a _ => I a ∧ R s a
+                | .error _ s' => I s' ∧ R s s' by
+              have hloop := this (res.2.2.getD []) { s with r := { s.r with ms := res.1 }, acc := res.2.1 } s
+                hcur0 hr0 (fun ft0 hg => by dsimp only at hg; rw [hget] at hg; cases hg; rfl) hs (hrefl s hs)
+              simp only [EStateM.set]
+              cases hts : tportStores j line ft (res.2.2.getD []) _ s <;> (rw [hts] at hloop; exact hloop)
+            intro xs; induction xs with
+            | nil => intro cur _ hvc hrc _ _ _; exact ⟨hvc, hrc⟩
+            | cons x xs ih =>
+              intro cur st0 hvc hrc hpa hvs hrs
+              simp only [tportStores, tlift, bind, EStateM.bind, pure, throw, throwThe, MonadExceptOf.throw]
+              cases hms : cur.r.memStore cur.mem x.1 x.2 faultText with
+              | error _ => simp only [EStateM.throw]; exact ⟨hvs, hrs⟩
+              | ok msRes =>
+                simp only [EStateM.pure]
+                cases hacc : msRes.1.access j (cur.fts.getD j ft) x.1 x.2.size true false line msRes.2 with
+                | error _ => simp only [EStateM.throw]; exact ⟨hvs, hrs⟩
+                | ok accRes =>
+                  simp only [EStateM.pure]
+                  obtain ⟨hvc', hrc', hpa'⟩ := hest_step cur j ft x.1 x.2 line msRes accRes hvc hpa ⟨s, hget, hs⟩ hms hacc
+                  refine ih _ st0 hvc' (htrans s cur _ hrc hrc') (fun ft0 hg => ?_) hvs hrs
+                  dsimp only at hg; rw [Std.HashMap.get?_insert] at hg; split at hg
+                  · cases hg; rw [hpa']; rw [Std.HashMap.getD_eq_getD_getElem?]
+                    cases hg0 : cur.fts[j]? with | none => rfl | some ft1 => exact hpa ft1 hg0
+                  · exact hpa ft0 hg
+      | _ => exact ⟨hs, hrefl s hs⟩
+  · intro j line what s hs
+    dsimp only [tport]
+    simp only [EStateM.run, get, MonadState.get, getThe, MonadStateOf.get, EStateM.get, bind, EStateM.bind,
+      set, MonadStateOf.set, EStateM.set]
+    exact hedge s j line what hs
+
+private theorem tport_hz_resPres (c : Cfg) :
+    (∀ j line p sp ty (s : TS), HzValid s.r.hz → Tensor.ResPres (fun a : TS => HzValid a.r.hz) (fun a b : TS => HzMono a.r.hz b.r.hz) s (((tport c).ld j line p sp ty).run s)) ∧
+    (∀ j line p sp ty v sv (s : TS), HzValid s.r.hz → Tensor.ResPres (fun a : TS => HzValid a.r.hz) (fun a b : TS => HzMono a.r.hz b.r.hz) s (((tport c).st j line p sp ty v sv).run s)) ∧
+    (∀ j line what (s : TS), HzValid s.r.hz → Tensor.ResPres (fun a : TS => HzValid a.r.hz) (fun a b : TS => HzMono a.r.hz b.r.hz) s (((tport c).edge j line what).run s)) :=
+  tport_pres c (fun _ hv => HzMono.refl hv.1) (fun _ _ _ h1 h2 => h1.trans h2)
+    (fun _ _ _ _ hv _ => ⟨hv, HzMono.refl hv.1⟩)
+    (fun _ _ _ _ _ _ _ hv _ => ⟨hv, HzMono.refl hv.1⟩)
+    (fun _ _ _ _ _ _ _ _ hv _ _ => ⟨hv, HzMono.refl hv.1⟩)
+    (fun _ _ _ _ _ _ _ _ _ _ _ hv _ _ hml hacc => by
+      have hm := (memLoad_pres hml).2.2.2.1; have ha := access_hzRec (hm ▸ hv) hacc; rw [hm] at ha; exact ⟨ha.2.2.1, ha.2.2.2⟩)
+    (fun _ _ _ _ _ _ _ _ _ _ hv _ _ => ⟨hv, HzMono.refl hv.1⟩)
+    (fun _ _ _ _ _ _ _ _ hv _ _ hms hacc => by
+      have hm := (memStore_pres hms).2.2.2.1; have ha := access_hzRec (hm ▸ hv) hacc; rw [hm] at ha
+      have hpa := (access_run_pres (I := fun _ => True) (O := fun _ => True) trivial (fun _ _ _ _ => trivial)
+        (fun _ _ _ _ _ _ _ => ⟨trivial, fun _ _ => trivial⟩) (fun _ _ _ _ _ _ _ _ => trivial) (fun _ _ _ => trivial) hacc).2
+      exact ⟨ha.2.2.1, ha.2.2.2, hpa⟩)
+    (fun _ _ _ _ hv => ⟨hv, HzMono.refl hv.1⟩)
+
+/-- Every memory operation of the finder's tensor port (`tport c`) preserves `HzValid` and `HzMono`. -/
+theorem tport_hz_mono (c : Cfg) :
+    (∀ j line p sp ty (s : TS), HzValid s.r.hz →
+      match ((tport c).ld j line p sp ty).run s with
+      | .ok _ s' | .error _ s' => HzValid s'.r.hz ∧ HzMono s.r.hz s'.r.hz) ∧
+    (∀ j line p sp ty v sv (s : TS), HzValid s.r.hz →
+      match ((tport c).st j line p sp ty v sv).run s with
+      | .ok _ s' | .error _ s' => HzValid s'.r.hz ∧ HzMono s.r.hz s'.r.hz) ∧
+    (∀ j line what (s : TS), HzValid s.r.hz →
+      match ((tport c).edge j line what).run s with
+      | .ok _ s' | .error _ s' => HzValid s'.r.hz ∧ HzMono s.r.hz s'.r.hz) :=
+  let hp := tport_hz_resPres c
+  ⟨fun j l p sp ty s hv => by have := hp.1 j l p sp ty s hv; cases hr : ((tport c).ld j l p sp ty).run s <;> (rw [hr] at this; exact this),
+   fun j l p sp ty v sv s hv => by have := hp.2.1 j l p sp ty v sv s hv; cases hr : ((tport c).st j l p sp ty v sv).run s <;> (rw [hr] at this; exact this),
+   fun j l w s hv => by have := hp.2.2 j l w s hv; cases hr : ((tport c).edge j l w).run s <;> (rw [hr] at this; exact this)⟩
 
 /-- Invariant preserved by every tensor port operation (`tport c`): the run's found table,
 deferred queue, and write/write queue, the tensor accumulator's findings, and every participating
@@ -2898,208 +1665,12 @@ def TSOK (P : Fnd → Prop) (ts : TS) : Prop :=
   DefOK P ts.r ∧ PendingFndOK P ts.r ∧ (∀ f ∈ ts.acc.fs, FndOK P f) ∧
   (∀ j ft, ts.fts.get? j = some ft → PendAtOK P ft) ∧ WwOK ts.r
 
-private theorem tport_ld_defOK {P : Fnd → Prop} (hR : RuleOK P) (c : Cfg) :
-    ∀ j line p sp ty (s : TS), TSOK P s →
-      Tensor.ResPres (TSOK P) (fun _ _ => True) s (((tport c).ld j line p sp ty).run s) := by
-  intro j line p sp ty s hts
-  dsimp only [tport]
-  simp only [EStateM.run, get, MonadState.get, getThe, MonadStateOf.get,
-    EStateM.get, bind, EStateM.bind, pure, set, MonadStateOf.set,
-    Tensor.fb, throw, throwThe, MonadExceptOf.throw, tlift]
-  cases hget : s.fts.get? j with
-  | none => exact ⟨hts, trivial⟩
-  | some ft =>
-    have hft : PendAtOK P ft := hts.2.2.2.1 j ft hget
-    cases p with
-    | ptr _ q =>
-      dsimp only
-      cases privOf ft q with
-      | true =>
-        simp only [↓reduceIte]
-        cases Tensor.isSet sp with
-        | true => simp only [↓reduceIte]; exact ⟨hts, trivial⟩
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte]
-          cases nanLoad c.env.layout s.acc ty (.ptr _ q) with
-          | true => simp only [↓reduceIte]; exact ⟨hts, trivial⟩
-          | false =>
-            simp only [Bool.false_eq_true, ↓reduceIte]
-            cases c.ops.load ft.g.pm ty (.ptr 0 q) none with
-            | error _ => exact ⟨hts, trivial⟩
-            | ok v =>
-              dsimp only
-              cases ltree c.env.layout 64 ty 0 <;> cases s.r.ms.get? q.alloc <;> dsimp only
-              · exact ⟨hts, trivial⟩
-              · exact ⟨hts, trivial⟩
-              · exact ⟨hts, trivial⟩
-              · cases (loadSh _ q.alloc q.off.toNat line _).summary.bad.isSome with
-                | true => simp only [↓reduceIte]; exact ⟨hts, trivial⟩
-                | false =>
-                  simp only [Bool.false_eq_true, ↓reduceIte]
-                  cases (!s.acc.rt) <;> simp only [↓reduceIte, Bool.false_eq_true] <;> exact ⟨hts, trivial⟩
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte]
-        cases hel : elemLoad c ft sp ty (sharedAt c q) line s.r.ms s.acc with
-        | error _ => simp only [EStateM.bind, EStateM.throw]; exact ⟨hts, trivial⟩
-        | ok res =>
-          simp only [EStateM.bind, EStateM.pure]
-          have ⟨hacc', hft_eq⟩ := elemLoad_fndOK hR hts.2.2.1 hel
-          have hft' : PendAtOK P res.1 := PendAtOK.of_eq hft_eq hft
-          cases ((res.2.1.fs.extract s.acc.fs.size res.2.1.fs.size).any (fun x => x.rule == "misaligned")) with
-          | true => simp only [↓reduceIte, EStateM.bind, EStateM.throw]; exact ⟨hts, trivial⟩
-          | false =>
-            simp only [Bool.false_eq_true, ↓reduceIte]
-            cases res.2.2.1.summary.bad.isSome with
-            | true => simp only [↓reduceIte, EStateM.bind, EStateM.throw]; exact ⟨hts, trivial⟩
-            | false =>
-              simp only [Bool.false_eq_true, ↓reduceIte]
-              cases res.2.2.2 with
-              | none =>
-                dsimp only
-                have hfts' : ∀ j' ft', (s.fts.insert j res.1).get? j' = some ft' → PendAtOK P ft' := by
-                  intro j' ft' hg; rw [Std.HashMap.get?_insert] at hg
-                  split at hg
-                  · cases hg; exact hft'
-                  · exact hts.2.2.2.1 j' ft' hg
-                cases (c.zero ty).mapError faultText <;>
-                  exact ⟨⟨hts.1, hts.2.1, hacc', hfts', hts.2.2.2.2⟩, trivial⟩
-              | some loc =>
-                dsimp only
-                cases hml : s.r.memLoad s.mem loc (c.cd.size ty) faultText with
-                | error _ => simp only [EStateM.bind, EStateM.throw]; exact ⟨hts, trivial⟩
-                | ok ml =>
-                  simp only [EStateM.bind, EStateM.pure]
-                  have hml_eq := memLoad_pres hml
-                  have hml_rd := memLoad_rd hml
-                  have hd1 : DefOK P ml.1 := by intro k g hk hd; rw [hml_eq.1] at hk; exact hts.1 k g hk hd
-                  have hp1 : PendingFndOK P ml.1 := by intro f hf; exact hts.2.1 f (hml_eq.2.1 ▸ hf)
-                  have hww1 : WwOK ml.1 := by unfold WwOK; rw [hml_rd]; exact hts.2.2.2.2
-                  cases (c.cd.dec ty ml.2).mapError faultText with
-                  | error _ => simp only [EStateM.throw]; exact ⟨hts, trivial⟩
-                  | ok v =>
-                    simp only [EStateM.pure]
-                    cases hacc : ml.1.access j res.1 loc (c.cd.size ty) false false line s.mem with
-                    | error _ => simp only [EStateM.throw]; exact ⟨hts, trivial⟩
-                    | ok accRes =>
-                      simp only [EStateM.pure]
-                      obtain ⟨hd2, hp2, hpa2, hww2⟩ := access_fnd_defOK hR hd1 hp1 hww1 hacc
-                      have hfts' : ∀ j' ft', (s.fts.insert j accRes.2).get? j' = some ft' → PendAtOK P ft' := by
-                        intro j' ft' hg; rw [Std.HashMap.get?_insert] at hg
-                        split at hg
-                        · cases hg; exact PendAtOK.of_eq hpa2 hft'
-                        · exact hts.2.2.2.1 j' ft' hg
-                      exact ⟨⟨hd2, hp2, hacc', hfts', hww2⟩, trivial⟩
-    | _ => exact ⟨hts, trivial⟩
-
-private theorem tport_st_defOK {P : Fnd → Prop} (hR : RuleOK P) (c : Cfg) :
-    ∀ j line p sp ty v sv (s : TS), TSOK P s →
-      Tensor.ResPres (TSOK P) (fun _ _ => True) s (((tport c).st j line p sp ty v sv).run s) := by
-  intro j line p sp ty v sv s hts
-  dsimp only [tport]
-  simp only [EStateM.run, get, MonadState.get, getThe, MonadStateOf.get,
-    EStateM.get, bind, EStateM.bind, pure, set, MonadStateOf.set,
-    Tensor.fb, throw, throwThe, MonadExceptOf.throw, tlift]
-  cases hget : s.fts.get? j with
-  | none => exact ⟨hts, trivial⟩
-  | some ft =>
-    have hft : PendAtOK P ft := hts.2.2.2.1 j ft hget
-    cases p with
-    | ptr _ q =>
-      dsimp only
-      cases Tensor.isSet sp with
-      | true => simp only [↓reduceIte]; exact ⟨hts, trivial⟩
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte]
-        cases privOf ft q with
-        | true =>
-          simp only [↓reduceIte]
-          cases c.ops.store ft.g.pm ty v (.ptr 0 q) none with
-          | error _ => exact ⟨hts, trivial⟩
-          | ok pm =>
-            dsimp only
-            cases ltree c.env.layout 64 ty 0 <;> cases s.r.ms.get? q.alloc
-            · exact ⟨hts, trivial⟩
-            · exact ⟨hts, trivial⟩
-            · exact ⟨hts, trivial⟩
-            · refine ⟨⟨hts.1, hts.2.1, ?_, ?_, hts.2.2.2.2⟩, trivial⟩
-              · rw [nanStore_fs]; exact hts.2.2.1
-              · intro j' ft' hg; rw [Std.HashMap.get?_insert] at hg
-                split at hg
-                · cases hg; exact hft
-                · exact hts.2.2.2.1 j' ft' hg
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte]
-          cases hes : elemStore c ft sp (.const Eval.unset) ty v (.one sv) (sharedAt c q) line s.r.ms s.acc with
-          | error _ => simp only [EStateM.bind, EStateM.throw]; exact ⟨hts, trivial⟩
-          | ok res =>
-            simp only [EStateM.bind, EStateM.pure]
-            have hacc' := elemStore_fndOK hR hts.2.2.1 hes
-            cases ((res.2.1.fs.extract s.acc.fs.size res.2.1.fs.size).any (fun x => x.rule == "misaligned")) with
-            | true => simp only [↓reduceIte, EStateM.bind, EStateM.throw]; exact ⟨hts, trivial⟩
-            | false =>
-              simp only [Bool.false_eq_true, ↓reduceIte, EStateM.bind]
-              suffices ∀ (xs : List (Loc × ByteArray)) (cur : TS) (st0 : TS),
-                  TSOK P cur → TSOK P st0 →
-                  match (tportStores j line ft xs cur) st0 with
-                  | .ok a _ => TSOK P a
-                  | .error _ s' => TSOK P s' by
-                have hcur0 : TSOK P { s with r := { s.r with ms := res.1 }, acc := res.2.1 } :=
-                  ⟨hts.1, hts.2.1, hacc', hts.2.2.2⟩
-                have hloop := this (res.2.2.getD []) { s with r := { s.r with ms := res.1 }, acc := res.2.1 } s hcur0 hts
-                simp only [EStateM.set]
-                cases hst : tportStores j line ft (res.2.2.getD []) { s with r := { s.r with ms := res.1 }, acc := res.2.1 } s with
-                | ok a st'' => rw [hst] at hloop; exact ⟨hloop, trivial⟩
-                | error e st'' => rw [hst] at hloop; exact ⟨hloop, trivial⟩
-              intro xs
-              induction xs with
-              | nil =>
-                intro cur st0 hcur _
-                simp only [tportStores, pure, EStateM.pure]
-                exact hcur
-              | cons x xs ih =>
-                intro cur st0 hcur hst0
-                simp only [tportStores, tlift, bind, EStateM.bind, pure,
-                  throw, throwThe, MonadExceptOf.throw]
-                cases hms : cur.r.memStore cur.mem x.1 x.2 faultText with
-                | error _ => simp only [EStateM.throw]; exact hst0
-                | ok msRes =>
-                  simp only [EStateM.pure]
-                  have hms_eq := memStore_pres hms
-                  have hms_rd := memStore_rd hms
-                  have hd1 : DefOK P msRes.1 := by intro k g hk hd; rw [hms_eq.1] at hk; exact hcur.1 k g hk hd
-                  have hp1 : PendingFndOK P msRes.1 := by intro f hf; exact hcur.2.1 f (hms_eq.2.1 ▸ hf)
-                  have hww1 : WwOK msRes.1 := by unfold WwOK; rw [hms_rd]; exact hcur.2.2.2.2
-                  have hft_cur : PendAtOK P (cur.fts.getD j ft) := by
-                    rw [Std.HashMap.getD_eq_getD_getElem?]
-                    cases hg : cur.fts[j]? with
-                    | none => exact hft
-                    | some ft0 => exact hcur.2.2.2.1 j ft0 hg
-                  cases hacc : msRes.1.access j (cur.fts.getD j ft) x.1 x.2.size true false line msRes.2 with
-                  | error _ => simp only [EStateM.throw]; exact hst0
-                  | ok accRes =>
-                    simp only [EStateM.pure]
-                    obtain ⟨hd2, hp2, hpa2, hww2⟩ := access_fnd_defOK hR hd1 hp1 hww1 hacc
-                    have hfts' : ∀ j' ft', (cur.fts.insert j accRes.2).get? j' = some ft' → PendAtOK P ft' := by
-                      intro j' ft' hg; rw [Std.HashMap.get?_insert] at hg
-                      split at hg
-                      · cases hg; exact PendAtOK.of_eq hpa2 hft_cur
-                      · exact hcur.2.2.2.1 j' ft' hg
-                    exact ih { cur with mem := msRes.2, r := accRes.1, fts := cur.fts.insert j accRes.2 }
-                      st0 ⟨hd2, hp2, hcur.2.2.1, hfts', hww2⟩ hst0
-    | _ => exact ⟨hts, trivial⟩
-
-private theorem tport_edge_defOK {P : Fnd → Prop} (c : Cfg) :
-    ∀ j line what (s : TS), TSOK P s →
-      Tensor.ResPres (TSOK P) (fun _ _ => True) s (((tport c).edge j line what).run s) := by
-  intro j line what s hts
-  dsimp only [tport]
-  simp only [EStateM.run, get, MonadState.get, getThe, MonadStateOf.get,
-    EStateM.get, bind, EStateM.bind, set, MonadStateOf.set, EStateM.set]
-  refine ⟨⟨hts.1, hts.2.1, ?_, hts.2.2.2⟩, trivial⟩
-  intro f hf
-  rcases Array.mem_push.1 hf with hf | rfl
-  · exact hts.2.2.1 f hf
-  · exact FndOK.of_suspect rfl
+private theorem fts_insert_ok {P : Fnd → Prop} {fts : Std.HashMap Nat FT} {j : Nat} {ft : FT}
+    (hfts : ∀ j' ft', fts.get? j' = some ft' → PendAtOK P ft') (hft : PendAtOK P ft) :
+    ∀ j' ft', (fts.insert j ft).get? j' = some ft' → PendAtOK P ft' := fun j' ft' hg => by
+  rw [Std.HashMap.get?_insert] at hg; split at hg
+  · cases hg; exact hft
+  · exact hfts j' ft' hg
 
 /-- Every memory operation of `tport c` preserves `TSOK P` under `RuleOK P`. -/
 theorem tport_defOK {P : Fnd → Prop} (hR : RuleOK P) (c : Cfg) :
@@ -3109,29 +1680,81 @@ theorem tport_defOK {P : Fnd → Prop} (hR : RuleOK P) (c : Cfg) :
       Tensor.ResPres (TSOK P) (fun _ _ => True) s (((tport c).st j line p sp ty v sv).run s)) ∧
     (∀ j line what (s : TS), TSOK P s →
       Tensor.ResPres (TSOK P) (fun _ _ => True) s (((tport c).edge j line what).run s)) :=
-  ⟨tport_ld_defOK hR c, tport_st_defOK hR c, tport_edge_defOK c⟩
+  tport_pres c (fun _ _ => trivial) (fun _ _ _ _ _ => trivial)
+    (fun s _ _ _ hts _ => ⟨⟨hts.1, hts.2.1, hts.2.2.1, hts.2.2.2⟩, trivial⟩)
+    (fun s j ft _ _ _ _ hts hget =>
+      ⟨⟨hts.1, hts.2.1, by rw [nanStore_fs]; exact hts.2.2.1, fts_insert_ok hts.2.2.2.1 (hts.2.2.2.1 j ft hget), hts.2.2.2.2⟩, trivial⟩)
+    (fun s j ft _ _ _ _ _ hts hget hel =>
+      let ⟨hacc', hpa⟩ := elemLoad_fndOK hR hts.2.2.1 hel
+      ⟨⟨hts.1, hts.2.1, hacc', fts_insert_ok hts.2.2.2.1 (PendAtOK.of_eq hpa (hts.2.2.2.1 j ft hget)), hts.2.2.2.2⟩, trivial⟩)
+    (fun s j ft _ _ _ _ _ _ _ _ hts hget hel hml hacc => by
+      obtain ⟨hacc', hpa⟩ := elemLoad_fndOK hR hts.2.2.1 hel
+      have hm := memLoad_pres hml
+      obtain ⟨hd2, hp2, hpa2, hww2⟩ := access_fnd_defOK hR (fun k g hk hd => hts.1 k g (hm.1 ▸ hk) hd)
+        (fun f hf => hts.2.1 f (hm.2.1 ▸ hf)) (by unfold WwOK; rw [hm.2.2.2.2]; exact hts.2.2.2.2) hacc
+      exact ⟨⟨hd2, hp2, hacc', fts_insert_ok hts.2.2.2.1 (PendAtOK.of_eq (hpa2.trans hpa) (hts.2.2.2.1 j ft hget)), hww2⟩, trivial⟩)
+    (fun s _ _ _ _ _ _ _ _ _ hts _ hes => ⟨⟨hts.1, hts.2.1, elemStore_fndOK hR hts.2.2.1 hes, hts.2.2.2⟩, trivial⟩)
+    (fun cur j ft _ _ _ _ _ hcur _ ⟨s0, hget0, hs0⟩ hms hacc => by
+      have hm := memStore_pres hms
+      obtain ⟨hd2, hp2, hpa2, hww2⟩ := access_fnd_defOK hR (fun k g hk hd => hcur.1 k g (hm.1 ▸ hk) hd)
+        (fun f hf => hcur.2.1 f (hm.2.1 ▸ hf)) (by unfold WwOK; rw [hm.2.2.2.2]; exact hcur.2.2.2.2) hacc
+      have hft_cur : PendAtOK P (cur.fts.getD j ft) := by
+        rw [Std.HashMap.getD_eq_getD_getElem?]
+        cases hg : cur.fts[j]? with | none => exact hs0.2.2.2.1 j ft hget0 | some ft0 => exact hcur.2.2.2.1 j ft0 hg
+      exact ⟨⟨hd2, hp2, hcur.2.2.1, fts_insert_ok hcur.2.2.2.1 (PendAtOK.of_eq hpa2 hft_cur), hww2⟩, trivial, hpa2⟩)
+    (fun s _ _ _ hts => ⟨⟨hts.1, hts.2.1, FndOK.of_array_push hts.2.2.1 (FndOK.of_suspect rfl), hts.2.2.2⟩, trivial⟩)
 
 private theorem tdone_defOK {P : Fnd → Prop} (hR : RuleOK P) {ts : TS} {stop : Option String} {r' : Run}
-    (hts : TSOK P ts) (h : tdone ts stop = .ok r') :
-    DefOK P r' ∧ PendingFndOK P r' ∧ WwOK r' := by
-  unfold tdone at h
-  dsimp only at h
-  simp only [bind, Except.bind, pure, Except.pure] at h
-  split at h
-  · simp only [throw, throwThe, MonadExceptOf.throw] at h; cases h
-  · cases haa : Run.addAll _ _ with
-    | error _ => rw [haa] at h; cases h
-    | ok r1 =>
-      rw [haa] at h
-      have hst := stamp_fndOK (l := 0) hR hts.2.2.1
-      obtain ⟨hd1, hp1⟩ := addAll_fnd_inv hR (r := { ts.r with
-          nan := (ts.acc.stamp 0).nan, rt := ts.r.rt || (ts.acc.stamp 0).rt,
-          mwLvl := (ts.acc.stamp 0).lvl, awr := (ts.acc.stamp 0).awr,
-          ovf := (ts.acc.stamp 0).ovf, frees := (ts.acc.stamp 0).frees,
-          emu64 := (ts.acc.stamp 0).emu64, oobw := (ts.acc.stamp 0).oobw,
-          tex := (ts.acc.stamp 0).tex }) hts.1 hts.2.1 hst haa
-      have hww1 : WwOK r1 := by unfold WwOK; rw [addAll_rd haa]; exact hts.2.2.2.2
-      cases stop <;> (cases h; exact ⟨hd1, hp1, hww1⟩)
+    (hts : TSOK P ts) (h : tdone ts stop = .ok r') : DefOK P r' ∧ PendingFndOK P r' ∧ WwOK r' := by
+  unfold tdone at h; dsimp only at h; simp only [pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  split at h; · cases h
+  sem_bind_cases h with r1 haa
+  obtain ⟨hd1, hp1⟩ := addAll_fnd_inv hR (r := { ts.r with
+      nan := (ts.acc.stamp 0).nan, rt := ts.r.rt || (ts.acc.stamp 0).rt,
+      mwLvl := (ts.acc.stamp 0).lvl, awr := (ts.acc.stamp 0).awr, ovf := (ts.acc.stamp 0).ovf,
+      frees := (ts.acc.stamp 0).frees, emu64 := (ts.acc.stamp 0).emu64,
+      oobw := (ts.acc.stamp 0).oobw, tex := (ts.acc.stamp 0).tex }) hts.1 hts.2.1 (stamp_fndOK (l := 0) hR hts.2.2.1) haa
+  have hww1 : WwOK r1 := by unfold WwOK; rw [addAll_rd haa]; exact hts.2.2.2.2
+  cases stop <;> (cases h; exact ⟨hd1, hp1, hww1⟩)
+
+private theorem tensorStep_pres {I : TS → Prop} {R : TS → TS → Prop} {Q : FT → GSt → Run → Prop}
+    {c : Cfg} {st0 st' : GSt} {r0 r' : Run} {j : Nat} {s s' : FT}
+    (hrefl : ∀ ts, I ts → R ts ts) (htrans : ∀ a b d, R a b → R b d → R a d)
+    (hld : ∀ j l p sp ty ts, I ts → Tensor.ResPres I R ts (((tport c).ld j l p sp ty).run ts))
+    (hst : ∀ j l p sp ty v sv ts, I ts → Tensor.ResPres I R ts (((tport c).st j l p sp ty v sv).run ts))
+    (hedge : ∀ j l w ts, I ts → Tensor.ResPres I R ts (((tport c).edge j l w).run ts))
+    (hinit : I (tstate st0 r0 (({} : Std.HashMap Nat FT).insert j s)))
+    (hdone_ok : ∀ ts r1 v, I ts → R (tstate st0 r0 (({} : Std.HashMap Nat FT).insert j s)) ts →
+      tdone ts none = .ok r1 → Q (tpast c (ts.fts.getD j s) v) { st0 with mem := ts.mem } r1)
+    (hdone_stop : ∀ ts r1 w, I ts → R (tstate st0 r0 (({} : Std.HashMap Nat FT).insert j s)) ts →
+      tdone ts (some w) = .ok r1 → Q (unseg (ts.fts.getD j s)) { st0 with mem := ts.mem } r1)
+    (h : tensorStep c st0 r0 j s = .ok (s', st', r')) : Q s' st' r' := by
+  unfold tensorStep at h; dsimp only at h
+  let call : Tensor.Call := { name := (targs c s).2.2.2, args := (targs c s).1, shs := (targs c s).2.1,
+                              rty := (targs c s).2.2.1, lane := s.g.t.ctx.tidx % Tensor.SIMD,
+                              tidx := s.g.t.ctx.tidx, line := (insAt c s.g.t).line }
+  have hcall := Tensor.anyCall_preserves I R hrefl htrans (tport c) hld hst hedge j call
+    (tstate st0 r0 (({} : Std.HashMap Nat FT).insert j s)) hinit
+  cases hc : (Tensor.anyCall (tport c) j call).run (tstate st0 r0 (({} : Std.HashMap Nat FT).insert j s)) with
+  | ok v ts =>
+    rw [hc] at h hcall; simp only [pure, Except.pure] at h
+    sem_bind_cases h with r1 htd; cases h; exact hdone_ok ts r' v hcall.1 hcall.2 htd
+  | error e ts =>
+    rw [hc] at h hcall; cases e with
+    | fallback _ => simp [throw, throwThe, MonadExceptOf.throw] at h
+    | stop w => simp only [pure, Except.pure] at h; sem_bind_cases h with r1 htd; cases h; exact hdone_stop ts r' w hcall.1 hcall.2 htd
+
+/-- `tensorStep` preserves `HzValid` and `HzMono` unconditionally (discharging `htensStep` via
+`Tensor.anyCall_preserves` + `tport_hz_mono` + `tdone_hz`). -/
+theorem tensorStep_hz_mono {c : Cfg} {st0 st' : GSt} {r0 r' : Run} {j : Nat} {s s' : FT}
+    (hv : HzValid r0.hz) (h : tensorStep c st0 r0 j s = .ok (s', st', r')) :
+    HzValid r'.hz ∧ HzMono r0.hz r'.hz :=
+  let hp := tport_hz_resPres c
+  tensorStep_pres (I := fun ts : TS => HzValid ts.r.hz) (R := fun a b : TS => HzMono a.r.hz b.r.hz)
+    (Q := fun _ _ r' => HzValid r'.hz ∧ HzMono r0.hz r'.hz)
+    (fun _ hv => HzMono.refl hv.1) (fun _ _ _ h1 h2 => h1.trans h2) hp.1 hp.2.1 hp.2.2 hv
+    (fun _ _ _ hv1 hm1 htd => let hf := tdone_hz htd; ⟨hzValid_of_fields hv1 hf.1 hf.2.1 hf.2.2, hm1.trans (hzMono_of_fields hv1.1 hf.1 hf.2.1 hf.2.2)⟩)
+    (fun _ _ _ hv1 hm1 htd => let hf := tdone_hz htd; ⟨hzValid_of_fields hv1 hf.1 hf.2.1 hf.2.2, hm1.trans (hzMono_of_fields hv1.1 hf.1 hf.2.1 hf.2.2)⟩) h
 
 /-- `tensorStep` preserves `DefOK P`, `PendingFndOK P`, `PendAtOK P`, and `WwOK` under `RuleOK P`
 and leaves `st.ths` unchanged (discharging `htensStep` via `Tensor.anyCall_preserves` + `tport_defOK` + `tdone_defOK`). -/
@@ -3140,106 +1763,81 @@ theorem tensorStep_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st0 st' :
     (hd : DefOK P r0) (hp : PendingFndOK P r0) (hs : PendAtOK P s) (hww : WwOK r0)
     (h : tensorStep c st0 r0 j s = .ok (s', st', r')) :
     DefOK P r' ∧ PendingFndOK P r' ∧ PendAtOK P s' ∧ st'.ths = st0.ths ∧ WwOK r' := by
-  unfold tensorStep at h
-  dsimp only at h
   have htp := tport_defOK hR c
-  have hts0 : TSOK P (tstate st0 r0 (({} : Std.HashMap Nat FT).insert j s)) := by
-    refine ⟨hd, hp, fun _ hm => by simp [tstate] at hm, fun j' ft' hg => ?_, hww⟩
-    dsimp only [tstate] at hg
-    rw [Std.HashMap.get?_insert] at hg
-    split at hg
-    · cases hg; exact hs
-    · simp at hg
-  have hcall := Tensor.anyCall_preserves (TSOK P) (fun _ _ => True)
-    (fun _ _ => trivial) (fun _ _ _ _ _ => trivial)
-    (tport c) htp.1 htp.2.1 htp.2.2 j
-    { name := (targs c s).2.2.2, args := (targs c s).1, shs := (targs c s).2.1,
-      rty := (targs c s).2.2.1, lane := s.g.t.ctx.tidx % Tensor.SIMD,
-      tidx := s.g.t.ctx.tidx, line := (insAt c s.g.t).line }
-    (tstate st0 r0 (({} : Std.HashMap Nat FT).insert j s)) hts0
-  cases hc : (Tensor.anyCall (tport c) j _).run (tstate st0 r0 (({} : Std.HashMap Nat FT).insert j s)) with
-  | ok v ts =>
-    rw [hc] at h hcall
-    simp only [bind, Except.bind, pure, Except.pure] at h
-    cases htd : tdone ts none with
-    | error _ => rw [htd] at h; cases h
-    | ok r1 =>
-      rw [htd] at h; cases h
-      obtain ⟨hd1, hp1, hww1⟩ := tdone_defOK hR hcall.1 htd
-      have hft_ts : PendAtOK P (ts.fts.getD j s) := by
-        rw [Std.HashMap.getD_eq_getD_getElem?]
-        cases hg : ts.fts[j]? with
-        | none => exact hs
-        | some ft0 => exact hcall.1.2.2.2.1 j ft0 hg
-      exact ⟨hd1, hp1, PendAtOK.of_eq (tpast_pendAt c _ v) hft_ts, rfl, hww1⟩
-  | error e ts =>
-    rw [hc] at h hcall
-    cases e with
-    | fallback w => simp only [throw, throwThe, MonadExceptOf.throw] at h; cases h
-    | stop w =>
-      simp only [bind, Except.bind, pure, Except.pure] at h
-      cases htd : tdone ts (some w) with
-      | error _ => rw [htd] at h; cases h
-      | ok r1 =>
-        rw [htd] at h; cases h
-        obtain ⟨hd1, hp1, hww1⟩ := tdone_defOK hR hcall.1 htd
-        have hft_ts : PendAtOK P (ts.fts.getD j s) := by
-          rw [Std.HashMap.getD_eq_getD_getElem?]
-          cases hg : ts.fts[j]? with
-          | none => exact hs
-          | some ft0 => exact hcall.1.2.2.2.1 j ft0 hg
-        exact ⟨hd1, hp1, PendAtOK.of_eq (unseg_pendAt _) hft_ts, rfl, hww1⟩
+  have hft_get : ∀ ts : TS, TSOK P ts → PendAtOK P (ts.fts.getD j s) := fun ts hts => by
+    rw [Std.HashMap.getD_eq_getD_getElem?]
+    cases hg : ts.fts[j]? with | none => exact hs | some ft0 => exact hts.2.2.2.1 j ft0 hg
+  refine tensorStep_pres (I := TSOK P) (R := fun _ _ => True)
+    (Q := fun s' st' r' => DefOK P r' ∧ PendingFndOK P r' ∧ PendAtOK P s' ∧ st'.ths = st0.ths ∧ WwOK r')
+    (fun _ _ => trivial) (fun _ _ _ _ _ => trivial) htp.1 htp.2.1 htp.2.2
+    ⟨hd, hp, fun _ hm => by simp [tstate] at hm, fts_insert_ok (fun _ _ hg => by simp at hg) hs, hww⟩
+    (fun ts _ v hts _ htd => let ⟨hd1, hp1, hww1⟩ := tdone_defOK hR hts htd; ⟨hd1, hp1, PendAtOK.of_eq (tpast_pendAt c ..) (hft_get ts hts), rfl, hww1⟩)
+    (fun ts _ _ hts _ htd => let ⟨hd1, hp1, hww1⟩ := tdone_defOK hR hts htd; ⟨hd1, hp1, PendAtOK.of_eq (unseg_pendAt _) (hft_get ts hts), rfl, hww1⟩) h
 
-private theorem tensorRunPost_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st0 st' : GSt}
-    {r0 r' : Run} {js : List Nat} {res : EStateM.Result Tensor.Err TS Unit}
-    (hth : ThsOK P st0)
-    (hres : Tensor.ResPres (TSOK P) (fun _ _ => True)
-      (tstate st0 r0 (js.foldl (fun m j => m.insert j st0.ths[j]!.state) {})) res)
-    (h : tensorRunPost c st0 js res = .ok (st', r')) :
-    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' := by
-  cases res with
-  | error e ts =>
-    cases e with
-    | fallback _ => simp [tensorRunPost, throw, throwThe, MonadExceptOf.throw] at h
-    | stop w =>
-      simp only [tensorRunPost, bind, Except.bind, pure, Except.pure] at h
-      cases htd : tdone ts (some w) with
-      | error _ => rw [htd] at h; cases h
+private theorem tensorRun_pres {I : TS → Prop} {R : TS → TS → Prop} {Q : GSt → Run → Prop}
+    {c : Cfg} {st0 st' : GSt} {r0 r' : Run} {js : List Nat} {site : Nat}
+    (hrefl : ∀ ts, I ts → R ts ts) (htrans : ∀ a b d, R a b → R b d → R a d)
+    (hld : ∀ j l p sp ty ts, I ts → Tensor.ResPres I R ts (((tport c).ld j l p sp ty).run ts))
+    (hst : ∀ j l p sp ty v sv ts, I ts → Tensor.ResPres I R ts (((tport c).st j l p sp ty v sv).run ts))
+    (hedge : ∀ j l w ts, I ts → Tensor.ResPres I R ts (((tport c).edge j l w).run ts))
+    (hinit : I (tstate st0 r0 (js.foldl (fun m j => m.insert j st0.ths[j]!.state) {})))
+    (hstop : ∀ ts r1 w, I ts → R (tstate st0 r0 (js.foldl (fun m j => m.insert j st0.ths[j]!.state) {})) ts →
+      tdone ts (some w) = .ok r1 → Q { st0 with mem := ts.mem } r1)
+    (hok : ∀ ts r1 ths r2, I ts → R (tstate st0 r0 (js.foldl (fun m j => m.insert j st0.ths[j]!.state) {})) ts →
+      tdone ts none = .ok r1 →
+      forIn (m := Except String) js st0.ths (fun k a => .ok (.yield (a.set! k (lazyNext { tpast c (ts.fts.getD k default) none false with lazy := true })))) = .ok ths →
+      r2.hz = r1.hz ∧ r2.found = r1.found ∧ r2.pending = r1.pending ∧ r2.rd.ww = r1.rd.ww →
+      Q { st0 with ths, mem := ts.mem, cur := 0 } r2)
+    (h : tensorRun c st0 r0 js site = .ok (st', r')) : Q st' r' := by
+  have hpost : ∀ (res : EStateM.Result Tensor.Err TS Unit),
+      Tensor.ResPres I R (tstate st0 r0 (js.foldl (fun m j => m.insert j st0.ths[j]!.state) {})) res →
+      tensorRunPost c st0 js res = .ok (st', r') → Q st' r' := fun res hres hp => by
+    cases res with
+    | error e ts =>
+      cases e with
+      | fallback _ => simp [tensorRunPost, throw, throwThe, MonadExceptOf.throw] at hp
+      | stop w =>
+        unfold tensorRunPost at hp; dsimp only [pure, Except.pure] at hp
+        cases htd : tdone ts (some w) with
+        | error _ => rw [htd] at hp; cases hp
+        | ok r1 => rw [htd] at hp; dsimp only [bind, Except.bind] at hp; cases hp; exact hstop ts r' w hres.1 hres.2 htd
+    | ok _ ts =>
+      unfold tensorRunPost at hp; dsimp only [pure, Except.pure] at hp
+      cases htd : tdone ts none with
+      | error _ => rw [htd] at hp; cases hp
       | ok r1 =>
-        rw [htd] at h; cases h
-        obtain ⟨hd1, hp1, hww1⟩ := tdone_defOK hR hres.1 htd
-        exact ⟨hd1, hp1, hth, hww1⟩
-  | ok _ ts =>
-    simp only [tensorRunPost, bind, Except.bind, pure, Except.pure] at h
-    cases htd : tdone ts none with
-    | error _ => rw [htd] at h; cases h
-    | ok r1 =>
-      rw [htd] at h; dsimp only at h
-      split at h
-      · cases h
-      · next ths h1 =>
-        split at h
-        · cases h
-        · next r2 h2 =>
-          cases h
-          obtain ⟨hd1, hp1, hww1⟩ := tdone_defOK hR hres.1 htd
-          have hr2 : r'.found = r1.found ∧ r'.pending = r1.pending ∧ r'.rd.ww = r1.rd.ww :=
-            forIn_except_list_pres (fun cur : Run => cur.found = r1.found ∧ cur.pending = r1.pending ∧ cur.rd.ww = r1.rd.ww) _
-              (fun _ _ hb => hb) _ r1 r' ⟨rfl, rfl, rfl⟩ h2
-          have hths : ∀ z ∈ ths, YieldOK P z :=
-            forIn_except_list_pres (fun a : Array (Group.Yield FT Mem) => ∀ y ∈ a, YieldOK P y) _
-              (fun k a h0 => by
-                have hft_k : PendAtOK P (ts.fts.getD k default) := by
-                  rw [Std.HashMap.getD_eq_getD_getElem?]
-                  cases hg : ts.fts[k]? with
-                  | none => exact PendAtOK.default_ok
-                  | some ft0 => exact hres.1.2.2.2.1 k ft0 hg
-                exact ths_setBang_ok h0 k (YieldOK.lazyNext_ok (PendAtOK.of_eq (tpast_pendAt c _ none false) hft_k)))
-              js st0.ths ths hth h1
-          exact ⟨fun k g hk hdef => hd1 k g (hr2.1 ▸ hk) hdef,
-                 fun f hf => hp1 f (hr2.2.1 ▸ hf),
-                 hths,
-                 by unfold WwOK StWwOK; rw [hr2.2.2]; exact hww1⟩
+        rw [htd] at hp; dsimp only [bind, Except.bind] at hp
+        cases h1 : forIn (m := Except String) js st0.ths _ with
+        | error _ => rw [h1] at hp; cases hp
+        | ok ths =>
+          rw [h1] at hp; dsimp only [bind, Except.bind] at hp
+          cases h2 : forIn (m := Except String) (js.map (· / SIMD)).eraseDups r1 _ with
+          | error _ => rw [h2] at hp; cases hp
+          | ok r2 =>
+            rw [h2] at hp; dsimp only [bind, Except.bind] at hp; cases hp
+            have hr2 : r'.hz = r1.hz ∧ r'.found = r1.found ∧ r'.pending = r1.pending ∧ r'.rd.ww = r1.rd.ww :=
+              forIn_except_list_pres (fun cur : Run => cur.hz = r1.hz ∧ cur.found = r1.found ∧ cur.pending = r1.pending ∧ cur.rd.ww = r1.rd.ww)
+                _ (fun _ _ _ hb => hb) ⟨rfl, rfl, rfl, rfl⟩ h2
+            exact hok ts r1 ths r' hres.1 hres.2 htd h1 hr2
+  unfold tensorRun at h; dsimp only at h
+  split at h
+  · exact hpost _ (Tensor.runConv_preserves I R hrefl htrans (tport c) hld hst hedge _ _ _ _ site _ _ hinit) h
+  · exact hpost _ (Tensor.runMatmul_preserves I R hrefl htrans (tport c) hld hst hedge _ _ _ site _ _ hinit) h
+  · cases h
+
+/-- `tensorRun` preserves `HzValid` and `HzMono` unconditionally (discharging `htensRun` via
+`Tensor.runConv_preserves` / `Tensor.runMatmul_preserves` + `tport_hz_mono` + `tdone_hz`). -/
+theorem tensorRun_hz_mono {c : Cfg} {st0 st' : GSt} {r0 r' : Run} {js : List Nat} {site : Nat}
+    (hv : HzValid r0.hz) (h : tensorRun c st0 r0 js site = .ok (st', r')) :
+    HzValid r'.hz ∧ HzMono r0.hz r'.hz :=
+  let hp := tport_hz_resPres c
+  tensorRun_pres (I := fun ts : TS => HzValid ts.r.hz) (R := fun a b : TS => HzMono a.r.hz b.r.hz)
+    (Q := fun _ r' => HzValid r'.hz ∧ HzMono r0.hz r'.hz)
+    (fun _ hv => HzMono.refl hv.1) (fun _ _ _ h1 h2 => h1.trans h2) hp.1 hp.2.1 hp.2.2 hv
+    (fun _ _ _ hv1 hm1 htd => let hf := tdone_hz htd; ⟨hzValid_of_fields hv1 hf.1 hf.2.1 hf.2.2, hm1.trans (hzMono_of_fields hv1.1 hf.1 hf.2.1 hf.2.2)⟩)
+    (fun _ _ _ _ hv1 hm1 htd _ hr2 => by
+      have hf := tdone_hz htd; rw [hr2.1]
+      exact ⟨hzValid_of_fields hv1 hf.1 hf.2.1 hf.2.2, hm1.trans (hzMono_of_fields hv1.1 hf.1 hf.2.1 hf.2.2)⟩) h
 
 /-- `tensorRun` preserves `DefOK P`, `PendingFndOK P`, `ThsOK P`, and `WwOK` under `RuleOK P`
 (discharging `htensRun` via `Tensor.runConv_preserves` / `Tensor.runMatmul_preserves` +
@@ -3249,267 +1847,248 @@ theorem tensorRun_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st0 st' : 
     (hd : DefOK P r0) (hp : PendingFndOK P r0) (hth : ThsOK P st0) (hww : WwOK r0)
     (h : tensorRun c st0 r0 js site = .ok (st', r')) :
     DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' := by
-  unfold tensorRun at h
-  dsimp only at h
-  simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
   have htp := tport_defOK hR c
   have hfts0 : ∀ j ft, (js.foldl (fun m j => m.insert j st0.ths[j]!.state) ({} : Std.HashMap Nat FT)).get? j = some ft → PendAtOK P ft := by
-    suffices ∀ (l : List Nat) (m : Std.HashMap Nat FT),
+    have hfold : ∀ (l : List Nat) (m : Std.HashMap Nat FT),
         (∀ j ft, m.get? j = some ft → PendAtOK P ft) →
-        ∀ j ft, (l.foldl (fun m j => m.insert j st0.ths[j]!.state) m).get? j = some ft → PendAtOK P ft from
-      this js {} (fun _ _ hg => by simp at hg)
-    intro l
-    induction l with
-    | nil => intro m hm; exact hm
-    | cons k l ih =>
-      intro m hm
-      simp only [List.foldl_cons]
-      apply ih
-      intro j ft hg
-      rw [Std.HashMap.get?_insert] at hg
-      split at hg
-      · cases hg; exact (ths_getBang_ok hth k).state_ok
-      · exact hm j ft hg
-  have hts0 : TSOK P (tstate st0 r0 (js.foldl (fun m j => m.insert j st0.ths[j]!.state) {})) :=
+        ∀ j ft, (l.foldl (fun m k => m.insert k st0.ths[k]!.state) m).get? j = some ft → PendAtOK P ft := by
+      intro l; induction l with
+      | nil => intro _ hm; exact hm
+      | cons k rest ih => intro m hm; exact ih _ (fts_insert_ok hm (ths_getBang_ok hth k).state_ok)
+    exact hfold js {} (fun _ _ hg => by simp at hg)
+  refine tensorRun_pres (I := TSOK P) (R := fun _ _ => True)
+    (Q := fun st' r' => DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r')
+    (fun _ _ => trivial) (fun _ _ _ _ _ => trivial) htp.1 htp.2.1 htp.2.2
     ⟨hd, hp, fun _ hm => by simp [tstate] at hm, hfts0, hww⟩
-  split at h
-  · next ta tw td coop _ =>
-    refine tensorRunPost_defOK hR (r0 := r0) hth ?_ h
-    exact Tensor.runConv_preserves (TSOK P) (fun _ _ => True)
-      (fun _ _ => trivial) (fun _ _ _ _ _ => trivial)
-      (tport c) htp.1 htp.2.1 htp.2.2 ta tw td coop site _ _ hts0
-  · next ops slots v2 _ _ =>
-    refine tensorRunPost_defOK hR (r0 := r0) hth ?_ h
-    exact Tensor.runMatmul_preserves (TSOK P) (fun _ _ => True)
-      (fun _ _ => trivial) (fun _ _ _ _ _ => trivial)
-      (tport c) htp.1 htp.2.1 htp.2.2 ops slots v2 site _ _ hts0
-  · cases h
+    (fun _ _ _ hts _ htd => let ⟨hd1, hp1, hww1⟩ := tdone_defOK hR hts htd; ⟨hd1, hp1, hth, hww1⟩)
+    (fun ts _ ths _ hts _ htd h1 hr2 => by
+      obtain ⟨hd1, hp1, hww1⟩ := tdone_defOK hR hts htd
+      have hths : ∀ z ∈ ths, YieldOK P z :=
+        forIn_except_list_pres (fun a : Array (Group.Yield FT Mem) => ∀ y ∈ a, YieldOK P y) _
+          (fun k _ a h0 => by
+            have hft_k : PendAtOK P (ts.fts.getD k default) := by
+              rw [Std.HashMap.getD_eq_getD_getElem?]
+              cases hg : ts.fts[k]? with | none => exact PendAtOK.default_ok | some ft0 => exact hts.2.2.2.1 k ft0 hg
+            exact ths_setBang_ok h0 k (YieldOK.lazyNext_ok (PendAtOK.of_eq (tpast_pendAt c (ts.fts.getD k default) none false) hft_k))) hth h1
+      exact ⟨fun k g hk hdef => hd1 k g (hr2.2.1 ▸ hk) hdef, fun f hf => hp1 f (hr2.2.2.1 ▸ hf), hths,
+             by unfold WwOK StWwOK; rw [hr2.2.2.2]; exact hww1⟩) h
 
-private theorem actRunPost_defOK {P : Fnd → Prop} (hR : RuleOK P) {j : Nat} {st0 st' : GSt}
-    {r0 r' : Run} {res : Res}
-    (hd0 : DefOK P r0) (hp0 : PendingFndOK P r0) (hth0 : ThsOK P st0) (hww0 : WwOK r0) (hres0 : ResOK P res)
+/-! ## Unified `act`, `tensorFire`, `runTgIdle`, `runTgStep`, and `runTgFuel` combinators -/
+
+private theorem actRunPost_pres {I : Run → Prop} {j : Nat} {st0 st' : GSt} {r0 r' : Run} {res : Res}
+    (hstep : ∀ r3 r4 : Run, r3.found = r0.found ∧ r3.pending = r0.pending ∧ r3.rd.ww = r0.rd.ww ∧ r3.hz = r0.hz →
+      r3.addAll (res.acc.stamp 0).fs = .ok r4 → I r4)
     (hpost : actRunPost j st0 r0 res = .ok (st', r')) :
+    st' = { st0 with ths := st0.ths.set! j res.y } ∧ I r' := by
+  unfold actRunPost at hpost; dsimp only at hpost; simp only [pure, Except.pure] at hpost
+  sem_bind_cases hpost with r4 haa; cases hpost
+  refine ⟨rfl, hstep _ r' ?_ haa⟩
+  cases (res.acc.stamp 0).syncTaint <;> exact ⟨rfl, rfl, rfl, rfl⟩
+
+private theorem actRun_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} (s : FT) (st0 : GSt) (r0 : Run) (j : Nat)
+    {st' : GSt} {r' : Run}
+    (hr0 : DefOK P r0) (hp0 : PendingFndOK P r0) (hth0 : ThsOK P st0) (hs : PendAtOK P s) (hww0 : WwOK r0)
+    (hact : actRun c j s st0 r0 = .ok (st', r')) :
     DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' := by
-  unfold actRunPost at hpost
-  simp only [bind, Except.bind, pure, Except.pure] at hpost
-  have hfs1 : ∀ f ∈ (res.acc.stamp 0).fs, FndOK P f := stamp_fndOK hR hres0.1
-  let r2 : Run := { r0 with ms := res.ms, nan := (res.acc.stamp 0).nan, rt := r0.rt || (res.acc.stamp 0).rt,
-                            mwLvl := (res.acc.stamp 0).lvl, awr := (res.acc.stamp 0).awr,
-                            ovf := (res.acc.stamp 0).ovf, frees := (res.acc.stamp 0).frees,
-                            emu64 := (res.acc.stamp 0).emu64, tex := (res.acc.stamp 0).tex,
-                            dx := (res.acc.stamp 0).dx, tr := (res.acc.stamp 0).tr,
-                            mw := r0.mw + res.acc.mw * (if res.acc.mw == 0 then 0 else
-                              res.ms.fold (fun n _ (x : MemSh × AddrSpace) => if x.2 == 2 then n else n + x.1.size) 0) }
-  have hr3_eq : (if (res.acc.stamp 0).syncTaint then
-      { r2 with rd := { r2.rd with syncTaintTg := r2.rd.syncTaintTg || (res.acc.stamp 0).syncTaint,
-                                   syncTaintDev := r2.rd.syncTaintDev || (r2.rc.usesAtomics && (res.acc.stamp 0).syncTaint) } }
-    else r2).found = r0.found ∧
-    (if (res.acc.stamp 0).syncTaint then
-      { r2 with rd := { r2.rd with syncTaintTg := r2.rd.syncTaintTg || (res.acc.stamp 0).syncTaint,
-                                   syncTaintDev := r2.rd.syncTaintDev || (r2.rc.usesAtomics && (res.acc.stamp 0).syncTaint) } }
-    else r2).pending = r0.pending ∧
-    (if (res.acc.stamp 0).syncTaint then
-      { r2 with rd := { r2.rd with syncTaintTg := r2.rd.syncTaintTg || (res.acc.stamp 0).syncTaint,
-                                   syncTaintDev := r2.rd.syncTaintDev || (r2.rc.usesAtomics && (res.acc.stamp 0).syncTaint) } }
-    else r2).rd.ww = r0.rd.ww := by
-    split <;> exact ⟨rfl, rfl, rfl⟩
-  generalize (if (res.acc.stamp 0).syncTaint then
-      { r2 with rd := { r2.rd with syncTaintTg := r2.rd.syncTaintTg || (res.acc.stamp 0).syncTaint,
-                                   syncTaintDev := r2.rd.syncTaintDev || (r2.rc.usesAtomics && (res.acc.stamp 0).syncTaint) } }
-    else r2) = r3 at hr3_eq hpost
-  cases haa : r3.addAll (res.acc.stamp 0).fs with
-  | error e => rw [haa] at hpost; cases hpost
-  | ok r4 =>
-    rw [haa] at hpost
-    simp only [Except.ok.injEq, Prod.mk.injEq] at hpost
-    obtain ⟨rfl, rfl⟩ := hpost
-    have hd3 : DefOK P r3 := by intro k g hk hd; rw [hr3_eq.1] at hk; exact hd0 k g hk hd
-    have hp3 : PendingFndOK P r3 := by intro f hf; exact hp0 f (hr3_eq.2.1 ▸ hf)
-    obtain ⟨hd4, hp4⟩ := addAll_fnd_inv hR hd3 hp3 hfs1 haa
-    exact ⟨hd4, hp4, ths_setBang_ok hth0 j hres0.2,
-           by unfold WwOK StWwOK; rw [addAll_rd haa, hr3_eq.2.2]; exact hww0⟩
+  unfold actRun at hact; dsimp only at hact
+  let acc0 : Acc :=
+    { nan := r0.nan, rt := r0.rt, lvl := r0.mwLvl, awr := r0.awr, ovf := r0.ovf,
+      frees := r0.frees, emu64 := r0.emu64, oobw := r0.oobw, tex := r0.tex, dx := r0.dx,
+      lin := if r0.init then 0 else st0.tg + 1, epoch := r0.epoch, epDev := r0.epDev, epTg := r0.epTg,
+      tr := r0.tr.map (·.segment) }
+  have hres := FinderSoundFnext.fnext_resOK hR c { s with lazy := false } r0.ms acc0 hs (fun _ hm => by simp [acc0] at hm)
+  obtain ⟨rfl, hd', hp', hww'⟩ := actRunPost_pres (r0 := { r0 with ms := {} })
+    (I := fun r' => DefOK P r' ∧ PendingFndOK P r' ∧ WwOK r')
+    (fun r3 r4 ⟨hf, hpe, hww, _⟩ haa => by
+      have hd3 : DefOK P r3 := fun k g hk hd => hr0 k g (hf ▸ hk) hd
+      have hp3 : PendingFndOK P r3 := fun f hfm => hp0 f (hpe ▸ hfm)
+      obtain ⟨hd4, hp4⟩ := addAll_fnd_inv hR hd3 hp3 (stamp_fndOK (l := 0) hR hres.1) haa
+      exact ⟨hd4, hp4, by unfold WwOK StWwOK; rw [addAll_rd haa, hww]; exact hww0⟩) hact
+  exact ⟨hd', hp', ths_setBang_ok hth0 j hres.2, hww'⟩
 
-private theorem actRun_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
-    (s : FT) (st0 : GSt) (r0 : Run) (j : Nat) {st' : GSt} {r' : Run}
-    (hd0 : DefOK P r0) (hp0 : PendingFndOK P r0) (hth0 : ThsOK P st0) (hs : PendAtOK P s) (hww0 : WwOK r0)
-    (hact : actRun c j s st0 r0 = Except.ok (st', r')) :
-    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' := by
-  unfold actRun at hact
-  refine actRunPost_defOK hR (r0 := { r0 with ms := {} }) hd0 hp0 hth0 hww0 ?_ hact
-  exact fnext_resOK hR c _ _ _ hs (fun _ hm => by simp at hm)
+private theorem actRun_hz_mono {c : Cfg} (s : FT) (st0 : GSt) (r0 : Run) (j : Nat) {st' : GSt} {r' : Run}
+    (hv0 : HzValid r0.hz) (hact : actRun c j s st0 r0 = .ok (st', r')) :
+    HzValid r'.hz ∧ HzMono r0.hz r'.hz := by
+  unfold actRun at hact; dsimp only at hact
+  obtain ⟨_, h⟩ := actRunPost_pres (r0 := { r0 with ms := {} }) (res := _)
+    (I := fun r' => HzValid r'.hz ∧ HzMono r0.hz r'.hz)
+    (fun r3 r4 ⟨_, _, _, hhz⟩ haa => by
+      have hf := addAll_hz_fields haa; rw [hhz] at hf
+      exact ⟨hzValid_of_fields hv0 hf.1 hf.2.1 hf.2.2, hzMono_of_fields hv0.1 hf.1 hf.2.1 hf.2.2⟩) hact
+  exact h
 
-private theorem except_bind_ok {ε α β} (a : α) (f : α → Except ε β) :
-    Except.bind (.ok a) f = f a := rfl
-
-private theorem except_bind_err {ε α β} (e : ε) (f : α → Except ε β) :
-    Except.bind (.error e) f = .error e := rfl
-
-private theorem act_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt} {r : Run}
-    {j : Nat} {st' : GSt} {r' : Run}
-    (hr : DefOK P r) (hp : PendingFndOK P r) (hth : ThsOK P st) (hww : WwOK r)
-    (ha : act c st r j = .ok (st', r')) :
-    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' := by
-  have hyj : YieldOK P st.ths[j]! := ths_getBang_ok hth j
-  have hth_clr : ThsOK P { st with ths := st.ths.set! j default } :=
-    ths_setBang_ok hth j YieldOK.default_ok
-  unfold act at ha
-  dsimp only at ha
-  simp only [bind, pure, Except.pure] at ha
+private theorem act_pres {I : GSt → Run → Prop} {J : FT → Prop} {Y : Group.Yield FT Mem → Prop}
+    {c : Cfg} {st st' : GSt} {r r' : Run} {j : Nat}
+    (hy : Y st.ths[j]!)
+    (hclr : I { st with ths := st.ths.set! j default } r)
+    (hcur : ∀ s1 r1, I s1 r1 → I { s1 with cur := j } r1)
+    (htens : ∀ s s1 st1 r1, J s → I { st with ths := st.ths.set! j default } r →
+      tensorStep c { st with ths := st.ths.set! j default } r j s = .ok (s1, st1, r1) → I st1 r1 ∧ J s1)
+    (hfence_y : ∀ fl o sc s, Y (.fence fl o sc s) → J s)
+    (hload_y : ∀ l n line s k, Y (.load l n line s k) → J s ∧ ∀ ft bs, J ft → J (k ft bs))
+    (hstore_y : ∀ l bs line s, Y (.store l bs line s) → J s)
+    (hatom_y : ∀ l n u o sc line s k, Y (.atomic l n u o sc line s k) → J s ∧ ∀ ft bs, J ft → J (k ft bs))
+    (hfault_y : ∀ f line s, Y (.fault f line s) → J s)
+    (hJ_pend : ∀ ft1 ft2, ft1.pendAt = ft2.pendAt → J ft2 → J ft1)
+    (hset : ∀ st1 r1 ft1, I st1 r1 → J ft1 → I { st1 with ths := st1.ths.set! j (.done ft1) } r1)
+    (hstop : ∀ st1 r1 ft1 msg, I st1 r1 → J ft1 →
+      I { st1 with ths := st1.ths.set! j (.done (unseg ft1)) } { r1 with stopped := some msg, done := true })
+    (hsyncF : ∀ st1 r1 sem, I st1 r1 → I st1 { r1 with rd := r1.rd.syncFence j sem })
+    (hsyncA : ∀ st1 r1 key ak sem, I st1 r1 → I st1 { r1 with rd := r1.rd.syncAtomic j key ak sem })
+    (hml : ∀ st1 r1 r2 l n why bs, I st1 r1 → r1.memLoad st1.mem l n why = .ok (r2, bs) → I st1 r2)
+    (hms : ∀ st1 r1 r2 m2 l bs why, I st1 r1 → r1.memStore st1.mem l bs why = .ok (r2, m2) → I { st1 with mem := m2 } r2)
+    (hdev : ∀ st1 r1 alloc lo hi, I st1 r1 → I st1 (r1.recordDevRead st1.mem alloc lo hi))
+    (hacc : ∀ st1 r1 r2 s1 s2 l n w at_ line, I st1 r1 → J s1 →
+      r1.access j s1 l n w at_ line st1.mem = .ok (r2, s2) → I st1 r2 ∧ J s2)
+    (hrun : ∀ s1 st1 r1 st2 r2, I st1 r1 → J s1 → actRun c j s1 st1 r1 = .ok (st2, r2) → I st2 r2)
+    (ha : act c st r j = .ok (st', r')) : I st' r' := by
+  unfold act at ha; dsimp only at ha; simp only [pure, Except.pure] at ha
   cases hthj : st.ths[j]! with
-  | fence _ _ _ s =>
-    rw [hthj] at ha hyj; dsimp only at ha
+  | fence fl o sc s =>
+    rw [hthj] at ha hy; dsimp only at ha
+    have hjs := hfence_y fl o sc s hy
     split at ha
-    · cases hts : tensorStep c { st with ths := st.ths.set! j default } r j s with
-      | error e => rw [hts, except_bind_err] at ha; cases ha
-      | ok tres =>
-        rw [hts, except_bind_ok] at ha
-        obtain ⟨s1, st1, r1⟩ := tres
-        obtain ⟨hd1, hp1, hs1, hths1, hww1⟩ := tensorStep_defOK hR hr hp hyj hww hts
-        have hth1 : ThsOK P st1 := fun y hy => hth_clr y (hths1 ▸ hy)
-        dsimp only at ha
-        split at ha
-        · cases ha; exact ⟨hd1, hp1, ths_setBang_ok hth1 j hs1, hww1⟩
-        · exact actRun_defOK hR s1 { st1 with cur := j } r1 j hd1 hp1 hth1 hs1 hww1 ha
+    · sem_bind_cases ha with tres hts; rcases tres with ⟨s1, st1, r1⟩
+      obtain ⟨hI1, hJ1⟩ := htens s s1 st1 r1 hjs hclr hts
+      split at ha
+      · cases ha; exact hset st1 r1 s1 hI1 hJ1
+      · exact hrun s1 { st1 with cur := j } r1 st' r' (hcur st1 r1 hI1) hJ1 ha
     · cases hf : s.fence with
-      | none =>
-        rw [hf] at ha; dsimp only at ha
-        exact actRun_defOK hR { s with fence := none }
-          { st with ths := st.ths.set! j default, cur := j } r j hr hp hth_clr hyj hww ha
-      | some sem =>
-        rw [hf] at ha; dsimp only at ha
-        exact actRun_defOK hR { s with fence := none }
-          { st with ths := st.ths.set! j default, cur := j }
-          { r with rd := r.rd.syncFence j sem } j hr hp hth_clr hyj
-          (by unfold WwOK StWwOK; rw [syncFence_ww]; exact hww) ha
+      | none => rw [hf] at ha; exact hrun { s with fence := none } _ _ _ _ (hcur _ _ hclr) (hJ_pend { s with fence := none } s rfl hjs) ha
+      | some sem => rw [hf] at ha; exact hrun { s with fence := none } _ _ _ _ (hcur _ _ (hsyncF _ _ sem hclr)) (hJ_pend { s with fence := none } s rfl hjs) ha
   | load l n line s k =>
-    rw [hthj] at ha hyj; dsimp only at ha
-    cases hml : r.memLoad st.mem l n (fun _ => "shared load fault") with
-    | error e => rw [hml, except_bind_err] at ha; cases ha
-    | ok ml =>
-      rw [hml, except_bind_ok] at ha
-      have hml_eq := memLoad_pres hml
-      have hml_rd := memLoad_rd hml
-      have hd1 : DefOK P ml.1 := by intro k g hk hd; rw [hml_eq.1] at hk; exact hr k g hk hd
-      have hp1 : PendingFndOK P ml.1 := by intro f hf; exact hp f (hml_eq.2.1 ▸ hf)
-      have hww1 : WwOK ml.1 := by unfold WwOK; rw [hml_rd]; exact hww
-      have hpost : ∀ (r1 : Run) (s1 : FT),
-          (Except.bind (r1.access j s1 l n false false line st.mem) fun ar =>
-            actRun c j (k ar.2 ml.2) { st with ths := st.ths.set! j default, cur := j } ar.1)
-          = Except.ok (st', r') → DefOK P r1 → PendingFndOK P r1 → WwOK r1 → PendAtOK P s1 →
-          DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' := by
-        intro r1 s1 h1 hdr1 hpr1 hwwr1 hs1
-        cases hacc : r1.access j s1 l n false false line st.mem with
-        | error e => rw [hacc, except_bind_err] at h1; cases h1
-        | ok ar =>
-          rw [hacc, except_bind_ok] at h1
-          obtain ⟨hd2, hp2, hpa2, hww2⟩ := access_fnd_defOK hR hdr1 hpr1 hwwr1 hacc
-          exact actRun_defOK hR (k ar.2 ml.2) { st with ths := st.ths.set! j default, cur := j } ar.1 j
-            hd2 hp2 hth_clr (hyj.2 ar.2 ml.2 (PendAtOK.of_eq hpa2 hs1)) hww2 h1
-      cases hnan : s.nanLd with
-      | none => rw [hnan] at ha; dsimp only at ha; rw [except_bind_ok] at ha; exact hpost ml.1 s ha hd1 hp1 hww1 hyj.1
-      | some ty =>
-        rw [hnan] at ha; dsimp only at ha
-        have hrec := recordDevRead_pres ml.1 st.mem l.alloc (l.off - 3) (l.off + n + 3)
-        have hd1' : DefOK P (ml.1.recordDevRead st.mem l.alloc (l.off - 3) (l.off + n + 3)) := by
-          intro k g hk hd; rw [hrec.1] at hk; exact hd1 k g hk hd
-        have hp1' : PendingFndOK P (ml.1.recordDevRead st.mem l.alloc (l.off - 3) (l.off + n + 3)) := by
-          intro f hf; exact hp1 f (hrec.2.1 ▸ hf)
-        have hww1' : WwOK (ml.1.recordDevRead st.mem l.alloc (l.off - 3) (l.off + n + 3)) := by
-          unfold WwOK; rw [hrec.2.2.1]; exact hww1
-        split at ha
-        · rw [except_bind_err] at ha; cases ha
-        · rw [except_bind_ok] at ha; exact hpost _ _ ha hd1' hp1' hww1' hyj.1
-        · rw [except_bind_ok] at ha; exact hpost _ _ ha hd1' hp1' hww1' hyj.1
+    rw [hthj] at ha hy; dsimp only at ha
+    obtain ⟨hjs, hk⟩ := hload_y l n line s k hy
+    sem_bind_cases ha with ml hml1
+    have hI1 := hml { st with ths := st.ths.set! j default } r ml.1 l n _ ml.2 hclr hml1
+    cases hnan : s.nanLd with
+    | none =>
+      rw [hnan] at ha; dsimp only at ha
+      sem_bind_cases ha with rs hrs; cases hrs
+      obtain ⟨ar, hacc1, ha⟩ := ha
+      obtain ⟨hI2, hJ2⟩ := hacc { st with ths := st.ths.set! j default } ml.1 ar.1 s ar.2 l n false false line hI1 hjs hacc1
+      exact hrun (k ar.2 ml.2) { st with ths := st.ths.set! j default, cur := j } ar.1 st' r' (hcur _ ar.1 hI2) (hk ar.2 ml.2 hJ2) ha
+    | some ty =>
+      rw [hnan] at ha; dsimp only at ha
+      have hI1' := hdev { st with ths := st.ths.set! j default } ml.1 l.alloc (l.off - 3) (l.off + n + 3) hI1
+      cases hnb : nanBits c.env.layout ty l.off _ with
+      | none => rw [hnb] at ha; sem_bind_cases ha with u hu; cases hu
+      | some b =>
+        rw [hnb] at ha
+        cases b with
+        | false =>
+          sem_bind_cases ha with rs hrs; cases hrs
+          obtain ⟨ar, hacc1, ha⟩ := ha
+          obtain ⟨hI2, hJ2⟩ := hacc { st with ths := st.ths.set! j default } _ ar.1 { s with nanLd := none } ar.2 l n false false line
+            hI1' (hJ_pend { s with nanLd := none } s rfl hjs) hacc1
+          exact hrun (k ar.2 ml.2) { st with ths := st.ths.set! j default, cur := j } ar.1 st' r' (hcur _ ar.1 hI2) (hk ar.2 ml.2 hJ2) ha
+        | true =>
+          sem_bind_cases ha with rs hrs; cases hrs
+          obtain ⟨ar, hacc1, ha⟩ := ha
+          let s1 : FT := { s with nanLd := none, sh := { s.sh with regs := s.sh.regs.modify s.g.t.pending Shd.approx } }
+          obtain ⟨hI2, hJ2⟩ := hacc { st with ths := st.ths.set! j default } _ ar.1 s1 ar.2 l n false false line
+            hI1' (hJ_pend s1 s rfl hjs) hacc1
+          exact hrun (k ar.2 ml.2) { st with ths := st.ths.set! j default, cur := j } ar.1 st' r' (hcur _ ar.1 hI2) (hk ar.2 ml.2 hJ2) ha
   | store l bs line s =>
-    rw [hthj] at ha hyj; dsimp only at ha
-    cases hms : r.memStore st.mem l bs (fun _ => "shared store fault") with
-    | error e => rw [hms, except_bind_err] at ha; cases ha
-    | ok ms =>
-      rw [hms, except_bind_ok] at ha
-      have hms_eq := memStore_pres hms
-      have hms_rd := memStore_rd hms
-      have hd1 : DefOK P ms.1 := by intro k g hk hd; rw [hms_eq.1] at hk; exact hr k g hk hd
-      have hp1 : PendingFndOK P ms.1 := by intro f hf; exact hp f (hms_eq.2.1 ▸ hf)
-      have hww1 : WwOK ms.1 := by unfold WwOK; rw [hms_rd]; exact hww
-      cases hacc : ms.1.access j s l bs.size true false line ms.2 with
-      | error e => rw [hacc, except_bind_err] at ha; cases ha
-      | ok ar =>
-        rw [hacc, except_bind_ok] at ha
-        obtain ⟨hd2, hp2, hpa2, hww2⟩ := access_fnd_defOK hR hd1 hp1 hww1 hacc
-        exact actRun_defOK hR ar.2 { st with ths := st.ths.set! j default, mem := ms.2, cur := j } ar.1 j
-          hd2 hp2 hth_clr (PendAtOK.of_eq hpa2 hyj) hww2 ha
-  | atomic l n upd _ _ line s k =>
-    rw [hthj] at ha hyj; dsimp only at ha
-    cases hml : r.memLoad st.mem l n (fun _ => "atomic fault") with
-    | error e => rw [hml, except_bind_err] at ha; cases ha
-    | ok ml =>
-      rw [hml, except_bind_ok] at ha
-      have hml_eq := memLoad_pres hml
-      have hml_rd := memLoad_rd hml
-      have hd1 : DefOK P ml.1 := by intro k g hk hd; rw [hml_eq.1] at hk; exact hr k g hk hd
-      have hp1 : PendingFndOK P ml.1 := by intro f hf; exact hp f (hml_eq.2.1 ▸ hf)
-      have hww1 : WwOK ml.1 := by unfold WwOK; rw [hml_rd]; exact hww
-      cases hpA : s.pendAt with
-      | none => rw [hpA] at ha; cases ha
-      | some p =>
-        rw [hpA] at ha; dsimp only at ha
-        have hsp_ok : ∀ rt, PendAtOK P { s with pendAt := some p, rtaint := rt } := by
-          intro rt q hq; exact hyj.1 q (hpA.trans hq)
-        cases hupd : upd ml.2 with
-        | none =>
-          rw [hupd] at ha
-          have hne : (RaceDet.AKind.load == .rmw) = false := rfl
-          rw [hne, Bool.false_and, Bool.or_false] at ha
-          let r_rd := { ml.1 with rd := ml.1.rd.syncAtomic j (if l.space == 3 then ml.1.rd.tg + 1 else 0, l.alloc, l.off) .load p.sem }
-          have hd1_rd : DefOK P r_rd := hd1
-          have hp1_rd : PendingFndOK P r_rd := hp1
-          have hww1_rd : WwOK r_rd := by unfold WwOK StWwOK; dsimp only [r_rd]; rw [syncAtomic_ww]; exact hww1
-          cases hacc : r_rd.access j { s with pendAt := some p, rtaint := p.taint } l n false true line st.mem with
-          | error e =>
-            dsimp only [r_rd] at hacc
-            rw [hacc, except_bind_err] at ha; cases ha
-          | ok ar =>
-            dsimp only [r_rd] at hacc
-            rw [hacc, except_bind_ok] at ha
-            obtain ⟨hd2, hp2, hpa2, hww2⟩ := access_fnd_defOK hR hd1_rd hp1_rd hww1_rd hacc
-            exact actRun_defOK hR (k ar.2 ml.2) { st with ths := st.ths.set! j default, cur := j } ar.1 j
-              hd2 hp2 hth_clr (hyj.2 ar.2 ml.2 (PendAtOK.of_eq hpa2 (hsp_ok _))) hww2 ha
-        | some nw =>
-          rw [hupd] at ha; dsimp only at ha
-          split at ha
-          · cases ha
-          · let r_rd := { ml.1 with rd := ml.1.rd.syncAtomic j (if l.space == 3 then ml.1.rd.tg + 1 else 0, l.alloc, l.off) (if p.storeOnly then .store else .rmw) p.sem }
-            have hww1_rd : WwOK r_rd := by unfold WwOK StWwOK; dsimp only [r_rd]; rw [syncAtomic_ww]; exact hww1
-            cases hms : r_rd.memStore st.mem l nw (fun _ => "atomic fault") with
-            | error e =>
-              dsimp only [r_rd] at hms
-              rw [hms, except_bind_err] at ha; cases ha
-            | ok ms =>
-              dsimp only [r_rd] at hms
-              rw [hms, except_bind_ok] at ha
-              have hms_eq := memStore_pres hms
-              have hms_rd := memStore_rd hms
-              have hd1' : DefOK P ms.1 := by intro k g hk hd; rw [hms_eq.1] at hk; exact hd1 k g hk hd
-              have hp1' : PendingFndOK P ms.1 := by intro f hf; exact hp1 f (hms_eq.2.1 ▸ hf)
-              have hww1' : WwOK ms.1 := by unfold WwOK; rw [hms_rd]; exact hww1_rd
-              cases hacc : ms.1.access j { s with pendAt := some p, rtaint := p.taint || ((if p.storeOnly then RaceDet.AKind.store else .rmw) == .rmw && p.cmpTaint) } l n true true line ms.2 with
-              | error e =>
-                rw [hacc, except_bind_err] at ha; cases ha
-              | ok ar =>
-                rw [hacc, except_bind_ok] at ha
-                obtain ⟨hd2, hp2, hpa2, hww2⟩ := access_fnd_defOK hR hd1' hp1' hww1' hacc
-                exact actRun_defOK hR (k ar.2 ml.2) { st with ths := st.ths.set! j default, mem := ms.2, cur := j } ar.1 j
-                  hd2 hp2 hth_clr (hyj.2 ar.2 ml.2 (PendAtOK.of_eq hpa2 (hsp_ok _))) hww2 ha
+    rw [hthj] at ha hy; dsimp only at ha
+    sem_bind_cases ha with ms hms1
+    obtain ⟨ar, hacc1, ha⟩ := ha
+    obtain ⟨hI2, hJ2⟩ := hacc { st with ths := st.ths.set! j default, mem := ms.2 } ms.1 ar.1 s ar.2 l bs.size true false line
+      (hms _ r ms.1 ms.2 l bs _ hclr hms1) (hstore_y l bs line s hy) hacc1
+    exact hrun ar.2 _ ar.1 st' r' (hcur _ ar.1 hI2) hJ2 ha
+  | atomic l n upd o sc line s k =>
+    rw [hthj] at ha hy; dsimp only at ha
+    obtain ⟨hjs, hk⟩ := hatom_y l n upd o sc line s k hy
+    sem_bind_cases ha with ml hml1
+    have hI1 := hml _ r ml.1 l n _ ml.2 hclr hml1
+    cases hpA : s.pendAt with
+    | none => rw [hpA] at ha; cases ha
+    | some p =>
+      rw [hpA] at ha; dsimp only at ha
+      cases hupd : upd ml.2 with
+      | none =>
+        rw [hupd] at ha; dsimp only at ha
+        sem_bind_cases ha with ar hacc1
+        let st1 : GSt := { st with ths := st.ths.set! j default }
+        let key := (if l.space == 3 then ml.1.rd.tg + 1 else 0, l.alloc, l.off)
+        let r1 : Run := { ml.1 with rd := ml.1.rd.syncAtomic j key .load p.sem }
+        let s1 : FT := { s with pendAt := some p, rtaint := p.taint || (RaceDet.AKind.load == .rmw && p.cmpTaint) }
+        obtain ⟨hI2, hJ2⟩ := hacc st1 r1 ar.1 s1 ar.2 l n false true line (hsyncA st1 ml.1 key .load p.sem hI1) (hJ_pend s1 s hpA.symm hjs) hacc1
+        exact hrun (k ar.2 ml.2) { st1 with cur := j } ar.1 st' r' (hcur st1 ar.1 hI2) (hk ar.2 ml.2 hJ2) ha
+      | some nw =>
+        rw [hupd] at ha; dsimp only at ha
+        split at ha
+        · cases ha
+        · sem_bind_cases ha with ms hms1
+          obtain ⟨ar, hacc1, ha⟩ := ha
+          let st1 : GSt := { st with ths := st.ths.set! j default }
+          let kind : RaceDet.AKind := if p.storeOnly then .store else .rmw
+          let key := (if l.space == 3 then ml.1.rd.tg + 1 else 0, l.alloc, l.off)
+          let r1 : Run := { ml.1 with rd := ml.1.rd.syncAtomic j key kind p.sem }
+          let s1 : FT := { s with pendAt := some p, rtaint := p.taint || (kind == .rmw && p.cmpTaint) }
+          have hmsI : I { st1 with mem := ms.2 } ms.1 := hms st1 r1 ms.1 ms.2 l nw _ (hsyncA st1 ml.1 key kind p.sem hI1) hms1
+          obtain ⟨hI2, hJ2⟩ := hacc { st1 with mem := ms.2 } ms.1 ar.1 s1 ar.2 l n true true line hmsI (hJ_pend s1 s hpA.symm hjs) hacc1
+          exact hrun (k ar.2 ml.2) { st1 with mem := ms.2, cur := j } ar.1 st' r' (hcur _ ar.1 hI2) (hk ar.2 ml.2 hJ2) ha
   | fault f line s =>
-    rw [hthj] at ha hyj
+    rw [hthj] at ha hy
     cases f with
     | unsupported w =>
-      dsimp only at ha
-      split at ha
-      · cases ha; exact ⟨hr, hp, ths_setBang_ok hth_clr j (PendAtOK.of_eq (unseg_pendAt s) hyj), hww⟩
+      dsimp only at ha; split at ha
+      · cases ha; exact hstop _ _ s _ hclr (hfault_y _ _ s hy)
       · cases ha
     | _ => cases ha
   | coll _ _ _ _ _ _ | barrier _ _ _ _ | spin _ _ _ _ | done _ => simp only [hthj] at ha; cases ha
+
+private theorem act_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt} {r : Run} {j : Nat}
+    {st' : GSt} {r' : Run}
+    (hr : DefOK P r) (hp : PendingFndOK P r) (hth : ThsOK P st) (hww : WwOK r)
+    (ha : act c st r j = .ok (st', r')) :
+    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' :=
+  act_pres (I := fun s x => DefOK P x ∧ PendingFndOK P x ∧ ThsOK P s ∧ WwOK x) (J := PendAtOK P) (Y := YieldOK P)
+    (ths_getBang_ok hth j) ⟨hr, hp, ths_setBang_ok hth j PendAtOK.default_ok, hww⟩
+    (fun _ _ h => h)
+    (fun s _ _ _ hjs ⟨hd0, hp0, hth0, hww0⟩ hts => by
+      obtain ⟨hd1, hp1, hpa1, hths1, hww1⟩ := tensorStep_defOK hR hd0 hp0 hjs hww0 hts
+      exact ⟨⟨hd1, hp1, fun y hy => hth0 y (hths1 ▸ hy), hww1⟩, hpa1⟩)
+    (fun _ _ _ _ hy => hy) (fun _ _ _ _ _ hy => hy) (fun _ _ _ _ hy => hy)
+    (fun _ _ _ _ _ _ _ _ hy => hy) (fun _ _ _ hy => hy) (fun _ _ h => PendAtOK.of_eq h)
+    (fun _ _ _ ⟨hd0, hp0, hth0, hww0⟩ hft => ⟨hd0, hp0, ths_setBang_ok hth0 j hft, hww0⟩)
+    (fun _ _ _ _ ⟨hd0, hp0, hth0, hww0⟩ hft => ⟨hd0, hp0, ths_setBang_ok hth0 j (PendAtOK.of_eq (unseg_pendAt _) hft), hww0⟩)
+    (fun _ _ _ ⟨hd0, hp0, hth0, hww0⟩ => ⟨hd0, hp0, hth0, by unfold WwOK StWwOK; rw [syncFence_ww]; exact hww0⟩)
+    (fun _ _ _ _ _ ⟨hd0, hp0, hth0, hww0⟩ => ⟨hd0, hp0, hth0, by unfold WwOK StWwOK; rw [syncAtomic_ww]; exact hww0⟩)
+    (fun _ _ _ _ _ _ _ ⟨hd0, hp0, hth0, hww0⟩ hml => by
+      have hp' := memLoad_pres hml
+      exact ⟨fun k g hk hdef => hd0 k g (hp'.1 ▸ hk) hdef, fun f hf => hp0 f (hp'.2.1 ▸ hf), hth0,
+             by unfold WwOK; rw [hp'.2.2.2.2]; exact hww0⟩)
+    (fun _ _ _ _ _ _ _ ⟨hd0, hp0, hth0, hww0⟩ hms => by
+      have hp' := memStore_pres hms
+      exact ⟨fun k g hk hdef => hd0 k g (hp'.1 ▸ hk) hdef, fun f hf => hp0 f (hp'.2.1 ▸ hf), hth0,
+             by unfold WwOK; rw [hp'.2.2.2.2]; exact hww0⟩)
+    (fun st1 r1 alloc lo hi ⟨hd0, hp0, hth0, hww0⟩ => by
+      have hp' := recordDevRead_pres r1 st1.mem alloc lo hi
+      exact ⟨fun k g hk hdef => hd0 k g (hp'.1 ▸ hk) hdef, fun f hf => hp0 f (hp'.2.1 ▸ hf), hth0,
+             by unfold WwOK; rw [hp'.2.2.1]; exact hww0⟩)
+    (fun _ _ _ _ _ _ _ _ _ _ ⟨hd0, hp0, hth0, hww0⟩ hjs hacc => by
+      obtain ⟨hd1, hp1, hpa1, hww1⟩ := access_fnd_defOK hR hd0 hp0 hww0 hacc
+      exact ⟨⟨hd1, hp1, hth0, hww1⟩, PendAtOK.of_eq hpa1 hjs⟩)
+    (fun _ _ _ _ _ ⟨hd0, hp0, hth0, hww0⟩ hjs hrun => actRun_defOK hR _ _ _ j hd0 hp0 hth0 hjs hww0 hrun) ha
+
+private theorem act_hz_mono {c : Cfg} {st : GSt} {r : Run} {j : Nat} {st' : GSt} {r' : Run}
+    (hv : HzValid r.hz) (ha : act c st r j = .ok (st', r')) :
+    HzValid r'.hz ∧ HzMono r.hz r'.hz :=
+  act_pres (I := fun _ x => HzValid x.hz ∧ HzMono r.hz x.hz) (J := fun _ => True) (Y := fun _ => True)
+    trivial ⟨hv, HzMono.refl hv.1⟩ (fun _ _ h => h)
+    (fun _ _ _ _ _ ⟨hv0, hm0⟩ hts => let ⟨hv1, hm1⟩ := tensorStep_hz_mono hv0 hts; ⟨⟨hv1, hm0.trans hm1⟩, trivial⟩)
+    (fun _ _ _ _ _ => trivial) (fun _ _ _ _ _ _ => ⟨trivial, fun _ _ _ => trivial⟩) (fun _ _ _ _ _ => trivial)
+    (fun _ _ _ _ _ _ _ _ _ => ⟨trivial, fun _ _ _ => trivial⟩) (fun _ _ _ _ => trivial) (fun _ _ _ _ => trivial)
+    (fun _ _ _ h _ => h) (fun _ _ _ _ h _ => h) (fun _ _ _ h => h) (fun _ _ _ _ _ h => h)
+    (fun _ _ _ _ _ _ _ ⟨hv0, hm0⟩ hml => by have h := (memLoad_pres hml).2.2.2.1; rw [h]; exact ⟨hv0, hm0⟩)
+    (fun _ _ _ _ _ _ _ ⟨hv0, hm0⟩ hms => by have h := (memStore_pres hms).2.2.2.1; rw [h]; exact ⟨hv0, hm0⟩)
+    (fun st1 r1 alloc lo hi ⟨hv0, hm0⟩ => by have h := (recordDevRead_pres r1 st1.mem alloc lo hi).2.2.2; rw [h]; exact ⟨hv0, hm0⟩)
+    (fun _ _ _ _ _ _ _ _ _ _ ⟨hv0, hm0⟩ _ hacc =>
+      let ⟨_, _, hv1, hm1⟩ := access_hzRec hv0 hacc; ⟨⟨hv1, hm0.trans hm1⟩, trivial⟩)
+    (fun _ _ _ _ _ ⟨hv0, hm0⟩ _ hrun =>
+      let ⟨hv1, hm1⟩ := actRun_hz_mono _ _ _ j hv0 hrun; ⟨hv1, hm0.trans hm1⟩) ha
 
 private theorem tensorFire_pres {I : GSt → Run → Prop} {c : Cfg} {st : GSt} {r : Run}
     {st' : GSt} {r' : Run}
@@ -3520,215 +2099,184 @@ private theorem tensorFire_pres {I : GSt → Run → Prop} {c : Cfg} {st : GSt} 
       tensorRun c st0 r0 js site = .ok (st1, r1) → I st1 r1)
     (hfire : tensorFire c st r = .ok (some (st', r'))) :
     I st' r' := by
-  unfold tensorFire at hfire
-  dsimp only at hfire
-  simp only [bind, Except.bind, pure, Except.pure] at hfire
+  unfold tensorFire at hfire; dsimp only at hfire
+  simp only [pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at hfire
   generalize ((List.range st.ths.size).filter fun x => st.ths[x]!.isColl) = colls at hfire
   generalize (colls.filter fun j => st.ths[j]!.state.tens && wholeRun c st.ths[j]!.state) = whole at hfire
   cases hw : !whole.isEmpty with
   | true =>
     simp only [hw, ↓reduceIte] at hfire
-    cases hne : (whole.length != colls.length) with
-    | true => simp only [hne, ↓reduceIte, throw, throwThe, MonadExceptOf.throw] at hfire; cases hfire
-    | false =>
-      simp only [hne, Bool.false_eq_true, ↓reduceIte] at hfire
-      cases htu : tensorUniform st r _ _ _ with
-      | error e => rw [htu] at hfire; cases hfire
-      | ok uo =>
-        rw [htu] at hfire
-        cases uo with
-        | some r1 =>
-          simp only [Except.ok.injEq, Option.some.injEq, Prod.mk.injEq] at hfire
-          obtain ⟨rfl, rfl⟩ := hfire
-          exact hunif st r r1 _ _ _ hI htu
-        | none =>
-          cases htr : tensorRun c st r _ _ with
-          | error e => rw [htr] at hfire; cases hfire
-          | ok tr =>
-            rw [htr] at hfire
-            simp only [Except.ok.injEq, Option.some.injEq] at hfire
-            subst hfire
-            exact hrun st r st' r' _ _ hI htr
+    split at hfire
+    · cases hfire
+    · sem_bind_cases hfire with uo htu
+      cases uo with
+      | some r1 => cases hfire; exact hunif st r r' _ _ _ hI htu
+      | none => sem_bind_cases hfire with tr htr; cases hfire; exact hrun st r _ _ _ _ hI htr
   | false =>
     simp only [hw, Bool.false_eq_true, ↓reduceIte] at hfire
     rw [Std.Legacy.Range.forIn_eq_forIn_range'] at hfire
-    cases hfor : forIn (m := Except String)
-        (List.range' [0:(st.ths.size + SIMD - 1) / SIMD].start
-          [0:(st.ths.size + SIMD - 1) / SIMD].size
-          [0:(st.ths.size + SIMD - 1) / SIMD].step)
-        ((none : Option (Option (GSt × Run))), st, r, false, false) _ with
-    | error e => rw [hfor] at hfire; cases hfire
-    | ok res =>
-      rw [hfor] at hfire
-      have hres := forIn_except_list_yield_done
-        (fun stp : Option (Option (GSt × Run)) × GSt × Run × Bool × Bool =>
-          stp.1 = none ∧ I stp.2.1 stp.2.2.1)
-        (fun stp : Option (Option (GSt × Run)) × GSt × Run × Bool × Bool =>
-          stp.1.isSome ∧ ∀ st1 r1, stp.1 = some (some (st1, r1)) → I st1 r1)
-        _ (fun g stp hstp => by
-          rcases stp with ⟨ret, curSt, curR, a, o⟩
-          obtain ⟨rfl, hcur⟩ := hstp
+    sem_bind_cases hfire with res hfor
+    have hres := forIn_except_list_mem_yield_done
+      (fun stp : Option (Option (GSt × Run)) × GSt × Run × Bool × Bool => stp.1 = none ∧ I stp.2.1 stp.2.2.1)
+      (fun stp : Option (Option (GSt × Run)) × GSt × Run × Bool × Bool =>
+        stp.1.isSome ∧ ∀ st1 r1, stp.1 = some (some (st1, r1)) → I st1 r1)
+      _ _ ((none : Option (Option (GSt × Run))), st, r, false, false) res (fun g _ ⟨ret, curSt, curR, a, o⟩ ⟨hret, hcur⟩ => by
+        subst hret; dsimp only
+        cases bestSite curSt.ths (sgLanes st.ths.size g) with
+        | none => exact ⟨rfl, hcur⟩
+        | some site =>
           dsimp only
-          cases hbs : bestSite curSt.ths (sgLanes st.ths.size g) with
-          | none => exact ⟨rfl, hcur⟩
-          | some site =>
-            dsimp only
-            cases hall : !((collLanes curSt.ths (sgLanes st.ths.size g) site).map (·.1)).all (curSt.ths[·]!.state.tens) with
-            | true => simp only [↓reduceIte]; exact ⟨trivial, hcur⟩
-            | false =>
-              simp only [Bool.false_eq_true, ↓reduceIte]
-              cases ho : o with
-              | true => simp only [↓reduceIte]; trivial
-              | false =>
-                simp only [Bool.false_eq_true, ↓reduceIte]
-                cases htu : tensorUniform curSt curR ((collLanes curSt.ths (sgLanes st.ths.size g) site).map (·.1)) (sgLanes st.ths.size g) site with
-                | error _ => trivial
-                | ok uo =>
-                  dsimp only
-                  cases uo with
-                  | some r1 =>
-                    dsimp only
-                    refine ⟨rfl, fun _ _ he => ?_⟩
-                    cases he; exact hunif curSt curR r1 _ _ _ hcur htu
-                  | none =>
-                    dsimp only
-                    cases htr : tensorRun c curSt curR ((collLanes curSt.ths (sgLanes st.ths.size g) site).map (·.1)) site with
-                    | error _ => trivial
-                    | ok tr =>
-                      dsimp only
-                      have htrI := hrun curSt curR tr.1 tr.2 _ _ hcur htr
-                      cases hdn : tr.2.done with
-                      | true =>
-                        simp only [↓reduceIte]
-                        refine ⟨rfl, fun _ _ he => ?_⟩
-                        cases he; exact htrI
-                      | false =>
-                        simp only [Bool.false_eq_true, ↓reduceIte]
-                        exact ⟨trivial, htrI⟩)
-        _ ((none : Option (Option (GSt × Run))), st, r, false, false) res
-        ⟨rfl, hI⟩ hfor
-      rcases hres with ⟨hnone, hfin⟩ | ⟨_, hdone⟩
-      · simp only [hnone] at hfire
-        cases hres_a : res.2.2.2.1 with
-        | true =>
-          simp only [hres_a, ↓reduceIte, Except.ok.injEq, Option.some.injEq, Prod.mk.injEq] at hfire
-          obtain ⟨rfl, rfl⟩ := hfire
-          exact hfin
-        | false => simp only [hres_a, Bool.false_eq_true, ↓reduceIte] at hfire; cases hfire
-      · cases hres1 : res.1 with
-        | none => simp [hres1] at hfire; cases res.2.2.2.1 <;> simp_all
-        | some ret =>
-          simp only [hres1, Except.ok.injEq] at hfire
-          exact hdone st' r' (by rw [hres1, hfire])
+          refine ite_prop (ForInStepYD _ _) ⟨rfl, hcur⟩ (ite_prop (ForInStepYD _ _) (by simp only [ForInStepYD, except_bind_err]) ?_)
+          dsimp only [ForInStepYD]; simp only [bind, Except.bind]
+          cases htu : tensorUniform curSt curR _ _ _ with
+          | error _ => trivial
+          | ok uo =>
+            cases uo with
+            | some r1 => exact ⟨rfl, fun _ _ he => by cases he; exact hunif curSt curR r1 _ _ _ hcur htu⟩
+            | none =>
+              cases htr : tensorRun c curSt curR _ _ with
+              | error _ => trivial
+              | ok tr =>
+                have htrI := hrun curSt curR tr.1 tr.2 _ _ hcur htr
+                exact ite_prop (ForInStepYD _ _) ⟨rfl, fun _ _ he => by cases he; exact htrI⟩ ⟨rfl, htrI⟩)
+      ⟨rfl, hI⟩ hfor
+    rcases hres with ⟨hnone, hfin⟩ | ⟨_, hdone⟩
+    · simp only [hnone] at hfire; split at hfire
+      · cases hfire; exact hfin
+      · cases hfire
+    · cases hres1 : res.1 with
+      | none => simp [hres1] at hfire; cases res.2.2.2.1 <;> simp_all
+      | some ret => simp only [hres1, Except.ok.injEq] at hfire; exact hdone st' r' (by rw [hres1, hfire])
 
 private theorem tensorFire_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt} {r : Run}
     {st' : GSt} {r' : Run}
     (hr : DefOK P r) (hp : PendingFndOK P r) (hth : ThsOK P st) (hww : WwOK r)
     (hfire : tensorFire c st r = .ok (some (st', r'))) :
     DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' :=
-  tensorFire_pres (I := fun s x => DefOK P x ∧ PendingFndOK P x ∧ ThsOK P s ∧ WwOK x)
-    ⟨hr, hp, hth, hww⟩
+  tensorFire_pres (I := fun s x => DefOK P x ∧ PendingFndOK P x ∧ ThsOK P s ∧ WwOK x) ⟨hr, hp, hth, hww⟩
     (fun _ _ _ _ _ _ ⟨hd0, hp0, hth0, hww0⟩ htu => by
       obtain ⟨hd1, hp1, hrd1⟩ := tensorUniform_fnd_defOK hR hd0 hp0 htu
       exact ⟨hd1, hp1, hth0, by unfold WwOK; rw [hrd1]; exact hww0⟩)
-    (fun _ _ _ _ _ _ ⟨hd0, hp0, hth0, hww0⟩ htr => tensorRun_defOK hR hd0 hp0 hth0 hww0 htr)
-    hfire
+    (fun _ _ _ _ _ _ ⟨hd0, hp0, hth0, hww0⟩ htr => tensorRun_defOK hR hd0 hp0 hth0 hww0 htr) hfire
+
+private theorem tensorFire_hz_mono {c : Cfg} {st : GSt} {r : Run} {st' : GSt} {r' : Run}
+    (hv : HzValid r.hz) (hfire : tensorFire c st r = .ok (some (st', r'))) :
+    HzValid r'.hz ∧ HzMono r.hz r'.hz :=
+  tensorFire_pres (I := fun _ x => HzValid x.hz ∧ HzMono r.hz x.hz) ⟨hv, HzMono.refl hv.1⟩
+    (fun _ _ _ _ _ _ ⟨hvc, hmc⟩ htu =>
+      let hf := tensorUniform_hz htu
+      ⟨hzValid_of_fields hvc hf.1 hf.2.1 hf.2.2, hmc.trans (hzMono_of_fields hvc.1 hf.1 hf.2.1 hf.2.2)⟩)
+    (fun _ _ _ _ _ _ ⟨hvc, hmc⟩ htr => let ⟨hv1, hm1⟩ := tensorRun_hz_mono hvc htr; ⟨hv1, hmc.trans hm1⟩) hfire
+
+private theorem runTgIdle_pres {I : GSt → Run → Prop} {c : Cfg} {st : GSt} {r : Run} {step : TgStep}
+    (hI : I st r)
+    (htf : ∀ st1 r1, tensorFire c st r = .ok (some (st1, r1)) → I st1 r1)
+    (hsbc : ∀ r1, simdBarCheck st r = .ok r1 → I st r1)
+    (hfc : ∀ r1 st', I st r1 → fireColl c st = .ok st' → I st' { r1 with rd := fired (collMasks st) st' r1.rd })
+    (hfl : ∀ r1 r2, I st r1 → r1.flush = .ok r2 → I st r2)
+    (hfin : ∀ r1 r2, I st r1 → r1.finalize = .ok r2 → I st r2)
+    (hbc : ∀ r1, barrierCheck st r = .ok r1 → I st r1)
+    (hfb : ∀ r1 st' flags all waiting, I st r1 → Group.fireBarrier lazyNext st = .ok st' →
+      I st' { r1 with epoch := r1.epoch + 1, epDev := r1.epDev + (if all &&& 1 != 0 then 1 else 0),
+                      epTg := r1.epTg + (if all &&& 2 != 0 then 1 else 0),
+                      rd := r1.rd.barrier flags r1.rc.usesAtomics waiting all r1.rc.strict,
+                      tex := if all &&& 4 != 0 then r1.tex.clearRaces else r1.tex })
+    (hn : runTgIdle c st r = .ok step) : I (stepSt step) (stepRun step) := by
+  unfold runTgIdle at hn; simp only [pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at hn
+  split at hn
+  · sem_bind_cases hn with tfo htfc
+    cases tfo with
+    | some pair =>
+      cases hdone : pair.2.done <;> simp only [hdone, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq] at hn <;> (subst hn; exact htf pair.1 pair.2 htfc)
+    | none =>
+      cases hsbc1 : simdBarCheck st r with
+      | error _ => rw [hsbc1] at hn; cases hn
+      | ok r1 =>
+        rw [hsbc1] at hn; dsimp only [bind, Except.bind] at hn
+        have hI1 := hsbc r1 hsbc1
+        split at hn
+        · cases hn; exact hI1
+        · cases hfc1 : fireColl c st with
+          | ok st' => rw [hfc1] at hn; cases hn; exact hfc r1 st' hI1 hfc1
+          | error e => rw [hfc1] at hn; rcases e with ⟨e1, _⟩; cases e1 with | fault _ _ _ f => cases f <;> cases hn | _ => cases hn
+  · split at hn
+    · cases hn; exact hI
+    · split at hn
+      · cases hloop : (forIn (m := Except String) st.ths () _) with
+        | error _ => rw [hloop] at hn; cases hn
+        | ok _ =>
+          rw [hloop] at hn; simp only [except_bind_ok] at hn
+          sem_bind_cases hn with r1 hfl1
+          obtain ⟨r2, hfin1, hn⟩ := hn
+          cases hn; exact hfin r1 r2 (hfl r r1 hI hfl1) hfin1
+      · sem_bind_cases hn with r1 hbc1
+        have hI1 := hbc r1 hbc1
+        split at hn
+        · cases hn; exact hI1
+        · sem_bind_cases hn with r2 hfl1
+          have hI2 := hfl r1 r2 hI1 hfl1
+          cases hfb1 : Group.fireBarrier lazyNext st with
+          | ok st' => rw [hfb1] at hn; cases hn; exact hfb r2 st' _ _ _ hI2 hfb1
+          | error e => rw [hfb1] at hn; rcases e with ⟨e1, _⟩; cases e1 with | fault _ _ _ f => cases f <;> cases hn | _ => cases hn
 
 private theorem runTgIdle_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt} {r : Run} {step : TgStep}
     (hr : DefOK P r) (hp : PendingFndOK P r) (hth : ThsOK P st) (hww : WwOK r)
-    (hn : runTgIdle c st r = Except.ok step) :
-    DefOK P (stepRun step) ∧ PendingFndOK P (stepRun step) ∧ ThsOK P (stepSt step) ∧ WwOK (stepRun step) := by
-  unfold runTgIdle at hn
-  simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at hn
-  cases hc : st.ths.any (·.isColl) with
-  | true =>
-    simp only [hc, ↓reduceIte] at hn
-    cases htfc : tensorFire c st r with
-    | error e => rw [htfc] at hn; cases hn
-    | ok tfo =>
-      rw [htfc] at hn; dsimp only at hn
-      cases tfo with
-      | some pair =>
-        dsimp only at hn
-        have hpair := tensorFire_defOK hR hr hp hth hww htfc
-        cases hdn : pair.2.done with
-        | true => simp only [hdn, ↓reduceIte, Except.ok.injEq] at hn; subst hn; exact hpair
-        | false => simp only [hdn, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq] at hn; subst hn; exact hpair
-      | none =>
-        dsimp only at hn
-        cases hsbc : simdBarCheck st r with
-        | error e => rw [hsbc] at hn; cases hn
-        | ok r1 =>
-          rw [hsbc] at hn; dsimp only at hn
-          obtain ⟨hd1, hp1, hrd1⟩ := simdBarCheck_fnd_defOK hR hr hp hsbc
-          have hww1 : WwOK r1 := by unfold WwOK; rw [hrd1]; exact hww
-          cases hdn : r1.done with
-          | true => simp only [hdn, ↓reduceIte, Except.ok.injEq] at hn; subst hn; exact ⟨hd1, hp1, hth, hww1⟩
-          | false =>
-            simp only [hdn, Bool.false_eq_true, ↓reduceIte] at hn
-            cases hfc : fireColl c st with
-            | ok st' =>
-              rw [hfc] at hn; dsimp only at hn; cases hn
-              exact ⟨hd1, hp1, fireColl_thsOK hth hfc,
-                     by unfold WwOK StWwOK; dsimp only [stepRun]; rw [fired_ww, hrd1]; exact hww⟩
-            | error e =>
-              rw [hfc] at hn
-              rcases e with ⟨e1, e2⟩
-              cases e1 with
-              | fault _ _ _ f => cases f <;> cases hn
-              | _ => cases hn
-  | false =>
-    simp only [hc, Bool.false_eq_true, ↓reduceIte] at hn
-    cases hsp : st.ths.any (·.isSpin) with
-    | true => simp only [hsp, ↓reduceIte, Except.ok.injEq] at hn; subst hn; exact ⟨hr, hp, hth, hww⟩
-    | false =>
-      simp only [hsp, Bool.false_eq_true, ↓reduceIte] at hn
-      cases hd : st.ths.all (·.isDone) with
-      | true =>
-        simp only [hd, ↓reduceIte] at hn
-        cases hloop : forIn (m := Except String) st.ths PUnit.unit _ with
-        | error e => rw [hloop] at hn; cases hn
-        | ok _ =>
-          rw [hloop] at hn; dsimp only at hn
-          cases hfl : r.flush with
-          | error e => rw [hfl] at hn; cases hn
-          | ok r1 =>
-            rw [hfl] at hn; dsimp only at hn
-            obtain ⟨hd1, hp1, hww1⟩ := flush_fnd_defOK hR hr hp hww hfl
-            cases hfin : r1.finalize with
-            | error e => rw [hfin] at hn; cases hn
-            | ok r2 =>
-              rw [hfin] at hn; cases hn
-              obtain ⟨hd2, hp2, hww2⟩ := finalize_fnd_defOK hR hd1 hp1 hww1 hfin
-              exact ⟨hd2, hp2, hth, hww2⟩
-      | false =>
-        simp only [hd, Bool.false_eq_true, ↓reduceIte] at hn
-        cases hbc : barrierCheck st r with
-        | error e => rw [hbc] at hn; cases hn
-        | ok r1 =>
-          rw [hbc] at hn; dsimp only at hn
-          obtain ⟨hd1, hp1, hrd1⟩ := barrierCheck_fnd_defOK hR hr hp hbc
-          have hww1 : WwOK r1 := by unfold WwOK; rw [hrd1]; exact hww
-          cases hdn : r1.done with
-          | true => simp only [hdn, ↓reduceIte, Except.ok.injEq] at hn; subst hn; exact ⟨hd1, hp1, hth, hww1⟩
-          | false =>
-            simp only [hdn, Bool.false_eq_true, ↓reduceIte] at hn
-            cases hfl : r1.flush with
-            | error e => rw [hfl] at hn; cases hn
-            | ok r2 =>
-              rw [hfl] at hn; dsimp only at hn
-              obtain ⟨hd2, hp2, hww2⟩ := flush_fnd_defOK hR hd1 hp1 hww1 hfl
-              cases hfb : Group.fireBarrier lazyNext st with
-              | ok st' =>
-                rw [hfb] at hn; dsimp only at hn; cases hn
-                exact ⟨hd2, hp2, fireBarrier_thsOK hth hfb,
-                       by unfold WwOK StWwOK; dsimp only [stepRun]; rw [barrier_ww]; exact hww2⟩
-              | error e =>
-                rw [hfb] at hn
-                rcases e with ⟨e1, e2⟩
-                cases e1 with
-                | fault _ _ _ f => cases f <;> cases hn
-                | _ => cases hn
+    (hn : runTgIdle c st r = .ok step) :
+    DefOK P (stepRun step) ∧ PendingFndOK P (stepRun step) ∧ ThsOK P (stepSt step) ∧ WwOK (stepRun step) :=
+  runTgIdle_pres (I := fun s x => DefOK P x ∧ PendingFndOK P x ∧ ThsOK P s ∧ WwOK x) ⟨hr, hp, hth, hww⟩
+    (fun _ _ h => tensorFire_defOK hR hr hp hth hww h)
+    (fun _ h => let ⟨hd1, hp1, hrd1⟩ := simdBarCheck_fnd_defOK hR hr hp h; ⟨hd1, hp1, hth, by unfold WwOK; rw [hrd1]; exact hww⟩)
+    (fun _ _ ⟨hd1, hp1, hth1, hww1⟩ h => ⟨hd1, hp1, fireColl_thsOK hth1 h, by unfold WwOK StWwOK; dsimp only; rw [fired_ww]; exact hww1⟩)
+    (fun _ _ ⟨hd1, hp1, hth1, hww1⟩ h => let ⟨hd2, hp2, hww2⟩ := flush_fnd_defOK hR hd1 hp1 hww1 h; ⟨hd2, hp2, hth1, hww2⟩)
+    (fun _ _ ⟨hd1, hp1, hth1, hww1⟩ h => let ⟨hd2, hp2, hww2⟩ := finalize_fnd_defOK hR hd1 hp1 hww1 h; ⟨hd2, hp2, hth1, hww2⟩)
+    (fun _ h => let ⟨hd1, hp1, hrd1⟩ := barrierCheck_fnd_defOK hR hr hp h; ⟨hd1, hp1, hth, by unfold WwOK; rw [hrd1]; exact hww⟩)
+    (fun _ _ _ _ _ ⟨hd1, hp1, hth1, hww1⟩ h => ⟨hd1, hp1, fireBarrier_thsOK hth1 h, by unfold WwOK StWwOK; dsimp only; rw [barrier_ww]; exact hww1⟩) hn
+
+private theorem runTgIdle_hz_mono {c : Cfg} {st : GSt} {r : Run} {step : TgStep}
+    (hv : HzValid r.hz) (hn : runTgIdle c st r = .ok step) :
+    HzValid (stepRun step).hz ∧ HzMono r.hz (stepRun step).hz :=
+  runTgIdle_pres (I := fun _ x => HzValid x.hz ∧ HzMono r.hz x.hz) ⟨hv, HzMono.refl hv.1⟩
+    (fun _ _ h => tensorFire_hz_mono hv h)
+    (fun _ h => let hf := simdBarCheck_hz h; ⟨hzValid_of_fields hv hf.1 hf.2.1 hf.2.2, hzMono_of_fields hv.1 hf.1 hf.2.1 hf.2.2⟩)
+    (fun _ _ h _ => h)
+    (fun _ _ ⟨hv1, hm1⟩ h => let hf := flush_hz h; ⟨hzValid_of_fields hv1 hf.1 hf.2.1 hf.2.2, hm1.trans (hzMono_of_fields hv1.1 hf.1 hf.2.1 hf.2.2)⟩)
+    (fun _ _ ⟨hv1, hm1⟩ h => let hf := finalize_hz h; ⟨hzValid_of_fields hv1 hf.1 hf.2.1 hf.2.2, hm1.trans (hzMono_of_fields hv1.1 hf.1 hf.2.1 hf.2.2)⟩)
+    (fun _ h => let hf := barrierCheck_hz h; ⟨hzValid_of_fields hv hf.1 hf.2.1 hf.2.2, hzMono_of_fields hv.1 hf.1 hf.2.1 hf.2.2⟩)
+    (fun _ _ _ _ _ h _ => h) hn
+
+private theorem runTgStep_pres {I : GSt → Run → Prop} {c : Cfg} {st : GSt} {r : Run} {step : TgStep}
+    (hI : I st r)
+    (hov : ∀ (ov : DevOv), I st { r with devOv := some { ov with spun := true } })
+    (hact : ∀ j st1 r1, act c st r j = .ok (st1, r1) → I st1 r1)
+    (hwake : ∀ st1, Group.wake lazyNext Concrete.bytes st = some st1 → I st1 r)
+    (hidle : ∀ step, runTgIdle c st r = .ok step → I (stepSt step) (stepRun step))
+    (h : runTgStep c st r = .ok step) : I (stepSt step) (stepRun step) := by
+  have hdo_act : ∀ j, (do let ar ← act c st r j; if ar.2.done then pure (TgStep.stop ar.1 ar.2 .done) else pure (TgStep.cont ar.1 ar.2)) = .ok step →
+      I (stepSt step) (stepRun step) := fun j h1 => by
+    simp only [pure, Except.pure] at h1; sem_bind_cases h1 with ar ha
+    split at h1 <;> (cases h1; exact hact j ar.1 ar.2 ha)
+  unfold runTgStep at h; dsimp only at h; simp only [pure, Except.pure] at h
+  cases hff : Group.firstFrom st.ths st.cur with
+  | some j =>
+    rw [hff] at h; dsimp only at h
+    split at h
+    · split at h
+      · cases h; exact hI
+      · split at h
+        · cases h; exact hI
+        · exact hdo_act j h
+    · exact hdo_act j h
+  | none =>
+    rw [hff] at h; dsimp only at h
+    split at h
+    · split at h
+      · cases h; exact hov _
+      · cases hw : Group.wake lazyNext Concrete.bytes st with
+        | some st1 => rw [hw] at h; cases h; exact hwake st1 hw
+        | none => rw [hw] at h; exact hidle step h
+    · cases hw : Group.wake lazyNext Concrete.bytes st with
+      | some st1 => rw [hw] at h; cases h; exact hwake st1 hw
+      | none => rw [hw] at h; exact hidle step h
 
 /-- Every move of `runTgStep` preserves `DefOK P`, `PendingFndOK P`, `ThsOK P`, and `WwOK` under `RuleOK P`
 with zero external hypotheses on `fnext` or `Tensor` (`hfnext`, `htensStep`, and `htensRun` are all
@@ -3736,403 +2284,46 @@ discharged via `FinderSoundFnext.fnext_resOK`, `tensorStep_defOK`, and `tensorRu
 theorem runTgStep_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt} {r : Run} {step : TgStep}
     (hr : DefOK P r) (hp : PendingFndOK P r) (hth : ThsOK P st) (hww : WwOK r)
     (h : runTgStep c st r = .ok step) :
-    DefOK P (stepRun step) ∧ PendingFndOK P (stepRun step) ∧ ThsOK P (stepSt step) ∧ WwOK (stepRun step) := by
-  unfold runTgStep at h
-  dsimp only at h
-  simp only [bind, pure, Except.pure] at h
-  cases hff : Group.firstFrom st.ths st.cur with
-  | some j =>
-    rw [hff] at h; dsimp only at h
-    split at h
-    · split at h
-      · cases h; exact ⟨hr, hp, hth, hww⟩
-      · split at h
-        · cases h; exact ⟨hr, hp, hth, hww⟩
-        · cases ha : act c st r j with
-          | error e => rw [ha] at h; cases h
-          | ok ar =>
-            rw [ha] at h; dsimp only [Except.bind] at h
-            have har := act_defOK hR hr hp hth hww ha
-            split at h <;> (cases h; exact har)
-    · cases ha : act c st r j with
-      | error e => rw [ha] at h; cases h
-      | ok ar =>
-        rw [ha] at h; dsimp only [Except.bind] at h
-        have har := act_defOK hR hr hp hth hww ha
-        split at h <;> (cases h; exact har)
-  | none =>
-    rw [hff] at h; dsimp only at h
-    split at h
-    · split at h
-      · cases h; exact ⟨hr, hp, hth, hww⟩
-      · cases hw : Group.wake lazyNext Concrete.bytes st with
-        | some st1 => rw [hw] at h; cases h; exact ⟨hr, hp, wake_thsOK hth hw, hww⟩
-        | none => rw [hw] at h; exact runTgIdle_defOK hR hr hp hth hww (by simpa only [Except.bind] using h)
-    · cases hw : Group.wake lazyNext Concrete.bytes st with
-      | some st1 => rw [hw] at h; cases h; exact ⟨hr, hp, wake_thsOK hth hw, hww⟩
-      | none => rw [hw] at h; exact runTgIdle_defOK hR hr hp hth hww (by simpa only [Except.bind] using h)
-
-private theorem actRunPost_hz_mono {j : Nat} {st0 st' : GSt} {r0 r' : Run} {res : Res}
-    (hv0 : HzValid r0.hz) (hpost : actRunPost j st0 r0 res = .ok (st', r')) :
-    HzValid r'.hz ∧ HzMono r0.hz r'.hz := by
-  unfold actRunPost at hpost
-  simp only [bind, Except.bind, pure, Except.pure] at hpost
-  let r2 : Run := { r0 with ms := res.ms, nan := (res.acc.stamp 0).nan, rt := r0.rt || (res.acc.stamp 0).rt,
-                            mwLvl := (res.acc.stamp 0).lvl, awr := (res.acc.stamp 0).awr,
-                            ovf := (res.acc.stamp 0).ovf, frees := (res.acc.stamp 0).frees,
-                            emu64 := (res.acc.stamp 0).emu64, tex := (res.acc.stamp 0).tex,
-                            dx := (res.acc.stamp 0).dx, tr := (res.acc.stamp 0).tr,
-                            mw := r0.mw + res.acc.mw * (if res.acc.mw == 0 then 0 else
-                              res.ms.fold (fun n _ (x : MemSh × AddrSpace) => if x.2 == 2 then n else n + x.1.size) 0) }
-  have hr3_hz : (if (res.acc.stamp 0).syncTaint then
-      { r2 with rd := { r2.rd with syncTaintTg := r2.rd.syncTaintTg || (res.acc.stamp 0).syncTaint,
-                                   syncTaintDev := r2.rd.syncTaintDev || (r2.rc.usesAtomics && (res.acc.stamp 0).syncTaint) } }
-    else r2).hz = r0.hz := by split <;> rfl
-  generalize (if (res.acc.stamp 0).syncTaint then
-      { r2 with rd := { r2.rd with syncTaintTg := r2.rd.syncTaintTg || (res.acc.stamp 0).syncTaint,
-                                   syncTaintDev := r2.rd.syncTaintDev || (r2.rc.usesAtomics && (res.acc.stamp 0).syncTaint) } }
-    else r2) = r3 at hr3_hz hpost
-  cases haa : r3.addAll (res.acc.stamp 0).fs with
-  | error e => rw [haa] at hpost; cases hpost
-  | ok r4 =>
-    rw [haa] at hpost
-    simp only [Except.ok.injEq, Prod.mk.injEq] at hpost
-    obtain ⟨_, rfl⟩ := hpost
-    have hf := addAll_hz_fields haa
-    rw [hr3_hz] at hf
-    exact ⟨hzValid_of_fields hv0 hf.1 hf.2.1 hf.2.2, hzMono_of_fields hv0.1 hf.1 hf.2.1 hf.2.2⟩
-
-private theorem actRun_hz_mono {c : Cfg} (s : FT) (st0 : GSt) (r0 : Run) (j : Nat) {st' : GSt} {r' : Run}
-    (hv0 : HzValid r0.hz)
-    (hact : actRun c j s st0 r0 = Except.ok (st', r')) :
-    HzValid r'.hz ∧ HzMono r0.hz r'.hz := by
-  unfold actRun at hact
-  exact actRunPost_hz_mono (r0 := { r0 with ms := {} }) hv0 hact
-
-private theorem act_hz_mono {c : Cfg} {st : GSt} {r : Run} {j : Nat} {st' : GSt} {r' : Run}
-    (hv : HzValid r.hz)
-    (ha : act c st r j = .ok (st', r')) :
-    HzValid r'.hz ∧ HzMono r.hz r'.hz := by
-  unfold act at ha
-  dsimp only at ha
-  simp only [bind, pure, Except.pure] at ha
-  cases hth : st.ths[j]! with
-  | fence _ _ _ s =>
-    rw [hth] at ha; dsimp only at ha
-    split at ha
-    · cases hts : tensorStep c { st with ths := st.ths.set! j default } r j s with
-      | error e => rw [hts, except_bind_err] at ha; cases ha
-      | ok tres =>
-        rw [hts, except_bind_ok] at ha
-        obtain ⟨s1, st1, r1⟩ := tres
-        obtain ⟨hv1, hm1⟩ := tensorStep_hz_mono hv hts
-        dsimp only at ha
-        split at ha
-        · cases ha; exact ⟨hv1, hm1⟩
-        · obtain ⟨hv2, hm2⟩ := actRun_hz_mono s1 { st1 with cur := j } r1 j hv1 ha
-          exact ⟨hv2, hm1.trans hm2⟩
-    · cases hf : s.fence with
-      | none =>
-        rw [hf] at ha; dsimp only at ha
-        exact actRun_hz_mono { s with fence := none }
-          { st with ths := st.ths.set! j default, cur := j } r j hv ha
-      | some sem =>
-        rw [hf] at ha; dsimp only at ha
-        exact actRun_hz_mono { s with fence := none }
-          { st with ths := st.ths.set! j default, cur := j }
-          { r with rd := r.rd.syncFence j sem } j hv ha
-  | load l n line s k =>
-    rw [hth] at ha; dsimp only at ha
-    cases hml : r.memLoad st.mem l n (fun _ => "shared load fault") with
-    | error e => rw [hml, except_bind_err] at ha; cases ha
-    | ok ml =>
-      rw [hml, except_bind_ok] at ha
-      have hml_hz := (memLoad_pres hml).2.2.2.1
-      have hpost : ∀ (r1 : Run) (s1 : FT), r1.hz = r.hz →
-          (Except.bind (r1.access j s1 l n false false line st.mem) fun ar =>
-            actRun c j (k ar.2 ml.2) { st with ths := st.ths.set! j default, cur := j } ar.1)
-          = Except.ok (st', r') → HzValid r'.hz ∧ HzMono r.hz r'.hz := by
-        intro r1 s1 hr1_hz h1
-        have hv1 : HzValid r1.hz := by rw [hr1_hz]; exact hv
-        cases hacc : r1.access j s1 l n false false line st.mem with
-        | error e => rw [hacc, except_bind_err] at h1; cases h1
-        | ok ar =>
-          rw [hacc, except_bind_ok] at h1
-          have ha1 := access_hzRec hv1 hacc
-          rw [hr1_hz] at ha1
-          obtain ⟨hv2, hm2⟩ := actRun_hz_mono (k ar.2 ml.2) { st with ths := st.ths.set! j default, cur := j } ar.1 j ha1.2.2.1 h1
-          exact ⟨hv2, ha1.2.2.2.trans hm2⟩
-      cases hnan : s.nanLd with
-      | none => rw [hnan] at ha; dsimp only at ha; rw [except_bind_ok] at ha; exact hpost ml.1 s hml_hz ha
-      | some ty =>
-        rw [hnan] at ha; dsimp only at ha
-        have hrec_hz : (ml.1.recordDevRead st.mem l.alloc (l.off - 3) (l.off + n + 3)).hz = r.hz :=
-          (recordDevRead_pres ml.1 st.mem l.alloc (l.off - 3) (l.off + n + 3)).2.2.2.trans hml_hz
-        split at ha
-        · rw [except_bind_err] at ha; cases ha
-        · rw [except_bind_ok] at ha; exact hpost _ _ hrec_hz ha
-        · rw [except_bind_ok] at ha; exact hpost _ _ hrec_hz ha
-  | store l bs line s =>
-    rw [hth] at ha; dsimp only at ha
-    cases hms : r.memStore st.mem l bs (fun _ => "shared store fault") with
-    | error e => rw [hms, except_bind_err] at ha; cases ha
-    | ok ms =>
-      rw [hms, except_bind_ok] at ha
-      have hms_hz := (memStore_pres hms).2.2.2.1
-      have hv1 : HzValid ms.1.hz := by rw [hms_hz]; exact hv
-      cases hacc : ms.1.access j s l bs.size true false line ms.2 with
-      | error e => rw [hacc, except_bind_err] at ha; cases ha
-      | ok ar =>
-        rw [hacc, except_bind_ok] at ha
-        have ha1 := access_hzRec hv1 hacc
-        rw [hms_hz] at ha1
-        obtain ⟨hv2, hm2⟩ := actRun_hz_mono ar.2 { st with ths := st.ths.set! j default, mem := ms.2, cur := j } ar.1 j ha1.2.2.1 ha
-        exact ⟨hv2, ha1.2.2.2.trans hm2⟩
-  | atomic l n upd _ _ line s k =>
-    rw [hth] at ha; dsimp only at ha
-    cases hml : r.memLoad st.mem l n (fun _ => "atomic fault") with
-    | error e => rw [hml, except_bind_err] at ha; cases ha
-    | ok ml =>
-      rw [hml, except_bind_ok] at ha
-      have hml_hz := (memLoad_pres hml).2.2.2.1
-      have hv1 : HzValid ml.1.hz := by rw [hml_hz]; exact hv
-      cases hpA : s.pendAt with
-      | none => rw [hpA] at ha; cases ha
-      | some p =>
-        rw [hpA] at ha; dsimp only at ha
-        cases hupd : upd ml.2 with
-        | none =>
-          rw [hupd] at ha
-          have hne : (RaceDet.AKind.load == .rmw) = false := rfl
-          rw [hne, Bool.false_and, Bool.or_false] at ha
-          let r_rd := { ml.1 with rd := ml.1.rd.syncAtomic j (if l.space == 3 then ml.1.rd.tg + 1 else 0, l.alloc, l.off) .load p.sem }
-          have hv1_rd : HzValid r_rd.hz := hv1
-          cases hacc : r_rd.access j { s with pendAt := some p, rtaint := p.taint } l n false true line st.mem with
-          | error e =>
-            dsimp only [r_rd] at hacc
-            rw [hacc, except_bind_err] at ha; cases ha
-          | ok ar =>
-            dsimp only [r_rd] at hacc
-            rw [hacc, except_bind_ok] at ha
-            have ha1 := access_hzRec hv1_rd hacc
-            have hrr : r_rd.hz = r.hz := hml_hz
-            rw [hrr] at ha1
-            obtain ⟨hv2, hm2⟩ := actRun_hz_mono (k ar.2 ml.2) { st with ths := st.ths.set! j default, cur := j } ar.1 j ha1.2.2.1 ha
-            exact ⟨hv2, ha1.2.2.2.trans hm2⟩
-        | some nw =>
-          rw [hupd] at ha; dsimp only at ha
-          split at ha
-          · cases ha
-          · let r_rd := { ml.1 with rd := ml.1.rd.syncAtomic j (if l.space == 3 then ml.1.rd.tg + 1 else 0, l.alloc, l.off) (if p.storeOnly then .store else .rmw) p.sem }
-            cases hms : r_rd.memStore st.mem l nw (fun _ => "atomic fault") with
-            | error e =>
-              dsimp only [r_rd] at hms
-              rw [hms, except_bind_err] at ha; cases ha
-            | ok ms =>
-              dsimp only [r_rd] at hms
-              rw [hms, except_bind_ok] at ha
-              have hms_hz := (memStore_pres hms).2.2.2.1
-              have hv1' : HzValid ms.1.hz := by rw [hms_hz]; exact hv1
-              cases hacc : ms.1.access j { s with pendAt := some p, rtaint := p.taint || ((if p.storeOnly then RaceDet.AKind.store else .rmw) == .rmw && p.cmpTaint) } l n true true line ms.2 with
-              | error e =>
-                rw [hacc, except_bind_err] at ha; cases ha
-              | ok ar =>
-                rw [hacc, except_bind_ok] at ha
-                have ha1 := access_hzRec hv1' hacc
-                have hrr : r_rd.hz = r.hz := hml_hz
-                rw [hms_hz, hrr] at ha1
-                obtain ⟨hv2, hm2⟩ := actRun_hz_mono (k ar.2 ml.2) { st with ths := st.ths.set! j default, mem := ms.2, cur := j } ar.1 j ha1.2.2.1 ha
-                exact ⟨hv2, ha1.2.2.2.trans hm2⟩
-  | fault f line s =>
-    rw [hth] at ha
-    cases f with
-    | unsupported w =>
-      dsimp only at ha
-      split at ha
-      · cases ha; exact ⟨hv, HzMono.refl hv.1⟩
-      · cases ha
-    | _ => cases ha
-  | coll _ _ _ _ _ _ | barrier _ _ _ _ | spin _ _ _ _ | done _ => simp only [hth] at ha; cases ha
-
-private theorem tensorFire_hz_mono {c : Cfg} {st : GSt} {r : Run} {st' : GSt} {r' : Run}
-    (hv : HzValid r.hz)
-    (hfire : tensorFire c st r = .ok (some (st', r'))) :
-    HzValid r'.hz ∧ HzMono r.hz r'.hz :=
-  tensorFire_pres (I := fun _ x => HzValid x.hz ∧ HzMono r.hz x.hz)
-    ⟨hv, HzMono.refl hv.1⟩
-    (fun _ _ _ _ _ _ ⟨hvc, hmc⟩ htu => by
-      have hf := tensorUniform_hz htu
-      exact ⟨hzValid_of_fields hvc hf.1 hf.2.1 hf.2.2,
-             hmc.trans (hzMono_of_fields hvc.1 hf.1 hf.2.1 hf.2.2)⟩)
-    (fun _ _ _ _ _ _ ⟨hvc, hmc⟩ htr => by
-      obtain ⟨hv1, hm1⟩ := tensorRun_hz_mono hvc htr
-      exact ⟨hv1, hmc.trans hm1⟩)
-    hfire
-
-private theorem runTgIdle_hz_mono {c : Cfg} {st : GSt} {r : Run} {step : TgStep}
-    (hv : HzValid r.hz)
-    (hn : runTgIdle c st r = Except.ok step) :
-    HzValid (stepRun step).hz ∧ HzMono r.hz (stepRun step).hz := by
-  unfold runTgIdle at hn
-  simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at hn
-  cases hc : st.ths.any (·.isColl) with
-  | true =>
-    simp only [hc, ↓reduceIte] at hn
-    cases htfc : tensorFire c st r with
-    | error e => rw [htfc] at hn; cases hn
-    | ok tfo =>
-      rw [htfc] at hn; dsimp only at hn
-      cases tfo with
-      | some pair =>
-        dsimp only at hn
-        have hpair := tensorFire_hz_mono hv htfc
-        cases hdn : pair.2.done with
-        | true => simp only [hdn, ↓reduceIte, Except.ok.injEq] at hn; subst hn; exact hpair
-        | false => simp only [hdn, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq] at hn; subst hn; exact hpair
-      | none =>
-        dsimp only at hn
-        cases hsbc : simdBarCheck st r with
-        | error e => rw [hsbc] at hn; cases hn
-        | ok r1 =>
-          rw [hsbc] at hn; dsimp only at hn
-          have hf1 := simdBarCheck_hz hsbc
-          cases hdn : r1.done with
-          | true =>
-            simp only [hdn, ↓reduceIte, Except.ok.injEq] at hn; subst hn
-            exact ⟨hzValid_of_fields hv hf1.1 hf1.2.1 hf1.2.2,
-                   hzMono_of_fields hv.1 hf1.1 hf1.2.1 hf1.2.2⟩
-          | false =>
-            simp only [hdn, Bool.false_eq_true, ↓reduceIte] at hn
-            cases hfc : fireColl c st with
-            | ok st' =>
-              rw [hfc] at hn; dsimp only at hn; cases hn
-              exact ⟨hzValid_of_fields hv hf1.1 hf1.2.1 hf1.2.2,
-                     hzMono_of_fields hv.1 hf1.1 hf1.2.1 hf1.2.2⟩
-            | error e =>
-              rw [hfc] at hn
-              rcases e with ⟨e1, e2⟩
-              cases e1 with
-              | fault _ _ _ f => cases f <;> cases hn
-              | _ => cases hn
-  | false =>
-    simp only [hc, Bool.false_eq_true, ↓reduceIte] at hn
-    cases hsp : st.ths.any (·.isSpin) with
-    | true => simp only [hsp, ↓reduceIte, Except.ok.injEq] at hn; subst hn; exact ⟨hv, HzMono.refl hv.1⟩
-    | false =>
-      simp only [hsp, Bool.false_eq_true, ↓reduceIte] at hn
-      cases hd : st.ths.all (·.isDone) with
-      | true =>
-        simp only [hd, ↓reduceIte] at hn
-        cases hloop : forIn (m := Except String) st.ths PUnit.unit _ with
-        | error e => rw [hloop] at hn; cases hn
-        | ok _ =>
-          rw [hloop] at hn; dsimp only at hn
-          cases hfl : r.flush with
-          | error e => rw [hfl] at hn; cases hn
-          | ok r1 =>
-            rw [hfl] at hn; dsimp only at hn
-            have hf1 := flush_hz hfl
-            cases hfin : r1.finalize with
-            | error e => rw [hfin] at hn; cases hn
-            | ok r2 =>
-              rw [hfin] at hn; cases hn
-              have hf2 := finalize_hz hfin
-              exact ⟨hzValid_of_fields hv (hf2.1.trans hf1.1) (hf2.2.1.trans hf1.2.1) (hf2.2.2.trans hf1.2.2),
-                     hzMono_of_fields hv.1 (hf2.1.trans hf1.1) (hf2.2.1.trans hf1.2.1) (hf2.2.2.trans hf1.2.2)⟩
-      | false =>
-        simp only [hd, Bool.false_eq_true, ↓reduceIte] at hn
-        cases hbc : barrierCheck st r with
-        | error e => rw [hbc] at hn; cases hn
-        | ok r1 =>
-          rw [hbc] at hn; dsimp only at hn
-          have hf1 := barrierCheck_hz hbc
-          cases hdn : r1.done with
-          | true =>
-            simp only [hdn, ↓reduceIte, Except.ok.injEq] at hn; subst hn
-            exact ⟨hzValid_of_fields hv hf1.1 hf1.2.1 hf1.2.2,
-                   hzMono_of_fields hv.1 hf1.1 hf1.2.1 hf1.2.2⟩
-          | false =>
-            simp only [hdn, Bool.false_eq_true, ↓reduceIte] at hn
-            cases hfl : r1.flush with
-            | error e => rw [hfl] at hn; cases hn
-            | ok r2 =>
-              rw [hfl] at hn; dsimp only at hn
-              have hf2 := flush_hz hfl
-              cases hfb : Group.fireBarrier lazyNext st with
-              | ok st' =>
-                rw [hfb] at hn; dsimp only at hn; cases hn
-                exact ⟨hzValid_of_fields hv (hf2.1.trans hf1.1) (hf2.2.1.trans hf1.2.1) (hf2.2.2.trans hf1.2.2),
-                       hzMono_of_fields hv.1 (hf2.1.trans hf1.1) (hf2.2.1.trans hf1.2.1) (hf2.2.2.trans hf1.2.2)⟩
-              | error e =>
-                rw [hfb] at hn
-                rcases e with ⟨e1, e2⟩
-                cases e1 with
-                | fault _ _ _ f => cases f <;> cases hn
-                | _ => cases hn
+    DefOK P (stepRun step) ∧ PendingFndOK P (stepRun step) ∧ ThsOK P (stepSt step) ∧ WwOK (stepRun step) :=
+  runTgStep_pres (I := fun s x => DefOK P x ∧ PendingFndOK P x ∧ ThsOK P s ∧ WwOK x)
+    ⟨hr, hp, hth, hww⟩ (fun _ => ⟨hr, hp, hth, hww⟩) (fun _ _ _ => act_defOK hR hr hp hth hww)
+    (fun _ hw => ⟨hr, hp, wake_thsOK hth hw, hww⟩) (fun _ => runTgIdle_defOK hR hr hp hth hww) h
 
 /-- Every move of `runTgStep` preserves `HzValid` and monotonicity (`HzMono`) of `r.hz.masks`
 unconditionally (both non-tensor and tensor moves). -/
 theorem runTgStep_hz_mono {c : Cfg} {st : GSt} {r : Run} {step : TgStep}
-    (hv : HzValid r.hz)
-    (h : runTgStep c st r = .ok step) :
-    HzValid (stepRun step).hz ∧ HzMono r.hz (stepRun step).hz := by
-  unfold runTgStep at h
-  dsimp only at h
-  simp only [bind, pure, Except.pure] at h
-  cases hff : Group.firstFrom st.ths st.cur with
-  | some j =>
-    rw [hff] at h; dsimp only at h
-    split at h
-    · split at h
-      · cases h; exact ⟨hv, HzMono.refl hv.1⟩
-      · split at h
-        · cases h; exact ⟨hv, HzMono.refl hv.1⟩
-        · cases ha : act c st r j with
-          | error e => rw [ha] at h; cases h
-          | ok ar =>
-            rw [ha] at h; dsimp only [Except.bind] at h
-            have har := act_hz_mono hv ha
-            split at h <;> (cases h; exact har)
-    · cases ha : act c st r j with
-      | error e => rw [ha] at h; cases h
-      | ok ar =>
-        rw [ha] at h; dsimp only [Except.bind] at h
-        have har := act_hz_mono hv ha
-        split at h <;> (cases h; exact har)
-  | none =>
-    rw [hff] at h; dsimp only at h
-    split at h
-    · split at h
-      · cases h; exact ⟨hv, HzMono.refl hv.1⟩
-      · split at h
-        · cases h; exact ⟨hv, HzMono.refl hv.1⟩
-        · exact runTgIdle_hz_mono hv (by simpa only [Except.bind] using h)
-    · split at h
-      · cases h; exact ⟨hv, HzMono.refl hv.1⟩
-      · exact runTgIdle_hz_mono hv (by simpa only [Except.bind] using h)
+    (hv : HzValid r.hz) (h : runTgStep c st r = .ok step) :
+    HzValid (stepRun step).hz ∧ HzMono r.hz (stepRun step).hz :=
+  runTgStep_pres (I := fun _ x => HzValid x.hz ∧ HzMono r.hz x.hz)
+    ⟨hv, HzMono.refl hv.1⟩ (fun _ => ⟨hv, HzMono.refl hv.1⟩) (fun _ _ _ => act_hz_mono hv)
+    (fun _ _ => ⟨hv, HzMono.refl hv.1⟩) (fun _ => runTgIdle_hz_mono hv) h
+
+private theorem runTgFuel_pres {I : GSt → Run → Prop} {R : GSt → Run → GSt → Run → Prop} {c : Cfg}
+    (htrans : ∀ s0 r0 s1 r1 s2 r2, R s0 r0 s1 r1 → R s1 r1 s2 r2 → R s0 r0 s2 r2)
+    (hstep : ∀ st r step, I st r → runTgStep c st r = .ok step →
+      I (stepSt step) (stepRun step) ∧ R st r (stepSt step) (stepRun step))
+    : ∀ (fuel : Nat) {st st' : GSt} {r r' : Run} {e : TgEnd},
+      I st r → runTgFuel c fuel st r = .ok (st', r', e) → I st' r' ∧ R st r st' r'
+  | 0, _, _, _, _, _, _, h => by simp [runTgFuel] at h
+  | fuel + 1, st, st', r, r', e, hI, h => by
+    unfold runTgFuel at h; sem_bind_cases h with step hs
+    obtain ⟨hI1, hR1⟩ := hstep st r step hI hs
+    cases step with
+    | stop st1 r1 e1 => simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl, _⟩ := h; exact ⟨hI1, hR1⟩
+    | cont st1 r1 =>
+      obtain ⟨hI2, hR2⟩ := runTgFuel_pres htrans hstep fuel hI1 h
+      exact ⟨hI2, htrans st r st1 r1 st' r' hR1 hR2⟩
 
 /-- Multi-step lift of `runTgStep_defOK` across `runTgFuel` by induction on `fuel`. -/
 theorem runTgFuel_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
-    : ∀ (fuel : Nat) {st st' : GSt} {r r' : Run} {e : TgEnd},
-      DefOK P r → PendingFndOK P r → ThsOK P st → WwOK r →
-      runTgFuel c fuel st r = .ok (st', r', e) →
-      DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r'
-  | 0, _, _, _, _, _, _, _, _, _, h => by simp [runTgFuel] at h
-  | fuel + 1, st, st', r, r', e, hr, hp, hth, hww, h => by
-    unfold runTgFuel at h
-    simp only [bind, Except.bind] at h
-    cases hs : runTgStep c st r with
-    | error err => rw [hs] at h; cases h
-    | ok step =>
-      rw [hs] at h
-      have hstep := runTgStep_defOK hR hr hp hth hww hs
-      cases step with
-      | stop st1 r1 e1 =>
-        simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl, _⟩ := h
-        exact hstep
-      | cont st1 r1 =>
-        exact runTgFuel_defOK hR fuel hstep.1 hstep.2.1 hstep.2.2.1 hstep.2.2.2 h
+    (fuel : Nat) {st st' : GSt} {r r' : Run} {e : TgEnd}
+    (hr : DefOK P r) (hp : PendingFndOK P r) (hth : ThsOK P st) (hww : WwOK r)
+    (h : runTgFuel c fuel st r = .ok (st', r', e)) :
+    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' :=
+  (runTgFuel_pres (I := fun s x => DefOK P x ∧ PendingFndOK P x ∧ ThsOK P s ∧ WwOK x)
+    (R := fun _ _ _ _ => True) (fun _ _ _ _ _ _ _ _ => trivial)
+    (fun _ _ _ ⟨hd0, hp0, hth0, hww0⟩ hs => ⟨runTgStep_defOK hR hd0 hp0 hth0 hww0 hs, trivial⟩)
+    fuel ⟨hr, hp, hth, hww⟩ h).1
 
 /-- The full threadgroup loop `runTg` preserves `DefOK P r ∧ PendingFndOK P r ∧ ThsOK P st ∧ WwOK r`
 under `RuleOK P`, with zero external hypotheses on `fnext` or `Tensor`. -/
@@ -4144,27 +2335,12 @@ theorem runTg_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st st' : GSt} 
 
 /-- Multi-step lift of `runTgStep_hz_mono` across `runTgFuel` by induction on `fuel`. -/
 theorem runTgFuel_hz_mono {c : Cfg}
-    : ∀ (fuel : Nat) {st st' : GSt} {r r' : Run} {e : TgEnd},
-      HzValid r.hz →
-      runTgFuel c fuel st r = .ok (st', r', e) →
-      HzValid r'.hz ∧ HzMono r.hz r'.hz
-  | 0, _, _, _, _, _, _, h => by simp [runTgFuel] at h
-  | fuel + 1, st, st', r, r', e, hv, h => by
-    unfold runTgFuel at h
-    simp only [bind, Except.bind] at h
-    cases hs : runTgStep c st r with
-    | error err => rw [hs] at h; cases h
-    | ok step =>
-      rw [hs] at h
-      have hstep := runTgStep_hz_mono hv hs
-      cases step with
-      | stop st1 r1 e1 =>
-        simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-        obtain ⟨_, rfl, _⟩ := h
-        exact hstep
-      | cont st1 r1 =>
-        have hrest := runTgFuel_hz_mono fuel hstep.1 h
-        exact ⟨hrest.1, HzMono.trans hstep.2 hrest.2⟩
+    (fuel : Nat) {st st' : GSt} {r r' : Run} {e : TgEnd}
+    (hv : HzValid r.hz)
+    (h : runTgFuel c fuel st r = .ok (st', r', e)) :
+    HzValid r'.hz ∧ HzMono r.hz r'.hz :=
+  runTgFuel_pres (I := fun _ x => HzValid x.hz) (R := fun _ x0 _ x1 => HzMono x0.hz x1.hz)
+    (fun _ _ _ _ _ _ h1 h2 => h1.trans h2) (fun _ _ _ hv0 hs => runTgStep_hz_mono hv0 hs) fuel hv h
 
 /-- The full threadgroup loop `runTg` preserves `HzValid` and monotonicity (`HzMono`)
 unconditionally. -/
@@ -4175,3 +2351,4 @@ theorem runTg_hz_mono {c : Cfg} {st st' : GSt} {r r' : Run} {e : TgEnd}
   runTgFuel_hz_mono _ hv h
 
 end AIRLean.Sem.FinderSound
+

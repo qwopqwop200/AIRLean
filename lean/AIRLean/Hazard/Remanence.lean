@@ -4,18 +4,10 @@ import AIRLean.Hazard.Ivs
 /-!
 # Multi-Hop Cross-Dispatch Data-Remanence, Indirect-Args Unwritten-Read & Recycled-Heap Hygiene
 
-Reuses `AIRLean.Hazard.Ivs` (canonical sorted disjoint half-open byte intervals) and
-`AIRLean.Hazard.HeapAlias` (physical `MTLHeap` placement / `makeAliasable` overlap proofs) to track
-physical byte-interval provenance across chained dispatches, blits, `MTLHeap` `makeAliasable`
-suballocations, and GPU-written indirect dispatch argument / ICB range buffers (`size ∈ {8, 12, 24}`).
-
-Decides `remanence_chain` and `indirect_unwritten_read`: `DEFINITE` only when an unbroken
-physical-byte provenance chain leaves at least one consumed byte uninitialized or owned by a prior
-aliasable allocation without an intervening write.
-
-Headline theorems:
+Kernel-checked soundness proofs for `AIRLean.Hazard.Remanence`:
 * `remanence_chain_sound`
 * `full_overwrite_clears_remanence`
+* `full_blitFill_clears_remanence`
 * `indirect_unwritten_sound`
 -/
 
@@ -30,128 +22,63 @@ theorem wf_clearIvs {dirty written : Ivs} (hd : WF dirty) : WF (clearIvs dirty w
   unfold clearIvs
   induction written generalizing dirty with
   | nil => exact hd
-  | cons iv rest ih => exact ih (wf_subtract hd iv.1 iv.2)
+  | cons iv _ ih => exact ih (wf_subtract hd iv.1 iv.2)
 
 theorem mem_clearIvs_iff {dirty : Ivs} (hd : WF dirty) (written : Ivs) (x : Nat) :
     mem x (clearIvs dirty written) ↔ mem x dirty ∧ ¬ mem x written := by
   unfold clearIvs
   induction written generalizing dirty with
-  | nil =>
-    simp only [List.foldl_nil]
-    constructor
-    · intro h; exact ⟨h, mem_nil x⟩
-    · exact And.left
+  | nil => simp only [List.foldl_nil]; have := mem_nil x; grind
   | cons iv rest ih =>
     obtain ⟨lo, hi⟩ := iv
     simp only [List.foldl_cons, mem_cons_iff]
-    rw [ih (wf_subtract hd lo hi), mem_subtract_iff hd lo hi x]
-    constructor
-    · rintro ⟨⟨h1, h2⟩, h3⟩
-      refine ⟨h1, fun h => ?_⟩
-      rcases h with h | h
-      · exact h2 h
-      · exact h3 h
-    · rintro ⟨h1, hnot⟩
-      exact ⟨⟨h1, fun h => hnot (Or.inl h)⟩, fun h => hnot (Or.inr h)⟩
+    rw [ih (wf_subtract hd lo hi), mem_subtract_iff hd lo hi x]; grind
 
 theorem wf_shiftSlice (xs : Ivs) (srcOff dstOff size : Nat) :
     WF (shiftSlice xs srcOff dstOff size) := by
-  unfold shiftSlice
-  suffices ∀ (l : Ivs) (acc : Ivs), WF acc →
+  unfold shiftSlice; dsimp only
+  suffices ∀ (l acc : Ivs), WF acc →
       WF (l.foldl (fun a iv => Ivs.insert a (iv.1 - srcOff + dstOff) (iv.2 - srcOff + dstOff)) acc)
     from this _ Ivs.empty wf_empty
-  intro l
-  induction l with
-  | nil => intro acc h; exact h
-  | cons iv rest ih => intro acc h; exact ih _ (wf_insert h _ _)
+  intro l; induction l with
+  | nil => exact fun _ h => h
+  | cons _ _ ih => exact fun _ h => ih _ (wf_insert h _ _)
 
 private theorem mem_foldl_shift {l acc : Ivs} {srcOff dstOff x : Nat}
     (hb : ∀ iv ∈ l, srcOff ≤ iv.1 ∧ iv.1 < iv.2) :
     mem x (l.foldl (fun a iv => Ivs.insert a (iv.1 - srcOff + dstOff) (iv.2 - srcOff + dstOff)) acc) ↔
       mem x acc ∨ ∃ iv ∈ l, (iv.1 - srcOff + dstOff ≤ x ∧ x < iv.2 - srcOff + dstOff) := by
   induction l generalizing acc with
-  | nil =>
-    simp only [List.foldl_nil]
-    constructor
-    · exact Or.inl
-    · rintro (h | ⟨_, h, _⟩)
-      · exact h
-      · cases h
+  | nil => simp
   | cons iv rest ih =>
-    have hb1 := hb iv List.mem_cons_self
-    have hbr : ∀ j ∈ rest, srcOff ≤ j.1 ∧ j.1 < j.2 := fun j hj => hb j (List.mem_cons_of_mem _ hj)
-    simp only [List.foldl_cons]
-    rw [ih hbr, mem_insert_iff]
-    constructor
-    · rintro ((h | h) | ⟨j, hj, hmem⟩)
-      · exact Or.inl h
-      · exact Or.inr ⟨iv, List.mem_cons_self, h⟩
-      · exact Or.inr ⟨j, List.mem_cons_of_mem _ hj, hmem⟩
-    · rintro (h | ⟨j, hj, hmem⟩)
-      · exact Or.inl (Or.inl h)
-      · rcases List.mem_cons.mp hj with rfl | hj'
-        · exact Or.inl (Or.inr hmem)
-        · exact Or.inr ⟨j, hj', hmem⟩
+    simp only [List.foldl_cons, List.mem_cons]
+    rw [ih fun j hj => hb j (List.mem_cons_of_mem _ hj), mem_insert_iff]; grind
 
 private theorem iv_bounds_of_inter_singleton {xs : Ivs} (hx : WF xs) {srcOff size : Nat}
     {iv : Iv} (hiv : iv ∈ Ivs.inter xs (Ivs.singleton srcOff (srcOff + size))) :
     srcOff ≤ iv.1 ∧ iv.1 < iv.2 ∧ iv.2 ≤ srcOff + size := by
-  have hwf := wf_inter hx (wf_singleton srcOff (srcOff + size))
-  have hlt : iv.1 < iv.2 := by
-    have : ∀ (b : Nat) (l : Ivs), WFFrom b l → ∀ j ∈ l, j.1 < j.2 := by
-      intro b l hw
-      induction l generalizing b with
-      | nil => intro j hj; cases hj
-      | cons hd tl ih =>
-        intro j hj
-        rcases List.mem_cons.mp hj with rfl | hj'
-        · exact hw.2.1
-        · exact ih _ hw.2.2 j hj'
-    exact this 0 _ hwf iv hiv
-  have hlo : mem iv.1 (Ivs.inter xs (Ivs.singleton srcOff (srcOff + size))) :=
-    ⟨iv, hiv, Nat.le_refl _, hlt⟩
-  have hhi : mem (iv.2 - 1) (Ivs.inter xs (Ivs.singleton srcOff (srcOff + size))) :=
-    ⟨iv, hiv, by omega, by omega⟩
-  have h1 := ((mem_inter_iff hx (wf_singleton srcOff (srcOff + size)) iv.1).mp hlo).2
-  have h2 := ((mem_inter_iff hx (wf_singleton srcOff (srcOff + size)) (iv.2 - 1)).mp hhi).2
-  unfold Ivs.singleton at h1 h2
-  by_cases hsz : srcOff < srcOff + size
-  · simp only [hsz, ite_true, mem_cons_iff] at h1 h2
-    rcases h1 with ⟨h1a, h1b⟩ | hn
-    · rcases h2 with ⟨h2a, h2b⟩ | hn2
-      · omega
-      · exact absurd hn2 (mem_nil _)
-    · exact absurd hn (mem_nil _)
-  · simp only [hsz, ite_false] at h1
-    exact absurd h1 (mem_nil _)
+  have hlt := (wfFrom_lt_of_mem (wf_inter hx (wf_singleton srcOff (srcOff + size))) hiv).2
+  have h1 := (mem_singleton_iff ..).mp
+    ((mem_inter_iff hx (wf_singleton srcOff (srcOff + size)) iv.1).mp ⟨iv, hiv, Nat.le_refl _, hlt⟩).2
+  have h2 := (mem_singleton_iff ..).mp
+    ((mem_inter_iff hx (wf_singleton srcOff (srcOff + size)) (iv.2 - 1)).mp ⟨iv, hiv, by omega, by omega⟩).2
+  omega
 
 theorem mem_shiftSlice_iff {xs : Ivs} (hx : WF xs) (srcOff dstOff size y : Nat) :
     mem y (shiftSlice xs srcOff dstOff size) ↔
       dstOff ≤ y ∧ y < dstOff + size ∧ mem (y - dstOff + srcOff) xs := by
-  unfold shiftSlice
-  dsimp only
-  have hb : ∀ iv ∈ Ivs.inter xs (Ivs.singleton srcOff (srcOff + size)), srcOff ≤ iv.1 ∧ iv.1 < iv.2 := by
-    intro iv hiv
-    have h := iv_bounds_of_inter_singleton hx hiv
-    exact ⟨h.1, h.2.1⟩
-  rw [mem_foldl_shift hb]
+  unfold shiftSlice; dsimp only
+  rw [mem_foldl_shift fun iv hiv => ⟨(iv_bounds_of_inter_singleton hx hiv).1, (iv_bounds_of_inter_singleton hx hiv).2.1⟩]
   constructor
   · rintro (h | ⟨iv, hiv, hlo, hhi⟩)
     · exact absurd h (mem_nil y)
     · have hbd := iv_bounds_of_inter_singleton hx hiv
-      have hsrc : mem (y - dstOff + srcOff) (Ivs.inter xs (Ivs.singleton srcOff (srcOff + size))) :=
+      have hmem := (mem_inter_iff hx (wf_singleton srcOff (srcOff + size)) (y - dstOff + srcOff)).mp
         ⟨iv, hiv, by omega, by omega⟩
-      have hmem := (mem_inter_iff hx (wf_singleton srcOff (srcOff + size)) (y - dstOff + srcOff)).mp hsrc
       exact ⟨by omega, by omega, hmem.1⟩
   · rintro ⟨hlo, hhi, hxs⟩
-    have hsing : mem (y - dstOff + srcOff) (Ivs.singleton srcOff (srcOff + size)) := by
-      unfold Ivs.singleton
-      have hsz : srcOff < srcOff + size := by omega
-      simp only [hsz, ite_true, mem_cons_iff]
-      exact Or.inl ⟨by omega, by omega⟩
-    have hin : mem (y - dstOff + srcOff) (Ivs.inter xs (Ivs.singleton srcOff (srcOff + size))) :=
-      (mem_inter_iff hx (wf_singleton srcOff (srcOff + size)) _).mpr ⟨hxs, hsing⟩
-    obtain ⟨iv, hiv, h1, h2⟩ := hin
+    obtain ⟨iv, hiv, h1, h2⟩ := (mem_inter_iff hx (wf_singleton srcOff (srcOff + size)) _).mpr
+      ⟨hxs, (mem_singleton_iff ..).mpr ⟨by omega, by omega⟩⟩
     have hbd := iv_bounds_of_inter_singleton hx hiv
     exact Or.inr ⟨iv, hiv, by omega, by omega⟩
 
@@ -162,68 +89,43 @@ theorem wf_lookupIvs {m : RemMap} (hm : MapWF m) (uid : Nat) : WF (lookupIvs m u
   cases hl : m.lookup uid with
   | none => exact wf_empty
   | some xs =>
-    have hmem : (uid, xs) ∈ m := by
-      clear hm
-      induction m with
-      | nil => simp [List.lookup] at hl
-      | cons hd tl ih =>
-        obtain ⟨k, v⟩ := hd
-        rw [List.lookup_cons] at hl
-        by_cases hk : uid = k
-        · subst hk; simp at hl; subst hl; exact List.mem_cons_self
-        · have hne : (uid == k) = false := by simp [hk]
-          rw [hne] at hl
-          exact List.mem_cons_of_mem _ (ih hl)
-    exact hm (uid, xs) hmem
+    obtain ⟨l₁, l₂, rfl, _⟩ := List.lookup_eq_some_iff.mp hl
+    exact hm (uid, xs) (by simp)
 
 theorem lookupIvs_setIvs_same (m : RemMap) (uid : Nat) (xs : Ivs) :
-    lookupIvs (setIvs m uid xs) uid = xs := by
-  simp [lookupIvs, setIvs]
+    lookupIvs (setIvs m uid xs) uid = xs := by simp [lookupIvs, setIvs]
 
 theorem lookupIvs_setIvs_other (m : RemMap) {u1 u2 : Nat} (hne : u1 ≠ u2) (xs : Ivs) :
     lookupIvs (setIvs m u1 xs) u2 = lookupIvs m u2 := by
-  unfold lookupIvs setIvs
-  rw [List.lookup_cons]
-  have h1 : (u2 == u1) = false := by simp [hne.symm]
-  rw [h1]
-  simp only
-  suffices ∀ l : RemMap, (l.filter (fun p => p.1 != u1)).lookup u2 = l.lookup u2 by rw [this]
-  intro l
-  induction l with
-  | nil => rfl
-  | cons hd tl ih =>
-    obtain ⟨k, v⟩ := hd
-    by_cases hk : k = u1
-    · subst hk
-      simp [List.filter, List.lookup_cons, h1, ih]
-    · have hne' : (k != u1) = true := by simp [hk]
-      simp [List.filter, hne', List.lookup_cons, ih]
+  have hfilt : ∀ l : RemMap, (l.filter (fun p => p.1 != u1)).lookup u2 = l.lookup u2 := by
+    intro l; induction l with
+    | nil => rfl
+    | cons hd tl ih =>
+      obtain ⟨k, v⟩ := hd
+      by_cases hk : k = u1
+      · simp [hk, List.lookup_cons, beq_eq_false_iff_ne.mpr hne.symm, ih]
+      · simp [hk, List.lookup_cons, ih]
+  simp [lookupIvs, setIvs, List.lookup_cons, beq_eq_false_iff_ne.mpr hne.symm, hfilt]
 
 theorem mapWF_setIvs {m : RemMap} (hm : MapWF m) {uid : Nat} {xs : Ivs} (hx : WF xs) :
-    MapWF (setIvs m uid xs) := by
-  intro p hp
-  unfold setIvs at hp
+    MapWF (setIvs m uid xs) := fun p hp => by
   rcases List.mem_cons.mp hp with rfl | hp'
   · exact hx
   · exact hm p (List.mem_filter.mp hp').1
 
 theorem mapWF_evalStep {m : RemMap} (hm : MapWF m) (s : HopStep) : MapWF (evalStep m s) := by
   cases s with
-  | allocUninit _ uid len =>
-    exact mapWF_setIvs hm (wf_singleton 0 len)
-  | dispatchWrite _ uid written =>
-    exact mapWF_setIvs hm (wf_clearIvs (wf_lookupIvs hm uid))
-  | blitFill _ uid lo hi =>
-    exact mapWF_setIvs hm (wf_subtract (wf_lookupIvs hm uid) lo hi)
-  | blitCopy _ srcUid dstUid srcOff dstOff size =>
+  | allocUninit _ _ len => exact mapWF_setIvs hm (wf_singleton 0 len)
+  | dispatchWrite _ uid _ => exact mapWF_setIvs hm (wf_clearIvs (wf_lookupIvs hm uid))
+  | blitFill _ uid lo hi => exact mapWF_setIvs hm (wf_subtract (wf_lookupIvs hm uid) lo hi)
+  | blitCopy _ _ dstUid _ dstOff size =>
     exact mapWF_setIvs hm (wf_union (wf_subtract (wf_lookupIvs hm dstUid) dstOff (dstOff + size)))
   | heapAlias _ rPrior rNew =>
     simp only [evalStep]
-    cases hov : aliasOverlap rPrior rNew with
+    cases aliasOverlap rPrior rNew with
     | none => exact hm
     | some ov =>
-      dsimp only
-      split
+      dsimp only; split
       · exact mapWF_setIvs hm (wf_insert (wf_lookupIvs hm rNew.uid) ov.offB (ov.offB + ov.span))
       · exact hm
 
@@ -232,10 +134,9 @@ theorem mapWF_evalChain {init : RemMap} (hi : MapWF init) (chain : List HopStep)
   unfold evalChain
   induction chain generalizing init with
   | nil => exact hi
-  | cons s rest ih => exact ih (mapWF_evalStep hi s)
+  | cons s _ ih => exact ih (mapWF_evalStep hi s)
 
-/-- Soundness of exact `heapAlias` propagation: every newly introduced remanent byte in `rNew`
-maps to the exact same physical address inside `rPrior` (grounded in `HeapAlias.aliasOverlap_exact_sound`). -/
+/-- Soundness of exact `heapAlias` propagation. -/
 theorem heapAlias_exact_physical {m : RemMap} {opN : Nat} {rPrior rNew : BufRange} {ov : AliasOverlap}
     (hov : aliasOverlap rPrior rNew = some ov) (hex : ov.exact = true) :
     ∃ b1 b2, pairBases? rPrior rNew = some (b1, b2) ∧
@@ -243,8 +144,7 @@ theorem heapAlias_exact_physical {m : RemMap} {opN : Nat} {rPrior rNew : BufRang
         b1 + (ov.offA + k) = b2 + (ov.offB + k) ∧
         mem (ov.offB + k) (lookupIvs (evalStep m (.heapAlias opN rPrior rNew)) rNew.uid) := by
   obtain ⟨_, b1, b2, hpb, hphys⟩ := aliasOverlap_exact_sound hov hex
-  refine ⟨b1, b2, hpb, fun k hk => ?_⟩
-  refine ⟨(hphys k hk).1, ?_⟩
+  refine ⟨b1, b2, hpb, fun k hk => ⟨(hphys k hk).1, ?_⟩⟩
   simp only [evalStep, hov, hex, ite_true, lookupIvs_setIvs_same]
   exact (mem_insert_iff ..).mpr (Or.inr ⟨by omega, by omega⟩)
 
@@ -254,149 +154,75 @@ private theorem nonempty_ivs_has_mem {xs : Ivs} (hw : WF xs) (hne : xs.isEmpty =
     ∃ x, mem x xs := by
   cases xs with
   | nil => simp at hne
-  | cons iv rest =>
-    obtain ⟨lo, hi⟩ := iv
-    exact ⟨lo, (mem_cons_iff ..).mpr (Or.inl ⟨Nat.le_refl _, hw.2.1⟩)⟩
+  | cons iv _ => exact ⟨iv.1, (mem_cons_iff ..).mpr (Or.inl ⟨Nat.le_refl _, hw.2.1⟩)⟩
 
-/-- **Soundness of `remanence_chain` (`DEFINITE`)**: a `DEFINITE` remanence finding guarantees
-an exact provenance chain with proven uninit/alias origin and at least one concrete byte offset `b`
-in the consumer's read range that remains uninitialized or remanent after evaluating the entire
-multi-hop chain. -/
+/-- **Soundness of `remanence_chain` (`DEFINITE`)**. -/
 theorem remanence_chain_sound {init : RemMap} (hi : MapWF init) {chain : List HopStep}
     {consumerUid : Nat} {consumed : Ivs} (hc : WF consumed) {exactChain provenOrigin : Bool}
     (h : remanenceTier init chain consumerUid consumed exactChain provenOrigin = .definite) :
     exactChain = true ∧ provenOrigin = true ∧
       ∃ b, mem b consumed ∧ mem b (lookupIvs (evalChain init chain) consumerUid) := by
-  unfold remanenceTier at h
-  dsimp only at h
-  split at h
-  · cases h
-  · rename_i hne
-    have hne' : (Ivs.inter (lookupIvs (evalChain init chain) consumerUid) consumed).isEmpty = false := by
-      cases he : (Ivs.inter (lookupIvs (evalChain init chain) consumerUid) consumed).isEmpty
-      · rfl
-      · exact absurd he hne
-    split at h
-    · rename_i hcond
-      simp only [Bool.and_eq_true] at hcond
-      have hfd : WF (lookupIvs (evalChain init chain) consumerUid) :=
-        wf_lookupIvs (mapWF_evalChain hi chain) consumerUid
-      have hinterWF : WF (Ivs.inter (lookupIvs (evalChain init chain) consumerUid) consumed) :=
-        wf_inter hfd hc
-      obtain ⟨b, hb⟩ := nonempty_ivs_has_mem hinterWF hne'
-      have hmem := (mem_inter_iff hfd hc b).mp hb
-      exact ⟨hcond.1, hcond.2, b, hmem.2, hmem.1⟩
-    · cases h
+  have ⟨hne, hex, hpr⟩ :
+      (Ivs.inter (lookupIvs (evalChain init chain) consumerUid) consumed).isEmpty = false ∧
+      exactChain = true ∧ provenOrigin = true := by
+    unfold remanenceTier at h; grind
+  have hfd := wf_lookupIvs (mapWF_evalChain hi chain) consumerUid
+  obtain ⟨b, hb⟩ := nonempty_ivs_has_mem (wf_inter hfd hc) hne
+  have hm := (mem_inter_iff hfd hc b).mp hb
+  exact ⟨hex, hpr, b, hm.2, hm.1⟩
 
-private theorem inter_empty_of_disjoint {xs ys : Ivs} (hx : WF xs) (hy : WF ys)
-    (hdisj : ∀ b, mem b xs → ¬ mem b ys) :
-    (Ivs.inter xs ys).isEmpty = true := by
-  cases h : (Ivs.inter xs ys).isEmpty
-  · obtain ⟨b, hb⟩ := nonempty_ivs_has_mem (wf_inter hx hy) h
-    have hm := (mem_inter_iff hx hy b).mp hb
-    exact absurd hm.2 (hdisj b hm.1)
-  · rfl
+private theorem step_clears_remanence {init : RemMap} (hi : MapWF init) (chain : List HopStep)
+    (step : HopStep) (consumerUid : Nat) (consumed : Ivs) (hc : WF consumed)
+    (hdisj : ∀ b, mem b (lookupIvs (evalStep (evalChain init chain) step) consumerUid) → ¬ mem b consumed)
+    (exactChain provenOrigin : Bool) :
+    remanenceTier init (chain ++ [step]) consumerUid consumed exactChain provenOrigin = .none := by
+  have hwf := wf_lookupIvs (mapWF_evalStep (mapWF_evalChain hi chain) step) consumerUid
+  have hemp : (Ivs.inter (lookupIvs (evalStep (evalChain init chain) step) consumerUid) consumed).isEmpty = true := by
+    cases h : (Ivs.inter _ consumed).isEmpty
+    · obtain ⟨b, hb⟩ := nonempty_ivs_has_mem (wf_inter hwf hc) h
+      have hm := (mem_inter_iff hwf hc b).mp hb
+      exact absurd hm.2 (hdisj b hm.1)
+    · rfl
+  unfold remanenceTier evalChain
+  simp only [List.foldl_append, List.foldl_cons, List.foldl_nil]
+  change (if (Ivs.inter (lookupIvs (evalStep (evalChain init chain) step) consumerUid) consumed).isEmpty
+    then Tier.none else if exactChain && provenOrigin then Tier.definite else Tier.suspect) = Tier.none
+  simp [hemp]
 
-/-- **Full overwrite clears remanence (zero-FP)**: appending a complete `dispatchWrite` (or `blitFill`)
-that covers every byte of `consumed` clears all remanence on `consumerUid`, forcing
-`remanenceTier = .none`. -/
+/-- **Full overwrite clears remanence (zero-FP)**. -/
 theorem full_overwrite_clears_remanence {init : RemMap} (hi : MapWF init) (chain : List HopStep)
     (opN consumerUid : Nat) (written consumed : Ivs) (hc : WF consumed)
     (hcov : ∀ b, mem b consumed → mem b written) (exactChain provenOrigin : Bool) :
     remanenceTier init (chain ++ [.dispatchWrite opN consumerUid written]) consumerUid consumed
-      exactChain provenOrigin = .none := by
-  unfold remanenceTier evalChain
-  rw [List.foldl_append, List.foldl_cons, List.foldl_nil]
-  simp only [evalStep, lookupIvs_setIvs_same]
-  have hfd : WF (lookupIvs (evalChain init chain) consumerUid) :=
-    wf_lookupIvs (mapWF_evalChain hi chain) consumerUid
-  have hclWF : WF (clearIvs (lookupIvs (evalChain init chain) consumerUid) written) :=
-    wf_clearIvs hfd
-  have hemp : (Ivs.inter (clearIvs (lookupIvs (evalChain init chain) consumerUid) written) consumed).isEmpty = true := by
-    apply inter_empty_of_disjoint hclWF hc
-    intro b hb hbc
-    have hnot := ((mem_clearIvs_iff hfd written b).mp hb).2
-    exact hnot (hcov b hbc)
-  change (if (Ivs.inter (clearIvs (lookupIvs (evalChain init chain) consumerUid) written) consumed).isEmpty
-    then Tier.none else if exactChain && provenOrigin then Tier.definite else Tier.suspect) = Tier.none
-  rw [hemp]
-  rfl
+      exactChain provenOrigin = .none :=
+  step_clears_remanence hi chain _ consumerUid consumed hc (fun b hb hbc => by
+    simp only [evalStep, lookupIvs_setIvs_same] at hb
+    exact ((mem_clearIvs_iff (wf_lookupIvs (mapWF_evalChain hi chain) consumerUid) written b).mp hb).2 (hcov b hbc))
+    exactChain provenOrigin
 
 /-- Full `blitFill` covering `[lo, hi) ⊇ consumed` also clears all remanence (zero-FP). -/
 theorem full_blitFill_clears_remanence {init : RemMap} (hi : MapWF init) (chain : List HopStep)
     (opN consumerUid lo hi_ : Nat) (consumed : Ivs) (hc : WF consumed)
     (hcov : ∀ b, mem b consumed → lo ≤ b ∧ b < hi_) (exactChain provenOrigin : Bool) :
     remanenceTier init (chain ++ [.blitFill opN consumerUid lo hi_]) consumerUid consumed
-      exactChain provenOrigin = .none := by
-  unfold remanenceTier evalChain
-  rw [List.foldl_append, List.foldl_cons, List.foldl_nil]
-  simp only [evalStep, lookupIvs_setIvs_same]
-  have hfd : WF (lookupIvs (evalChain init chain) consumerUid) :=
-    wf_lookupIvs (mapWF_evalChain hi chain) consumerUid
-  have hsubWF : WF (Ivs.subtract (lookupIvs (evalChain init chain) consumerUid) lo hi_) :=
-    wf_subtract hfd lo hi_
-  have hemp : (Ivs.inter (Ivs.subtract (lookupIvs (evalChain init chain) consumerUid) lo hi_) consumed).isEmpty = true := by
-    apply inter_empty_of_disjoint hsubWF hc
-    intro b hb hbc
-    have hnot := ((mem_subtract_iff hfd lo hi_ b).mp hb).2
-    exact hnot (hcov b hbc)
-  change (if (Ivs.inter (Ivs.subtract (lookupIvs (evalChain init chain) consumerUid) lo hi_) consumed).isEmpty
-    then Tier.none else if exactChain && provenOrigin then Tier.definite else Tier.suspect) = Tier.none
-  rw [hemp]
-  rfl
+      exactChain provenOrigin = .none :=
+  step_clears_remanence hi chain _ consumerUid consumed hc (fun b hb hbc => by
+    simp only [evalStep, lookupIvs_setIvs_same] at hb
+    exact ((mem_subtract_iff (wf_lookupIvs (mapWF_evalChain hi chain) consumerUid) lo hi_ b).mp hb).2 (hcov b hbc))
+    exactChain provenOrigin
 
-/-- **Soundness of `indirect_unwritten_read` (`DEFINITE`)**: a `DEFINITE` indirect-args unwritten
-read guarantees a valid Metal indirect argument buffer size (`8`, `12`, or `24` bytes), an exact
-provenance chain, and at least one concrete byte `b ∈ [argsOff, argsOff + argsSize)` that remains
-unwritten/remanent when consumed by the indirect dispatch. -/
+/-- **Soundness of `indirect_unwritten_read` (`DEFINITE`)**. -/
 theorem indirect_unwritten_sound {init : RemMap} (hi : MapWF init) {chain : List HopStep}
     {argsUid argsOff argsSize : Nat} {exactChain : Bool}
     (h : indirectUnwrittenTier init chain argsUid argsOff argsSize exactChain = .definite) :
     (argsSize = 8 ∨ argsSize = 12 ∨ argsSize = 24) ∧ exactChain = true ∧
       ∃ b, argsOff ≤ b ∧ b < argsOff + argsSize ∧
         mem b (lookupIvs (evalChain init chain) argsUid) := by
-  unfold indirectUnwrittenTier at h
-  split at h
-  · cases h
-  · rename_i hval
-    have hval' : validIndirectSize argsSize = true := by
-      cases hv : validIndirectSize argsSize
-      · simp [hv] at hval
-      · rfl
-    have hsz : argsSize = 8 ∨ argsSize = 12 ∨ argsSize = 24 := by
-      unfold validIndirectSize at hval'
-      simp only [Bool.or_eq_true, beq_iff_eq] at hval'
-      rcases hval' with (h1 | h2) | h3
-      · exact Or.inl h1
-      · exact Or.inr (Or.inl h2)
-      · exact Or.inr (Or.inr h3)
-    dsimp only at h
-    split at h
-    · cases h
-    · rename_i hne
-      have hne' : (Ivs.inter (lookupIvs (evalChain init chain) argsUid)
-          (Ivs.singleton argsOff (argsOff + argsSize))).isEmpty = false := by
-        cases he : (Ivs.inter (lookupIvs (evalChain init chain) argsUid)
-            (Ivs.singleton argsOff (argsOff + argsSize))).isEmpty
-        · rfl
-        · exact absurd he hne
-      split at h
-      · rename_i hex
-        have hfd : WF (lookupIvs (evalChain init chain) argsUid) :=
-          wf_lookupIvs (mapWF_evalChain hi chain) argsUid
-        have hsing : WF (Ivs.singleton argsOff (argsOff + argsSize)) :=
-          wf_singleton argsOff (argsOff + argsSize)
-        obtain ⟨b, hb⟩ := nonempty_ivs_has_mem (wf_inter hfd hsing) hne'
-        have hm := (mem_inter_iff hfd hsing b).mp hb
-        have hlt : argsOff < argsOff + argsSize := by rcases hsz with rfl | rfl | rfl <;> omega
-        have hbd : argsOff ≤ b ∧ b < argsOff + argsSize := by
-          have hs := hm.2
-          unfold Ivs.singleton at hs
-          simp only [hlt, ite_true, mem_cons_iff] at hs
-          rcases hs with h1 | h2
-          · exact h1
-          · exact absurd h2 (mem_nil b)
-        exact ⟨hsz, hex, b, hbd.1, hbd.2, hm.1⟩
-      · cases h
+  have ⟨hval, hrem⟩ : validIndirectSize argsSize = true ∧
+      remanenceTier init chain argsUid (Ivs.singleton argsOff (argsOff + argsSize)) exactChain true = .definite := by
+    unfold indirectUnwrittenTier at h; unfold remanenceTier; grind
+  obtain ⟨hex, _, b, hbm, hbd⟩ := remanence_chain_sound hi (wf_singleton argsOff (argsOff + argsSize)) hrem
+  have ⟨hlo, hhi⟩ := (mem_singleton_iff ..).mp hbm
+  exact ⟨by unfold validIndirectSize at hval; grind, hex, b, hlo, hhi, hbd⟩
 
 end AIRLean.Hazard.Remanence

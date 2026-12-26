@@ -32,27 +32,11 @@ open AIRLean.IR AIRLean.Sem
 private def hasSub (s sub : String) : Bool :=
   (s.splitOn sub).length > 1
 
-/-- Is `name` a Metal `intersection_query` intrinsic? -/
-def isQueryIntrinsic (name : String) : Bool :=
-  name.startsWith "air.allocate_intersection_query." ||
-  name.startsWith "air.deallocate_intersection_query." ||
-  name.startsWith "air.reset_intersection_query." ||
-  name.startsWith "air.next_intersection_query." ||
-  name.startsWith "air.abort_intersection_query." ||
-  ((name.startsWith "air.commit_" || name.startsWith "air.get_") &&
-    hasSub name "_intersection_query")
-
 /-- Raytracing intrinsics that accept a shared acceleration-structure handle (yielded as `.call`
 events by `Eval.step` and intercepted by `Finder.fnextCall` / `Replay.rgo`). -/
 def isHandleCall (name : String) : Bool :=
   name.startsWith "air.intersect." ||
   name.startsWith "air.reset_intersection_query."
-
-/-- Raytracing intrinsics with no shared-memory pointer operands (handled directly in `Ops.call`
-via `rtOps`). -/
-def isLocalCall (name : String) : Bool :=
-  name == "air.get_null_intersection_function_table" ||
-  (isQueryIntrinsic name && !name.startsWith "air.reset_intersection_query.")
 
 /-- Local raytracing intrinsics whose return value is unknown/approximate (`Lvl.apx`). -/
 def isLocalApprox (name : String) : Bool :=

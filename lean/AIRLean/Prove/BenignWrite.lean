@@ -34,84 +34,37 @@ open AIRLean.Sem.Group (Loc)
 
 /-! ## Soundness proofs -/
 
-private theorem insertWriteVal_get?_ne (m : Std.HashMap Loc (Option Arg))
-    (l' : Loc) (v' : Arg) {l : Loc} (hne : l' ≠ l) :
-    (insertWriteVal m (l', v')).get? l = m.get? l := by
-  have hbeq : (l' == l) = false := by
-    cases hb : (l' == l)
-    · rfl
-    · exact absurd (beq_iff_eq.mp hb) hne
-  unfold insertWriteVal
-  dsimp only
-  cases hm : m.get? l' with
-  | none =>
-    simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert, hbeq, Bool.false_eq_true, ↓reduceIte]
-  | some opt =>
-    cases opt with
-    | none => rfl
-    | some v0 =>
-      dsimp only
-      by_cases hv : (v0 == v') = true
-      · simp [hv]
-      · simp only [hv, ↓reduceIte, Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert,
-          hbeq, Bool.false_eq_true]
-
-private theorem insertWriteVal_get?_eq_ne_none (m : Std.HashMap Loc (Option Arg))
-    (l : Loc) (v' : Arg) :
-    (insertWriteVal m (l, v')).get? l ≠ none := by
-  unfold insertWriteVal
-  dsimp only
-  cases hm : m.get? l with
-  | none =>
-    simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert, beq_self_eq_true, ↓reduceIte]
-    intro h; cases h
-  | some opt =>
-    cases opt with
-    | none => rw [hm]; intro h; cases h
-    | some v0 =>
-      dsimp only
-      by_cases hv : (v0 == v') = true
-      · simp only [hv, ↓reduceIte, hm]; intro h; cases h
-      · simp only [hv, Bool.false_eq_true, ↓reduceIte, Std.HashMap.get?_eq_getElem?,
-          Std.HashMap.getElem?_insert, beq_self_eq_true]
-        intro h; cases h
-
-private theorem insertWriteVal_get?_some_some (m : Std.HashMap Loc (Option Arg))
-    (e : Loc × Arg) {l : Loc} {v : Arg}
-    (h : (insertWriteVal m e).get? l = some (some v)) :
-    (m.get? l = none ∨ m.get? l = some (some v)) ∧ (e.1 = l → e.2 = v) := by
-  rcases e with ⟨l', v'⟩
-  dsimp only
+private theorem insertWriteVal_get? (m : Std.HashMap Loc (Option Arg)) (l' l : Loc) (v' : Arg) :
+    (insertWriteVal m (l', v')).get? l =
+      if l' = l then
+        match m.get? l with
+        | none => some (some v')
+        | some none => some none
+        | some (some v0) => if v0 = v' then some (some v0) else some none
+      else m.get? l := by
+  unfold insertWriteVal; dsimp only
   by_cases heq : l' = l
-  · subst heq
-    unfold insertWriteVal at h
-    dsimp only at h
+  · subst heq; simp only [↓reduceIte]
     cases hm : m.get? l' with
-    | none =>
-      rw [hm] at h
-      simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert, beq_self_eq_true, ↓reduceIte] at h
-      cases h
-      exact ⟨Or.inl rfl, fun _ => rfl⟩
+    | none => simp [Std.HashMap.get?_eq_getElem?]
     | some opt =>
       cases opt with
-      | none =>
-        rw [hm] at h
-        dsimp only at h
-        rw [hm] at h
-        cases h
+      | none => exact hm
       | some v0 =>
-        rw [hm] at h
-        dsimp only at h
-        split at h
-        · rename_i hv
-          have hv' : v0 = v' := beq_iff_eq.mp hv
-          rw [hm] at h
-          cases h
-          exact ⟨Or.inr rfl, fun _ => hv'.symm⟩
-        · simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert, beq_self_eq_true, ↓reduceIte] at h
-          cases h
-  · rw [insertWriteVal_get?_ne m l' v' heq] at h
-    exact ⟨Or.inr h, fun hc => absurd hc heq⟩
+        by_cases hv : v0 = v'
+        · subst hv; simp only [beq_self_eq_true, ↓reduceIte]; exact hm
+        · simp [beq_eq_false_iff_ne.mpr hv, hv, Std.HashMap.get?_eq_getElem?]
+  · simp only [heq, ↓reduceIte]
+    have hbeq : (l' == l) = false := beq_eq_false_iff_ne.mpr heq
+    cases m.get? l' with
+    | none => simp [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert, hbeq]
+    | some opt =>
+      cases opt with
+      | none => rfl
+      | some v0 =>
+        dsimp only; split
+        · rfl
+        · simp [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert, hbeq]
 
 private theorem foldl_insertWriteVal_unique :
     ∀ (xs : List (Loc × Arg)) (m : Std.HashMap Loc (Option Arg)) {l : Loc} {v : Arg},
@@ -119,23 +72,24 @@ private theorem foldl_insertWriteVal_unique :
       (m.get? l = none ∨ m.get? l = some (some v)) ∧
       (∀ p ∈ xs, p.1 = l → p.2 = v)
   | [], m, _, _, h => ⟨Or.inr h, fun _ hp => by cases hp⟩
-  | e :: rest, m, l, v, h => by
-    have ⟨hmid, hrest⟩ := foldl_insertWriteVal_unique rest (insertWriteVal m e) h
-    rcases hmid with hnone | hsome
-    · rcases e with ⟨l', v'⟩
+  | (l', v') :: rest, m, l, v, h => by
+    obtain ⟨hmid, hrest⟩ := foldl_insertWriteVal_unique rest (insertWriteVal m (l', v')) h
+    rw [insertWriteVal_get?] at hmid
+    have ⟨hm0, he0⟩ : (m.get? l = none ∨ m.get? l = some (some v)) ∧ (l' = l → v' = v) := by
       by_cases heq : l' = l
-      · subst heq
-        exact absurd hnone (insertWriteVal_get?_eq_ne_none m l' v')
-      · rw [insertWriteVal_get?_ne m l' v' heq] at hnone
-        refine ⟨Or.inl hnone, fun p hp => ?_⟩
-        cases hp with
-        | head => intro hc; exact absurd hc heq
-        | tail _ hmem => exact hrest p hmem
-    · have ⟨hm0, he0⟩ := insertWriteVal_get?_some_some m e hsome
-      refine ⟨hm0, fun p hp => ?_⟩
-      cases hp with
-      | head => exact he0
-      | tail _ hmem => exact hrest p hmem
+      · subst heq; simp only [↓reduceIte] at hmid
+        cases hm : m.get? l' with
+        | none => rw [hm] at hmid; rcases hmid with h1 | h1 <;> cases h1; exact ⟨Or.inl rfl, fun _ => rfl⟩
+        | some opt =>
+          cases opt with
+          | none => rw [hm] at hmid; rcases hmid with h1 | h1 <;> cases h1
+          | some v0 =>
+            rw [hm] at hmid; dsimp only at hmid
+            split at hmid <;> rcases hmid with h1 | h1 <;> cases h1
+            exact ⟨Or.inr rfl, fun _ => by symm; assumption⟩
+      · simp only [heq, ↓reduceIte] at hmid
+        exact ⟨hmid, fun hc => absurd hc heq⟩
+    exact ⟨hm0, fun p hp => by cases hp with | head => exact he0 | tail _ hm => exact hrest p hm⟩
 
 /-- **Uniqueness of `writeValMap`**: whenever `writeValMap s` returns `some (some v)` for byte
 location `l`, EVERY write to `l` in `s.writes` carries that exact same `Arg` `v`. If `s.writes`

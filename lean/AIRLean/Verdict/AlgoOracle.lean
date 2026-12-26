@@ -92,10 +92,6 @@ def checkBinsFrom (inp : List Nat) : Nat → List Nat → Option HistWitness
     if actual == exp then checkBinsFrom inp (b + 1) rest
     else some (.binCountMismatch b exp actual)
 
-/-- Expected exact histogram of `inp` across `numBins` bins. -/
-def expectedHistogram (numBins : Nat) (inp : List Nat) : List Nat :=
-  (List.range numBins).map fun b => inp.count b
-
 /-- Verify a GPU histogram `bins` against input keys `inp` across `numBins` bins:
 checks input bounds, bin array length, exact total conservation (`binSum bins == inp.length`),
 and exact per-bin counts. -/

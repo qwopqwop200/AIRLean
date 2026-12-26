@@ -441,6 +441,11 @@ private def elemSizeFor (L : Launch) (fk : Option Fk) (i vSize : Nat) : Nat :=
     | some (_, _, s) => s
     | none => if vSize % 4 == 0 then 4 else 1
 
+private def mixedFloatKinds (L : Launch) (kinds : List (Nat × Fk)) (i : Nat) : List Fk :=
+  if (kinds.lookup i).isNone && L.code.bytes.contains i then
+    (L.code.bindingStoreKinds.lookup i).map (·.floatKinds) |>.getD []
+  else []
+
 def classify (L : Launch) (r : Run) : Classified := Id.run do
   let ds := dets L r
   let det (i : Nat) := ((ds.lookup i)).getD .empty
@@ -471,11 +476,8 @@ def classify (L : Launch) (r : Run) : Classified := Id.run do
     let fk := kinds.lookup i
     let esz := elemSizeFor L fk i v.size
     let (c, bad0) := exactMismatches v (gpu0 L i) (det i) esz (fk.map Fk.toFmt)
-    let bad :=
-      if fk.isNone && L.code.bytes.contains i then
-        let fks := (L.code.bindingStoreKinds.lookup i).map (·.floatKinds) |>.getD []
-        if fks.isEmpty then bad0 else filterMixedNan v (gpu0 L i) fks bad0
-      else bad0
+    let fks := mixedFloatKinds L kinds i
+    let bad := if fks.isEmpty then bad0 else filterMixedNan v (gpu0 L i) fks bad0
     exactBytes := exactBytes + c
     if !bad.isEmpty then exact := exact ++ [(i, bad)]
   return { kinds, inferred, order, exactBytes, nondetBytes := nondet, exact }
@@ -687,17 +689,14 @@ def run (inp : Input) : Output := Id.run do
   let mis := misaligned && misConfirmed (!bl.isEmpty) (models.map ModelStats.model)
   let cs := caps L.code L.fixups a.facts mis
   let exactCapsFor (i : Nat) (es : List (Nat × Nat × Bool)) : List String :=
-    if (cl.kinds.lookup i).isNone && L.code.bytes.contains i then
-      let fks := (L.code.bindingStoreKinds.lookup i).map (·.floatKinds) |>.getD []
-      if !fks.isEmpty then
-        match a.views i with
-        | some v =>
-          if es.any (fun (e0, e1, _) => e1 == e0 + 1 && hasUnalignedMixedNan v (gpu0 L i) fks e0) then
-            cs ++ ["mixed-dtype device char* binding: unaligned NaN-payload ambiguity"]
-          else cs
-        | none => cs
-      else cs
-    else cs
+    let fks := mixedFloatKinds L cl.kinds i
+    if fks.isEmpty then cs
+    else match a.views i with
+      | some v =>
+        if es.any (fun (e0, e1, _) => e1 == e0 + 1 && hasUnalignedMixedNan v (gpu0 L i) fks e0) then
+          cs ++ ["mixed-dtype device char* binding: unaligned NaN-payload ambiguity"]
+        else cs
+      | none => cs
   let fs := cl.exact.map (fun (i, es) => found L a (exactCapsFor i es) mis i false (cl.kinds.lookup i) es []) ++
     approxBad.map fun (i, bad) =>
       let k := cl.kinds.lookup i
@@ -723,28 +722,16 @@ thread. -/
 theorem caps_nil {c : Code} {fixups : Nat} {r : RunFacts} {ig : Bool} (h : caps c fixups r ig = []) :
     c.atomics = some false ∧ fixups = 0 ∧ r.branch = none ∧ r.dst = none ∧ r.nonterminating = false ∧
       c.tensorOps = false := by
-  unfold caps at h
-  simp only [List.append_eq_nil_iff] at h
-  obtain ⟨⟨⟨⟨⟨⟨ha, hf⟩, hb⟩, hd⟩, hn⟩, ht⟩, -⟩ := h
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-  · revert ha; cases c.atomics with
-    | none => simp
-    | some x => cases x <;> simp
-  · revert hf; split <;> simp_all
-  · revert hb; cases r.branch <;> simp
-  · revert hd; cases r.dst <;> simp
-  · revert hn; cases r.nonterminating <;> simp
-  · revert ht; cases c.tensorOps <;> simp
+  unfold caps at h; simp only [List.append_eq_nil_iff] at h
+  cases ha : c.atomics <;> cases hb : r.branch <;> cases hd : r.dst <;> simp_all
+  all_goals cases ‹Bool› <;> simp_all
 
 theorem atomics_cap_blocks {c : Code} {fixups : Nat} {r : RunFacts} {ig : Bool}
     (h : sigCaps (caps c fixups r ig) = []) : c.atomics = some false := by
   unfold caps sigCaps at h
   simp only [List.filter_append, List.append_eq_nil_iff] at h
   have h1 := h.1.1.1.1.1.1
-  revert h1
-  cases c.atomics with
-  | none => decide
-  | some x => cases x <;> decide
+  revert h1; cases c.atomics with | none => decide | some x => cases x <;> decide
 
 /-- A CONFIRMED stage-D finding rests on a module without atomics (`AirFacts.atomicsOf` over the
 functions the kernel reaches, `AirFacts.atomicsOf_false`), unless it is an approximate-path
@@ -765,15 +752,7 @@ theorem found_exact {L : Launch} {a : Run} {cs : List String} {mis : Bool} {i : 
     {k : Option Fk} {elems : List (Nat × Nat × Bool)} {bad : List ApproxBad}
     (h : (found L a cs mis i false k elems bad).rule = some "gpu-interp-mismatch") :
     cs = [] ∧ a.full L = true := by
-  unfold found decide at h
-  simp only at h
-  split at h
-  · rename_i hc
-    simp only [Bool.not_false, Bool.true_and, Bool.and_eq_true, List.isEmpty_iff] at hc
-    exact ⟨hc.1.1.1, hc.1.1.2⟩
-  · split at h
-    · simp at h
-    · simp at h
+  unfold found decide at h; grind
 
 /-- Aligned quiet-NaN payload byte differences in mixed-dtype `device char*` bindings are never
 kept by `filterMixedNan`. -/
@@ -781,11 +760,7 @@ theorem filterMixedNan_drops_aligned_nan {v : View} {g : ByteArray} {fks : List 
     {es : List (Nat × Nat × Bool)} {e0 : Nat} {whole : Bool}
     (hnan : isMixedNanByte v g fks e0 = true) :
     (e0, e0 + 1, whole) ∉ filterMixedNan v g fks es := by
-  intro hmem
-  simp only [filterMixedNan, List.mem_filter, Bool.not_eq_true', Bool.and_eq_false_iff] at hmem
-  rcases hmem.2 with hne | hf
-  · simp at hne
-  · rw [hnan] at hf; cases hf
+  simp [filterMixedNan, hnan]
 
 /-- A non-boundary `Inf`-vs-finite mismatch (no perturbed MC overflow, and either opposite sign
 or `|fin| + tol < maxFinite k` or infinite spread) is never accepted by `mcTolerance`. -/
@@ -795,20 +770,14 @@ theorem mcTolerance_rejects_spurious_inf {o : Tol} {k : Fk} {a g spread : Float}
     (hnonBnd : (((a > 0.0 && g > 0.0) || (a < 0.0 && g < 0.0)) &&
       !spread.isInf && (if a.isInf then g else a).abs + mcTolBase o k a spread >= maxFinite k) = false) :
     (mcTolerance o k a g spread mcOverflow).isSome = true := by
-  unfold mcTolerance
-  have h1 : (a.isInf && g.isInf) = false := by
-    cases ha : a.isInf <;> cases hg : g.isInf <;> simp_all
-  have h2 : (a.isInf != g.isInf) = true := by
-    cases ha : a.isInf <;> cases hg : g.isInf <;> simp_all
-  simp [h1, h2, hnoOv, hnonBnd]
+  unfold mcTolerance; cases ha : a.isInf <;> cases hg : g.isInf <;> simp_all
 
 /-- Opposite-sign infinities (`+Inf` vs `-Inf`) are never accepted by `mcTolerance`. -/
 theorem mcTolerance_rejects_inf_sign_mismatch {o : Tol} {k : Fk} {a g spread : Float}
     {mcOverflow : Bool}
     (ha : a.isInf = true) (hg : g.isInf = true) (hne : (a == g) = false) :
     (mcTolerance o k a g spread mcOverflow).isSome = true := by
-  unfold mcTolerance
-  simp [ha, hg, hne]
+  simp [mcTolerance, ha, hg, hne]
 
 /-- Non-boundary `Inf`-vs-finite mismatches are never silently accepted by `mcJudge`:
 when `mcs` is non-empty, `e0 ∈ cand`, neither `A` nor `G` is NaN, `A.isInf ≠ G.isInf`,
@@ -829,19 +798,9 @@ theorem mcJudge_rejects_spurious_inf {o : Tol} {k : Fk} {a : View} {g : ByteArra
       (((A > 0.0 && G > 0.0) || (A < 0.0 && G < 0.0)) &&
         !spread.isInf && (if A.isInf then G else A).abs + mcTolBase o k A spread >= maxFinite k) = false) :
     ∃ bad ∈ mcJudge o k a g mcs cand, bad.e0 = e0 := by
-  have hempty : mcs.isEmpty = false := by cases mcs with | nil => exact absurd rfl hmcs | cons _ _ => rfl
-  let A := decode k (le a.data e0 (e0 + k.size))
-  let G := decode k (le g e0 (e0 + k.size))
-  let st := mcStats k A G mcs e0
-  have htol := mcTolerance_rejects_spurious_inf (o := o) (k := k) (a := A) (g := G)
-    (spread := st.1) (mcOverflow := st.2) hdiff hnoOv hnonBnd
-  cases hres : mcTolerance o k A G st.1 st.2 with
-  | none => simp [hres] at htol
-  | some tol =>
-    refine ⟨⟨e0, st.1, tol⟩, ?_, rfl⟩
-    simp only [mcJudge, hempty, Bool.false_eq_true, ↓reduceIte, List.mem_filterMap]
-    refine ⟨e0, he0, ?_⟩
-    simp only [mcJudgeElem, A, G, st] at hAnan hGnan hres ⊢
-    simp [hAnan, hGnan, hres]
+  obtain ⟨tol, hres⟩ := Option.isSome_iff_exists.mp (mcTolerance_rejects_spurious_inf hdiff hnoOv hnonBnd)
+  refine ⟨⟨e0, (mcStats k (decode k (le a.data e0 (e0 + k.size))) (decode k (le g e0 (e0 + k.size))) mcs e0).1, tol⟩, ?_, rfl⟩
+  simp only [mcJudge, List.isEmpty_eq_false_iff.mpr hmcs, Bool.false_eq_true, ↓reduceIte, List.mem_filterMap]
+  exact ⟨e0, he0, by simp [mcJudgeElem, hAnan, hGnan, hres]⟩
 
 end AIRLean.Verdict.StageD

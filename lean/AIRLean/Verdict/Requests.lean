@@ -36,9 +36,6 @@ def intOpt (j : Json) (k : String) : Option Int :=
 def arr (j : Json) (k : String) : List Json := jArr j k
 def strList (j : Json) (k : String) : List String := jStrList j k
 
-def natList (j : Json) (k : String) : List Nat :=
-  (arr j k).filterMap fun v => (strictInt v).bind fun i => if i ≥ 0 then some i.toNat else none
-
 def at? (a : Array Json) (i : Nat) : Json := a[i]?.getD .null
 def jsonNat (n : Nat) : Json := .num (n : Int)
 def jsonOpt {α} (f : α → Json) : Option α → Json := jOpt f

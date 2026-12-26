@@ -46,16 +46,13 @@ private theorem barriersOnPath_nonUniform_nil {cfg : BarUniformCfg} {blockUnifor
   | x :: xs, h => by
     have ⟨hxLt, hxFalse⟩ := h x List.mem_cons_self
     have hcert' := hcert
-    unfold checkBarUniformCertB at hcert'
-    simp only [Bool.and_eq_true, List.all_eq_true, List.mem_range] at hcert'
+    simp only [checkBarUniformCertB, Bool.and_eq_true, List.all_eq_true, List.mem_range] at hcert'
     have hblk := hcert'.2 x hxLt
-    rw [hxFalse] at hblk
-    simp only [Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, List.isEmpty_iff] at hblk
-    have hrec := barriersOnPath_nonUniform_nil hcert (fun y hy => h y (List.mem_cons_of_mem _ hy))
-    unfold barriersOnPath at hrec ⊢
-    simp only [List.flatMap_cons, getElem?_pos cfg.blocks x hxLt, Option.map_some, Option.getD_some,
-      getElem!_pos cfg.blocks x hxLt] at hblk ⊢
-    rw [hblk.1, List.nil_append]
+    simp only [hxFalse, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, List.isEmpty_iff,
+      getElem!_pos cfg.blocks x hxLt] at hblk
+    have hrec := barriersOnPath_nonUniform_nil hcert fun y hy => h y (List.mem_cons_of_mem _ hy)
+    simp only [barriersOnPath, List.flatMap_cons, getElem?_pos cfg.blocks x hxLt,
+      Option.map_some, Option.getD_some, hblk.1, List.nil_append]
     exact hrec
 
 /-- **Headline Theorem 1 (`barUniform_cert_sound`)**:
@@ -72,14 +69,11 @@ theorem barUniform_cert_sound {cfg : BarUniformCfg} {blockUniform : Array Bool}
     barriersOnPath cfg p1 = barriersOnPath cfg p2 := by
   induction hconf with
   | nil => rfl
-  | uniformStep _ _ _ ih =>
-    simp only [barriersOnPath, List.flatMap_cons]
-    exact congrArg (_ ++ ·) ih
+  | uniformStep _ _ _ ih => simp only [barriersOnPath, List.flatMap_cons]; exact congrArg (_ ++ ·) ih
   | divergeRejoin _ _ hd1 hd2 _ ih =>
     have h1 := barriersOnPath_nonUniform_nil hcert hd1
     have h2 := barriersOnPath_nonUniform_nil hcert hd2
-    unfold barriersOnPath at h1 h2 ih ⊢
-    simp only [List.flatMap_cons, List.flatMap_append]
+    simp only [barriersOnPath, List.flatMap_cons, List.flatMap_append] at h1 h2 ih ⊢
     rw [h1, h2, List.nil_append, List.nil_append, ih]
 
 /-- Direct bridge to `AIRLean.Barriers.barrier_progress` and `same_sites_no_report`:
@@ -95,13 +89,9 @@ theorem barUniform_cert_implies_barrier_progress {ι : Type} [DecidableEq ι] [E
     (∀ pc, ReflTransGen (SStep prog) start pc → Stuck (SStep prog) pc → Done prog pc) ∧
     (∀ pc, ReflTransGen (SStep prog) start pc → ∀ i j t1 t2,
       cur prog pc i = some (.bar t1) → cur prog pc j = some (.bar t2) → t1 = t2) := by
-  have hsame : ∀ i j, sites (prog i) = sites (prog j) := by
-    intro i j
-    rw [hmatch i, hmatch j, barUniform_cert_sound hcert (hconf i),
-      barUniform_cert_sound hcert (hconf j)]
-  have hlen : ∀ i j, (sites (prog i)).length = (sites (prog j)).length :=
-    fun i j => congrArg List.length (hsame i j)
-  exact ⟨(barrier_progress (prog := prog) hlen).2.1,
+  have hsame : ∀ i j, sites (prog i) = sites (prog j) := fun i j => by
+    rw [hmatch i, hmatch j, barUniform_cert_sound hcert (hconf i), barUniform_cert_sound hcert (hconf j)]
+  exact ⟨(barrier_progress (prog := prog) fun i j => congrArg List.length (hsame i j)).2.1,
     fun _ hr _ _ _ _ hi hj => same_sites_no_report (prog := prog) hsame hr hi hj⟩
 
 /-! ## Concrete Divergent-Barrier Witness Soundness -/
@@ -110,23 +100,18 @@ private theorem findSiteMismatch_sound :
     ∀ (idx : Nat) (xs ys : List Nat) {k a b : Nat},
       findSiteMismatch idx xs ys = some (k, a, b) →
       idx ≤ k ∧ xs[k - idx]? = some a ∧ ys[k - idx]? = some b ∧ a ≠ b
-  | _, [], [], _, _, _, h => by simp [findSiteMismatch] at h
-  | _, _ :: _, [], _, _, _, h => by simp [findSiteMismatch] at h
-  | _, [], _ :: _, _, _, _, h => by simp [findSiteMismatch] at h
+  | _, [], [], _, _, _, h | _, _ :: _, [], _, _, _, h | _, [], _ :: _, _, _, _, h => by
+    simp [findSiteMismatch] at h
   | idx, a :: xs, b :: ys, k, sa, sb, h => by
-    unfold findSiteMismatch at h
-    split at h
+    unfold findSiteMismatch at h; split at h
     · rename_i hne
       simp only [Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl, rfl⟩ := h
-      simp only [Nat.sub_self, List.getElem?_cons_zero]
-      exact ⟨Nat.le_refl _, trivial, trivial, by simpa [bne_iff_ne] using hne⟩
+      exact ⟨Nat.le_refl _, by simp, by simp, by simpa [bne_iff_ne] using hne⟩
     · obtain ⟨hle, hxs, hys, hne⟩ := findSiteMismatch_sound (idx + 1) xs ys h
-      have hpos : ∃ d, k - idx = d + 1 ∧ d = k - (idx + 1) := ⟨k - (idx + 1), by omega, rfl⟩
-      obtain ⟨d, hd1, hd2⟩ := hpos
-      refine ⟨by omega, ?_, ?_, hne⟩
-      · rw [hd1]; simp only [List.getElem?_cons_succ]; rw [hd2]; exact hxs
-      · rw [hd1]; simp only [List.getElem?_cons_succ]; rw [hd2]; exact hys
+      obtain ⟨d, hd1, hd2⟩ : ∃ d, k - idx = d + 1 ∧ d = k - (idx + 1) := ⟨k - (idx + 1), by omega, rfl⟩
+      exact ⟨by omega, by rw [hd1, List.getElem?_cons_succ, hd2]; exact hxs,
+        by rw [hd1, List.getElem?_cons_succ, hd2]; exact hys, hne⟩
 
 /-- **Headline Theorem 2 (`divergentBarrier_witness_sound`)**:
 if `checkDivergentBarrierWitnessB w = some kind`, then `w.threadA ≠ w.threadB` and
@@ -145,28 +130,19 @@ theorem divergentBarrier_witness_sound (w : BarTraceWitness) (kind : DivergentKi
   unfold checkDivergentBarrierWitnessB at h
   split at h
   · cases h
-  · rename_i hneTh
-    have hth : w.threadA ≠ w.threadB := by simpa [beq_iff_eq] using hneTh
+  · rename_i hth'
+    have hth : w.threadA ≠ w.threadB := by simpa [beq_iff_eq] using hth'
     split at h
-    · rename_i hlenNe
-      have hlen : w.sitesA.length ≠ w.sitesB.length := by simpa [bne_iff_ne] using hlenNe
-      simp only [Option.some.injEq] at h
-      subst h
-      exact ⟨hth, fun heq => hlen (congrArg List.length heq), rfl, rfl, hlen⟩
+    · rename_i hlen'
+      have hlen : w.sitesA.length ≠ w.sitesB.length := by simpa [bne_iff_ne] using hlen'
+      cases h; exact ⟨hth, fun heq => hlen (congrArg List.length heq), rfl, rfl, hlen⟩
     · cases hm : findSiteMismatch 0 w.sitesA w.sitesB with
-      | none => rw [hm] at h; cases h
+      | none => simp [hm] at h
       | some triple =>
-        rcases triple with ⟨ep, sa, sb⟩
-        rw [hm] at h
-        simp only [Option.some.injEq] at h
-        subst h
+        rcases triple with ⟨ep, sa, sb⟩; simp only [hm, Option.some.injEq] at h; subst h
         obtain ⟨_, hsa, hsb, hne⟩ := findSiteMismatch_sound 0 w.sitesA w.sitesB hm
         simp only [Nat.sub_zero] at hsa hsb
-        refine ⟨hth, ?_, hsa, hsb, hne⟩
-        intro heq
-        rw [heq] at hsa
-        rw [hsa] at hsb
-        exact hne (Option.some.inj hsb)
+        exact ⟨hth, fun heq => hne (Option.some.inj (by rw [← hsa, heq, hsb])), hsa, hsb, hne⟩
 
 /-- Direct deadlock bridge to `AIRLean.Barriers.barrier_deadlock` for `exitWhilePeerParked`:
 if `checkDivergentBarrierWitnessB w = some (.exitWhilePeerParked _ _)` and `prog` realizes

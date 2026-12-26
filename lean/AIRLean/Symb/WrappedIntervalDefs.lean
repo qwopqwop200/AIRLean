@@ -46,12 +46,6 @@ def memB {w : Nat} (iv : WInt w) (x : BitVec w) : Bool :=
 def span {w : Nat} (iv : WInt w) : Nat :=
   (iv.stop - iv.start).toNat
 
-/-- Exact cardinality (number of elements) of a wrapped interval. -/
-def card {w : Nat} (iv : WInt w) : Nat :=
-  if iv.isBot then 0
-  else if iv.isTop then 2 ^ w
-  else iv.span + 1
-
 /-- Exact arc-containment condition: if `(inner.start - outer.start).toNat + inner.span ≤ outer.span`,
     then every element of `inner` belongs to `outer`. -/
 def arcCoversB {w : Nat} (outer inner : WInt w) : Bool :=

@@ -96,12 +96,6 @@ def airStructFromLayout (L : Layout) (name : String) (fieldTys : List Ty) (packe
       packed := packed
     }
 
-/-- Build an `AirStructLayout` from a `Ty.struct` (resolving named types through `L`). -/
-def airStructFromTy (L : Layout) (name : String) (ty : Ty) : R AirStructLayout :=
-  match L.resolve ty with
-  | .struct fs packed => airStructFromLayout L name fs packed
-  | other => .error (.unsupported s!"expected struct type for ABI check, got {repr other}")
-
 /-- True when the final field in the host struct is marked dead/unused. -/
 def hasDeadTrailing (fs : List HostField) : Bool :=
   match fs.reverse with
@@ -174,28 +168,20 @@ private theorem zipAirFields_getElem? (idx : Nat) :
                  align := infos[k].align, alloc := infos[k].alloc }
   | [], _, _, _, hk => by simp at hk
   | _ :: _, [], _, hlen, _ => by simp at hlen
-  | info :: is, off :: os, 0, _, _ => by
-    refine ⟨off, rfl, ?_⟩
-    simp [zipAirFields]
-  | info :: is, off :: os, k + 1, hlen, hk => by
-    simp only [List.length_cons, Nat.add_right_cancel_iff] at hlen
-    have hk' : k < is.length := by simpa using hk
-    obtain ⟨off', hoff', hzip⟩ := zipAirFields_getElem? (idx + 1) is os k hlen hk'
-    refine ⟨off', hoff', ?_⟩
-    simp only [zipAirFields, List.getElem?_cons_succ, List.getElem_cons_succ]
-    have hadd : idx + 1 + k = idx + (k + 1) := by omega
-    rw [hadd] at hzip
-    exact hzip
+  | _ :: _, off :: _, 0, _, _ => ⟨off, rfl, by simp [zipAirFields]⟩
+  | _ :: is, _ :: os, k + 1, hlen, hk => by
+    obtain ⟨off', hoff', hzip⟩ :=
+      zipAirFields_getElem? (idx + 1) is os k (by simpa using hlen) (by simpa using hk)
+    exact ⟨off', hoff', by simpa [zipAirFields, show idx + 1 + k = idx + (k + 1) by omega] using hzip⟩
 
 private theorem zipAirFields_length (idx : Nat) :
     ∀ (infos : List Info) (offs : List Nat),
       infos.length = offs.length →
       (zipAirFields idx infos offs).length = infos.length
   | [], [], _ => rfl
-  | [], _ :: _, h => by simp at h
-  | _ :: _, [], h => by simp at h
+  | [], _ :: _, h | _ :: _, [], h => by simp at h
   | _ :: is, _ :: os, h => by
-    simp only [zipAirFields, List.length_cons] at *
+    simp only [zipAirFields, List.length_cons] at h ⊢
     exact congrArg Nat.succ (zipAirFields_length (idx + 1) is os (by omega))
 
 /-- Every field in an `AirStructLayout` built via `airStructFromLayout` fits within the struct size,
@@ -208,42 +194,30 @@ theorem airStructFromLayout_fields_fit (L : Layout) (name : String) (tys : List 
   cases hm : tys.mapM L.info with
   | error e => simp [hm] at h
   | ok infos =>
-    simp only [hm, Except.ok.injEq] at h
-    subst h
-    have hspec := structGo_spec packed infos 0 1
-    have hlen : infos.length = (structLayout packed infos).2.length := by
-      simp only [structLayout]
-      exact hspec.2.2.1.symm
-    have hzlen : (zipAirFields 0 infos (structLayout packed infos).2).length = infos.length :=
-      zipAirFields_length 0 infos (structLayout packed infos).2 hlen
+    simp only [hm, Except.ok.injEq] at h; subst h
+    have hlen : infos.length = (structLayout packed infos).2.length :=
+      (structGo_spec packed infos 0 1).2.2.1.symm
+    have hzlen := zipAirFields_length 0 infos (structLayout packed infos).2 hlen
     intro i hi
     have hi' : i < infos.length := by simpa [hzlen] using hi
     obtain ⟨off1, hoff1, hfit⟩ := struct_field_fits packed infos i hi'
     obtain ⟨off2, hoff2, hzip⟩ := zipAirFields_getElem? 0 infos (structLayout packed infos).2 i hlen hi'
-    rw [hoff1] at hoff2
-    injection hoff2 with hoffEq
-    subst hoffEq
-    have hget : (zipAirFields 0 infos (structLayout packed infos).2)[i] =
-        { index := 0 + i, offset := off1, size := infos[i].size,
-          align := infos[i].align, alloc := infos[i].alloc } := by
-      have hsome : (zipAirFields 0 infos (structLayout packed infos).2)[i]? =
-          some (zipAirFields 0 infos (structLayout packed infos).2)[i] := List.getElem?_eq_getElem hi
-      rw [hsome] at hzip
-      injection hzip
-    rw [hget]
-    exact hfit
+    cases Option.some.inj (hoff1.symm.trans hoff2)
+    have hget := Option.some.inj ((List.getElem?_eq_getElem hi).symm.trans hzip)
+    simpa [hget] using hfit
+
+private def fieldMismatchProp (idx : Nat) (hf : HostField) (af : AirFieldLayout) : AbiMismatch → Prop
+  | .fieldOffsetDrift fname i ho ao =>
+    i = idx ∧ fname = hf.name ∧ ho = hf.offset ∧ ao = af.offset ∧ ho ≠ ao
+  | .sizeMismatch fname i hsz asz =>
+    i = idx ∧ fname = hf.name ∧ hsz = hf.size ∧ asz = af.size ∧ hsz ≠ asz
+  | .alignMismatch fname i hal aal =>
+    i = idx ∧ fname = hf.name ∧ hal = hf.align ∧ aal = af.align ∧ hal ≠ aal
+  | .strideSkew .. => False
 
 private theorem checkFieldAbi_sound (idx : Nat) (hf : HostField) (af : AirFieldLayout)
     (m : AbiMismatch) (hm : m ∈ checkFieldAbi idx hf af) :
-    hf.isDead = false ∧
-    (match m with
-     | .fieldOffsetDrift fname i ho ao =>
-       fname = hf.name ∧ i = idx ∧ ho = hf.offset ∧ ao = af.offset ∧ ho ≠ ao
-     | .sizeMismatch fname i hsz asz =>
-       fname = hf.name ∧ i = idx ∧ hsz = hf.size ∧ asz = af.size ∧ hsz ≠ asz
-     | .alignMismatch fname i hal aal =>
-       fname = hf.name ∧ i = idx ∧ hal = hf.align ∧ aal = af.align ∧ hal ≠ aal
-     | .strideSkew .. => False) := by
+    hf.isDead = false ∧ fieldMismatchProp idx hf af m := by
   unfold checkFieldAbi at hm
   cases hd : hf.isDead with
   | true => simp [hd] at hm
@@ -252,33 +226,24 @@ private theorem checkFieldAbi_sound (idx : Nat) (hf : HostField) (af : AirFieldL
     refine ⟨rfl, ?_⟩
     rcases hm with (h | h) | h <;> (
       split at h
-      · rename_i hne; simp only [List.mem_singleton] at h; subst h
-        exact ⟨rfl, rfl, rfl, rfl, bne_iff_ne.mp hne⟩
+      · simp only [List.mem_singleton] at h; subst h
+        exact ⟨rfl, rfl, rfl, rfl, bne_iff_ne.mp ‹_›⟩
       · simp at h)
 
 private theorem checkFieldsAbi_sound :
     ∀ (idx : Nat) (hfs : List HostField) (afs : List AirFieldLayout) (m : AbiMismatch),
       m ∈ checkFieldsAbi idx hfs afs →
       ∃ k hf af, hfs[k]? = some hf ∧ afs[k]? = some af ∧ hf.isDead = false ∧
-        (match m with
-         | .fieldOffsetDrift fname i ho ao =>
-           i = idx + k ∧ fname = hf.name ∧ ho = hf.offset ∧ ao = af.offset ∧ ho ≠ ao
-         | .sizeMismatch fname i hsz asz =>
-           i = idx + k ∧ fname = hf.name ∧ hsz = hf.size ∧ asz = af.size ∧ hsz ≠ asz
-         | .alignMismatch fname i hal aal =>
-           i = idx + k ∧ fname = hf.name ∧ hal = hf.align ∧ aal = af.align ∧ hal ≠ aal
-         | .strideSkew .. => False)
-  | _, [], _, _, hm => by simp [checkFieldsAbi] at hm
-  | _, _ :: _, [], _, hm => by simp [checkFieldsAbi] at hm
+        fieldMismatchProp (idx + k) hf af m
+  | _, [], _, _, hm | _, _ :: _, [], _, hm => by simp [checkFieldsAbi] at hm
   | idx, hf :: hfs, af :: afs, m, hm => by
     simp only [checkFieldsAbi, List.mem_append] at hm
     rcases hm with hmHead | hmTail
     · obtain ⟨hlive, hprop⟩ := checkFieldAbi_sound idx hf af m hmHead
-      refine ⟨0, hf, af, rfl, rfl, hlive, ?_⟩
-      cases m <;> first | exact hprop.elim | (rcases hprop with ⟨rfl, rfl, rfl, rfl, hne⟩; exact ⟨by omega, rfl, rfl, rfl, hne⟩)
+      exact ⟨0, hf, af, rfl, rfl, hlive, by simpa using hprop⟩
     · obtain ⟨k, hf', af', hh, ha, hlive, hprop⟩ := checkFieldsAbi_sound (idx + 1) hfs afs m hmTail
-      refine ⟨k + 1, hf', af', by simpa using hh, by simpa using ha, hlive, ?_⟩
-      cases m <;> first | exact hprop.elim | (rcases hprop with ⟨hi, rfl, rfl, rfl, hne⟩; exact ⟨by omega, rfl, rfl, rfl, hne⟩)
+      exact ⟨k + 1, hf', af', by simpa using hh, by simpa using ha, hlive,
+        by simpa [show idx + 1 + k = idx + (k + 1) by omega] using hprop⟩
 
 /-- Soundness of `checkStructAbi`: every reported mismatch witnesses a live field offset/size/align
 discrepancy or a stride skew on a live struct without dead trailing fields. -/
@@ -288,15 +253,14 @@ theorem checkStructAbi_sound (hs : HostStruct) (air : AirStructLayout) (m : AbiM
   simp only [List.mem_append] at hm
   rcases hm with hmFields | hmStride
   · obtain ⟨k, hf, af, hh, ha, hlive, hprop⟩ := checkFieldsAbi_sound 0 hs.fields air.fields m hmFields
-    cases m <;> first
-      | exact hprop.elim
-      | (rcases hprop with ⟨hi, rfl, rfl, rfl, hne⟩
-         simp only [Nat.zero_add] at hi; subst hi
-         exact ⟨hf, af, hh, ha, hlive, rfl, rfl, rfl, hne⟩)
+    cases m
+    · rcases hprop with ⟨rfl, rfl, rfl, rfl, hne⟩; exact ⟨hf, af, by simpa using hh, by simpa using ha, hlive, rfl, rfl, rfl, hne⟩
+    · exact hprop.elim
+    · rcases hprop with ⟨rfl, rfl, rfl, rfl, hne⟩; exact ⟨hf, af, by simpa using hh, by simpa using ha, hlive, rfl, rfl, rfl, hne⟩
+    · rcases hprop with ⟨rfl, rfl, rfl, rfl, hne⟩; exact ⟨hf, af, by simpa using hh, by simpa using ha, hlive, rfl, rfl, rfl, hne⟩
   · split at hmStride
     · rename_i hcond
-      simp only [List.mem_singleton] at hmStride
-      subst hmStride
+      simp only [List.mem_singleton] at hmStride; subst hmStride
       simp only [Bool.and_eq_true, Bool.not_eq_true', List.any_eq_true, bne_iff_ne] at hcond
       rcases hcond with ⟨⟨⟨hf, hmem, hlive⟩, hnotDead⟩, hne⟩
       exact ⟨rfl, rfl, rfl, hne, hnotDead, hf, hmem, hlive⟩
@@ -307,49 +271,24 @@ theorem checkStructAbiAll_sound (pairs : List (HostStruct × AirStructLayout))
     (name : String) (m : AbiMismatch)
     (hm : (name, m) ∈ checkStructAbiAll pairs) :
     ∃ hs air, (hs, air) ∈ pairs ∧ hs.name = name ∧ AbiMismatchHolds hs air m := by
-  unfold checkStructAbiAll at hm
-  rw [List.mem_flatMap] at hm
-  obtain ⟨⟨hs, air⟩, hpair, hmap⟩ := hm
-  rw [List.mem_map] at hmap
-  obtain ⟨m', hm', heq⟩ := hmap
-  injection heq with hname hmEq
-  subst hname hmEq
+  simp only [checkStructAbiAll, List.mem_flatMap, List.mem_map, Prod.mk.injEq] at hm
+  obtain ⟨⟨hs, air⟩, hpair, m', hm', rfl, rfl⟩ := hm
   exact ⟨hs, air, hpair, rfl, checkStructAbi_sound hs air m' hm'⟩
 
-private theorem checkFieldsAbi_self (idx : Nat) (hfs : List HostField) :
+private theorem checkFieldsAbi_self (idx j : Nat) (hfs : List HostField) :
     checkFieldsAbi idx hfs
-      (hfs.zipIdx.map fun (hf, i) =>
-        { index := i + idx, offset := hf.offset, size := hf.size, align := hf.align, alloc := hf.size }) = [] := by
-  induction hfs generalizing idx with
+      ((hfs.zipIdx j).map fun (hf, i) =>
+        { index := i, offset := hf.offset, size := hf.size, align := hf.align, alloc := hf.size }) = [] := by
+  induction hfs generalizing idx j with
   | nil => simp [checkFieldsAbi]
   | cons hf rest ih =>
-    simp only [List.zipIdx_cons, List.map_cons, checkFieldsAbi]
-    have hhead : checkFieldAbi idx hf
-        { index := 0 + idx, offset := hf.offset, size := hf.size, align := hf.align, alloc := hf.size } = [] := by
-      unfold checkFieldAbi
-      cases hf.isDead <;> simp
-    rw [hhead, List.nil_append]
-    have htail :
-        (rest.zipIdx 1).map (fun p =>
-          { index := p.2 + idx, offset := p.1.offset, size := p.1.size, align := p.1.align, alloc := p.1.size : AirFieldLayout }) =
-        rest.zipIdx.map (fun p =>
-          { index := p.2 + (idx + 1), offset := p.1.offset, size := p.1.size, align := p.1.align, alloc := p.1.size : AirFieldLayout }) := by
-      rw [List.zipIdx_succ, List.map_map]
-      apply List.map_congr_left
-      intro p _
-      simp only [Function.comp_apply]
-      congr 1
-      omega
-    rw [htail]
-    exact ih (idx + 1)
+    simp only [List.zipIdx_cons, List.map_cons, checkFieldsAbi, ih (idx + 1) (j + 1), List.append_nil]
+    unfold checkFieldAbi; cases hf.isDead <;> simp
 
 /-- Reflexivity: comparing a host struct against its identical AIR projection yields zero mismatches. -/
 theorem checkStructAbi_reflexive (hs : HostStruct) :
     checkStructAbi hs (airLayoutOfHost hs) = [] := by
-  unfold checkStructAbi airLayoutOfHost
-  have hf := checkFieldsAbi_self 0 hs.fields
-  simp only [Nat.add_zero] at hf
-  simp [hf]
+  simp [checkStructAbi, airLayoutOfHost, checkFieldsAbi_self 0 0 hs.fields]
 
 /-- Zero-FP dead-field theorem: a dead field never produces a field mismatch. -/
 theorem dead_field_never_mismatches (idx : Nat) (hf : HostField) (af : AirFieldLayout)
@@ -360,11 +299,8 @@ theorem dead_field_never_mismatches (idx : Nat) (hf : HostField) (af : AirFieldL
 stride-skew reporting regardless of trailing host padding. -/
 theorem dead_trailing_no_stride_skew (hs : HostStruct) (air : AirStructLayout)
     (htrail : hasDeadTrailing hs.fields = true) :
-    ∀ sname hst ast, AbiMismatch.strideSkew sname hst ast ∉ checkStructAbi hs air := by
-  intro sname hst ast hmem
-  have hholds := checkStructAbi_sound hs air (.strideSkew sname hst ast) hmem
-  rcases hholds with ⟨_, _, _, _, hnotDead, _⟩
-  rw [htrail] at hnotDead
-  cases hnotDead
+    ∀ sname hst ast, AbiMismatch.strideSkew sname hst ast ∉ checkStructAbi hs air := fun sname hst ast hmem => by
+  have ⟨_, _, _, _, hnotDead, _⟩ := checkStructAbi_sound hs air (.strideSkew sname hst ast) hmem
+  simp [htrail] at hnotDead
 
 end AIRLean.Verdict.AbiLayout

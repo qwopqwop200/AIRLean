@@ -64,20 +64,11 @@ theorem lossesFrom_mem {k : Nat} {l : List (Int × Int)} {x : Loss} (h : x ∈ l
   induction l generalizing k with
   | nil => simp [lossesFrom] at h
   | cons p r ih =>
-    obtain ⟨n, t⟩ := p
-    simp only [lossesFrom, List.mem_append] at h
+    rcases p with ⟨n, t⟩
+    simp only [lossesFrom, List.mem_append, List.filterMap_cons] at h ⊢
     rcases h with h | h
-    · split at h
-      · rename_i hc
-        simp only [List.mem_singleton] at h
-        subst h
-        refine ⟨?_, hc.2⟩
-        simp [hc.1]
-      · simp at h
-    · obtain ⟨h1, h2⟩ := ih h
-      refine ⟨?_, h2⟩
-      rw [List.filterMap_cons]
-      split <;> simp_all
+    · split at h <;> simp_all
+    · obtain ⟨h1, h2⟩ := ih h; split <;> simp_all
 
 /-- Every grid-loss candidate is a loss the tier guard recomputes from the launch
 (`gridLosses`, `launchRule`), with fewer threadgroups executed than launched. -/
@@ -166,70 +157,35 @@ theorem not_before_rank {a b : Item} (h : ¬before a b = true) : b.rank ≤ a.ra
   have : ¬a.rank < b.rank := fun hl => h (by simp [before, hl])
   omega
 
+private theorem inv_insert_stronger {done : List Item} {m : Best} {x : Item} {pos : Nat}
+    (h : Inv done m) (hle : ∀ p, m[x.key]? = some p → x.rank ≤ p.2.rank) :
+    Inv (done ++ [x]) (m.insert x.key (pos, x)) := by
+  refine ⟨fun z hz => ?_, fun k p hp => ?_⟩
+  · rw [Std.HashMap.getElem?_insert]
+    rcases List.mem_append.mp hz with hz | hz
+    · obtain ⟨p, hp, hr⟩ := h.1 z hz
+      split
+      · rename_i hk; simp only [beq_iff_eq] at hk; rw [← hk] at hp
+        exact ⟨_, rfl, Nat.le_trans (hle p hp) hr⟩
+      · exact ⟨p, hp, hr⟩
+    · cases List.mem_singleton.mp hz; simp
+  · rw [Std.HashMap.getElem?_insert] at hp
+    split at hp
+    · rename_i hk; cases hp; exact ⟨by simp, by simpa using hk⟩
+    · obtain ⟨hm, hk⟩ := h.2 k p hp; exact ⟨List.mem_append_left _ hm, hk⟩
+
 theorem mergeStep_inv {done : List Item} {m : Best} {x : Item} (h : Inv done m) :
     Inv (done ++ [x]) (mergeStep m x) := by
-  obtain ⟨h1, h2⟩ := h
-  constructor
-  · intro z hz
-    rw [List.mem_append, List.mem_singleton] at hz
-    unfold mergeStep
+  unfold mergeStep
+  split
+  · rename_i first y hy
     split
-    · rename_i first y hy
-      split
-      · rename_i hb
-        rw [Std.HashMap.getElem?_insert]
-        split
-        · rename_i hk
-          refine ⟨_, rfl, ?_⟩
-          rcases hz with hz | rfl
-          · obtain ⟨p, hp, hr⟩ := h1 z hz
-            have hk' : x.key = z.key := by simpa using hk
-            rw [← hk', hy] at hp
-            cases hp
-            exact Nat.le_trans (before_rank hb) hr
-          · exact Nat.le_refl _
-        · rename_i hk
-          rcases hz with hz | rfl
-          · exact h1 z hz
-          · simp at hk
-      · rename_i hb
-        rcases hz with hz | rfl
-        · exact h1 z hz
-        · exact ⟨_, hy, not_before_rank hb⟩
-    · rename_i hn
-      rw [Std.HashMap.getElem?_insert]
-      split
-      · rename_i hk
-        rcases hz with hz | rfl
-        · obtain ⟨p, hp, _⟩ := h1 z hz
-          have hk' : x.key = z.key := by simpa using hk
-          rw [← hk', hn] at hp
-          cases hp
-        · exact ⟨_, rfl, Nat.le_refl _⟩
-      · rename_i hk
-        rcases hz with hz | rfl
-        · exact h1 z hz
-        · simp at hk
-  · intro k p hp
-    unfold mergeStep at hp
-    split at hp
-    · split at hp
-      · rw [Std.HashMap.getElem?_insert] at hp
-        split at hp
-        · rename_i hk
-          cases hp
-          exact ⟨List.mem_append_right _ (List.mem_singleton_self _), by simpa using hk⟩
-        · obtain ⟨hm, hk⟩ := h2 k p hp
-          exact ⟨List.mem_append_left _ hm, hk⟩
-      · obtain ⟨hm, hk⟩ := h2 k p hp
-        exact ⟨List.mem_append_left _ hm, hk⟩
-    · rw [Std.HashMap.getElem?_insert] at hp
-      split at hp
-      · rename_i hk
-        cases hp
-        exact ⟨List.mem_append_right _ (List.mem_singleton_self _), by simpa using hk⟩
-      · obtain ⟨hm, hk⟩ := h2 k p hp
-        exact ⟨List.mem_append_left _ hm, hk⟩
+    · exact inv_insert_stronger h fun p hp => by rw [hy] at hp; cases hp; exact before_rank ‹_›
+    · refine ⟨fun z hz => ?_, fun k p hp => ⟨List.mem_append_left _ (h.2 k p hp).1, (h.2 k p hp).2⟩⟩
+      rcases List.mem_append.mp hz with hz | hz
+      · exact h.1 z hz
+      · cases List.mem_singleton.mp hz; exact ⟨_, hy, not_before_rank ‹_›⟩
+  · exact inv_insert_stronger h fun p hp => by simp_all
 
 theorem foldl_inv : ∀ (ys done : List Item) (m : Best), Inv done m →
     Inv (done ++ ys) (ys.foldl mergeStep m)
@@ -266,14 +222,9 @@ def mergeNew (old new : List Item) : List Nat × List Nat :=
 /-- A new finding wins only over weaker old findings of its key. -/
 theorem mergeNew_won {old new : List Item} {n : Item}
     (h : n ∈ (mergeItems new).filter fun n => old.all fun h => h.key != n.key || n.rank < h.rank) :
-    ∀ o ∈ old, o.key = n.key → n.rank < o.rank := by
-  intro o ho hk
-  rw [List.mem_filter, List.all_eq_true] at h
-  have := h.2 o ho
-  simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq] at this
-  rcases this with h' | h'
-  · exact absurd hk h'
-  · exact h'
+    ∀ o ∈ old, o.key = n.key → n.rank < o.rank := fun o ho hk => by
+  have := (List.all_eq_true.mp (List.mem_filter.mp h).2) o ho
+  simp_all
 
 /-! ## Caps -/
 
@@ -289,13 +240,7 @@ def capStrong (tier : String) (capped : Bool) : String :=
 theorem capStrong_rank (tier : String) (capped : Bool) :
     rank tier ≤ rank (capStrong tier capped) ∧ (capped = true → 2 ≤ rank (capStrong tier capped)) := by
   unfold capStrong
-  by_cases h : rank tier ≤ 1
-  · cases capped
-    · simp
-    · simp only [Bool.true_and, decide_eq_true_eq, h, ite_true]
-      have : rank SUSPECT = 2 := by decide
-      omega
-  · cases capped <;> simp [h] <;> omega
+  cases capped <;> split <;> simp_all [rank, SUSPECT, CONFIRMED, DEFINITE] <;> omega
 
 /-! ## Multi-fill -/
 
@@ -353,7 +298,7 @@ theorem outcome_same {kind : String} {line : Json} {r : Run} (h : outcome kind l
   unfold outcome at h
   split at h
   · cases h
-  · constructor <;> simp_all
+  · exact ⟨‹_›, beq_iff_eq.mp ‹_›⟩
   · cases h
   · split at h <;> cases h
 
@@ -361,14 +306,12 @@ theorem outcome_same {kind : String} {line : Json} {r : Run} (h : outcome kind l
 theorem multiFill_definite {kind : String} {line : Json} {runs : List Run}
     (h : (multiFill kind line runs).2 = DEFINITE) :
     2 ≤ distinctFills runs ∧ runs ≠ [] ∧ ∀ r ∈ runs, r.skipped = none ∧ r.tierOf kind line = some DEFINITE := by
-  unfold multiFill at h
-  simp only at h
+  unfold multiFill at h; dsimp only at h
   split at h
   · rename_i hc
-    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
-      List.mem_map, beq_iff_eq] at hc
-    refine ⟨hc.1, fun hr => by simp [hr, distinctFills, distinctFills.go] at hc,
-            fun r hr => outcome_same (hc.2 _ ⟨r, hr, rfl⟩)⟩
+    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, List.mem_map, beq_iff_eq] at hc
+    exact ⟨hc.1, fun hr => by simp [hr, distinctFills, distinctFills.go] at hc,
+      fun r hr => outcome_same (hc.2 _ ⟨r, hr, rfl⟩)⟩
   · exact absurd h (by decide)
 
 /-! ## `verdictcheck` -/

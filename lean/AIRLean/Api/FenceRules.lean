@@ -94,23 +94,6 @@ structure FenceDep where
   kind : FenceDepKind
   deriving DecidableEq, Repr
 
-/-- Whether `cb` is the sole updater of `fence` in `ops` (zero-FP guard when deriving cross-CB
-fence wait-for edges from a raw trace). -/
-def soleFenceUpdater (ops : List FenceOp) (fence cb : Nat) : Bool :=
-  let upds := ops.filter fun o => o.isUpdate && o.fence == fence
-  !upds.isEmpty && upds.all fun o => o.cb == cb
-
-/-- Derive sound cross-CB fence wait-for edges from raw `FenceOp`s: only emits an edge
-`w.cb -> u.cb` when `w.cb ≠ u.cb` and `u.cb` is the sole updater of `w.fence`. -/
-def deriveFenceDeps (ops : List FenceOp) : List FenceDep :=
-  ops.flatMap fun w =>
-    if w.isUpdate then []
-    else
-      ops.filterMap fun u =>
-        if u.isUpdate && u.fence == w.fence && u.cb != w.cb && soleFenceUpdater ops w.fence u.cb
-        then some ⟨w.cb, u.cb, .fenceWait w.fence⟩
-        else none
-
 /-- Single-step cross-CB dependency relation. -/
 def HasFenceEdge (edges : List FenceDep) (a b : Nat) : Prop :=
   ∃ e ∈ edges, e.waiterCb = a ∧ e.providerCb = b

@@ -481,22 +481,6 @@ def parseRecordingText (jsonl : String) :
 private def insertUnique {α : Type} [BEq α] (x : α) (xs : List α) : List α :=
   if xs.contains x then xs else xs ++ [x]
 
-def summarizeRecording (ds : List DispatchRec) (metas : List MetaRec)
-    (marks : List MarkRec) (warnings : List String) : RecordingSummary :=
-  let kernels := ds.foldl (fun acc d => insertUnique d.kernel acc) []
-  let pids := ds.foldl (fun acc d => insertUnique d.pid acc) []
-  let labels := marks.foldl (fun acc m => insertUnique m.label acc) []
-  let fmtVer := metas.findSome? fun m => m.formatVersion
-  {
-    dispatchCount := ds.length
-    uniqueKernels := kernels
-    pids := pids
-    markLabels := labels
-    metaCount := metas.length
-    warningCount := warnings.length
-    formatVersion := fmtVer
-  }
-
 def RecordingSummary.toJson (s : RecordingSummary) : Json :=
   Json.mkObj [
     ("dispatch_count", Json.num s.dispatchCount),
@@ -595,47 +579,6 @@ private def parseBlobRefSpec (blobRef : String) : Option (String × Option (Nat 
     | some lo, some n => if bid.isEmpty then none else some (bid, some (lo, n))
     | _, _ => none
   | _ => none
-
-/-- Resolve bytes for `blobRef` (`"<id>"` or `"<id>:<start>:<len>"` or `"pack:<id>:<start>:<len>"`)
-from `<recPath>.blobs` (or `recPath` directly if it already ends with `.blobs`). -/
-def resolveBlobBytes (recPath : System.FilePath) (blobRef : String) : IO (Option ByteArray) := do
-  match parseBlobRefSpec blobRef with
-  | none => pure none
-  | some (bid, range?) =>
-    let blobsPath : System.FilePath :=
-      if recPath.toString.endsWith ".blobs" then recPath
-      else System.FilePath.mk s!"{recPath}.blobs"
-    if !(← blobsPath.pathExists) then
-      return none
-    try
-      let notes ← IO.mkRef #[]
-      let store ← AIRLean.Rec.Store.open blobsPath notes
-      let (lo, n) ← match range? with
-        | some (lo, n) => pure (lo, n)
-        | none => do
-          let sz ← store.size bid
-          pure (0, sz)
-      let bytes ← store.read bid lo n
-      pure (some bytes)
-    catch _ =>
-      pure none
-
-/-- Read a recording JSONL file (and optional `<path>.meta.jsonl` sidecar) into
-`(dispatches, metas, marks, warnings)`. -/
-def readRecordingFile (path : String) :
-    IO (Except String (List DispatchRec × List MetaRec × List MarkRec × List String)) := do
-  try
-    let mainText ← IO.FS.readFile path
-    let (ds, ms, mks, ws) := parseRecordingText mainText
-    let metaPath : System.FilePath := System.FilePath.mk s!"{path}.meta.jsonl"
-    if ← metaPath.pathExists then
-      let metaText ← IO.FS.readFile metaPath
-      let (ds2, ms2, mks2, ws2) := parseRecordingText metaText
-      pure (.ok (ds ++ ds2, ms ++ ms2, mks ++ mks2, ws ++ ws2))
-    else
-      pure (.ok (ds, ms, mks, ws))
-  catch e =>
-    pure (.error s!"cannot read recording '{path}': {e}")
 
 /-! ## Headline Theorems (Standard 3 Axioms Only, Zero `sorry`, Zero `partial def`) -/
 

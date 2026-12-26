@@ -34,14 +34,6 @@ positives** via AIRLean's taint/approximate framework (`Sem.Shadow.Lvl.apx` / `V
 namespace AIRLean.Sem.Render
 open AIRLean.IR AIRLean.Sem AIRLean.Sem.Shadow
 
-/-- Named AIR entry-point metadata keys: compute kernels plus graphics shader stages. -/
-def entryMetadataKeys : List String :=
-  ["air.kernel", "air.vertex", "air.fragment", "air.mesh", "air.object"]
-
-/-- Deterministic graphics built-ins whose values are fixed by launch/draw geometry. -/
-def exactBuiltins : List String :=
-  ["air.vertex_id", "air.instance_id"]
-
 /-- Draw-parameter, rasterizer-interpolated, or stage-in graphics inputs whose exact per-invocation
 values are not known to Stage B (`Lvl.apx` in the finder, `Val.poison` in witness replay). -/
 def approxBuiltins : List String :=
@@ -55,21 +47,11 @@ def approxBuiltins : List String :=
 def handleBuiltins : List String :=
   ["air.payload", "air.mesh", "air.mesh_grid_properties"]
 
-/-- All graphics built-in metadata keys recognized by `IR.Parse`. -/
-def allBuiltins : List String :=
-  exactBuiltins ++ approxBuiltins ++ handleBuiltins
-
-def isExactBuiltin (name : String) : Bool :=
-  exactBuiltins.contains name
-
 def isApproxBuiltin (name : String) : Bool :=
   approxBuiltins.contains name
 
 def isHandleBuiltin (name : String) : Bool :=
   handleBuiltins.contains name
-
-def isGraphicsBuiltin (name : String) : Bool :=
-  isExactBuiltin name || isApproxBuiltin name || isHandleBuiltin name
 
 /-- Approximate shadow assigned to interpolated / stage-in graphics parameters in Stage B. -/
 def approxSh : Sh := { lvl := .apx }
@@ -78,10 +60,6 @@ def approxSh : Sh := { lvl := .apx }
 rasterizer-dependent graphics inputs, `Sh.exact` otherwise. -/
 def initBuiltinSh (name : String) : Sh :=
   if isApproxBuiltin name then approxSh else {}
-
-/-- Initial register `Shd` for a builtin parameter `name`. -/
-def initBuiltinShd (name : String) : Shd :=
-  if isApproxBuiltin name then .one approxSh else .exact
 
 /-- Zero-FP soundness lemma: every interpolated / stage-in graphics input (`isApproxBuiltin`)
 starts with a non-exact (`Lvl.apx`) shadow, so no access or branch depending on it can produce

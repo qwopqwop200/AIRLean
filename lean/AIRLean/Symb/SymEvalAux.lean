@@ -1,5 +1,6 @@
 import AIRLean.Symb.SymEval
 import AIRLean.Symb.Simp
+import AIRLean.Symb.ProofUtil
 import AIRLean.Sem.IntVProof
 import AIRLean.Sem.Int
 import AIRLean.Sem.Mem
@@ -115,85 +116,45 @@ theorem RegOK.unset {sv : SV} {v : Val} (h : RegOK V sv v) : sv.unset = isUnset 
   | vec es => simp only [RegOK] at h; obtain ⟨vs, rfl, _, _⟩ := h; simp [SV.unset, isUnset]
   | agg es => simp only [RegOK] at h; obtain ⟨vs, rfl, _, _⟩ := h; simp [SV.unset, isUnset]
 
-theorem RegOK.isPoison {sv : SV} {v : Val} (h : RegOK V sv v) (hp : sv.isPoison = true) :
-    Eval.hasPoison v = true := by
-  cases sv with
-  | conc u =>
-    cases u <;> simp [SV.isPoison] at hp
-    simp [RegOK] at h; subst h; rfl
-  | _ => simp [SV.isPoison] at hp
-
 private theorem attach_any_iff {α : Type} (xs : Array α) (p : α → Bool) :
     (xs.attach.any fun ⟨e, _⟩ => p e) = true ↔ ∃ i, ∃ h : i < xs.size, p xs[i] = true := by
   rw [Array.any_eq_true]
   simp only [Array.size_attach, Array.getElem_attach]
 
+private theorem attach_any_congr {α β : Type} {xs : Array α} {ys : Array β}
+    {p : α → Bool} {q : β → Bool} (hsz : xs.size = ys.size)
+    (h : ∀ i (h1 : i < xs.size) (h2 : i < ys.size), p xs[i] = q ys[i]) :
+    (xs.attach.any fun ⟨e, _⟩ => p e) = (ys.attach.any fun ⟨e, _⟩ => q e) := by
+  rw [Bool.eq_iff_iff, attach_any_iff, attach_any_iff]
+  exact ⟨fun ⟨i, hi, hp⟩ => ⟨i, hsz ▸ hi, h i hi (hsz ▸ hi) ▸ hp⟩,
+         fun ⟨i, hi, hq⟩ => ⟨i, hsz.symm ▸ hi, (h i (hsz.symm ▸ hi) hi).symm ▸ hq⟩⟩
+
 theorem RegOK.poisoned {sv : SV} {v : Val} (h : RegOK V sv v) : sv.poisoned = poisoned v := by
   match sv with
-  | .conc u => simp [RegOK] at h; simp [h, SV.poisoned]
-  | .int w a => simp [RegOK] at h; simp [h, SV.poisoned, SymEval.poisoned]
-  | .flt k => simp only [RegOK] at h; obtain ⟨_, rfl⟩ := h; simp [SV.poisoned, SymEval.poisoned]
-  | .ptr as alloc baseOff off => simp [RegOK] at h; simp [h, SV.poisoned, SymEval.poisoned]
+  | .conc _ | .int _ _ | .ptr _ _ _ _ => simp [RegOK] at h; simp [h, SV.poisoned, SymEval.poisoned]
+  | .flt _ => simp only [RegOK] at h; obtain ⟨_, rfl⟩ := h; simp [SV.poisoned, SymEval.poisoned]
   | .vec es =>
     simp only [RegOK] at h; obtain ⟨vs, rfl, hsz, hall⟩ := h
     simp only [SV.poisoned, SymEval.poisoned]
-    rw [Bool.eq_iff_iff, attach_any_iff, attach_any_iff]
-    constructor
-    · rintro ⟨i, hi, hpi⟩
-      have hi' : i < vs.size := hsz ▸ hi
-      have ih := RegOK.poisoned (hall i hi hi')
-      exact ⟨i, hi', ih ▸ hpi⟩
-    · rintro ⟨i, hi', hpi⟩
-      have hi : i < es.size := hsz.symm ▸ hi'
-      have ih := RegOK.poisoned (hall i hi hi')
-      exact ⟨i, hi, ih.symm ▸ hpi⟩
+    exact attach_any_congr hsz fun i h1 h2 => RegOK.poisoned (hall i h1 h2)
   | .agg es =>
     simp only [RegOK] at h; obtain ⟨vs, rfl, hsz, hall⟩ := h
     simp only [SV.poisoned, SymEval.poisoned]
-    rw [Bool.eq_iff_iff, attach_any_iff, attach_any_iff]
-    constructor
-    · rintro ⟨i, hi, hpi⟩
-      have hi' : i < vs.size := hsz ▸ hi
-      have ih := RegOK.poisoned (hall i hi hi')
-      exact ⟨i, hi', ih ▸ hpi⟩
-    · rintro ⟨i, hi', hpi⟩
-      have hi : i < es.size := hsz.symm ▸ hi'
-      have ih := RegOK.poisoned (hall i hi hi')
-      exact ⟨i, hi, ih.symm ▸ hpi⟩
+    exact attach_any_congr hsz fun i h1 h2 => RegOK.poisoned (hall i h1 h2)
 termination_by sizeOf sv
 
 theorem RegOK.valHasUndef {sv : SV} {v : Val} (h : RegOK V sv v) : sv.hasUndef = valHasUndef v := by
   match sv with
-  | .conc u => simp [RegOK] at h; simp [h, SV.hasUndef]
-  | .int w a => simp [RegOK] at h; simp [h, SV.hasUndef, SymEval.valHasUndef]
-  | .flt k => simp only [RegOK] at h; obtain ⟨_, rfl⟩ := h; simp [SV.hasUndef, SymEval.valHasUndef]
-  | .ptr as alloc baseOff off => simp [RegOK] at h; simp [h, SV.hasUndef, SymEval.valHasUndef]
+  | .conc _ | .int _ _ | .ptr _ _ _ _ => simp [RegOK] at h; simp [h, SV.hasUndef, SymEval.valHasUndef]
+  | .flt _ => simp only [RegOK] at h; obtain ⟨_, rfl⟩ := h; simp [SV.hasUndef, SymEval.valHasUndef]
   | .vec es =>
     simp only [RegOK] at h; obtain ⟨vs, rfl, hsz, hall⟩ := h
     simp only [SV.hasUndef, SymEval.valHasUndef]
-    rw [Bool.eq_iff_iff, attach_any_iff, attach_any_iff]
-    constructor
-    · rintro ⟨i, hi, hui⟩
-      have hi' : i < vs.size := hsz ▸ hi
-      have ih := RegOK.valHasUndef (hall i hi hi')
-      exact ⟨i, hi', ih ▸ hui⟩
-    · rintro ⟨i, hi', hui⟩
-      have hi : i < es.size := hsz.symm ▸ hi'
-      have ih := RegOK.valHasUndef (hall i hi hi')
-      exact ⟨i, hi, ih.symm ▸ hui⟩
+    exact attach_any_congr hsz fun i h1 h2 => RegOK.valHasUndef (hall i h1 h2)
   | .agg es =>
     simp only [RegOK] at h; obtain ⟨vs, rfl, hsz, hall⟩ := h
     simp only [SV.hasUndef, SymEval.valHasUndef]
-    rw [Bool.eq_iff_iff, attach_any_iff, attach_any_iff]
-    constructor
-    · rintro ⟨i, hi, hui⟩
-      have hi' : i < vs.size := hsz ▸ hi
-      have ih := RegOK.valHasUndef (hall i hi hi')
-      exact ⟨i, hi', ih ▸ hui⟩
-    · rintro ⟨i, hi', hui⟩
-      have hi : i < es.size := hsz.symm ▸ hi'
-      have ih := RegOK.valHasUndef (hall i hi hi')
-      exact ⟨i, hi, ih.symm ▸ hui⟩
+    exact attach_any_congr hsz fun i h1 h2 => RegOK.valHasUndef (hall i h1 h2)
 termination_by sizeOf sv
 
 private theorem elem_false_of_attach_any {α : Type} {es : Array α} {p : α → Bool}
@@ -201,23 +162,24 @@ private theorem elem_false_of_attach_any {α : Type} {es : Array α} {p : α →
     p es[i] = false := by
   cases hp : p es[i]
   · rfl
-  · exfalso
-    have : (es.attach.any fun ⟨e, _⟩ => p e) = true := (attach_any_iff es p).mpr ⟨i, hi, hp⟩
-    rw [this] at h; cases h
+  · exfalso; rw [(attach_any_iff es p).mpr ⟨i, hi, hp⟩] at h; cases h
+
+private theorem attach_any_false {α : Type} {es : Array α} {p : α → Bool}
+    (h : ∀ i (hi : i < es.size), p es[i] = false) :
+    (es.attach.any fun ⟨e, _⟩ => p e) = false := by
+  rw [Bool.eq_false_iff]; intro ha; rw [attach_any_iff] at ha
+  obtain ⟨i, hi, hp⟩ := ha; rw [h i hi] at hp; cases hp
 
 theorem valHasUndef_eq_eval_rec : ∀ v : Val, Eval.hasUndefRec v = valHasUndef v := by
-  intro v
-  match v with
-  | .undef _ => simp [Eval.hasUndefRec, valHasUndef]
+  intro v; match v with
   | .vec es =>
     simp only [Eval.hasUndefRec, valHasUndef]
-    rw [Bool.eq_iff_iff, attach_any_iff, attach_any_iff]
-    constructor <;> rintro ⟨i, hi, h⟩ <;> exact ⟨i, hi, by rwa [valHasUndef_eq_eval_rec es[i]] at *⟩
+    exact attach_any_congr rfl fun i hi _ => valHasUndef_eq_eval_rec es[i]
   | .agg es =>
     simp only [Eval.hasUndefRec, valHasUndef]
-    rw [Bool.eq_iff_iff, attach_any_iff, attach_any_iff]
-    constructor <;> rintro ⟨i, hi, h⟩ <;> exact ⟨i, hi, by rwa [valHasUndef_eq_eval_rec es[i]] at *⟩
-  | .int .. | .wide .. | .flt .. | .ptr .. | .poison .. => simp [Eval.hasUndefRec, valHasUndef]
+    exact attach_any_congr rfl fun i hi _ => valHasUndef_eq_eval_rec es[i]
+  | .undef _ | .int .. | .wide .. | .flt .. | .ptr .. | .poison .. =>
+    simp [Eval.hasUndefRec, valHasUndef]
 termination_by v => sizeOf v
 
 theorem hasUndef_false_of_valHasUndef {v : Val} (h : valHasUndef v = false) :
@@ -226,14 +188,11 @@ theorem hasUndef_false_of_valHasUndef {v : Val} (h : valHasUndef v = false) :
   | undef _ => simp [valHasUndef] at h
   | vec es =>
     simp only [valHasUndef] at h
-    rw [Eval.hasUndef, Bool.eq_false_iff]; intro ha
-    rw [Array.any_eq_true] at ha
+    rw [Eval.hasUndef, Bool.eq_false_iff]; intro ha; rw [Array.any_eq_true] at ha
     obtain ⟨i, hi, hui⟩ := ha
     have h0 := elem_false_of_attach_any h hi
-    cases hv : es[i] <;> simp [hv] at hui h0
-    simp [valHasUndef] at h0
-  | agg es =>
-    rw [Eval.hasUndef, valHasUndef_eq_eval_rec, h]
+    generalize es[i] = w at hui h0; cases w <;> simp [valHasUndef] at hui h0
+  | agg es => simp only [Eval.hasUndef, valHasUndef_eq_eval_rec, h]
   | int _ _ | wide _ _ _ | flt _ _ | ptr _ _ | poison _ => rfl
 
 theorem RegOK.hasUndef_false {sv : SV} {v : Val} (h : RegOK V sv v) (hu : sv.hasUndef = false) :
@@ -245,24 +204,10 @@ theorem hasPoisonOrUndefRec_false {v : Val} (hu : valHasUndef v = false) (hp : p
   match v with
   | .undef _ => simp [valHasUndef] at hu
   | .poison _ => simp [poisoned] at hp
-  | .vec es =>
+  | .vec es | .agg es =>
     simp only [valHasUndef] at hu; simp only [poisoned] at hp; simp only [Eval.hasPoisonOrUndefRec]
-    rw [Bool.eq_false_iff]; intro ha
-    rw [attach_any_iff] at ha
-    obtain ⟨i, hi, hri⟩ := ha
-    have hu' := elem_false_of_attach_any hu hi
-    have hp' := elem_false_of_attach_any hp hi
-    rw [hasPoisonOrUndefRec_false hu' hp'] at hri
-    cases hri
-  | .agg es =>
-    simp only [valHasUndef] at hu; simp only [poisoned] at hp; simp only [Eval.hasPoisonOrUndefRec]
-    rw [Bool.eq_false_iff]; intro ha
-    rw [attach_any_iff] at ha
-    obtain ⟨i, hi, hri⟩ := ha
-    have hu' := elem_false_of_attach_any hu hi
-    have hp' := elem_false_of_attach_any hp hi
-    rw [hasPoisonOrUndefRec_false hu' hp'] at hri
-    cases hri
+    exact attach_any_false fun i hi =>
+      hasPoisonOrUndefRec_false (elem_false_of_attach_any hu hi) (elem_false_of_attach_any hp hi)
   | .int .. | .wide .. | .flt .. | .ptr .. => simp [Eval.hasPoisonOrUndefRec]
 termination_by sizeOf v
 
@@ -272,40 +217,26 @@ theorem hasPoisonOrUndef_false {v : Val} (hu : valHasUndef v = false) (hp : pois
   | undef _ => simp [valHasUndef] at hu
   | poison _ => simp [poisoned] at hp
   | vec es =>
-    simp only [valHasUndef] at hu; simp only [poisoned] at hp; rw [Eval.hasPoisonOrUndef, Bool.eq_false_iff]
-    intro ha
-    rw [Array.any_eq_true] at ha
+    simp only [valHasUndef] at hu; simp only [poisoned] at hp
+    rw [Eval.hasPoisonOrUndef, Bool.eq_false_iff]; intro ha; rw [Array.any_eq_true] at ha
     obtain ⟨i, hi, hri⟩ := ha
-    have hu' := elem_false_of_attach_any hu hi
-    have hp' := elem_false_of_attach_any hp hi
-    cases hv : es[i] <;> simp [hv] at hri hu' hp'
-    · simp [poisoned] at hp'
-    · simp [valHasUndef] at hu'
+    have hu' := elem_false_of_attach_any hu hi; have hp' := elem_false_of_attach_any hp hi
+    generalize es[i] = w at hri hu' hp'; cases w <;> simp [valHasUndef, poisoned] at hri hu' hp'
   | agg es => exact hasPoisonOrUndefRec_false hu hp
   | int _ _ | wide _ _ _ | flt _ _ | ptr _ _ => rfl
 
 private theorem mapM_id_pure {α : Type} (xs : Array α) (f : α → R α)
     (h : ∀ x ∈ xs, f x = pure x) : xs.mapM f = pure xs := by
   have : ∀ l : List α, (∀ x ∈ l, f x = pure x) → l.mapM f = pure l := by
-    intro l hl
-    induction l with
+    intro l hl; induction l with
     | nil => rfl
-    | cons x l ih =>
-      simp only [List.mapM_cons, hl x (by simp), ih (fun y hy => hl y (by simp [hy]))]
-      rfl
-  cases xs with | mk l =>
-  rw [List.mapM_toArray, this l (fun x hx => h x (by simpa using hx))]
-  rfl
+    | cons x l ih => simp only [List.mapM_cons, hl x (by simp), ih (fun y hy => hl y (by simp [hy]))]; rfl
+  cases xs with | mk l => rw [List.mapM_toArray, this l (fun x hx => h x (by simpa using hx))]; rfl
 
 private theorem mapM_attach_pure {α : Type} (xs : Array α) (f : { x // x ∈ xs } → R α)
     (h : ∀ p : { x // x ∈ xs }, f p = pure p.1) : xs.attach.mapM f = pure xs := by
   have : ∀ l : List { x // x ∈ xs }, l.mapM f = pure (l.map Subtype.val) := by
-    intro l
-    induction l with
-    | nil => rfl
-    | cons p l ih =>
-      simp only [List.mapM_cons, h p, ih, List.map_cons]
-      rfl
+    intro l; induction l with | nil => rfl | cons p l ih => simp only [List.mapM_cons, h p, ih, List.map_cons]; rfl
   rw [← xs.attach.toArray_toList, List.mapM_toArray, this]
   simp [Functor.map, Except.map, pure, Except.pure]
 
@@ -314,21 +245,12 @@ theorem freezeValRec_clean {v : Val} (hu : valHasUndef v = false) (hp : poisoned
   match v with
   | .undef _ => simp [valHasUndef] at hu
   | .poison _ => simp [poisoned] at hp
-  | .vec es =>
+  | .vec es | .agg es =>
     simp only [valHasUndef] at hu; simp only [poisoned] at hp; simp only [Eval.freezeValRec]
-    have hmap : es.attach.mapM (fun ⟨e, _⟩ => Eval.freezeValRec e) = pure es := by
-      apply mapM_attach_pure
-      intro ⟨x, hx⟩
-      obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hx
-      exact freezeValRec_clean (elem_false_of_attach_any hu hi) (elem_false_of_attach_any hp hi)
-    simp [hmap, Functor.map, Except.map, pure, Except.pure]
-  | .agg es =>
-    simp only [valHasUndef] at hu; simp only [poisoned] at hp; simp only [Eval.freezeValRec]
-    have hmap : es.attach.mapM (fun ⟨e, _⟩ => Eval.freezeValRec e) = pure es := by
-      apply mapM_attach_pure
-      intro ⟨x, hx⟩
-      obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hx
-      exact freezeValRec_clean (elem_false_of_attach_any hu hi) (elem_false_of_attach_any hp hi)
+    have hmap : es.attach.mapM (fun ⟨e, _⟩ => Eval.freezeValRec e) = pure es :=
+      mapM_attach_pure es _ fun ⟨_, hx⟩ => by
+        obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hx
+        exact freezeValRec_clean (elem_false_of_attach_any hu hi) (elem_false_of_attach_any hp hi)
     simp [hmap, Functor.map, Except.map, pure, Except.pure]
   | .int .. | .wide .. | .flt .. | .ptr .. => simp [Eval.freezeValRec, pure, Except.pure]
 termination_by sizeOf v
@@ -411,26 +333,19 @@ theorem asVec_some {sv : SV} {es : Array SV} {v : Val} (h : sv.asVec = some es)
     ∃ vs : Array Val, v = .vec vs ∧ es.size = vs.size ∧
       ∀ i (h1 : i < es.size) (h2 : i < vs.size), RegOK V es[i] vs[i] := by
   cases sv with
-  | vec es' =>
-    simp [SV.asVec] at h; subst h; simp only [RegOK] at hv; exact hv
+  | vec es' => simp [SV.asVec] at h; subst h; simpa [RegOK] using hv
   | conc u =>
-    simp [RegOK] at hv; subst hv
-    cases v <;> simp [SV.asVec] at h
-    subst h
-    rename_i vs
-    exact ⟨vs, rfl, by simp, fun i h1 h2 => by simp [RegOK]⟩
+    simp [RegOK] at hv; subst hv; cases v <;> simp [SV.asVec] at h; subst h
+    exact ⟨_, rfl, by simp, fun _ _ _ => by simp [RegOK]⟩
   | _ => simp [SV.asVec] at h
 
 theorem asVec_none {sv : SV} {v : Val} (h : sv.asVec = none) (hv : RegOK V sv v) :
     ∀ vs, v ≠ .vec vs := by
   cases sv with
   | vec _ => simp [SV.asVec] at h
-  | conc u =>
-    simp [RegOK] at hv; subst hv
-    cases v <;> simp [SV.asVec] at h ⊢
-  | int _ _ => simp [RegOK] at hv; simp [hv]
+  | conc _ => simp [RegOK] at hv; subst hv; cases v <;> simp [SV.asVec] at h ⊢
+  | int _ _ | ptr _ _ _ _ => simp [RegOK] at hv; simp [hv]
   | flt _ => simp only [RegOK] at hv; obtain ⟨_, rfl⟩ := hv; simp
-  | ptr _ _ _ _ => simp [RegOK] at hv; simp [hv]
   | agg _ => simp only [RegOK] at hv; obtain ⟨_, rfl, _, _⟩ := hv; simp
 
 theorem asAgg_some {sv : SV} {es : Array SV} {v : Val} (h : sv.asAgg = some es)
@@ -438,26 +353,19 @@ theorem asAgg_some {sv : SV} {es : Array SV} {v : Val} (h : sv.asAgg = some es)
     ∃ vs : Array Val, v = .agg vs ∧ es.size = vs.size ∧
       ∀ i (h1 : i < es.size) (h2 : i < vs.size), RegOK V es[i] vs[i] := by
   cases sv with
-  | agg es' =>
-    simp [SV.asAgg] at h; subst h; simp only [RegOK] at hv; exact hv
+  | agg es' => simp [SV.asAgg] at h; subst h; simpa [RegOK] using hv
   | conc u =>
-    simp [RegOK] at hv; subst hv
-    cases v <;> simp [SV.asAgg] at h
-    subst h
-    rename_i vs
-    exact ⟨vs, rfl, by simp, fun i h1 h2 => by simp [RegOK]⟩
+    simp [RegOK] at hv; subst hv; cases v <;> simp [SV.asAgg] at h; subst h
+    exact ⟨_, rfl, by simp, fun _ _ _ => by simp [RegOK]⟩
   | _ => simp [SV.asAgg] at h
 
 theorem asAgg_none {sv : SV} {v : Val} (h : sv.asAgg = none) (hv : RegOK V sv v) :
     ∀ vs, v ≠ .agg vs := by
   cases sv with
   | agg _ => simp [SV.asAgg] at h
-  | conc u =>
-    simp [RegOK] at hv; subst hv
-    cases v <;> simp [SV.asAgg] at h ⊢
-  | int _ _ => simp [RegOK] at hv; simp [hv]
+  | conc _ => simp [RegOK] at hv; subst hv; cases v <;> simp [SV.asAgg] at h ⊢
+  | int _ _ | ptr _ _ _ _ => simp [RegOK] at hv; simp [hv]
   | flt _ => simp only [RegOK] at hv; obtain ⟨_, rfl⟩ := hv; simp
-  | ptr _ _ _ _ => simp [RegOK] at hv; simp [hv]
   | vec _ => simp only [RegOK] at hv; obtain ⟨_, rfl, _, _⟩ := hv; simp
 
 end Regs
@@ -607,173 +515,92 @@ private theorem bmod_pow2_eq {w : Nat} (hw : 0 < w) {n : Int}
     omega
   exact Int.bmod_eq_of_le (by rw [hd1]; exact h1) (by rw [hd2]; exact h2)
 
+private theorem signedBinOvf_bv {w w' : Nat} (hw : 0 < w) (hww' : w ≤ w')
+    (f : Int → Int → Int) (bv : ∀ {k}, BitVec k → BitVec k → BitVec k)
+    (x y : BitVec w)
+    (hsem : ∀ {k} (a b : BitVec k), (bv a b).toInt = (f a.toInt b.toInt).bmod (2 ^ k))
+    (hfitW' : -(2 ^ (w' - 1) : Int) ≤ f x.toInt y.toInt ∧ f x.toInt y.toInt < 2 ^ (w' - 1)) :
+    (!(bv (x.signExtend w') (y.signExtend w') == (bv x y).signExtend w')) =
+      !decide (-(2 ^ (w - 1) : Int) ≤ f x.toInt y.toInt ∧ f x.toInt y.toInt < 2 ^ (w - 1)) := by
+  have hwide : (bv (x.signExtend w') (y.signExtend w')).toInt = f x.toInt y.toInt := by
+    rw [hsem, BitVec.toInt_signExtend_of_le hww', BitVec.toInt_signExtend_of_le hww']
+    exact bmod_pow2_eq (by omega) hfitW'.1 hfitW'.2
+  have hse : ((bv x y).signExtend w').toInt = (bv x y).toInt := BitVec.toInt_signExtend_of_le hww'
+  have heq : (bv (x.signExtend w') (y.signExtend w') = (bv x y).signExtend w') ↔
+      (-(2 ^ (w - 1) : Int) ≤ f x.toInt y.toInt ∧ f x.toInt y.toInt < 2 ^ (w - 1)) := by
+    constructor
+    · intro h; rw [show f x.toInt y.toInt = (bv x y).toInt by rw [← hwide, ← hse, h]]; exact toInt_bounds _
+    · intro ⟨h1, h2⟩; apply BitVec.eq_of_toInt_eq; rw [hwide, hse, hsem, bmod_pow2_eq hw h1 h2]
+  by_cases hc : bv (x.signExtend w') (y.signExtend w') = (bv x y).signExtend w'
+  · rw [beq_iff_eq.mpr hc, decide_eq_true (heq.mp hc)]
+  · rw [beq_false_of_ne hc, decide_eq_false (mt heq.mpr hc)]
+
 theorem saddOvf_bv {w : Nat} (hw : 0 < w) (x y : BitVec w) :
     (!(x.signExtend (w + 1) + y.signExtend (w + 1) == (x + y).signExtend (w + 1))) =
       x.saddOverflow y := by
-  unfold BitVec.saddOverflow
-  have hpow := ipow2_succ_sub hw
-  have hx := toInt_bounds x
-  have hy := toInt_bounds y
-  have hsx : (x.signExtend (w + 1)).toInt = x.toInt := BitVec.toInt_signExtend_of_le (by omega)
-  have hsy : (y.signExtend (w + 1)).toInt = y.toInt := BitVec.toInt_signExtend_of_le (by omega)
-  have hse : ((x + y).signExtend (w + 1)).toInt = (x + y).toInt := BitVec.toInt_signExtend_of_le (by omega)
-  have hadd : (x.signExtend (w + 1) + y.signExtend (w + 1)).toInt = x.toInt + y.toInt := by
-    rw [BitVec.toInt_add, hsx, hsy]
-    exact bmod_pow2_eq (by omega) (by simp; omega) (by simp; omega)
-  have heq : (x.signExtend (w + 1) + y.signExtend (w + 1) = (x + y).signExtend (w + 1)) ↔
-      x.toInt + y.toInt = (x + y).toInt := by
-    constructor
-    · intro h; rw [← hadd, ← hse, h]
-    · intro h; apply BitVec.eq_of_toInt_eq; rw [hadd, hse, h]
-  have hxy : (x + y).toInt = (x.toInt + y.toInt).bmod (2 ^ w) := BitVec.toInt_add x y
-  have hfit : (x.toInt + y.toInt = (x + y).toInt) ↔
-      (-(2 ^ (w - 1) : Int) ≤ x.toInt + y.toInt ∧ x.toInt + y.toInt < 2 ^ (w - 1)) := by
-    rw [hxy]
-    constructor
-    · intro h
-      have h1 := BitVec.le_toInt (x + y)
-      have h2 := @BitVec.toInt_lt _ (x + y)
-      rw [hxy] at h1 h2
-      rw [h]; exact ⟨h1, h2⟩
-    · intro ⟨h1, h2⟩
-      exact (bmod_pow2_eq hw h1 h2).symm
-  by_cases hc : x.signExtend (w + 1) + y.signExtend (w + 1) = (x + y).signExtend (w + 1)
-  · have hf := hfit.mp (heq.mp hc)
-    rw [beq_iff_eq.mpr hc]; simp; omega
-  · have hnf : ¬(-(2 ^ (w - 1) : Int) ≤ x.toInt + y.toInt ∧ x.toInt + y.toInt < 2 ^ (w - 1)) :=
-      fun hf => hc (heq.mpr (hfit.mpr hf))
-    rw [beq_false_of_ne hc]; simp; omega
+  have hpow := ipow2_succ_sub hw; have hx := toInt_bounds x; have hy := toInt_bounds y
+  rw [signedBinOvf_bv (w' := w + 1) hw (by omega) (· + ·) (· + ·) x y
+    (fun a b => BitVec.toInt_add a b) ⟨by simp; omega, by simp; omega⟩]
+  unfold BitVec.saddOverflow; by_cases h : -(2 ^ (w - 1) : Int) ≤ x.toInt + y.toInt ∧ x.toInt + y.toInt < 2 ^ (w - 1) <;>
+    simp [h] <;> omega
 
 theorem ssubOvf_bv {w : Nat} (hw : 0 < w) (x y : BitVec w) :
     (!(x.signExtend (w + 1) - y.signExtend (w + 1) == (x - y).signExtend (w + 1))) =
       x.ssubOverflow y := by
-  unfold BitVec.ssubOverflow
-  have hpow := ipow2_succ_sub hw
-  have hx := toInt_bounds x
-  have hy := toInt_bounds y
-  have hsx : (x.signExtend (w + 1)).toInt = x.toInt := BitVec.toInt_signExtend_of_le (by omega)
-  have hsy : (y.signExtend (w + 1)).toInt = y.toInt := BitVec.toInt_signExtend_of_le (by omega)
-  have hse : ((x - y).signExtend (w + 1)).toInt = (x - y).toInt := BitVec.toInt_signExtend_of_le (by omega)
-  have hsub : (x.signExtend (w + 1) - y.signExtend (w + 1)).toInt = x.toInt - y.toInt := by
-    rw [BitVec.toInt_sub, hsx, hsy]
-    exact bmod_pow2_eq (by omega) (by simp; omega) (by simp; omega)
-  have heq : (x.signExtend (w + 1) - y.signExtend (w + 1) = (x - y).signExtend (w + 1)) ↔
-      x.toInt - y.toInt = (x - y).toInt := by
-    constructor
-    · intro h; rw [← hsub, ← hse, h]
-    · intro h; apply BitVec.eq_of_toInt_eq; rw [hsub, hse, h]
-  have hxy : (x - y).toInt = (x.toInt - y.toInt).bmod (2 ^ w) := @BitVec.toInt_sub _ x y
-  have hfit : (x.toInt - y.toInt = (x - y).toInt) ↔
-      (-(2 ^ (w - 1) : Int) ≤ x.toInt - y.toInt ∧ x.toInt - y.toInt < 2 ^ (w - 1)) := by
-    rw [hxy]
-    constructor
-    · intro h
-      have h1 := BitVec.le_toInt (x - y)
-      have h2 := @BitVec.toInt_lt _ (x - y)
-      rw [hxy] at h1 h2
-      rw [h]; exact ⟨h1, h2⟩
-    · intro ⟨h1, h2⟩
-      exact (bmod_pow2_eq hw h1 h2).symm
-  by_cases hc : x.signExtend (w + 1) - y.signExtend (w + 1) = (x - y).signExtend (w + 1)
-  · have hf := hfit.mp (heq.mp hc)
-    rw [beq_iff_eq.mpr hc]; simp; omega
-  · have hnf : ¬(-(2 ^ (w - 1) : Int) ≤ x.toInt - y.toInt ∧ x.toInt - y.toInt < 2 ^ (w - 1)) :=
-      fun hf => hc (heq.mpr (hfit.mpr hf))
-    rw [beq_false_of_ne hc]; simp; omega
+  have hpow := ipow2_succ_sub hw; have hx := toInt_bounds x; have hy := toInt_bounds y
+  rw [signedBinOvf_bv (w' := w + 1) hw (by omega) (· - ·) (· - ·) x y
+    (fun a b => @BitVec.toInt_sub _ a b) ⟨by simp; omega, by simp; omega⟩]
+  unfold BitVec.ssubOverflow; by_cases h : -(2 ^ (w - 1) : Int) ≤ x.toInt - y.toInt ∧ x.toInt - y.toInt < 2 ^ (w - 1) <;>
+    simp [h] <;> omega
 
 theorem umulOvf_bv {w : Nat} (x y : BitVec w) :
     (!((x.setWidth (2 * w) * y.setWidth (2 * w)).extractLsb' w w == 0#w)) = x.umulOverflow y := by
   unfold BitVec.umulOverflow
   have h2w : 2 ^ (2 * w) = 2 ^ w * 2 ^ w := by rw [Nat.two_mul, Nat.pow_add]
-  have hle : 2 ^ w ≤ 2 ^ (2 * w) := Nat.pow_le_pow_right (by omega) (by omega)
   have hprod : x.toNat * y.toNat < 2 ^ (2 * w) := by
     rw [h2w]; exact Nat.mul_lt_mul_of_lt_of_lt x.isLt y.isLt
-  have hzx : (x.setWidth (2 * w)).toNat = x.toNat := by
-    simp only [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le x.isLt hle)]
-  have hzy : (y.setWidth (2 * w)).toNat = y.toNat := by
-    simp only [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le y.isLt hle)]
   have hm : (x.setWidth (2 * w) * y.setWidth (2 * w)).toNat = x.toNat * y.toNat := by
-    rw [BitVec.toNat_mul, hzx, hzy, Nat.mod_eq_of_lt hprod]
+    rw [BitVec.toNat_mul, ProofUtil.bv_toNat_setWidth_of_le x (by omega),
+      ProofUtil.bv_toNat_setWidth_of_le y (by omega), Nat.mod_eq_of_lt hprod]
   have hdivlt : x.toNat * y.toNat / 2 ^ w < 2 ^ w :=
     Nat.div_lt_of_lt_mul (by rw [← h2w]; exact hprod)
   have hex : ((x.setWidth (2 * w) * y.setWidth (2 * w)).extractLsb' w w).toNat =
       x.toNat * y.toNat / 2 ^ w := by
     rw [BitVec.extractLsb'_toNat, hm, Nat.shiftRight_eq_div_pow, Nat.mod_eq_of_lt hdivlt]
   have hzero : ((x.setWidth (2 * w) * y.setWidth (2 * w)).extractLsb' w w = 0#w) ↔
-      x.toNat * y.toNat < 2 ^ w := by
-    constructor
-    · intro h
-      have : x.toNat * y.toNat / 2 ^ w = 0 := by rw [← hex, h]; rfl
-      exact (Nat.div_eq_zero_iff_lt (Nat.two_pow_pos w)).mp this
-    · intro h
-      apply BitVec.eq_of_toNat_eq
-      rw [hex, BitVec.toNat_ofNat, Nat.zero_mod, Nat.div_eq_of_lt h]
+      x.toNat * y.toNat < 2 ^ w :=
+    ⟨fun h => (Nat.div_eq_zero_iff_lt (Nat.two_pow_pos w)).mp (by rw [← hex, h]; rfl),
+     fun h => BitVec.eq_of_toNat_eq (by rw [hex, BitVec.toNat_ofNat, Nat.zero_mod, Nat.div_eq_of_lt h])⟩
   by_cases hc : (x.setWidth (2 * w) * y.setWidth (2 * w)).extractLsb' w w = 0#w
   · have hlt := hzero.mp hc; simp [hc]; omega
-  · have hge : 2 ^ w ≤ x.toNat * y.toNat := Nat.le_of_not_lt (fun h => hc (hzero.mpr h))
-    simp [hc, hge]
+  · have hge : 2 ^ w ≤ x.toNat * y.toNat := Nat.le_of_not_lt (mt hzero.mpr hc); simp [hc, hge]
 
 private theorem int_mul_abs_le {a b m : Int} (hm : 0 ≤ m) (ha1 : -m ≤ a) (ha2 : a ≤ m)
     (hb1 : -m ≤ b) (hb2 : b ≤ m) : -(m * m) ≤ a * b ∧ a * b ≤ m * m := by
-  have hab : a.natAbs ≤ m.natAbs := by omega
-  have hbb : b.natAbs ≤ m.natAbs := by omega
   have hprod : (a * b).natAbs ≤ m.natAbs * m.natAbs := by
-    rw [Int.natAbs_mul]; exact Nat.mul_le_mul hab hbb
-  have hmeq : m = (m.natAbs : Int) := by omega
+    rw [Int.natAbs_mul]; exact Nat.mul_le_mul (by omega) (by omega)
   have hmm : (m * m : Int) = ((m.natAbs * m.natAbs : Nat) : Int) := by
-    rw [hmeq]; simp
+    rw [show m = (m.natAbs : Int) by omega]; simp
   omega
 
 theorem smulOvf_bv {w : Nat} (hw : 0 < w) (x y : BitVec w) :
     (!(x.signExtend (2 * w) * y.signExtend (2 * w) == (x * y).signExtend (2 * w))) =
       x.smulOverflow y := by
   by_cases hw1 : w = 1
-  · subst hw1
-    revert x y; decide
-  · have hw2 : 2 ≤ w := by omega
-    unfold BitVec.smulOverflow
-    have hx := toInt_bounds x
-    have hy := toInt_bounds y
-    have hsx : (x.signExtend (2 * w)).toInt = x.toInt := BitVec.toInt_signExtend_of_le (by omega)
-    have hsy : (y.signExtend (2 * w)).toInt = y.toInt := BitVec.toInt_signExtend_of_le (by omega)
-    have hse : ((x * y).signExtend (2 * w)).toInt = (x * y).toInt := BitVec.toInt_signExtend_of_le (by omega)
+  · subst hw1; revert x y; decide
+  · have hx := toInt_bounds x; have hy := toInt_bounds y
     have hpow2 : (2 : Int) ^ (2 * w - 1) = 2 * ((2 : Int) ^ (w - 1) * (2 : Int) ^ (w - 1)) := by
-      have : 2 * w - 1 = 1 + ((w - 1) + (w - 1)) := by omega
-      rw [this, Int.pow_add, Int.pow_add]; simp
+      rw [show 2 * w - 1 = 1 + ((w - 1) + (w - 1)) by omega, Int.pow_add, Int.pow_add]; simp
     have hpos_m : (0 : Int) < (2 : Int) ^ (w - 1) := by
       have : (0 : Nat) < 2 ^ (w - 1) := Nat.two_pow_pos (w - 1)
-      have hcast : ((2 ^ (w - 1) : Nat) : Int) = (2 : Int) ^ (w - 1) := by simp
+      have : ((2 ^ (w - 1) : Nat) : Int) = (2 : Int) ^ (w - 1) := by simp
       omega
     have hbd := int_mul_abs_le (Int.le_of_lt hpos_m) hx.1 (by omega) hy.1 (by omega)
     have hpos_sq : (0 : Int) < (2 : Int) ^ (w - 1) * (2 : Int) ^ (w - 1) := Int.mul_pos hpos_m hpos_m
-    have hlo : -(2 ^ (2 * w - 1) : Int) ≤ x.toInt * y.toInt := by omega
-    have hhi : x.toInt * y.toInt < 2 ^ (2 * w - 1) := by omega
-    have hmul : (x.signExtend (2 * w) * y.signExtend (2 * w)).toInt = x.toInt * y.toInt := by
-      rw [BitVec.toInt_mul, hsx, hsy]
-      exact bmod_pow2_eq (by omega) hlo hhi
-    have heq : (x.signExtend (2 * w) * y.signExtend (2 * w) = (x * y).signExtend (2 * w)) ↔
-        x.toInt * y.toInt = (x * y).toInt := by
-      constructor
-      · intro h; rw [← hmul, ← hse, h]
-      · intro h; apply BitVec.eq_of_toInt_eq; rw [hmul, hse, h]
-    have hxy : (x * y).toInt = (x.toInt * y.toInt).bmod (2 ^ w) := BitVec.toInt_mul x y
-    have hfit : (x.toInt * y.toInt = (x * y).toInt) ↔
-        (-(2 ^ (w - 1) : Int) ≤ x.toInt * y.toInt ∧ x.toInt * y.toInt < 2 ^ (w - 1)) := by
-      rw [hxy]
-      constructor
-      · intro h
-        have h1 := BitVec.le_toInt (x * y)
-        have h2 := @BitVec.toInt_lt _ (x * y)
-        rw [hxy] at h1 h2
-        rw [h]; exact ⟨h1, h2⟩
-      · intro ⟨h1, h2⟩
-        exact (bmod_pow2_eq hw h1 h2).symm
-    by_cases hc : x.signExtend (2 * w) * y.signExtend (2 * w) = (x * y).signExtend (2 * w)
-    · have hf := hfit.mp (heq.mp hc)
-      rw [beq_iff_eq.mpr hc]; simp; omega
-    · have hnf : ¬(-(2 ^ (w - 1) : Int) ≤ x.toInt * y.toInt ∧ x.toInt * y.toInt < 2 ^ (w - 1)) :=
-        fun hf => hc (heq.mpr (hfit.mpr hf))
-      rw [beq_false_of_ne hc]; simp; omega
+    rw [signedBinOvf_bv (w' := 2 * w) hw (by omega) (· * ·) (· * ·) x y
+      (fun a b => BitVec.toInt_mul a b) ⟨by omega, by omega⟩]
+    unfold BitVec.smulOverflow; by_cases h : -(2 ^ (w - 1) : Int) ≤ x.toInt * y.toInt ∧ x.toInt * y.toInt < 2 ^ (w - 1) <;>
+      simp [h] <;> omega
 
 theorem B.le_node_eq {b b' : B} {n : Node} {a : Arg} (h : b.node n = (b', a)) :
     b.le b' ∧ b'.vars = b.vars := by
@@ -809,111 +636,65 @@ theorem B.usubOvf_ok (G : Good env V bF ans) (b : B) (w : Nat) (xa ya : Arg) :
   refine ⟨B.le_node _ _, rfl, fun hle => ?_⟩
   rw [G.val_at hle 1]; simp only [Node.sem, BitVec.setWidth_eq, ofBool_lsb, usubOvf_bv]
 
+private theorem B.sExtOvf_ok (G : Good env V bF ans) (b : B) (op : Op) (w w' : Nat) (xa ya : Arg)
+    (bv : ∀ {k}, BitVec k → BitVec k → BitVec k)
+    (hop : ∀ k i a b, ({ op, w := k, a, b } : Node).sem i env V = bv (a.val V k) (b.val V k)) :
+    let (b1, sx) := b.node { op := .sext, w := w', aw := w, a := xa }
+    let (b2, sy) := b1.node { op := .sext, w := w', aw := w, a := ya }
+    let (b3, s1) := b2.node { op, w := w', a := sx, b := sy }
+    let (b4, s0) := b3.node { op, w, a := xa, b := ya }
+    let (b5, se) := b4.node { op := .sext, w := w', aw := w, a := s0 }
+    let (b6, eq) := b5.node { op := .eq, w := 1, aw := w', a := s1, b := se }
+    let r := b6.node { op := .not, w := 1, a := eq }
+    b.le r.1 ∧ r.1.vars = b.vars ∧
+      (r.1.le bF → (r.2.val V 1).getLsbD 0 =
+        !(bv ((xa.val V w).signExtend w') ((ya.val V w).signExtend w') ==
+          (bv (xa.val V w) (ya.val V w)).signExtend w')) := by
+  dsimp only
+  refine ⟨B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _)
+    (B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _) (B.le_node _ _)))))),
+    rfl, fun hle => ?_⟩
+  have lf6 := B.le_of_node hle; have lf5 := B.le_of_node lf6; have lf4 := B.le_of_node lf5
+  have lf3 := B.le_of_node lf4; have lf2 := B.le_of_node lf3; have lf1 := B.le_of_node lf2
+  rw [G.val_at hle 1]; simp only [Node.sem, BitVec.setWidth_eq]
+  rw [G.val_at lf6 1]; simp only [Node.sem, BitVec.setWidth_eq, not_ofBool_lsb]
+  rw [G.val_at lf5 w', G.val_at lf3 w', hop]; simp only [Node.sem, BitVec.setWidth_eq]
+  rw [G.val_at lf4 w, hop, G.val_at lf2 w', G.val_at lf1 w']; simp only [Node.sem, BitVec.setWidth_eq]
+
 theorem B.saddOvf_ok (G : Good env V bF ans) (b : B) {w : Nat} (hw : 0 < w) (xa ya : Arg) :
     b.le (b.saddOvf w xa ya).1 ∧ (b.saddOvf w xa ya).1.vars = b.vars ∧
       ((b.saddOvf w xa ya).1.le bF →
         ((b.saddOvf w xa ya).2.val V 1).getLsbD 0 = (xa.val V w).saddOverflow (ya.val V w)) := by
-  unfold B.saddOvf
-  cases h1 : b.node { op := .sext, w := w + 1, aw := w, a := xa } with | mk b1 sx =>
-  cases h2 : b1.node { op := .sext, w := w + 1, aw := w, a := ya } with | mk b2 sy =>
-  cases h3 : b2.node { op := .add, w := w + 1, a := sx, b := sy } with | mk b3 s1 =>
-  cases h4 : b3.node { op := .add, w, a := xa, b := ya } with | mk b4 s0 =>
-  cases h5 : b4.node { op := .sext, w := w + 1, aw := w, a := s0 } with | mk b5 se =>
-  cases h6 : b5.node { op := .eq, w := 1, aw := w + 1, a := s1, b := se } with | mk b6 eq =>
-  cases h7 : b6.node { op := .not, w := 1, a := eq } with | mk b7 ov =>
-  simp only [h2, h3, h4, h5, h6, h7]
-  obtain ⟨hl1, hv1⟩ := B.le_node_eq h1; obtain ⟨hl2, hv2⟩ := B.le_node_eq h2
-  obtain ⟨hl3, hv3⟩ := B.le_node_eq h3; obtain ⟨hl4, hv4⟩ := B.le_node_eq h4
-  obtain ⟨hl5, hv5⟩ := B.le_node_eq h5; obtain ⟨hl6, hv6⟩ := B.le_node_eq h6
-  obtain ⟨hl7, hv7⟩ := B.le_node_eq h7
-  refine ⟨B.le_trans hl1 (B.le_trans hl2 (B.le_trans hl3 (B.le_trans hl4 (B.le_trans hl5 (B.le_trans hl6 hl7))))),
-    by rw [hv7, hv6, hv5, hv4, hv3, hv2, hv1], fun hle => ?_⟩
-  have lf6 := B.le_trans hl7 hle; have lf5 := B.le_trans hl6 lf6; have lf4 := B.le_trans hl5 lf5
-  have lf3 := B.le_trans hl4 lf4; have lf2 := B.le_trans hl3 lf3; have lf1 := B.le_trans hl2 lf2
-  rw [G.val_node h7 hle 1]
-  simp only [Node.sem, G.val_node h6 lf6 1, G.val_node h5 lf5 (w + 1), G.val_node h4 lf4 w,
-    G.val_node h3 lf3 (w + 1), G.val_node h2 lf2 (w + 1), G.val_node h1 lf1 (w + 1),
-    BitVec.setWidth_eq, not_ofBool_lsb]
-  exact saddOvf_bv hw _ _
+  obtain ⟨h1, h2, h3⟩ := B.sExtOvf_ok G b .add w (w + 1) xa ya (· + ·) (fun _ _ _ _ => rfl)
+  exact ⟨h1, h2, fun hle => (h3 hle).trans (saddOvf_bv hw _ _)⟩
 
 theorem B.ssubOvf_ok (G : Good env V bF ans) (b : B) {w : Nat} (hw : 0 < w) (xa ya : Arg) :
     b.le (b.ssubOvf w xa ya).1 ∧ (b.ssubOvf w xa ya).1.vars = b.vars ∧
       ((b.ssubOvf w xa ya).1.le bF →
         ((b.ssubOvf w xa ya).2.val V 1).getLsbD 0 = (xa.val V w).ssubOverflow (ya.val V w)) := by
-  unfold B.ssubOvf
-  cases h1 : b.node { op := .sext, w := w + 1, aw := w, a := xa } with | mk b1 sx =>
-  cases h2 : b1.node { op := .sext, w := w + 1, aw := w, a := ya } with | mk b2 sy =>
-  cases h3 : b2.node { op := .sub, w := w + 1, a := sx, b := sy } with | mk b3 d1 =>
-  cases h4 : b3.node { op := .sub, w, a := xa, b := ya } with | mk b4 d0 =>
-  cases h5 : b4.node { op := .sext, w := w + 1, aw := w, a := d0 } with | mk b5 se =>
-  cases h6 : b5.node { op := .eq, w := 1, aw := w + 1, a := d1, b := se } with | mk b6 eq =>
-  cases h7 : b6.node { op := .not, w := 1, a := eq } with | mk b7 ov =>
-  simp only [h2, h3, h4, h5, h6, h7]
-  obtain ⟨hl1, hv1⟩ := B.le_node_eq h1; obtain ⟨hl2, hv2⟩ := B.le_node_eq h2
-  obtain ⟨hl3, hv3⟩ := B.le_node_eq h3; obtain ⟨hl4, hv4⟩ := B.le_node_eq h4
-  obtain ⟨hl5, hv5⟩ := B.le_node_eq h5; obtain ⟨hl6, hv6⟩ := B.le_node_eq h6
-  obtain ⟨hl7, hv7⟩ := B.le_node_eq h7
-  refine ⟨B.le_trans hl1 (B.le_trans hl2 (B.le_trans hl3 (B.le_trans hl4 (B.le_trans hl5 (B.le_trans hl6 hl7))))),
-    by rw [hv7, hv6, hv5, hv4, hv3, hv2, hv1], fun hle => ?_⟩
-  have lf6 := B.le_trans hl7 hle; have lf5 := B.le_trans hl6 lf6; have lf4 := B.le_trans hl5 lf5
-  have lf3 := B.le_trans hl4 lf4; have lf2 := B.le_trans hl3 lf3; have lf1 := B.le_trans hl2 lf2
-  rw [G.val_node h7 hle 1]
-  simp only [Node.sem, G.val_node h6 lf6 1, G.val_node h5 lf5 (w + 1), G.val_node h4 lf4 w,
-    G.val_node h3 lf3 (w + 1), G.val_node h2 lf2 (w + 1), G.val_node h1 lf1 (w + 1),
-    BitVec.setWidth_eq, not_ofBool_lsb]
-  exact ssubOvf_bv hw _ _
+  obtain ⟨h1, h2, h3⟩ := B.sExtOvf_ok G b .sub w (w + 1) xa ya (· - ·) (fun _ _ _ _ => rfl)
+  exact ⟨h1, h2, fun hle => (h3 hle).trans (ssubOvf_bv hw _ _)⟩
 
 theorem B.umulOvf_ok (G : Good env V bF ans) (b : B) (w : Nat) (xa ya : Arg) :
     b.le (b.umulOvf w xa ya).1 ∧ (b.umulOvf w xa ya).1.vars = b.vars ∧
       ((b.umulOvf w xa ya).1.le bF →
         ((b.umulOvf w xa ya).2.val V 1).getLsbD 0 = (xa.val V w).umulOverflow (ya.val V w)) := by
-  unfold B.umulOvf
-  cases h1 : b.node { op := .zext, w := 2 * w, aw := w, a := xa } with | mk b1 zx =>
-  cases h2 : b1.node { op := .zext, w := 2 * w, aw := w, a := ya } with | mk b2 zy =>
-  cases h3 : b2.node { op := .mul, w := 2 * w, a := zx, b := zy } with | mk b3 p =>
-  cases h4 : b3.node { op := .extract w, w, aw := 2 * w, a := p } with | mk b4 hi =>
-  cases h5 : b4.node { op := .eq, w := 1, aw := w, a := hi, b := .imm 0 } with | mk b5 z =>
-  cases h6 : b5.node { op := .not, w := 1, a := z } with | mk b6 ov =>
-  simp only [h2, h3, h4, h5, h6]
-  obtain ⟨hl1, hv1⟩ := B.le_node_eq h1; obtain ⟨hl2, hv2⟩ := B.le_node_eq h2
-  obtain ⟨hl3, hv3⟩ := B.le_node_eq h3; obtain ⟨hl4, hv4⟩ := B.le_node_eq h4
-  obtain ⟨hl5, hv5⟩ := B.le_node_eq h5; obtain ⟨hl6, hv6⟩ := B.le_node_eq h6
-  refine ⟨B.le_trans hl1 (B.le_trans hl2 (B.le_trans hl3 (B.le_trans hl4 (B.le_trans hl5 hl6)))),
-    by rw [hv6, hv5, hv4, hv3, hv2, hv1], fun hle => ?_⟩
-  have lf5 := B.le_trans hl6 hle; have lf4 := B.le_trans hl5 lf5; have lf3 := B.le_trans hl4 lf4
-  have lf2 := B.le_trans hl3 lf3; have lf1 := B.le_trans hl2 lf2
-  rw [G.val_node h6 hle 1]
-  simp only [Node.sem, G.val_node h5 lf5 1, G.val_node h4 lf4 w, G.val_node h3 lf3 (2 * w),
-    G.val_node h2 lf2 (2 * w), G.val_node h1 lf1 (2 * w),
-    BitVec.setWidth_eq, Arg.val_imm, not_ofBool_lsb]
+  unfold B.umulOvf; dsimp only
+  refine ⟨B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _)
+    (B.le_trans (B.le_node _ _) (B.le_trans (B.le_node _ _) (B.le_node _ _))))), rfl, fun hle => ?_⟩
+  have lf5 := B.le_of_node hle; have lf4 := B.le_of_node lf5; have lf3 := B.le_of_node lf4
+  have lf2 := B.le_of_node lf3; have lf1 := B.le_of_node lf2
+  rw [G.val_at hle 1]
+  simp only [Node.sem, G.val_at lf5 1, G.val_at lf4 w, G.val_at lf3 (2 * w),
+    G.val_at lf2 (2 * w), G.val_at lf1 (2 * w), BitVec.setWidth_eq, Arg.val_imm, not_ofBool_lsb]
   exact umulOvf_bv _ _
 
 theorem B.smulOvf_ok (G : Good env V bF ans) (b : B) {w : Nat} (hw : 0 < w) (xa ya : Arg) :
     b.le (b.smulOvf w xa ya).1 ∧ (b.smulOvf w xa ya).1.vars = b.vars ∧
       ((b.smulOvf w xa ya).1.le bF →
         ((b.smulOvf w xa ya).2.val V 1).getLsbD 0 = (xa.val V w).smulOverflow (ya.val V w)) := by
-  unfold B.smulOvf
-  cases h1 : b.node { op := .sext, w := 2 * w, aw := w, a := xa } with | mk b1 sx =>
-  cases h2 : b1.node { op := .sext, w := 2 * w, aw := w, a := ya } with | mk b2 sy =>
-  cases h3 : b2.node { op := .mul, w := 2 * w, a := sx, b := sy } with | mk b3 p =>
-  cases h4 : b3.node { op := .mul, w, a := xa, b := ya } with | mk b4 p0 =>
-  cases h5 : b4.node { op := .sext, w := 2 * w, aw := w, a := p0 } with | mk b5 se =>
-  cases h6 : b5.node { op := .eq, w := 1, aw := 2 * w, a := p, b := se } with | mk b6 eq =>
-  cases h7 : b6.node { op := .not, w := 1, a := eq } with | mk b7 ov =>
-  simp only [h2, h3, h4, h5, h6, h7]
-  obtain ⟨hl1, hv1⟩ := B.le_node_eq h1; obtain ⟨hl2, hv2⟩ := B.le_node_eq h2
-  obtain ⟨hl3, hv3⟩ := B.le_node_eq h3; obtain ⟨hl4, hv4⟩ := B.le_node_eq h4
-  obtain ⟨hl5, hv5⟩ := B.le_node_eq h5; obtain ⟨hl6, hv6⟩ := B.le_node_eq h6
-  obtain ⟨hl7, hv7⟩ := B.le_node_eq h7
-  refine ⟨B.le_trans hl1 (B.le_trans hl2 (B.le_trans hl3 (B.le_trans hl4 (B.le_trans hl5 (B.le_trans hl6 hl7))))),
-    by rw [hv7, hv6, hv5, hv4, hv3, hv2, hv1], fun hle => ?_⟩
-  have lf6 := B.le_trans hl7 hle; have lf5 := B.le_trans hl6 lf6; have lf4 := B.le_trans hl5 lf5
-  have lf3 := B.le_trans hl4 lf4; have lf2 := B.le_trans hl3 lf3; have lf1 := B.le_trans hl2 lf2
-  rw [G.val_node h7 hle 1]
-  simp only [Node.sem, G.val_node h6 lf6 1, G.val_node h5 lf5 (2 * w), G.val_node h4 lf4 w,
-    G.val_node h3 lf3 (2 * w), G.val_node h2 lf2 (2 * w), G.val_node h1 lf1 (2 * w),
-    BitVec.setWidth_eq, not_ofBool_lsb]
-  exact smulOvf_bv hw _ _
+  obtain ⟨h1, h2, h3⟩ := B.sExtOvf_ok G b .mul w (2 * w) xa ya (· * ·) (fun _ _ _ _ => rfl)
+  exact ⟨h1, h2, fun hle => (h3 hle).trans (smulOvf_bv hw _ _)⟩
 
 theorem B.flagOvf_ok (G : Good env V bF ans) (b : B) (nsw nuw : Bool) (ps pu : Bool)
     (mkS mkU : B → B × Arg)
@@ -947,8 +728,7 @@ theorem B.oob66_ok (G : Good env V bF ans) (b : B) (baseOff : Int) (off : Arg) (
          decide ((n : Int) < baseOff + (off.val V 64).toInt + sz))) := by
   unfold B.oob66 at h
   split at h
-  · rename_i hbd
-    obtain ⟨hlo, hhi, hn, hsz⟩ := hbd
+  · rename_i hbd; obtain ⟨hlo, hhi, hn, hsz⟩ := hbd
     cases h1 : b.node { op := .sext, w := 66, aw := 64, a := off } with | mk b1 off66 =>
     cases h2 : b1.node { op := .add, w := 66, a := .imm (BitVec.ofInt 66 baseOff).toNat, b := off66 } with | mk b2 pos =>
     cases h3 : b2.node { op := .add, w := 66, a := pos, b := .imm sz } with | mk b3 posEnd =>
@@ -969,43 +749,28 @@ theorem B.oob66_ok (G : Good env V bF ans) (b : B) (baseOff : Int) (off : Arg) (
       G.val_node h2 lf2 66, G.val_node h1 lf1 66,
       BitVec.setWidth_eq, Arg.val_imm, BitVec.getLsbD_or, ofBool_lsb]
     let X := off.val V 64
-    change (BitVec.slt (BitVec.ofNat 66 (BitVec.ofInt 66 baseOff).toNat + X.signExtend 66) (BitVec.ofNat 66 0) ||
-      BitVec.slt (BitVec.ofNat 66 n) (BitVec.ofNat 66 (BitVec.ofInt 66 baseOff).toNat + X.signExtend 66 + BitVec.ofNat 66 sz)) =
-      (decide (baseOff + X.toInt < 0) || decide ((n : Int) < baseOff + X.toInt + sz))
-    have hXlo : -(2 ^ 63 : Int) ≤ X.toInt := BitVec.le_toInt X
-    have hXhi : X.toInt < 2 ^ 63 := @BitVec.toInt_lt _ X
+    have hX := toInt_bounds X
     have hse : (X.signExtend 66).toInt = X.toInt := BitVec.toInt_signExtend_of_le (by omega)
-    have hbi : (BitVec.ofNat 66 (BitVec.ofInt 66 baseOff).toNat).toInt = baseOff := by
-      rw [BitVec.ofNat_toNat, BitVec.setWidth_eq, BitVec.toInt_ofInt]
-      exact Int.bmod_eq_of_le (by omega) (by omega)
-    have hpos : (BitVec.ofNat 66 (BitVec.ofInt 66 baseOff).toNat + X.signExtend 66).toInt =
-        baseOff + X.toInt := by
-      rw [BitVec.toInt_add, hbi, hse]
-      exact Int.bmod_eq_of_le (by omega) (by omega)
-    have hsz66 : (BitVec.ofNat 66 sz).toInt = (sz : Int) := by
+    have hnat : ∀ m : Nat, m < 2 ^ 65 → (BitVec.ofNat 66 m).toInt = (m : Int) := fun m hm => by
       rw [BitVec.toInt_eq_toNat_cond]; simp [BitVec.toNat_ofNat]; omega
+    have hbi : (BitVec.ofNat 66 (BitVec.ofInt 66 baseOff).toNat).toInt = baseOff := by
+      rw [BitVec.ofNat_toNat, BitVec.setWidth_eq, BitVec.toInt_ofInt]; exact Int.bmod_eq_of_le (by omega) (by omega)
+    have hpos : (BitVec.ofNat 66 (BitVec.ofInt 66 baseOff).toNat + X.signExtend 66).toInt = baseOff + X.toInt := by
+      rw [BitVec.toInt_add, hbi, hse]; exact Int.bmod_eq_of_le (by omega) (by omega)
     have hposEnd : (BitVec.ofNat 66 (BitVec.ofInt 66 baseOff).toNat + X.signExtend 66 +
         BitVec.ofNat 66 sz).toInt = baseOff + X.toInt + sz := by
-      rw [BitVec.toInt_add, hpos, hsz66]
-      exact Int.bmod_eq_of_le (by omega) (by omega)
-    have h0 : (BitVec.ofNat 66 0).toInt = 0 := by decide
-    have hn66 : (BitVec.ofNat 66 n).toInt = (n : Int) := by
-      rw [BitVec.toInt_eq_toNat_cond]; simp [BitVec.toNat_ofNat]; omega
-    simp only [BitVec.slt, hpos, hposEnd, h0, hn66]
+      rw [BitVec.toInt_add, hpos, hnat sz (by omega)]; exact Int.bmod_eq_of_le (by omega) (by omega)
+    dsimp only [X] at hpos hposEnd
+    simp only [BitVec.slt, hpos, hposEnd, hnat 0 (by omega), hnat n (by omega)]; rfl
   · cases h
 
 /-! ## Symbolic GEP lemmas -/
 
 theorem wrap64_eq_ofInt_toInt (d : Int) : Concrete.wrap64 d = (BitVec.ofInt 64 d).toInt := by
-  unfold Concrete.wrap64
-  rw [BitVec.toInt_ofInt]
-  unfold Int.bmod
-  have h1 : (2 : Int) ^ 64 = (2 ^ 64 : Nat) := rfl
-  have h2 : (2 : Int) ^ 63 = ((2 ^ 64 + 1) / 2 : Nat) := by decide
-  have hm : 0 ≤ d % (2 ^ 64 : Nat) := Int.emod_nonneg d (by decide)
-  have hmlt : d % (2 ^ 64 : Nat) < (2 ^ 64 : Nat) := Int.emod_lt_of_pos d (by decide)
-  simp only [h1]
-  split <;> split <;> omega
+  unfold Concrete.wrap64; rw [BitVec.toInt_ofInt]; unfold Int.bmod; dsimp only
+  have hm := Int.emod_nonneg d (by decide : (2 ^ 64 : Int) ≠ 0)
+  have hmlt := Int.emod_lt_of_pos d (by decide : (0 : Int) < 2 ^ 64)
+  by_cases h1 : d % (2 ^ 64 : Int) ≥ (2 ^ 63 : Int) <;> simp [h1] <;> omega
 
 theorem sextIdx_eq_toInt {w : Nat} (hw : 0 < w ∧ w ≤ 64) (X : BitVec w) :
     sextIdx w (u64 X) = X.toInt := by
@@ -1095,28 +860,37 @@ private theorem sgepScale_ok (G : Good env V bF ans) (b : B) (iv : Arg) (stride 
   rw [G.val_at hle 64]
   simp only [Node.sem, BitVec.setWidth_eq, Arg.val_imm, ofInt_ofNat]
 
-theorem sgepRest_ok (G : Good env V bF ans) (L : Layout) :
+private def gepIdxFn : Val → R (Nat × UInt64)
+  | .int w x => if Concrete.okW w then pure (w, x) else Concrete.unsup s!"GEP index i{w}"
+  | .wide w lo _ => if okWide w then pure (64, lo) else Concrete.unsup s!"GEP index i{w}"
+  | _ => Concrete.unsup "vector or non-integer GEP index"
+
+private theorem mapM_gepIdx_cons {w : Nat} {x : UInt64} {vrest : List Val} {is : List (Nat × UInt64)}
+    (hw1 : 0 < w) (hw2 : w ≤ 64) (his : vrest.mapM gepIdxFn = .ok is) :
+    (Val.int w x :: vrest).mapM gepIdxFn = .ok ((w, x) :: is) := by
+  have hokw : Concrete.okW w = true := by unfold Concrete.okW; simp [hw1, hw2]
+  rw [List.mapM_cons, his]; simp only [gepIdxFn, hokw, ↓reduceIte, bind, Except.bind, pure, Except.pure]
+
+private theorem sgepRest_spec (G : Good env V bF ans) (L : Layout) :
     ∀ fuel b t (svs : List SV) (vs : List Val) acc b' out,
       svs.length = vs.length →
       (∀ i (h1 : i < svs.length) (h2 : i < vs.length), RegOK V svs[i] vs[i]) →
       sgepRest L fuel b t svs acc = some (b', out) →
       b.le b' ∧ b'.vars = b.vars ∧
+        (∀ v ∈ vs, ∃ w x, v = .int w x) ∧
         ∃ is : List (Nat × UInt64),
-          vs.mapM (fun | .int w x => if Concrete.okW w then pure (w, x) else Concrete.unsup s!"GEP index i{w}"
-                       | .wide w lo _ => if okWide w then pure (64, lo) else Concrete.unsup s!"GEP index i{w}"
-                       | _ => Concrete.unsup "vector or non-integer GEP index") = .ok is ∧
+          vs.mapM gepIdxFn = .ok is ∧
           ∃ d : Int, L.gepRest fuel t is = .ok d ∧
             (b'.le bF → out.val V 64 = acc.val V 64 + BitVec.ofInt 64 d) := by
-  intro fuel
-  induction fuel with
+  intro fuel; induction fuel with
   | zero =>
-    intro b t svs vs acc b' out hlen hall h
+    intro b t svs vs acc b' out hlen _ h
     cases svs with
     | nil =>
       cases vs with
       | nil =>
         simp [sgepRest] at h; obtain ⟨rfl, rfl⟩ := h
-        exact ⟨B.le_refl _, rfl, [], rfl, 0, rfl, fun _ => by simp⟩
+        exact ⟨B.le_refl _, rfl, fun _ hm => absurd hm (List.not_mem_nil), [], rfl, 0, rfl, fun _ => by simp⟩
       | cons _ _ => simp at hlen
     | cons _ _ => simp [sgepRest] at h
   | succ fuel ih =>
@@ -1126,7 +900,7 @@ theorem sgepRest_ok (G : Good env V bF ans) (L : Layout) :
       cases vs with
       | nil =>
         simp [sgepRest] at h; obtain ⟨rfl, rfl⟩ := h
-        exact ⟨B.le_refl _, rfl, [], rfl, 0, rfl, fun _ => by simp⟩
+        exact ⟨B.le_refl _, rfl, fun _ hm => absurd hm (List.not_mem_nil), [], rfl, 0, rfl, fun _ => by simp⟩
       | cons _ _ => simp at hlen
     | cons sv rest =>
       cases vs with
@@ -1136,6 +910,34 @@ theorem sgepRest_ok (G : Good env V bF ans) (L : Layout) :
         have hrestLen : rest.length = vrest.length := by simpa using hlen
         have hrestAll : ∀ i (h1 : i < rest.length) (h2 : i < vrest.length), RegOK V rest[i] vrest[i] :=
           fun i h1 h2 => hall (i + 1) (by simpa using h1) (by simpa using h2)
+        have hscaled : ∀ (e : Ty) (stride : Nat),
+            (sgepIdx64 b sv).bind (fun bi =>
+              let (b2, sc) := sgepScale bi.1 bi.2 stride
+              let (b3, acc') := b2.node { op := .add, w := 64, a := acc, b := sc }
+              sgepRest L fuel b3 e rest acc') = some (b', out) →
+            b.le b' ∧ b'.vars = b.vars ∧
+              (∀ u ∈ v :: vrest, ∃ w x, u = .int w x) ∧
+              ∃ w x is, v = .int w x ∧ (v :: vrest).mapM gepIdxFn = .ok ((w, x) :: is) ∧
+                ∃ d : Int, L.gepRest fuel e is = .ok d ∧
+                  (b'.le bF → out.val V 64 = acc.val V 64 + BitVec.ofInt 64 (sextIdx w x * (stride : Int) + d)) := by
+          intro e stride hsc
+          obtain ⟨⟨b1, iv⟩, hidx, hsc⟩ := Option.bind_eq_some_iff.mp hsc
+          obtain ⟨hle1, hv1, w, x, rfl, hw1, hw2, hiv⟩ := sgepIdx64_ok G hidx hv0
+          obtain ⟨hlsc, hvsc, hscVal⟩ := sgepScale_ok G b1 iv stride
+          cases hba : (sgepScale b1 iv stride).1.node { op := .add, w := 64, a := acc, b := (sgepScale b1 iv stride).2 } with | mk ba1 ba2 =>
+          simp only [hba] at hsc
+          obtain ⟨hlba, hvba⟩ := B.le_node_eq hba
+          obtain ⟨hle2, hv2, hallInt, is, his, d, hd, hval⟩ :=
+            ih ba1 e rest vrest ba2 b' out hrestLen hrestAll hsc
+          refine ⟨B.le_trans hle1 (B.le_trans hlsc (B.le_trans hlba hle2)),
+            by rw [hv2, hvba, hvsc, hv1],
+            fun u hu => (List.mem_cons.mp hu).elim (fun hu' => ⟨w, x, hu'⟩) (hallInt u),
+            w, x, is, rfl, mapM_gepIdx_cons hw1 hw2 his, d, hd, fun hleF => ?_⟩
+          have hbaF := B.le_trans hle2 hleF
+          have hbscF := B.le_trans hlba hbaF
+          rw [hval hleF, G.val_node hba hbaF 64]
+          simp only [Node.sem, BitVec.setWidth_eq, hscVal hbscF, hiv (B.le_trans hlsc hbscF),
+            ofInt_add, ofInt_mul, BitVec.add_assoc]
         unfold sgepRest at h
         cases hres : L.resolve t <;> simp only [hres] at h
         case struct fs packed =>
@@ -1158,158 +960,71 @@ theorem sgepRest_ok (G : Good env V bF ans) (L : Layout) :
                     cases hba : b.node { op := .add, w := 64, a := acc, b := .imm (o % 2 ^ 64) } with | mk ba1 ba2 =>
                     rw [show b.node { op := .add, w := 64, a := acc, b := .imm (offs.getD (x &&& mask w).toNat 0 % 2 ^ 64) } = (ba1, ba2) from hba] at h
                     obtain ⟨hl0, hv0'⟩ := B.le_node_eq hba
-                    obtain ⟨hle, hvars, is, his, d, hd, hval⟩ :=
+                    obtain ⟨hle, hvars, hallInt, is, his, d, hd, hval⟩ :=
                       ih ba1 f rest vrest ba2 b' out hrestLen hrestAll h
-                    refine ⟨B.le_trans hl0 hle, hvars.trans hv0', (w, x) :: is, ?_, (o : Int) + d, ?_, ?_⟩
-                    · have hokw : Concrete.okW w = true := by unfold Concrete.okW; simp [hw.1, hw.2]
-                      rw [List.mapM_cons, his]
-                      simp only [hokw, ↓reduceIte, bind, Except.bind, pure, Except.pure]
-                    · simp only [Layout.gepRest, hres, hfk, hoff, hd, o, pure, Except.pure, bind, Except.bind]
-                    · intro hleF
-                      rw [hval hleF, G.val_node hba (B.le_trans hle hleF) 64]
-                      simp only [Node.sem, BitVec.setWidth_eq, Arg.val_imm, ofInt_add, ofInt_ofNat, BitVec.add_assoc]
+                    refine ⟨B.le_trans hl0 hle, hvars.trans hv0',
+                      fun u hu => (List.mem_cons.mp hu).elim (fun hu' => ⟨w, x, hu'⟩) (hallInt u),
+                      (w, x) :: is, mapM_gepIdx_cons hw.1 hw.2 his, (o : Int) + d,
+                      by simp only [Layout.gepRest, hres, hfk, hoff, hd, o, pure, Except.pure, bind, Except.bind],
+                      fun hleF => ?_⟩
+                    rw [hval hleF, G.val_node hba (B.le_trans hle hleF) 64]
+                    simp only [Node.sem, BitVec.setWidth_eq, Arg.val_imm, ofInt_add, ofInt_ofNat, BitVec.add_assoc]
               · cases h
             | _ => simp at h
-          | int _ _ | flt _ | ptr _ _ _ _ | vec _ | agg _ => simp at h
+          | _ => simp at h
         case arr n e =>
           cases hie : L.info e with
           | error _ => simp [hie] at h
           | ok ie =>
-            cases hidx : sgepIdx64 b sv with
-            | none => simp [hie, hidx] at h
-            | some bi =>
-              obtain ⟨b1, iv⟩ := bi
-              simp only [hie, hidx] at h
-              obtain ⟨hle1, hv1, w, x, rfl, hw1, hw2, hiv⟩ := sgepIdx64_ok G hidx hv0
-              obtain ⟨hlsc, hvsc, hscVal⟩ := sgepScale_ok G b1 iv ie.alloc
-              cases hba : (sgepScale b1 iv ie.alloc).1.node { op := .add, w := 64, a := acc, b := (sgepScale b1 iv ie.alloc).2 } with | mk ba1 ba2 =>
-              simp only [hba] at h
-              obtain ⟨hlba, hvba⟩ := B.le_node_eq hba
-              obtain ⟨hle2, hv2, is, his, d, hd, hval⟩ :=
-                ih ba1 e rest vrest ba2 b' out hrestLen hrestAll h
-              refine ⟨B.le_trans hle1 (B.le_trans hlsc (B.le_trans hlba hle2)),
-                by rw [hv2, hvba, hvsc, hv1],
-                (w, x) :: is, ?_, sextIdx w x * (ie.alloc : Int) + d, ?_, ?_⟩
-              · have hokw : Concrete.okW w = true := by unfold Concrete.okW; simp [hw1, hw2]
-                rw [List.mapM_cons, his]
-                simp only [hokw, ↓reduceIte, bind, Except.bind, pure, Except.pure]
-              · simp [Layout.gepRest, hres, hie, hd, pure, Except.pure, bind, Except.bind]
-              · intro hleF
-                have hbaF := B.le_trans hle2 hleF
-                have hbscF := B.le_trans hlba hbaF
-                have hb1F := B.le_trans hlsc hbscF
-                rw [hval hleF, G.val_node hba hbaF 64]
-                simp only [Node.sem, BitVec.setWidth_eq, hscVal hbscF, hiv hb1F,
-                  ofInt_add, ofInt_mul, BitVec.add_assoc]
+            simp only [hie] at h
+            obtain ⟨hl, hv, hai, w, x, is, rfl, his, d, hd, hval⟩ :=
+              hscaled e ie.alloc (by cases hi' : sgepIdx64 b sv <;> simp_all)
+            exact ⟨hl, hv, hai, (w, x) :: is, his, sextIdx w x * (ie.alloc : Int) + d,
+              by simp [Layout.gepRest, hres, hie, hd, pure, Except.pure, bind, Except.bind], hval⟩
         case vec n e =>
-          split at h
-          · cases h
-          · rename_i he1
-            cases hie : L.info e with
-            | error _ => simp [hie] at h
-            | ok ie =>
-              cases hidx : sgepIdx64 b sv with
-              | none => simp [hie, hidx] at h
-              | some bi =>
-                obtain ⟨b1, iv⟩ := bi
-                simp only [hie, hidx] at h
-                obtain ⟨hle1, hv1, w, x, rfl, hw1, hw2, hiv⟩ := sgepIdx64_ok G hidx hv0
-                obtain ⟨hlsc, hvsc, hscVal⟩ := sgepScale_ok G b1 iv ie.size
-                cases hba : (sgepScale b1 iv ie.size).1.node { op := .add, w := 64, a := acc, b := (sgepScale b1 iv ie.size).2 } with | mk ba1 ba2 =>
-                simp only [hba] at h
-                obtain ⟨hlba, hvba⟩ := B.le_node_eq hba
-                obtain ⟨hle2, hv2, is, his, d, hd, hval⟩ :=
-                  ih ba1 e rest vrest ba2 b' out hrestLen hrestAll h
-                refine ⟨B.le_trans hle1 (B.le_trans hlsc (B.le_trans hlba hle2)),
-                  by rw [hv2, hvba, hvsc, hv1],
-                  (w, x) :: is, ?_, sextIdx w x * (ie.size : Int) + d, ?_, ?_⟩
-                · have hokw : Concrete.okW w = true := by unfold Concrete.okW; simp [hw1, hw2]
-                  rw [List.mapM_cons, his]
-                  simp only [hokw, ↓reduceIte, bind, Except.bind, pure, Except.pure]
-                · have hne : L.resolve e ≠ .int 1 := fun h1 => he1 (by rw [h1])
-                  simp [Layout.gepRest, hres, hne, hie, hd, pure, Except.pure, bind, Except.bind]
-                · intro hleF
-                  have hbaF := B.le_trans hle2 hleF
-                  have hbscF := B.le_trans hlba hbaF
-                  have hb1F := B.le_trans hlsc hbscF
-                  rw [hval hleF, G.val_node hba hbaF 64]
-                  simp only [Node.sem, BitVec.setWidth_eq, hscVal hbscF, hiv hb1F,
-                    ofInt_add, ofInt_mul, BitVec.add_assoc]
+          split at h; · cases h
+          rename_i he1
+          cases hie : L.info e with
+          | error _ => simp [hie] at h
+          | ok ie =>
+            simp only [hie] at h
+            obtain ⟨hl, hv, hai, w, x, is, rfl, his, d, hd, hval⟩ :=
+              hscaled e ie.size (by cases hi' : sgepIdx64 b sv <;> simp_all)
+            have hne : L.resolve e ≠ .int 1 := fun h1 => he1 (by rw [h1])
+            exact ⟨hl, hv, hai, (w, x) :: is, his, sextIdx w x * (ie.size : Int) + d,
+              by simp [Layout.gepRest, hres, hne, hie, hd, pure, Except.pure, bind, Except.bind], hval⟩
         all_goals cases h
 
-theorem sgepDelta_ok (G : Good env V bF ans) (L : Layout) {b b' : B} {srcTy : Ty}
+private theorem sgepDelta_spec (G : Good env V bF ans) (L : Layout) {b b' : B} {srcTy : Ty}
     {svs : List SV} {vs : List Val} {out : Arg}
     (hlen : svs.length = vs.length)
     (hall : ∀ i (h1 : i < svs.length) (h2 : i < vs.length), RegOK V svs[i] vs[i])
     (h : sgepDelta L b srcTy svs = some (b', out)) :
     b.le b' ∧ b'.vars = b.vars ∧
+      (∀ v ∈ vs, ∃ w x, v = .int w x) ∧
       (b'.le bF → ∀ as p, Concrete.gep L srcTy (.ptr as p) vs.toArray =
         .ok (.ptr as ⟨p.alloc, p.off + (out.val V 64).toInt⟩)) := by
   have hgep : ∀ (is : List (Nat × UInt64)) (d : Int),
-      vs.mapM (fun | .int w x => if Concrete.okW w then pure (w, x) else Concrete.unsup s!"GEP index i{w}"
-                   | .wide w lo _ => if okWide w then pure (64, lo) else Concrete.unsup s!"GEP index i{w}"
-                   | _ => Concrete.unsup "vector or non-integer GEP index") = .ok is →
-      L.gepOffset srcTy is = .ok d →
+      (∀ v ∈ vs, ∃ w x, v = .int w x) → vs.mapM gepIdxFn = .ok is → L.gepOffset srcTy is = .ok d →
       ∀ as p, Concrete.gep L srcTy (.ptr as p) vs.toArray = .ok (.ptr as ⟨p.alloc, p.off + Concrete.wrap64 d⟩) := by
-    intro is d his hd as p
-    have hnoVec : ∀ v ∈ vs, (v matches .int _ _) ∨ (v matches .wide _ _ _) := by
-      intro v hv
-      have : ∀ l : List Val, ∀ r,
-          l.mapM (fun | .int w x => if Concrete.okW w then pure (w, x) else Concrete.unsup s!"GEP index i{w}"
-                      | .wide w lo _ => if okWide w then pure (64, lo) else Concrete.unsup s!"GEP index i{w}"
-                      | _ => Concrete.unsup "vector or non-integer GEP index") = .ok r →
-          ∀ u ∈ l, (u matches .int _ _) ∨ (u matches .wide _ _ _) := by
-        intro l
-        induction l with
-        | nil => intro _ _ _ hu; cases hu
-        | cons a l ih =>
-          intro r hr u hu
-          let f : Val → R (Nat × UInt64) :=
-            fun | .int w x => if Concrete.okW w then pure (w, x) else Concrete.unsup s!"GEP index i{w}"
-                | .wide w lo _ => if okWide w then pure (64, lo) else Concrete.unsup s!"GEP index i{w}"
-                | _ => Concrete.unsup "vector or non-integer GEP index"
-          change (a :: l).mapM f = .ok r at hr
-          rw [List.mapM_cons] at hr
-          cases hfa : f a with
-          | error e => simp [hfa, bind, Except.bind] at hr
-          | ok p0 =>
-            simp only [hfa, bind, Except.bind] at hr
-            cases hm : l.mapM f with
-            | error e => simp [hm] at hr
-            | ok r' =>
-              rcases List.mem_cons.mp hu with rfl | hu'
-              · cases u <;> simp [f, Concrete.unsup] at hfa ⊢
-              · exact ih r' hm u hu'
-      exact this vs is his v hv
+    intro is d hallInt his hd as p
     have hvl : Int.V.vecLen (#[.ptr as p] ++ vs.toArray) = none := by
-      unfold Int.V.vecLen
-      rw [Array.findSome?_eq_none_iff]
-      intro x hx
+      unfold Int.V.vecLen; rw [Array.findSome?_eq_none_iff]; intro x hx
       simp only [Array.mem_append, Array.mem_singleton] at hx
       rcases hx with rfl | hx
       · rfl
-      · have hnv := hnoVec x (by simpa using hx)
-        cases x <;> simp at hnv ⊢
-    unfold Concrete.gep Concrete.gepWith
-    rw [hvl]
-    unfold Concrete.gep1
-    dsimp only
-    have hmeq : ∀ (f g : Val → R (Nat × UInt64)) (l : List Val), (∀ x, f x = g x) → l.mapM f = l.mapM g := by
-      intro f g l hfg
-      induction l with
-      | nil => rfl
-      | cons a l ih => rw [List.mapM_cons, List.mapM_cons, hfg, ih]
-    have hstep : ∀ (r : R (List (Nat × UInt64))), r = .ok is →
-        (do let is ← r; let d ← L.gepOffset srcTy is; pure (Val.ptr as ⟨p.alloc, p.off + Concrete.wrap64 d⟩)) =
-          .ok (.ptr as ⟨p.alloc, p.off + Concrete.wrap64 d⟩) := by
-      intro r hr; rw [hr]; simp only [bind, Except.bind, pure, Except.pure, hd]
-    exact hstep _ ((hmeq _ _ vs (fun v => by cases v <;> rfl)).trans his)
+      · obtain ⟨_, _, rfl⟩ := hallInt x (by simpa using hx); rfl
+    unfold Concrete.gep Concrete.gepWith; rw [hvl]; unfold Concrete.gep1; dsimp only
+    change (vs.mapM gepIdxFn >>= fun is => L.gepOffset srcTy is >>= fun d =>
+      pure (Val.ptr as ⟨p.alloc, p.off + Concrete.wrap64 d⟩)) = _
+    simp only [his, hd, bind, Except.bind, pure, Except.pure]
   cases svs with
   | nil =>
     cases vs with
     | nil =>
       simp [sgepDelta] at h; obtain ⟨rfl, rfl⟩ := h
-      exact ⟨B.le_refl _, rfl, fun _ as p => by rw [hgep [] 0 rfl rfl]; rfl⟩
+      exact ⟨B.le_refl _, rfl, fun _ hm => absurd hm (List.not_mem_nil),
+        fun _ as p => by rw [hgep [] 0 (fun _ hm => absurd hm (List.not_mem_nil)) rfl rfl]; rfl⟩
     | cons _ _ => simp at hlen
   | cons sv rest =>
     cases vs with
@@ -1326,29 +1041,37 @@ theorem sgepDelta_ok (G : Good env V bF ans) (L : Layout) {b b' : B} {srcTy : Ty
         cases hidx : sgepIdx64 b sv with
         | none => simp [hi0, hidx] at h
         | some bi =>
-          obtain ⟨b1, iv⟩ := bi
-          simp only [hi0, hidx] at h
+          obtain ⟨b1, iv⟩ := bi; simp only [hi0, hidx] at h
           obtain ⟨hle1, hv1, w, x, rfl, hw1, hw2, hiv⟩ := sgepIdx64_ok G hidx hv0
           obtain ⟨hlsc, hvsc, hscVal⟩ := sgepScale_ok G b1 iv i0.alloc
-          obtain ⟨hle2, hv2, is, his, d, hd, hval⟩ :=
-            sgepRest_ok G L layoutFuel (sgepScale b1 iv i0.alloc).1 srcTy rest vrest (sgepScale b1 iv i0.alloc).2 b' out hrestLen hrestAll h
-          refine ⟨B.le_trans hle1 (B.le_trans hlsc hle2),
-            by rw [hv2, hvsc, hv1], fun hleF as p => ?_⟩
-          have his' : (Val.int w x :: vrest).mapM
-              (fun | .int w x => if Concrete.okW w then pure (w, x) else Concrete.unsup s!"GEP index i{w}"
-                   | .wide w lo _ => if okWide w then pure (64, lo) else Concrete.unsup s!"GEP index i{w}"
-                   | _ => Concrete.unsup "vector or non-integer GEP index") = .ok ((w, x) :: is) := by
-            have hokw : Concrete.okW w = true := by unfold Concrete.okW; simp [hw1, hw2]
-            rw [List.mapM_cons, his]
-            simp only [hokw, ↓reduceIte, bind, Except.bind, pure, Except.pure]
+          obtain ⟨hle2, hv2, hallInt, is, his, d, hd, hval⟩ :=
+            sgepRest_spec G L layoutFuel (sgepScale b1 iv i0.alloc).1 srcTy rest vrest (sgepScale b1 iv i0.alloc).2 b' out hrestLen hrestAll h
+          have hallInt' : ∀ u ∈ Val.int w x :: vrest, ∃ w' x', u = .int w' x' :=
+            fun u hu => (List.mem_cons.mp hu).elim (fun hu' => ⟨w, x, hu'⟩) (hallInt u)
+          refine ⟨B.le_trans hle1 (B.le_trans hlsc hle2), by rw [hv2, hvsc, hv1], hallInt', fun hleF as p => ?_⟩
           have hd' : L.gepOffset srcTy ((w, x) :: is) = .ok (sextIdx w x * (i0.alloc : Int) + d) := by
             simp [Layout.gepOffset, hi0, hd, pure, Except.pure, bind, Except.bind]
-          rw [hgep _ _ his' hd', wrap64_eq_ofInt_toInt]
+          rw [hgep _ _ hallInt' (mapM_gepIdx_cons hw1 hw2 his) hd', wrap64_eq_ofInt_toInt]
           have hbscF := B.le_trans hle2 hleF
-          have hb1F := B.le_trans hlsc hbscF
-          have hout : out.val V 64 = BitVec.ofInt 64 (sextIdx w x * (i0.alloc : Int) + d) := by
-            rw [hval hleF, hscVal hbscF, hiv hb1F, ofInt_add, ofInt_mul]
-          rw [hout]
+          rw [hval hleF, hscVal hbscF, hiv (B.le_trans hlsc hbscF), ofInt_add, ofInt_mul]
+
+theorem sgepDelta_allInt (G : Good env V bF ans) (L : Layout) {b b' : B} {srcTy : Ty}
+    {svs : List SV} {vs : List Val} {out : Arg}
+    (hlen : svs.length = vs.length)
+    (hall : ∀ i (h1 : i < svs.length) (h2 : i < vs.length), RegOK V svs[i] vs[i])
+    (h : sgepDelta L b srcTy svs = some (b', out)) :
+    ∀ v ∈ vs, ∃ w x, v = .int w x :=
+  (sgepDelta_spec G L hlen hall h).2.2.1
+
+theorem sgepDelta_ok (G : Good env V bF ans) (L : Layout) {b b' : B} {srcTy : Ty}
+    {svs : List SV} {vs : List Val} {out : Arg}
+    (hlen : svs.length = vs.length)
+    (hall : ∀ i (h1 : i < svs.length) (h2 : i < vs.length), RegOK V svs[i] vs[i])
+    (h : sgepDelta L b srcTy svs = some (b', out)) :
+    b.le b' ∧ b'.vars = b.vars ∧
+      (b'.le bF → ∀ as p, Concrete.gep L srcTy (.ptr as p) vs.toArray =
+        .ok (.ptr as ⟨p.alloc, p.off + (out.val V 64).toInt⟩)) :=
+  let s := sgepDelta_spec G L hlen hall h; ⟨s.1, s.2.1, s.2.2.2⟩
 
 end OvfProofs
 
@@ -1649,15 +1372,15 @@ private theorem readLeaf_congr {t : Ty} (ht : isScalarLeaf t = true) (d1 d2 : By
     readLeaf t d1 o = readLeaf t d2 o := by
   cases t with
   | int w =>
-    simp [isScalarLeaf] at ht
-    simp only [readLeaf, ht, ↓reduceIte]
-    rw [getLE_congr d1 d2 o o ((w + 7) / 8) h]
-  | float k =>
-    simp only [readLeaf]
-    rw [getLE_congr d1 d2 o o (k.bits / 8) h]
-  | ptr pt sp =>
-    simp only [readLeaf]
-    rw [getLE_congr d1 d2 o o 8 h]
+    simp only [readLeaf, leafSize] at h ⊢
+    split
+    · rw [getLE_congr d1 d2 o o _ h]
+    · split
+      · rw [getLE_congr d1 d2 o o 8 (fun j hj => h j (by omega)),
+          getLE_congr d1 d2 (o + 8) (o + 8) _ (fun j hj => by simpa [Nat.add_assoc] using h (8 + j) (by omega))]
+      · rfl
+  | float k => cases k <;> (simp only [readLeaf, leafSize] at h ⊢; rw [getLE_congr d1 d2 o o _ h])
+  | ptr _ _ => simp only [readLeaf, leafSize] at h ⊢; rw [getLE_congr d1 d2 o o _ h]
   | _ => simp [isScalarLeaf] at ht
 
 private theorem decode_leaf_congr (L : Layout) {t : Ty} (ht : isScalarLeaf t = true)
@@ -1665,17 +1388,14 @@ private theorem decode_leaf_congr (L : Layout) {t : Ty} (ht : isScalarLeaf t = t
     (hd : ∀ j, j < leafSize t → d1.get! (o + j) = d2.get! (o + j))
     (hs : ∀ j, j < leafSize t → s1.get! (o + j) = s2.get! (o + j)) :
     L.decode t d1 s1 o = L.decode t d2 s2 o := by
+  have hscalar : ∀ (hnp : (∃ w, t = .int w) ∨ (∃ k, t = .float k)),
+      L.decode t d1 s1 o = L.decode t d2 s2 o := fun hnp => by
+    rw [decode_leaf L _ d1 s1 o hnp, decode_leaf L _ d2 s2 o hnp,
+      anyEq_congr s1 s2 o o stPoison (leafSize t) hs,
+      anyEq_congr s1 s2 o o stUndef (leafSize t) hs, readLeaf_congr ht d1 d2 o hd]
   cases t with
-  | int w =>
-    rw [decode_leaf L _ d1 s1 o (.inl ⟨w, rfl⟩), decode_leaf L _ d2 s2 o (.inl ⟨w, rfl⟩)]
-    rw [anyEq_congr s1 s2 o o stPoison (leafSize (.int w)) hs,
-        anyEq_congr s1 s2 o o stUndef (leafSize (.int w)) hs,
-        readLeaf_congr ht d1 d2 o hd]
-  | float k =>
-    rw [decode_leaf L _ d1 s1 o (.inr ⟨k, rfl⟩), decode_leaf L _ d2 s2 o (.inr ⟨k, rfl⟩)]
-    rw [anyEq_congr s1 s2 o o stPoison (leafSize (.float k)) hs,
-        anyEq_congr s1 s2 o o stUndef (leafSize (.float k)) hs,
-        readLeaf_congr ht d1 d2 o hd]
+  | int w => exact hscalar (.inl ⟨w, rfl⟩)
+  | float k => exact hscalar (.inr ⟨k, rfl⟩)
   | ptr pt sp =>
     rw [decode_ptr L pt sp d1 s1 o, decode_ptr L pt sp d2 s2 o]
     have hd8 : ∀ j < 8, d1.get! (o + j) = d2.get! (o + j) := by simpa [leafSize] using hd
@@ -1684,10 +1404,31 @@ private theorem decode_leaf_congr (L : Layout) {t : Ty} (ht : isScalarLeaf t = t
       unfold ptrFragOk
       rw [anyPtrFrag_congr s1 s2 o o 8 hs8, getLE_congr d1 d2 o o 8 hd8,
           allPtrFrag_congr s1 s2 o o _ 8 hs8]
-    rw [anyEq_congr s1 s2 o o stPoison 8 hs8,
-        anyEq_congr s1 s2 o o stUndef 8 hs8,
+    rw [anyEq_congr s1 s2 o o stPoison 8 hs8, anyEq_congr s1 s2 o o stUndef 8 hs8,
         hpf, readLeaf_congr ht d1 d2 o hd]
   | _ => simp [isScalarLeaf] at ht
+
+private theorem get?_firstId_add {m : Mem} {i : Nat} (hi : i < m.allocs.size) :
+    m.get? (firstId + i) = some m.allocs[i] := by
+  simp [Mem.get?, Nat.add_sub_cancel_left, Array.getElem?_eq_getElem hi]
+
+private theorem loc_ok_cases {m : Concrete.Priv} {q q' : Ptr} (hloc : m.loc q = .ok q') :
+    (q.alloc < firstId ∧ q' = q) ∨
+    (m.base ≤ q.alloc ∧ q.alloc < m.base + m.mem.allocs.size ∧ q' = ⟨q.alloc - m.base + firstId, q.off⟩) := by
+  unfold Concrete.Priv.loc at hloc
+  split at hloc
+  · simp only [pure, Except.pure, Except.ok.injEq] at hloc; exact .inl ⟨by assumption, hloc.symm⟩
+  · split at hloc
+    · rename_i hrg; simp only [pure, Except.pure, Except.ok.injEq] at hloc
+      exact .inr ⟨hrg.1, hrg.2, hloc.symm⟩
+    · simp [Concrete.unsup] at hloc
+
+private theorem loc_in_range_of_ge {m : Concrete.Priv} {q q' : Ptr}
+    (hloc : m.loc q = .ok q') (hge : firstId ≤ q'.alloc) :
+    m.base ≤ q.alloc ∧ q.alloc < m.base + m.mem.allocs.size ∧ q' = ⟨q.alloc - m.base + firstId, q.off⟩ := by
+  rcases loc_ok_cases hloc with ⟨hlt, rfl⟩ | hrg
+  · omega
+  · exact hrg
 
 private theorem load_store_flt_any (L : Layout) (m m' : Mem) (p : Ptr) (k : FKind) (b : UInt64)
     (h : m.store L (.float k) (.flt k b) p = .ok m') :
@@ -1761,19 +1502,13 @@ private theorem PrivRel.store_preserves_slot {L V} {cm cm' : Concrete.Priv} {t :
         unfold SSlot.overlaps at hdisj
         simp only [Bool.and_eq_false_iff, Bool.not_eq_false', Bool.or_eq_true, decide_eq_true_eq,
           beq_eq_false_iff_ne] at hdisj
-        unfold Concrete.Priv.loc at hloc
-        split at hloc
-        · simp only [pure, Except.pure, Except.ok.injEq] at hloc; subst hloc
-          left; omega
-        · split at hloc
-          · rename_i hrg
-            simp only [pure, Except.pure, Except.ok.injEq] at hloc; subst hloc
-            simp only at h1 ho ⊢
-            rcases hdisj with hne | hlt | hge
-            · left; omega
-            · right; right; omega
-            · right; left; omega
-          · simp [Concrete.unsup] at hloc
+        rcases loc_ok_cases hloc with ⟨_, rfl⟩ | ⟨_, _, rfl⟩
+        · left; omega
+        · simp only at h1 ho ⊢
+          rcases hdisj with hne | hlt | hge
+          · left; omega
+          · right; right; omega
+          · right; left; omega
       have hfr := store_frame hst hi (sl.alloc - cm.base + firstId) (o + j) hdisj'
       rw [ha, ha0] at hfr
       simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hfr
@@ -1847,23 +1582,12 @@ private theorem store_meta_eq {L : Layout} {m m' : Mem} {t : Ty} {v : Val} {p : 
     m'.allocs[i].size = m.allocs[i].size ∧ m'.allocs[i].live = m.allocs[i].live ∧
     m'.allocs[i].name = m.allocs[i].name := by
   obtain ⟨_, _, _, a, _, _, ha, _, _, _, hm⟩ := store_ok h
-  have h1' : m.get? (firstId + i) = some m.allocs[i] := by
-    simp [Mem.get?, Nat.add_sub_cancel_left, Array.getElem?_eq_getElem h1]
-  have h2' : m'.get? (firstId + i) = some m'.allocs[i] := by
-    simp [Mem.get?, Nat.add_sub_cancel_left, Array.getElem?_eq_getElem h2]
-  have hm' := hm (firstId + i)
-  rw [h2'] at hm'
+  have h1' := get?_firstId_add h1; have h2' := get?_firstId_add h2
+  have hm' := hm (firstId + i); rw [h2'] at hm'
   split at hm'
-  · rename_i heq
-    rw [← heq, h1'] at ha
-    have ha' := Option.some.inj ha
-    have hm'' := Option.some.inj hm'
-    rw [hm'', ha']
-    simp [Alloc.put, Alloc.size, size_copyIn]
-  · rw [h1'] at hm'
-    have hm'' := Option.some.inj hm'
-    rw [hm'']
-    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  · rename_i heq; rw [← heq, h1'] at ha
+    rw [Option.some.inj hm', Option.some.inj ha]; simp [Alloc.put, Alloc.size, size_copyIn]
+  · rw [h1'] at hm'; rw [Option.some.inj hm']; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 private theorem store_bytes_inside_eq {L : Layout} {m m' cm cm' : Mem} {t : Ty} {v : Val} {p : Ptr}
     {info : Info}
@@ -1875,19 +1599,12 @@ private theorem store_bytes_inside_eq {L : Layout} {m m' cm cm' : Mem} {t : Ty} 
     cm'.allocs[i].state.get! j = m'.allocs[i].state.get! j := by
   obtain ⟨i1, dc1, sc1, a1, hi1, he1, _, _, h1p, h2p, hm1⟩ := store_ok hst1
   obtain ⟨i2, dc2, sc2, a2, hi2, he2, _, _, _, h2q, hm2⟩ := store_ok hst2
-  rw [hi] at hi1 hi2; cases hi1; cases hi2
-  rw [he1] at he2; cases he2
-  have hg1 : m'.get? (firstId + i) = some m'.allocs[i] := by
-    simp [Mem.get?, Nat.add_sub_cancel_left, Array.getElem?_eq_getElem h1]
-  have hg2 : cm'.get? (firstId + i) = some cm'.allocs[i] := by
-    simp [Mem.get?, Nat.add_sub_cancel_left, Array.getElem?_eq_getElem h2]
-  have hm1' := hm1 (firstId + i); simp only [hg1, hp, ↓reduceIte] at hm1'
-  have hm2' := hm2 (firstId + i); simp only [hg2, hp, ↓reduceIte] at hm2'
-  have heq1 := Option.some.inj hm1'
-  have heq2 := Option.some.inj hm2'
+  rw [hi] at hi1 hi2; cases hi1; cases hi2; rw [he1] at he2; cases he2
+  have hm1' := hm1 (firstId + i); simp only [get?_firstId_add h1, hp, ↓reduceIte] at hm1'
+  have hm2' := hm2 (firstId + i); simp only [get?_firstId_add h2, hp, ↓reduceIte] at hm2'
   have ha1sz : p.off.toNat + info.size ≤ a1.data.size := by simp [Alloc.size] at h2p; omega
   have ha2sz : p.off.toNat + info.size ≤ a2.data.size := by simp [Alloc.size] at h2q; omega
-  rw [heq1, heq2]
+  rw [Option.some.inj hm1', Option.some.inj hm2']
   simp only [Alloc.put, get!_copyIn, a1.wf, a2.wf]
   rw [ite_eq_left (by omega), ite_eq_left (by omega), ite_eq_left (by omega), ite_eq_left (by omega)]
   exact ⟨rfl, rfl⟩
@@ -1934,33 +1651,18 @@ private theorem PrivRel.store_pair {L V} {m m' cm cm' : Concrete.Priv} {sm sm' :
       have hfr2 := store_frame hst2 hi (firstId + i) j hd
       have h1' : i < m.mem.allocs.size := hsz1 ▸ h1
       have h2' : i < cm.mem.allocs.size := hsz2 ▸ h2
-      have hg1 : m'.mem.get? (firstId + i) = some m'.mem.allocs[i] := by
-        simp [Mem.get?, Nat.add_sub_cancel_left, Array.getElem?_eq_getElem h1]
-      have hg1_0 : m.mem.get? (firstId + i) = some m.mem.allocs[i] := by
-        simp [Mem.get?, Nat.add_sub_cancel_left, Array.getElem?_eq_getElem h1']
-      have hg2 : cm'.mem.get? (firstId + i) = some cm'.mem.allocs[i] := by
-        simp [Mem.get?, Nat.add_sub_cancel_left, Array.getElem?_eq_getElem h2]
-      have hg2_0 : cm.mem.get? (firstId + i) = some cm.mem.allocs[i] := by
-        simp [Mem.get?, Nat.add_sub_cancel_left, Array.getElem?_eq_getElem h2']
-      rw [hg1, hg1_0] at hfr1; rw [hg2, hg2_0] at hfr2
+      rw [get?_firstId_add h1, get?_firstId_add h1'] at hfr1
+      rw [get?_firstId_add h2, get?_firstId_add h2'] at hfr2
       simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hfr1 hfr2
       rw [hfr1.1, hfr1.2, hfr2.1, hfr2.2]
       apply h.bytes i h1' h2' j
       obtain ⟨_, _, _, _, _, _, ha1, _, _, _, _⟩ := store_ok hst1
+      obtain ⟨_, _, rfl⟩ := loc_in_range_of_ge hloc (get?_some ha1).1
       have hout : m.base + i ≠ q.alloc ∨ (j : Int) < q.off ∨ q.off + info.size ≤ j := by
-        unfold Concrete.Priv.loc at hloc
-        split at hloc
-        · simp only [pure, Except.pure, Except.ok.injEq] at hloc; subst hloc
-          have := (get?_some ha1).1; omega
-        · split at hloc
-          · rename_i hrg
-            simp only [pure, Except.pure, Except.ok.injEq] at hloc; subst hloc
-            simp only at hd ⊢
-            rcases hd with hne | hlt | hge
-            · left; omega
-            · right; left; exact hlt
-            · right; right; exact hge
-          · simp [Concrete.unsup] at hloc
+        simp only at hd; rcases hd with hne | hlt | hge
+        · left; omega
+        · right; left; exact hlt
+        · right; right; exact hge
       exact updateSlots_covers hout (fun sl' hsl' => hmbase ▸ hnot sl' (hsm'_sub sl' hsl'))
 
 private theorem PrivRel.store_ok_of_same_encode {L V} {m cm : Concrete.Priv} {sm : List SSlot}
@@ -1994,17 +1696,8 @@ private theorem encode_flt_ok (L : Layout) (k : FKind) (x : UInt64) :
 private theorem loc_in_range_of_store {m : Concrete.Priv} {L : Layout} {t : Ty} {v : Val}
     {q q' : Ptr} {m' : Mem}
     (hloc : m.loc q = .ok q') (hst : m.mem.store L t v q' = .ok m') :
-    m.base ≤ q.alloc ∧ q.alloc < m.base + m.mem.allocs.size ∧ q' = ⟨q.alloc - m.base + firstId, q.off⟩ := by
-  obtain ⟨_, _, _, _, _, _, ha, _, _, _, _⟩ := store_ok hst
-  have hge := (get?_some ha).1
-  unfold Concrete.Priv.loc at hloc
-  split at hloc
-  · simp only [pure, Except.pure, Except.ok.injEq] at hloc; subst hloc; omega
-  · split at hloc
-    · rename_i hrg
-      simp only [pure, Except.pure, Except.ok.injEq] at hloc
-      exact ⟨hrg.1, hrg.2, hloc.symm⟩
-    · simp [Concrete.unsup] at hloc
+    m.base ≤ q.alloc ∧ q.alloc < m.base + m.mem.allocs.size ∧ q' = ⟨q.alloc - m.base + firstId, q.off⟩ :=
+  let ⟨_, _, _, _, _, _, ha, _, _, _, _⟩ := store_ok hst; loc_in_range_of_ge hloc (get?_some ha).1
 
 private theorem PrivRel.old_slots_ok {L V} {m m' cm cm' : Concrete.Priv} {sm : List SSlot}
     {t : Ty} {v : Val} {q q' : Ptr} {info : Info}
@@ -2028,83 +1721,109 @@ private theorem PrivRel.old_slots_ok {L V} {m m' cm cm' : Concrete.Priv} {sm : L
   exact PrivRel.store_preserves_slot hi (h.loc_eq q ▸ hloc) hst2 hcmbase hdisj hlf hssz
     (h.base ▸ hb1) (hld sv hsv0)
 
+private theorem PrivRel.slots_of_eq {L V} {m cm : Concrete.Priv} {sm : List SSlot}
+    {mm' cmm' : Mem} (h : PrivRel L V m sm cm) (hsz : m.mem.allocs.size ≤ mm'.allocs.size)
+    (hget : ∀ sl ∈ sm, ∀ a, cmm'.get? (sl.alloc - cm.base + firstId) = some a → a.live = true →
+      cm.mem.get? (sl.alloc - cm.base + firstId) = some a ∧
+        cmm'.allocs[sl.alloc - cm.base]! = cm.mem.allocs[sl.alloc - cm.base]!) :
+    ∀ sl ∈ sm,
+      isScalarLeaf sl.ty = true ∧ sl.size = leafSize sl.ty ∧
+      m.base ≤ sl.alloc ∧ sl.alloc < m.base + mm'.allocs.size ∧
+      (∀ sv, sl.val = some sv →
+        ∀ a, cmm'.get? (sl.alloc - cm.base + firstId) = some a → a.live = true →
+          ∃ v, cmm'.load L sl.ty ⟨sl.alloc - cm.base + firstId, sl.off⟩ = .ok (v, false) ∧
+            RegOK V sv v) := by
+  intro sl hsl
+  obtain ⟨hlf, hssz, hb1, hb2, hld⟩ := h.slots sl hsl
+  refine ⟨hlf, hssz, hb1, by omega, fun sv hsv a ha' hlive => ?_⟩
+  obtain ⟨ha0, halloc⟩ := hget sl hsl a ha' hlive
+  obtain ⟨v, hv, hrok⟩ := hld sv hsv a ha0 hlive
+  refine ⟨v, ?_, hrok⟩; rw [← hv]
+  apply PrivRel.load_leaf_eq hlf
+  · have hacc1 := access_live cmm' ⟨sl.alloc - cm.base + firstId, sl.off⟩ (leafSize sl.ty) false a ha' hlive
+    have hacc2 := access_live cm.mem ⟨sl.alloc - cm.base + firstId, sl.off⟩ (leafSize sl.ty) false a ha0 hlive
+    rw [hacc1, hacc2]
+  · intro idx o hacc j _
+    obtain ⟨_, _, _, _, _, hidx, _⟩ := access_ok hacc
+    dsimp only at hidx
+    have hidx' : idx = sl.alloc - cm.base := by omega
+    rw [hidx', halloc]; exact ⟨rfl, rfl⟩
+
+private theorem PrivRel.modify_ok {L V} {m cm : Concrete.Priv} {sm : List SSlot}
+    {k : Nat} {fm fc : Alloc → Alloc} (h : PrivRel L V m sm cm)
+    (hmeta : ∀ (h1 : k < m.mem.allocs.size) (h2 : k < cm.mem.allocs.size),
+      (fc cm.mem.allocs[k]).kind = (fm m.mem.allocs[k]).kind ∧
+      (fc cm.mem.allocs[k]).as = (fm m.mem.allocs[k]).as ∧
+      (fc cm.mem.allocs[k]).size = (fm m.mem.allocs[k]).size ∧
+      (fc cm.mem.allocs[k]).live = (fm m.mem.allocs[k]).live ∧
+      (fc cm.mem.allocs[k]).name = (fm m.mem.allocs[k]).name)
+    (hbytes : ∀ (h1 : k < m.mem.allocs.size) (h2 : k < cm.mem.allocs.size) (j : Nat),
+      (∀ sl ∈ sm, sl.alloc ≠ m.base + k ∨ (j : Int) < sl.off ∨ sl.off + sl.size ≤ j) →
+        (fc cm.mem.allocs[k]).data.get! j = (fm m.mem.allocs[k]).data.get! j ∧
+        (fc cm.mem.allocs[k]).state.get! j = (fm m.mem.allocs[k]).state.get! j)
+    (hslot_ne : ∀ sl ∈ sm, ∀ (hlt : k < cm.mem.allocs.size),
+      sl.alloc - cm.base = k → (fc cm.mem.allocs[k]).live = false) :
+    PrivRel L V { m with mem := { allocs := m.mem.allocs.modify k fm } }
+      sm { cm with mem := { allocs := cm.mem.allocs.modify k fc } } := by
+  have hszm : (m.mem.allocs.modify k fm).size = m.mem.allocs.size := Array.size_modify
+  have hszc : (cm.mem.allocs.modify k fc).size = cm.mem.allocs.size := Array.size_modify
+  refine ⟨h.base, by rw [hszc, hszm, h.size], ?_, ?_, ?_⟩
+  · intro i h1 h2
+    have hi1 : i < m.mem.allocs.size := hszm ▸ h1; have hi2 : i < cm.mem.allocs.size := hszc ▸ h2
+    simp only [Array.getElem_modify]; split
+    · rename_i heq; subst heq; exact hmeta hi1 hi2
+    · exact h.meta_ i hi1 hi2
+  · intro i h1 h2 j hnot
+    have hi1 : i < m.mem.allocs.size := hszm ▸ h1; have hi2 : i < cm.mem.allocs.size := hszc ▸ h2
+    simp only [Array.getElem_modify]; split
+    · rename_i heq; subst heq; exact hbytes hi1 hi2 j hnot
+    · exact h.bytes i hi1 hi2 j hnot
+  · refine PrivRel.slots_of_eq (m := m) (cm := cm) (mm' := { allocs := m.mem.allocs.modify k fm })
+      (cmm' := { allocs := cm.mem.allocs.modify k fc }) h (by rw [hszm]; exact Nat.le_refl _) fun sl hsl a ha hlive => ?_
+    obtain ⟨_, _, hb1, hb2, _⟩ := h.slots sl hsl
+    have hlt : sl.alloc - cm.base < cm.mem.allocs.size := by rw [h.base, h.size]; omega
+    have hne : k ≠ sl.alloc - cm.base := fun heq => by
+      have ha' := ha; rw [Nat.add_comm, get?_firstId_add (by rw [hszc]; exact hlt)] at ha'
+      simp only [Array.getElem_modify, heq, ↓reduceIte, Option.some.injEq] at ha'
+      have hfl := hslot_ne sl hsl (heq ▸ hlt) heq.symm
+      rw [← ha'] at hlive; simp only [← heq] at hlive; rw [hfl] at hlive; cases hlive
+    rw [Nat.add_comm, get?_firstId_add (by rw [hszc]; exact hlt)] at ha
+    simp only [Array.getElem_modify, hne, ↓reduceIte, Option.some.injEq] at ha
+    refine ⟨by rw [Nat.add_comm, get?_firstId_add hlt]; simp [ha], ?_⟩
+    simp only [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?,
+      Array.getElem?_eq_getElem (by rw [hszc]; exact hlt), Array.getElem?_eq_getElem hlt,
+      Array.getElem_modify, hne, ↓reduceIte]
+
 private theorem PrivRel.kill_ok {L V} {m cm : Concrete.Priv} {sm : List SSlot}
     (h : PrivRel L V m sm cm) (k : Nat) :
     PrivRel L V { m with mem := { allocs := m.mem.allocs.modify k fun a => { a with live := false } } }
-      sm { cm with mem := { allocs := cm.mem.allocs.modify k fun a => { a with live := false } } } := by
-  have hszm : (m.mem.allocs.modify k fun a => { a with live := false }).size = m.mem.allocs.size :=
-    Array.size_modify
-  have hszc : (cm.mem.allocs.modify k fun a => { a with live := false }).size = cm.mem.allocs.size :=
-    Array.size_modify
-  refine ⟨h.base, by rw [hszc, hszm, h.size], ?_, ?_, ?_⟩
-  · intro i h1 h2
-    have hi1 : i < m.mem.allocs.size := hszm ▸ h1
-    have hi2 : i < cm.mem.allocs.size := hszc ▸ h2
-    have hm := h.meta_ i hi1 hi2
-    simp only [Array.getElem_modify]
-    split
-    · exact ⟨hm.1, hm.2.1, hm.2.2.1, rfl, hm.2.2.2.2⟩
-    · exact hm
-  · intro i h1 h2 j hnot
-    have hi1 : i < m.mem.allocs.size := hszm ▸ h1
-    have hi2 : i < cm.mem.allocs.size := hszc ▸ h2
-    have hb := h.bytes i hi1 hi2 j hnot
-    simp only [Array.getElem_modify]
-    split <;> exact hb
-  · intro sl hsl
-    obtain ⟨hlf, hsz, hb1, hb2, hld⟩ := h.slots sl hsl
-    refine ⟨hlf, hsz, hb1, by rw [hszm]; exact hb2, fun sv hsv a ha hlive => ?_⟩
-    have hne : sl.alloc - cm.base ≠ k := by
-      intro heq
-      simp only [Mem.get?, Nat.add_sub_cancel] at ha
-      split at ha
-      · cases ha
-      · have hlt : sl.alloc - cm.base < cm.mem.allocs.size := by rw [h.base, h.size]; omega
-        rw [heq, Array.getElem?_eq_getElem (by rw [hszc, ← heq]; exact hlt),
-          Array.getElem_modify] at ha
-        simp at ha; cases ha; simp at hlive
-    have ha0 : cm.mem.get? (sl.alloc - cm.base + firstId) = some a := by
-      simp only [Mem.get?, Nat.add_sub_cancel] at ha ⊢
-      split at ha
-      · cases ha
-      · rename_i hge'
-        simp only [hge', ↓reduceIte]
-        have hlt : sl.alloc - cm.base < cm.mem.allocs.size := by rw [h.base, h.size]; omega
-        rw [Array.getElem?_eq_getElem (by rw [hszc]; exact hlt), Array.getElem_modify,
-          ite_eq_right (Ne.symm hne)] at ha
-        rw [Array.getElem?_eq_getElem hlt]; exact ha
-    obtain ⟨v, hv, hrok⟩ := hld sv hsv a ha0 hlive
-    refine ⟨v, ?_, hrok⟩
-    rw [← hv]
-    apply PrivRel.load_leaf_eq hlf
-    · have hacc1 := access_live { allocs := cm.mem.allocs.modify k fun a => { a with live := false } }
-        ⟨sl.alloc - cm.base + firstId, sl.off⟩ (leafSize sl.ty) false a ha hlive
-      have hacc2 := access_live cm.mem ⟨sl.alloc - cm.base + firstId, sl.off⟩ (leafSize sl.ty) false a ha0 hlive
-      rw [hacc1, hacc2]
-    · intro idx o hacc j _
-      obtain ⟨_, _, _, _, _, hidx, _⟩ := access_ok hacc
-      have hidx' : idx = sl.alloc - cm.base := by rw [hidx]; exact Nat.add_sub_cancel _ _
-      have hlt : idx < cm.mem.allocs.size := by rw [hidx', h.base, h.size]; omega
-      have hne' : k ≠ idx := by rw [hidx']; exact Ne.symm hne
-      simp only [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?,
-        Array.getElem?_eq_getElem (by rw [hszc]; exact hlt),
-        Array.getElem?_eq_getElem hlt, Array.getElem_modify, hne', ↓reduceIte, and_self]
+      sm { cm with mem := { allocs := cm.mem.allocs.modify k fun a => { a with live := false } } } :=
+  PrivRel.modify_ok h
+    (fun h1 h2 => let hm := h.meta_ k h1 h2; ⟨hm.1, hm.2.1, hm.2.2.1, rfl, hm.2.2.2.2⟩)
+    (fun h1 h2 j hnot => h.bytes k h1 h2 j hnot) (fun _ _ _ _ => rfl)
 
 private theorem isNoopExt_split {name : String} (h : isNoopExt name = true) :
     ∃ b rest, name.splitOn "." = "llvm" :: b :: rest ∧ (b == "assume" || b == "dbg") = true := by
-  unfold isNoopExt at h
-  split at h
-  · rename_i b rest hsp
-    exact ⟨b, rest, hsp, h⟩
+  unfold isNoopExt at h; split at h
+  · rename_i b rest hsp; exact ⟨b, rest, hsp, h⟩
   · cases h
 
 private theorem lifetimeDir_split {name : String} {d : Bool} (h : lifetimeDir name = some d) :
     ∃ dir rest, name.splitOn "." = "llvm" :: "lifetime" :: dir :: rest ∧ (dir == "start") = d := by
-  unfold lifetimeDir at h
-  split at h
-  · rename_i dir rest hsp
-    cases h; exact ⟨dir, rest, hsp, rfl⟩
+  unfold lifetimeDir at h; split at h
+  · rename_i dir rest hsp; cases h; exact ⟨dir, rest, hsp, rfl⟩
   · cases h
+
+private theorem set_set_eq_modify {α : Type} [Inhabited α] (xs : Array α) (k : Nat) (x : α)
+    (hk : k < xs.size) : (xs.set! k default).set! k x = xs.modify k (fun _ => x) := by
+  apply Array.ext (by simp)
+  intro i hi1 hi2
+  have hi : i < xs.size := by simpa using hi2
+  simp only [Array.set!_eq_setIfInBounds, Array.getElem_modify]
+  rw [Array.getElem_setIfInBounds (by simp; exact hi)]
+  split
+  · rfl
+  · rename_i hne; rw [Array.getElem_setIfInBounds hi, ite_eq_right hne]
 
 private theorem PrivRel.setBytes_same_alloc {L V} {m cm : Concrete.Priv} {sm : List SSlot}
     {k : Nat} {f g : ByteArray → ByteArray} {live : Option Bool}
@@ -2119,85 +1838,123 @@ private theorem PrivRel.setBytes_same_alloc {L V} {m cm : Concrete.Priv} {sm : L
   have hget1 : m.mem.allocs[k]! = m.mem.allocs[k] := getElem!_of_getElem? (Array.getElem?_eq_getElem hk1)
   have hget2 : cm.mem.allocs[k]! = m.mem.allocs[k] := by
     rw [getElem!_of_getElem? (Array.getElem?_eq_getElem hk2), heq]
-  unfold Concrete.setBytes
-  rw [hget1, hget2]
+  unfold Concrete.setBytes; rw [hget1, hget2]
   cases ha : m.mem.allocs[k] with | mk kind sp data state lv name wf =>
-  simp only
-  split
+  simp only; split
   · rename_i hwf
     refine ⟨fun m1 hm1 => ?_, fun e he => by simp [pure, Except.pure] at he⟩
-    simp only [pure, Except.pure, Except.ok.injEq] at hm1
-    subst hm1
+    simp only [pure, Except.pure, Except.ok.injEq] at hm1; subst hm1
     let a' : Alloc := ⟨kind, sp, f data, g state, live.getD lv, name, hwf⟩
     refine ⟨{ allocs := (cm.mem.allocs.set! k default).set! k a' }, rfl, ?_⟩
-    have hsz1 : ((m.mem.allocs.set! k default).set! k a').size = m.mem.allocs.size := by simp
-    have hsz2 : ((cm.mem.allocs.set! k default).set! k a').size = cm.mem.allocs.size := by simp
-    have hidx1 : ∀ i (hi : i < m.mem.allocs.size),
-        ((m.mem.allocs.set! k default).set! k a')[i]'(by rw [hsz1]; exact hi) =
-          if k = i then a' else m.mem.allocs[i] := by
-      intro i hi
-      simp only [Array.set!_eq_setIfInBounds]
-      rw [Array.getElem_setIfInBounds (by simp; exact hi)]
-      split
-      · rfl
-      · rename_i hne
-        rw [Array.getElem_setIfInBounds hi, ite_eq_right hne]
-    have hidx2 : ∀ i (hi : i < cm.mem.allocs.size),
-        ((cm.mem.allocs.set! k default).set! k a')[i]'(by rw [hsz2]; exact hi) =
-          if k = i then a' else cm.mem.allocs[i] := by
-      intro i hi
-      simp only [Array.set!_eq_setIfInBounds]
-      rw [Array.getElem_setIfInBounds (by simp; exact hi)]
-      split
-      · rfl
-      · rename_i hne
-        rw [Array.getElem_setIfInBounds hi, ite_eq_right hne]
-    refine ⟨h.base, by rw [hsz2, hsz1, h.size], ?_, ?_, ?_⟩
-    · intro i h1 h2
-      have hi1 : i < m.mem.allocs.size := hsz1 ▸ h1
-      have hi2 : i < cm.mem.allocs.size := hsz2 ▸ h2
-      rw [hidx1 i hi1, hidx2 i hi2]
-      split
-      · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-      · exact h.meta_ i hi1 hi2
-    · intro i h1 h2 j hnot
-      have hi1 : i < m.mem.allocs.size := hsz1 ▸ h1
-      have hi2 : i < cm.mem.allocs.size := hsz2 ▸ h2
-      rw [hidx1 i hi1, hidx2 i hi2]
-      split
-      · exact ⟨rfl, rfl⟩
-      · exact h.bytes i hi1 hi2 j hnot
-    · intro sl hsl
-      obtain ⟨hlf, hsz, hb1, hb2, hld⟩ := h.slots sl hsl
-      have hne : sl.alloc - cm.base ≠ k := by
-        have := hclean sl hsl; rw [h.base]; omega
-      refine ⟨hlf, hsz, hb1, by rw [hsz1]; exact hb2, fun sv hsv a ha' hlive => ?_⟩
-      have hlt : sl.alloc - cm.base < cm.mem.allocs.size := by rw [h.base, h.size]; omega
-      have ha0 : cm.mem.get? (sl.alloc - cm.base + firstId) = some a := by
-        simp only [Mem.get?, Nat.add_sub_cancel] at ha' ⊢
-        split at ha'
-        · cases ha'
-        · rename_i hge
-          simp only [hge, ↓reduceIte]
-          rw [Array.getElem?_eq_getElem (by rw [hsz2]; exact hlt), hidx2 _ hlt, ite_eq_right (Ne.symm hne)] at ha'
-          rw [Array.getElem?_eq_getElem hlt]; exact ha'
-      obtain ⟨v, hv, hrok⟩ := hld sv hsv a ha0 hlive
-      refine ⟨v, ?_, hrok⟩
-      rw [← hv]
-      apply PrivRel.load_leaf_eq hlf
-      · have hacc1 := access_live { allocs := (cm.mem.allocs.set! k default).set! k a' }
-          ⟨sl.alloc - cm.base + firstId, sl.off⟩ (leafSize sl.ty) false a ha' hlive
-        have hacc2 := access_live cm.mem ⟨sl.alloc - cm.base + firstId, sl.off⟩ (leafSize sl.ty) false a ha0 hlive
-        rw [hacc1, hacc2]
-      · intro idx o hacc j _
-        obtain ⟨_, _, _, _, _, hidx, _⟩ := access_ok hacc
-        have hidx' : idx = sl.alloc - cm.base := by rw [hidx]; exact Nat.add_sub_cancel _ _
-        have hlt' : idx < cm.mem.allocs.size := by rw [hidx']; exact hlt
-        have hne' : k ≠ idx := by rw [hidx']; exact Ne.symm hne
-        simp only [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?,
-          Array.getElem?_eq_getElem (by rw [hsz2]; exact hlt'),
-          Array.getElem?_eq_getElem hlt', hidx2 idx hlt', hne', ↓reduceIte, and_self]
+    rw [set_set_eq_modify m.mem.allocs k a' hk1, set_set_eq_modify cm.mem.allocs k a' hk2]
+    exact PrivRel.modify_ok h (fun _ _ => ⟨rfl, rfl, rfl, rfl, rfl⟩) (fun _ _ _ _ => ⟨rfl, rfl⟩)
+      (fun sl hsl _ heq' => absurd (by rw [h.base] at heq'; have := (h.slots sl hsl).2.2.1; omega) (hclean sl hsl))
   · exact ⟨fun _ hm1 => by simp [Concrete.unsup] at hm1, fun _ he => he⟩
+
+private theorem PrivRel.store_sym_ok {L V} {m cm : Concrete.Priv} {sm : List SSlot}
+    {ty : Ty} {info : Info} {v1 v2 : Val} {as : Nat} {q : Ptr} {sv : SV} {m' : Concrete.Priv}
+    (h : PrivRel L V m sm cm)
+    (hi : L.info ty = .ok info) (hleaf : isScalarLeaf ty = true) (hsz : info.size = leafSize ty)
+    (henc : (L.encode ty v2 info.size).isOk = true)
+    (hld_new : ∀ cmm' q', cm.mem.store L ty v2 q' = .ok cmm' →
+      ∃ v, cmm'.load L ty q' = .ok (v, false) ∧ RegOK V sv v)
+    (hst : (do pure { m with mem := ← (Mem.store L m.mem ty v1 (← m.loc q)).mapError m.fault }) = .ok m') :
+    ∃ cm', (do pure { cm with mem := ← (Mem.store L cm.mem ty v2 (← cm.loc q)).mapError cm.fault }) = .ok cm' ∧
+      PrivRel L V m' (⟨q.alloc, q.off, info.size, ty, some sv⟩ :: updateSlots q.alloc q.off info.size sm) cm' := by
+  cases hloc : m.loc q with
+  | error e => simp [hloc, bind, Except.bind] at hst
+  | ok q' =>
+    simp only [hloc, bind, Except.bind] at hst
+    cases hms : m.mem.store L ty v1 q' with
+    | error e => simp [hms, Except.mapError] at hst
+    | ok mm' =>
+      simp only [hms, Except.mapError, pure, Except.pure, Except.ok.injEq] at hst; subst hst
+      obtain ⟨cmm', hcms⟩ := PrivRel.store_ok_of_same_encode (v2 := v2) h hi hms henc
+      obtain ⟨hqb1, hqb2, hqeq⟩ := loc_in_range_of_store hloc hms
+      refine ⟨{ cm with mem := cmm' },
+        by simp [h.loc_eq, hloc, hcms, Except.mapError, bind, Except.bind, pure, Except.pure], ?_⟩
+      refine PrivRel.store_pair h hi hloc hms hcms rfl rfl (fun _ hs => List.mem_cons_of_mem _ hs)
+        (fun i _ _ j hp hlo hhi hnot => by
+          have h0 := hnot ⟨q.alloc, q.off, info.size, ty, some sv⟩ (by simp)
+          simp only [hqeq] at hp hlo hhi h0; omega) ?_
+      intro sl' hsl'
+      rcases List.mem_cons.mp hsl' with rfl | hsl'
+      · refine ⟨hleaf, hsz, hqb1, by rw [store_size_eq hms]; exact hqb2, fun sv' hsv _ _ _ => ?_⟩
+        cases hsv; obtain ⟨v, hld, hrok⟩ := hld_new cmm' q' hcms
+        rw [hqeq, ← h.base] at hld; exact ⟨v, hld, hrok⟩
+      · exact PrivRel.old_slots_ok (m' := { m with mem := mm' }) (cm' := { cm with mem := cmm' })
+          h hi hloc hcms rfl rfl (store_size_eq hms) sl' hsl'
+
+private theorem PrivRel.store_sym_err {L V} {m cm : Concrete.Priv} {sm : List SSlot}
+    {ty : Ty} {info : Info} {v1 v2 : Val} {q : Ptr} {f : Fault}
+    (h : PrivRel L V m sm cm)
+    (hi : L.info ty = .ok info) (henc : (L.encode ty v1 info.size).isOk = true)
+    (hst : (do pure { m with mem := ← (Mem.store L m.mem ty v1 (← m.loc q)).mapError m.fault }) = .error f) :
+    (do pure { cm with mem := ← (Mem.store L cm.mem ty v2 (← cm.loc q)).mapError cm.fault }) = .error f := by
+  have hfe : cm.fault = m.fault := funext h.fault_eq
+  rw [h.loc_eq, hfe]
+  cases hloc : m.loc q with
+  | error e => simp [hloc, bind, Except.bind] at hst ⊢; exact hst
+  | ok q' =>
+    simp only [hloc, bind, Except.bind] at hst ⊢; unfold Mem.store at hst ⊢
+    simp only [hi, bind, Except.bind, h.access_eq] at hst ⊢
+    cases hac : m.mem.access q' info.size true with
+    | error e => simp [hac, Except.mapError] at hst ⊢; exact hst
+    | ok ko =>
+      cases he1 : L.encode ty v1 info.size with
+      | error e => simp [he1, Except.isOk, Except.toBool] at henc
+      | ok cs => simp [hac, he1, Except.mapError, pure, Except.pure] at hst
+
+private theorem PrivRel.call_lifetime_pair {L ftz V} {m cm : Concrete.Priv} {sm : List SSlot}
+    {ctx} {name : String} {rty : Ty} {vs : Array Val} {d : Bool}
+    (h : PrivRel L V m sm cm) (hdir : lifetimeDir name = some d)
+    (hstep : ∀ (xs : Array Val) (sz : UInt64) (p : Ptr),
+      vs.mapM m.val = .ok xs →
+      (match (xs[1]? : Option Val) with | some (.ptr _ p') => (pure p' : R Ptr) | _ => Concrete.unsup s!"{name}: pointer operand") = .ok p →
+      ¬ p.alloc < firstId →
+      ∀ (hi : p.alloc - firstId < m.mem.allocs.size) (hi' : p.alloc - firstId < cm.mem.allocs.size),
+      (m.mem.allocs[p.alloc - firstId].kind != .alloca) = false →
+      (∀ m', (do let m0 ← (Concrete.lifetime m.mem d sz p >>= fun m' => pure ((none : Option Val), m')).mapError m.fault; pure (m0.1, { m with mem := m0.2 })) = .ok (none, m') →
+        ∃ cm', (do let m0 ← (Concrete.lifetime cm.mem d sz p >>= fun m' => pure ((none : Option Val), m')).mapError m.fault; pure (m0.1, { cm with mem := m0.2 })) = .ok (none, cm') ∧ PrivRel L V m' sm cm') ∧
+      (∀ f, (do let m0 ← (Concrete.lifetime m.mem d sz p >>= fun m' => pure ((none : Option Val), m')).mapError m.fault; pure (m0.1, { m with mem := m0.2 })) = .error f →
+        (do let m0 ← (Concrete.lifetime cm.mem d sz p >>= fun m' => pure ((none : Option Val), m')).mapError m.fault; pure (m0.1, { cm with mem := m0.2 })) = .error f)) :
+    (∀ m', (do let (r0, m0) ← (Concrete.call L ftz ctx name rty (← vs.mapM m.val) m.mem).mapError m.fault; pure (r0, { m with mem := m0 })) = .ok (none, m') →
+      ∃ cm', (do let (r0, m0) ← (Concrete.call L ftz ctx name rty (← vs.mapM cm.val) cm.mem).mapError cm.fault; pure (r0, { cm with mem := m0 })) = .ok (none, cm') ∧ PrivRel L V m' sm cm') ∧
+    (∀ f, (do let (r0, m0) ← (Concrete.call L ftz ctx name rty (← vs.mapM m.val) m.mem).mapError m.fault; pure (r0, { m with mem := m0 })) = .error f →
+      (do let (r0, m0) ← (Concrete.call L ftz ctx name rty (← vs.mapM cm.val) cm.mem).mapError cm.fault; pure (r0, { cm with mem := m0 })) = .error f) := by
+  obtain ⟨dir, rest, hsp, hd⟩ := lifetimeDir_split hdir
+  have hfe : cm.fault = m.fault := funext h.fault_eq
+  rw [h.mapM_val_eq, hfe]
+  cases hv : vs.mapM m.val with
+  | error _ => exact ⟨fun _ hm => by simp [bind, Except.bind] at hm, fun _ hf => by simp [bind, Except.bind] at hf ⊢; exact hf⟩
+  | ok xs =>
+    simp only [bind, Except.bind]
+    have hcc : ∀ (mm : Mem), Concrete.call L ftz ctx name rty xs mm =
+        ((match (xs[0]? : Option Val) with | some (.int _ x) => pure x | _ => Concrete.unsup s!"{name}: integer operand") >>= fun sz =>
+         (match (xs[1]? : Option Val) with | some (.ptr _ p) => pure p | _ => Concrete.unsup s!"{name}: pointer operand") >>= fun p =>
+         Concrete.lifetime mm d sz p >>= fun m' => pure (none, m')) := by
+      intro mm; simp only [Concrete.call, hsp, hd]; rfl
+    rw [hcc m.mem, hcc cm.mem]
+    cases hsz : (match (xs[0]? : Option Val) with | some (.int _ x) => pure x | _ => Concrete.unsup s!"{name}: integer operand" : R UInt64) with
+    | error _ => exact ⟨fun _ hm => by simp [bind, Except.bind, Except.mapError] at hm, fun _ hf => by simp [bind, Except.bind, Except.mapError] at hf ⊢; exact hf⟩
+    | ok sz =>
+      cases hp : (match (xs[1]? : Option Val) with | some (.ptr _ p) => pure p | _ => Concrete.unsup s!"{name}: pointer operand" : R Ptr) with
+      | error _ => exact ⟨fun _ hm => by simp [bind, Except.bind, Except.mapError] at hm, fun _ hf => by simp [bind, Except.bind, Except.mapError] at hf ⊢; exact hf⟩
+      | ok p =>
+        simp only [bind, Except.bind]
+        by_cases hlt : p.alloc < firstId
+        · simp [Concrete.lifetime, Mem.get?, hlt, pure, Except.pure, Except.mapError]; exact h
+        · by_cases hi : p.alloc - firstId < m.mem.allocs.size
+          · have hi' : p.alloc - firstId < cm.mem.allocs.size := h.size ▸ hi
+            by_cases halloc : (m.mem.allocs[p.alloc - firstId].kind != .alloca) = true
+            · simp [Concrete.lifetime, Mem.get?, hlt, Array.getElem?_eq_getElem hi,
+                Array.getElem?_eq_getElem hi', (h.meta_ _ hi hi').1, halloc, pure, Except.pure, Except.mapError]
+              exact h
+            · exact hstep xs sz p hv hp hlt hi hi' (Bool.eq_false_iff.mpr halloc)
+          · have hi' : ¬ p.alloc - firstId < cm.mem.allocs.size := h.size ▸ hi
+            simp [Concrete.lifetime, Mem.get?, hlt, Array.getElem?_eq_none (Nat.le_of_not_lt hi),
+              Array.getElem?_eq_none (Nat.le_of_not_lt hi'), pure, Except.pure, Except.mapError]
+            exact h
 
 /-- The concrete private-memory primitives satisfy `PrivOK`. -/
 def privOK_concrete (L : Layout) (ftz : Bool) : PrivOK (Concrete.ops L ftz) L where
@@ -2238,64 +1995,41 @@ def privOK_concrete (L : Layout) (ftz : Bool) : PrivOK (Concrete.ops L ftz) L wh
             else let (m1, p) := cm.mem.alloc .alloca 0 (info.alloc * n)
                  pure ({ cm with mem := m1 }, Val.ptr 0 ⟨p.alloc - firstId + cm.base, 0⟩)) = _
           simp only [hi, h.size, h.base, hlt, ↓reduceIte, bind, Except.bind, pure, Except.pure, Mem.alloc]
-        · refine ⟨h.base, by simp [Mem.alloc, h.size], ?_, ?_, ?_⟩
+        · let aNew : Alloc :=
+            { kind := .alloca, as := 0, data := zeros (info.alloc * n),
+              state := zeros (info.alloc * n), wf := by simp [zeros] }
+          refine ⟨h.base, by simp [Mem.alloc, h.size], ?_, ?_, ?_⟩
           · intro i h1 h2
             simp only [Mem.alloc, Array.size_push] at h1 h2 ⊢
             by_cases hlast : i = m.mem.allocs.size
             · subst hlast
-              let aNew : Alloc :=
-                { kind := .alloca, as := 0, data := zeros (info.alloc * n),
-                  state := zeros (info.alloc * n), wf := by simp [zeros] }
-              have hle1 : (m.mem.allocs.push aNew)[m.mem.allocs.size] = aNew := Array.getElem_push_eq
-              change (cm.mem.allocs.push aNew)[m.mem.allocs.size].kind = (m.mem.allocs.push aNew)[m.mem.allocs.size].kind ∧
-                (cm.mem.allocs.push aNew)[m.mem.allocs.size].as = (m.mem.allocs.push aNew)[m.mem.allocs.size].as ∧
-                (cm.mem.allocs.push aNew)[m.mem.allocs.size].size = (m.mem.allocs.push aNew)[m.mem.allocs.size].size ∧
-                (cm.mem.allocs.push aNew)[m.mem.allocs.size].live = (m.mem.allocs.push aNew)[m.mem.allocs.size].live ∧
-                (cm.mem.allocs.push aNew)[m.mem.allocs.size].name = (m.mem.allocs.push aNew)[m.mem.allocs.size].name
-              rw [hle1]
-              simp only [← h.size, Array.getElem_push_eq, and_self]
+              have hc : (cm.mem.allocs.push aNew)[m.mem.allocs.size]'(by simp [h.size]) = aNew := by
+                simp only [← h.size]; exact Array.getElem_push_eq
+              have hm' : (m.mem.allocs.push aNew)[m.mem.allocs.size]'(by simp) = aNew := Array.getElem_push_eq
+              exact ⟨by rw [hc, hm'], by rw [hc, hm'], by rw [hc, hm'], by rw [hc, hm'], by rw [hc, hm']⟩
             · have hi1 : i < m.mem.allocs.size := by omega
               have hi2 : i < cm.mem.allocs.size := h.size ▸ hi1
-              simp only [Array.getElem_push_lt hi1, Array.getElem_push_lt hi2]
-              exact h.meta_ i hi1 hi2
+              simp only [Array.getElem_push_lt hi1, Array.getElem_push_lt hi2]; exact h.meta_ i hi1 hi2
           · intro i h1 h2 j hnot
             simp only [Mem.alloc, Array.size_push] at h1 h2 ⊢
             by_cases hlast : i = m.mem.allocs.size
             · subst hlast
-              let aNew : Alloc :=
-                { kind := .alloca, as := 0, data := zeros (info.alloc * n),
-                  state := zeros (info.alloc * n), wf := by simp [zeros] }
-              have hle1 : (m.mem.allocs.push aNew)[m.mem.allocs.size] = aNew := Array.getElem_push_eq
-              change (cm.mem.allocs.push aNew)[m.mem.allocs.size].data.get! j = (m.mem.allocs.push aNew)[m.mem.allocs.size].data.get! j ∧
-                (cm.mem.allocs.push aNew)[m.mem.allocs.size].state.get! j = (m.mem.allocs.push aNew)[m.mem.allocs.size].state.get! j
-              rw [hle1]
-              simp only [← h.size, Array.getElem_push_eq, and_self]
+              have hc : (cm.mem.allocs.push aNew)[m.mem.allocs.size]'(by simp [h.size]) = aNew := by
+                simp only [← h.size]; exact Array.getElem_push_eq
+              have hm' : (m.mem.allocs.push aNew)[m.mem.allocs.size]'(by simp) = aNew := Array.getElem_push_eq
+              exact ⟨by rw [hc, hm'], by rw [hc, hm']⟩
             · have hi1 : i < m.mem.allocs.size := by omega
               have hi2 : i < cm.mem.allocs.size := h.size ▸ hi1
-              simp only [Array.getElem_push_lt hi1, Array.getElem_push_lt hi2]
-              exact h.bytes i hi1 hi2 j hnot
-          · intro sl hsl
-            obtain ⟨hlf, hsz, hb1, hb2, hld⟩ := h.slots sl hsl
-            refine ⟨hlf, hsz, hb1, by simp [Mem.alloc]; omega, fun sv hsv a ha' hlive => ?_⟩
+              simp only [Array.getElem_push_lt hi1, Array.getElem_push_lt hi2]; exact h.bytes i hi1 hi2 j hnot
+          · refine PrivRel.slots_of_eq (m := m) (cm := cm) (mm' := (m.mem.alloc .alloca 0 (info.alloc * n)).1)
+              (cmm' := (cm.mem.alloc .alloca 0 (info.alloc * n)).1) h (by simp [Mem.alloc]) fun sl hsl a ha' _ => ?_
+            obtain ⟨_, _, hb1, hb2, _⟩ := h.slots sl hsl
             have hlt' : sl.alloc - cm.base < cm.mem.allocs.size := by rw [h.base, h.size]; omega
-            have ha0 : cm.mem.get? (sl.alloc - cm.base + firstId) = some a := by
-              simp only [Mem.get?, Mem.alloc, Nat.add_sub_cancel, Array.getElem?_push_lt hlt'] at ha' ⊢
-              split at ha'
-              · cases ha'
-              · rename_i hge; simp only [hge, ↓reduceIte]; rw [Array.getElem?_eq_getElem hlt']; exact ha'
-            obtain ⟨v, hv, hrok⟩ := hld sv hsv a ha0 hlive
-            refine ⟨v, ?_, hrok⟩
-            rw [← hv]
-            apply PrivRel.load_leaf_eq hlf
-            · have hacc1 := access_live (cm.mem.alloc .alloca 0 (info.alloc * n)).1
-                ⟨sl.alloc - cm.base + firstId, sl.off⟩ (leafSize sl.ty) false a ha' hlive
-              have hacc2 := access_live cm.mem ⟨sl.alloc - cm.base + firstId, sl.off⟩ (leafSize sl.ty) false a ha0 hlive
-              rw [hacc1, hacc2]
-            · intro k o hacc j _
-              obtain ⟨_, _, _, _, _, hk, _⟩ := access_ok hacc
-              have hk' : k < cm.mem.allocs.size := by rw [hk]; simpa [Nat.add_sub_cancel] using hlt'
-              simp only [Mem.alloc, Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?,
-                Array.getElem?_push_lt hk', Array.getElem?_eq_getElem hk', Option.getD_some, and_self]
+            rw [Nat.add_comm, get?_firstId_add (by simp [Mem.alloc]; omega)] at ha'
+            simp only [Mem.alloc, Array.getElem_push_lt hlt', Option.some.injEq] at ha'
+            refine ⟨by rw [Nat.add_comm, get?_firstId_add hlt']; simp [ha'], ?_⟩
+            simp only [Mem.alloc, Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?,
+              Array.getElem?_push_lt hlt', Array.getElem?_eq_getElem hlt']
   alloca_err V m sm cm ty n al f h ha := by
     change (L.info ty >>= fun info =>
       if m.mem.allocs.size ≥ Concrete.privMax then Concrete.unsup s!"more than {Concrete.privMax} allocas in a thread"
@@ -2421,16 +2155,7 @@ def privOK_concrete (L : Layout) (ftz : Bool) : PrivOK (Concrete.ops L ftz) L wh
         | ok ko =>
           obtain ⟨k, o⟩ := ko
           obtain ⟨a0, ha0, _, _, _, hk, _⟩ := access_ok hac
-          have hge := (get?_some ha0).1
-          have hq : m.base ≤ q.alloc ∧ q.alloc < m.base + m.mem.allocs.size ∧
-              q' = ⟨q.alloc - m.base + firstId, q.off⟩ := by
-            unfold Concrete.Priv.loc at hloc
-            split at hloc
-            · simp only [pure, Except.pure, Except.ok.injEq] at hloc; subst hloc; omega
-            · split at hloc
-              · rename_i hrg; simp only [pure, Except.pure, Except.ok.injEq] at hloc
-                exact ⟨hrg.1, hrg.2, hloc.symm⟩
-              · simp [Concrete.unsup] at hloc
+          have hq := loc_in_range_of_ge hloc (get?_some ha0).1
           have hk' : k = q.alloc - m.base := by rw [hk, hq.2.2]; exact Nat.add_sub_cancel _ _
           have hk1 : k < m.mem.allocs.size := by omega
           have hk2 : k < cm.mem.allocs.size := h.size ▸ hk1
@@ -2440,12 +2165,8 @@ def privOK_concrete (L : Layout) (ftz : Bool) : PrivOK (Concrete.ops L ftz) L wh
             have hm := h.meta_ k hk1 hk2
             exact alloc_ext hm.1 hm.2.1 hm.2.2.1 hm.2.2.2.1 hm.2.2.2.2 (fun j =>
               h.bytes k hk1 hk2 j (fun sl hsl => by
-                left
-                have hne := List.all_eq_true.mp hall sl hsl
-                simp only [bne_iff_ne] at hne
-                omega))
-          simp only [hac]
-          rw [ha_eq]
+                left; have hne := List.all_eq_true.mp hall sl hsl; simp only [bne_iff_ne] at hne; omega))
+          simp only [hac]; rw [ha_eq]
   load_leaf_disjoint V m sm cm ty as q al h hlf hdisj := by
     change (do pure (← (Mem.load L cm.mem ty (← cm.loc q)).mapError cm.fault).1) =
       (do pure (← (Mem.load L m.mem ty (← m.loc q)).mapError m.fault).1)
@@ -2459,16 +2180,7 @@ def privOK_concrete (L : Layout) (ftz : Bool) : PrivOK (Concrete.ops L ftz) L wh
       apply PrivRel.load_leaf_eq hlf (h.access_eq _ _ _)
       intro k o hacc j hj
       obtain ⟨a0, ha0, _, h1, _, hk, ho⟩ := access_ok hacc
-      have hge := (get?_some ha0).1
-      have hq : m.base ≤ q.alloc ∧ q.alloc < m.base + m.mem.allocs.size ∧
-          q' = ⟨q.alloc - m.base + firstId, q.off⟩ := by
-        unfold Concrete.Priv.loc at hloc
-        split at hloc
-        · simp only [pure, Except.pure, Except.ok.injEq] at hloc; subst hloc; omega
-        · split at hloc
-          · rename_i hrg; simp only [pure, Except.pure, Except.ok.injEq] at hloc
-            exact ⟨hrg.1, hrg.2, hloc.symm⟩
-          · simp [Concrete.unsup] at hloc
+      have hq := loc_in_range_of_ge hloc (get?_some ha0).1
       have hk' : k = q.alloc - m.base := by rw [hk, hq.2.2]; exact Nat.add_sub_cancel _ _
       have hk1 : k < m.mem.allocs.size := by omega
       have hk2 : k < cm.mem.allocs.size := h.size ▸ hk1
@@ -2479,9 +2191,7 @@ def privOK_concrete (L : Layout) (ftz : Bool) : PrivOK (Concrete.ops L ftz) L wh
       have hd := List.all_eq_true.mp hdisj sl hsl
       simp only [Bool.not_eq_true', SSlot.overlaps, Bool.and_eq_false_iff, Bool.not_eq_false',
         Bool.or_eq_true, decide_eq_true_eq, beq_eq_false_iff_ne] at hd
-      rw [hq.2.2] at h1
-      rw [ho, hq.2.2]
-      simp only at h1 ⊢
+      rw [hq.2.2] at h1; rw [ho, hq.2.2]; simp only at h1 ⊢
       rcases hd with hne | hlt | hge'
       · left; omega
       · right; left; omega
@@ -2524,123 +2234,34 @@ def privOK_concrete (L : Layout) (ftz : Bool) : PrivOK (Concrete.ops L ftz) L wh
         · exact hst
         · cases he : L.encode ty xv _ <;> simp [he, Except.mapError, pure, Except.pure] at hst ⊢
           exact hst
-  store_sym_int_ok V m sm cm w a as q al m' h hw1 hw2 hst := by
-    have hi : L.info (.int w) = .ok ⟨(w + 7) / 8, alignFor L.intAlign w, roundUp ((w + 7) / 8) (alignFor L.intAlign w)⟩ := by
-      simp [Layout.info, layoutFuel, Layout.infoF, pure, Except.pure]
-    change (do pure { m with mem := ← (Mem.store L m.mem (.int w) (.int w 0) (← m.loc q)).mapError m.fault }) = .ok m' at hst
-    cases hloc : m.loc q with
-    | error e => simp [hloc, bind, Except.bind] at hst
-    | ok q' =>
-      simp only [hloc, bind, Except.bind] at hst
-      cases hms : m.mem.store L (.int w) (.int w 0) q' with
-      | error e => simp [hms, Except.mapError] at hst
-      | ok mm' =>
-        simp only [hms, Except.mapError, pure, Except.pure, Except.ok.injEq] at hst
-        subst hst
-        obtain ⟨cmm', hcms⟩ := PrivRel.store_ok_of_same_encode (v2 := .int w (u64 (a.val V w))) h hi hms (encode_int_ok L hw2 _)
-        obtain ⟨hqb1, hqb2, hqeq⟩ := loc_in_range_of_store hloc hms
-        refine ⟨{ cm with mem := cmm' }, ?_, ?_⟩
-        · change (do pure { cm with mem := ← (Mem.store L cm.mem (.int w) (.int w (u64 (a.val V w))) (← cm.loc q)).mapError cm.fault }) =
-            .ok { cm with mem := cmm' }
-          simp [h.loc_eq, hloc, hcms, Except.mapError, bind, Except.bind, pure, Except.pure]
-        · refine PrivRel.store_pair h hi hloc hms hcms rfl rfl (fun _ hs => List.mem_cons_of_mem _ hs)
-            (fun i _ _ j hp hlo hhi hnot => ?_) ?_
-          · have h0 := hnot ⟨q.alloc, q.off, (w + 7) / 8, .int w, some (.int w a)⟩ (by simp)
-            simp only [hqeq] at hp hlo hhi h0
-            omega
-          · intro sl' hsl'
-            rcases List.mem_cons.mp hsl' with rfl | hsl'
-            · refine ⟨by simp [isScalarLeaf, hw2], rfl, hqb1, by rw [store_size_eq hms]; exact hqb2, fun sv hsv a' ha' _ => ?_⟩
-              cases hsv
-              have hlt : (u64 (a.val V w)).toNat < 2 ^ w := by
-                simp only [u64, UInt64.toNat_ofNat',
-                  Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le (BitVec.isLt _) (Nat.pow_le_pow_right (by omega) hw2))]
-                exact BitVec.isLt _
-              refine ⟨.int w (u64 (a.val V w)), ?_, by simp [RegOK]⟩
-              have hld := load_store_int L cm.mem cmm' q' w (u64 (a.val V w)) hw2 hlt hcms
-              rwa [hqeq, ← h.base] at hld
-            · exact PrivRel.old_slots_ok (m' := { m with mem := mm' }) (cm' := { cm with mem := cmm' })
-                h hi hloc hcms rfl rfl (store_size_eq hms) sl' hsl'
-  store_sym_int_err V m sm cm w a as q al f h hw1 hw2 hst := by
-    have hi : L.info (.int w) = .ok ⟨(w + 7) / 8, alignFor L.intAlign w, roundUp ((w + 7) / 8) (alignFor L.intAlign w)⟩ := by
-      simp [Layout.info, layoutFuel, Layout.infoF, pure, Except.pure]
-    change (do pure { m with mem := ← (Mem.store L m.mem (.int w) (.int w 0) (← m.loc q)).mapError m.fault }) = .error f at hst
-    change (do pure { cm with mem := ← (Mem.store L cm.mem (.int w) (.int w (u64 (a.val V w))) (← cm.loc q)).mapError cm.fault }) = .error f
-    have hfe : cm.fault = m.fault := funext h.fault_eq
-    rw [h.loc_eq, hfe]
-    cases hloc : m.loc q with
-    | error e => simp [hloc, bind, Except.bind] at hst ⊢; exact hst
-    | ok q' =>
-      simp only [hloc, bind, Except.bind] at hst ⊢
-      unfold Mem.store at hst ⊢
-      simp only [hi, bind, Except.bind, h.access_eq] at hst ⊢
-      cases hac : m.mem.access q' ((w + 7) / 8) true with
-      | error e => simp [hac, Except.mapError] at hst ⊢; exact hst
-      | ok ko =>
-        have h1 := encode_int_ok L hw2 0
-        cases he1 : L.encode (.int w) (.int w 0) ((w + 7) / 8) with
-        | error e => simp [he1, Except.isOk, Except.toBool] at h1
-        | ok cs => simp [hac, he1, Except.mapError, pure, Except.pure] at hst
-  store_sym_flt_ok V m sm cm k bits as q al m' h hst := by
-    have hi : L.info (.float k) = .ok ⟨k.bits / 8, k.bits / 8, k.bits / 8⟩ := by
-      simp [Layout.info, layoutFuel, Layout.infoF, pure, Except.pure]
-    change (do pure { m with mem := ← (Mem.store L m.mem (.float k) (.flt k 0) (← m.loc q)).mapError m.fault }) = .ok m' at hst
-    cases hloc : m.loc q with
-    | error e => simp [hloc, bind, Except.bind] at hst
-    | ok q' =>
-      simp only [hloc, bind, Except.bind] at hst
-      cases hms : m.mem.store L (.float k) (.flt k 0) q' with
-      | error e => simp [hms, Except.mapError] at hst
-      | ok mm' =>
-        simp only [hms, Except.mapError, pure, Except.pure, Except.ok.injEq] at hst
-        subst hst
-        obtain ⟨cmm', hcms⟩ := PrivRel.store_ok_of_same_encode (v2 := .flt k bits) h hi hms (encode_flt_ok L k _)
-        obtain ⟨hqb1, hqb2, hqeq⟩ := loc_in_range_of_store hloc hms
-        refine ⟨{ cm with mem := cmm' }, ?_, ?_⟩
-        · change (do pure { cm with mem := ← (Mem.store L cm.mem (.float k) (.flt k bits) (← cm.loc q)).mapError cm.fault }) =
-            .ok { cm with mem := cmm' }
-          simp [h.loc_eq, hloc, hcms, Except.mapError, bind, Except.bind, pure, Except.pure]
-        · refine PrivRel.store_pair h hi hloc hms hcms rfl rfl (fun _ hs => List.mem_cons_of_mem _ hs)
-            (fun i _ _ j hp hlo hhi hnot => ?_) ?_
-          · have h0 := hnot ⟨q.alloc, q.off, k.bits / 8, .float k, some (.flt k)⟩ (by simp)
-            simp only [hqeq] at hp hlo hhi h0
-            omega
-          · intro sl' hsl'
-            rcases List.mem_cons.mp hsl' with rfl | hsl'
-            · refine ⟨rfl, rfl, hqb1, by rw [store_size_eq hms]; exact hqb2, fun sv hsv a' ha' _ => ?_⟩
-              cases hsv
-              obtain ⟨bits', hld⟩ := load_store_flt_any L cm.mem cmm' q' k bits hcms
-              rw [hqeq, ← h.base] at hld
-              exact ⟨.flt k bits', hld, by simp [RegOK]⟩
-            · exact PrivRel.old_slots_ok (m' := { m with mem := mm' }) (cm' := { cm with mem := cmm' })
-                h hi hloc hcms rfl rfl (store_size_eq hms) sl' hsl'
-  store_sym_flt_err V m sm cm k bits as q al f h hst := by
-    have hi : L.info (.float k) = .ok ⟨k.bits / 8, k.bits / 8, k.bits / 8⟩ := by
-      simp [Layout.info, layoutFuel, Layout.infoF, pure, Except.pure]
-    change (do pure { m with mem := ← (Mem.store L m.mem (.float k) (.flt k 0) (← m.loc q)).mapError m.fault }) = .error f at hst
-    change (do pure { cm with mem := ← (Mem.store L cm.mem (.float k) (.flt k bits) (← cm.loc q)).mapError cm.fault }) = .error f
-    have hfe : cm.fault = m.fault := funext h.fault_eq
-    rw [h.loc_eq, hfe]
-    cases hloc : m.loc q with
-    | error e => simp [hloc, bind, Except.bind] at hst ⊢; exact hst
-    | ok q' =>
-      simp only [hloc, bind, Except.bind] at hst ⊢
-      unfold Mem.store at hst ⊢
-      simp only [hi, bind, Except.bind, h.access_eq] at hst ⊢
-      cases hac : m.mem.access q' (k.bits / 8) true with
-      | error e => simp [hac, Except.mapError] at hst ⊢; exact hst
-      | ok ko =>
-        have h1 := encode_flt_ok L k 0
-        cases he1 : L.encode (.float k) (.flt k 0) (k.bits / 8) with
-        | error e => simp [he1, Except.isOk, Except.toBool] at h1
-        | ok cs => simp [hac, he1, Except.mapError, pure, Except.pure] at hst
+  store_sym_int_ok V m sm cm w a as q al m' h hw1 hw2 hst :=
+    PrivRel.store_sym_ok (info := ⟨(w + 7) / 8, alignFor L.intAlign w, roundUp ((w + 7) / 8) (alignFor L.intAlign w)⟩)
+      (as := as) h (by simp [Layout.info, layoutFuel, Layout.infoF, pure, Except.pure])
+      (by simp [isScalarLeaf, hw2]) rfl (encode_int_ok L hw2 _)
+      (fun cmm' q' hcms => by
+        have hlt : (u64 (a.val V w)).toNat < 2 ^ w := by
+          simp only [u64, UInt64.toNat_ofNat',
+            Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le (BitVec.isLt _) (Nat.pow_le_pow_right (by omega) hw2))]
+          exact BitVec.isLt _
+        exact ⟨_, load_store_int L cm.mem cmm' q' w (u64 (a.val V w)) hw2 hlt hcms, by simp [RegOK]⟩)
+      hst
+  store_sym_int_err V m sm cm w a as q al f h hw1 hw2 hst :=
+    PrivRel.store_sym_err (info := ⟨(w + 7) / 8, alignFor L.intAlign w, roundUp ((w + 7) / 8) (alignFor L.intAlign w)⟩)
+      h (by simp [Layout.info, layoutFuel, Layout.infoF, pure, Except.pure]) (encode_int_ok L hw2 0) hst
+  store_sym_flt_ok V m sm cm k bits as q al m' h hst :=
+    PrivRel.store_sym_ok (info := ⟨k.bits / 8, k.bits / 8, k.bits / 8⟩) (as := as)
+      h (by simp [Layout.info, layoutFuel, Layout.infoF, pure, Except.pure]) rfl rfl (encode_flt_ok L k _)
+      (fun cmm' q' hcms => let ⟨bits', hld⟩ := load_store_flt_any L cm.mem cmm' q' k bits hcms
+        ⟨.flt k bits', hld, by simp [RegOK]⟩)
+      hst
+  store_sym_flt_err V m sm cm k bits as q al f h hst :=
+    PrivRel.store_sym_err (info := ⟨k.bits / 8, k.bits / 8, k.bits / 8⟩)
+      h (by simp [Layout.info, layoutFuel, Layout.infoF, pure, Except.pure]) (encode_flt_ok L k 0) hst
   call_noop V m sm cm ctx name rty vs h hnoop := by
     obtain ⟨b, rest, hsp, hb⟩ := isNoopExt_split hnoop
     have hcall : ∀ (pm : Concrete.Priv) (xs : Array Val),
         Concrete.call L ftz ctx name rty xs pm.mem = .ok (none, pm.mem) := by
-      intro pm xs
-      unfold Concrete.call
-      rw [hsp]
+      intro pm xs; unfold Concrete.call; rw [hsp]
       simp only [Bool.or_eq_true, beq_iff_eq] at hb
       rcases hb with rfl | rfl <;> cases rest <;> rfl
     change (∀ r m', (do let (r0, m0) ← (Concrete.call L ftz ctx name rty (← vs.mapM m.val) m.mem).mapError m.fault; pure (r0, { m with mem := m0 })) = .ok (r, m') →
@@ -2649,200 +2270,78 @@ def privOK_concrete (L : Layout) (ftz : Bool) : PrivOK (Concrete.ops L ftz) L wh
         (do let (r0, m0) ← (Concrete.call L ftz ctx name rty (← vs.mapM cm.val) cm.mem).mapError cm.fault; pure (r0, { cm with mem := m0 })) = .error f)
     rw [h.mapM_val_eq]
     cases hv : vs.mapM m.val with
-    | error e =>
-      exact ⟨fun _ _ hm => by simp [hv, bind, Except.bind] at hm,
-             fun f hf => by simp [hv, bind, Except.bind] at hf ⊢; exact hf⟩
+    | error _ => exact ⟨fun _ _ hm => by simp [hv, bind, Except.bind] at hm, fun _ hf => by simp [hv, bind, Except.bind] at hf ⊢; exact hf⟩
     | ok xs =>
       simp only [hv, bind, Except.bind, hcall m xs, hcall cm xs, Except.mapError, pure, Except.pure]
-      exact ⟨fun r m' hm => by cases hm; exact ⟨rfl, rfl⟩, fun f hf => by cases hf⟩
-  call_lifetime_end V m sm cm ctx name rty vs as q h hdir _ := by
-    obtain ⟨dir, rest, hsp, hfalse⟩ := lifetimeDir_split hdir
-    change (∀ m', (do let (r0, m0) ← (Concrete.call L ftz ctx name rty (← vs.mapM m.val) m.mem).mapError m.fault; pure (r0, { m with mem := m0 })) = .ok (none, m') →
-        ∃ cm', (do let (r0, m0) ← (Concrete.call L ftz ctx name rty (← vs.mapM cm.val) cm.mem).mapError cm.fault; pure (r0, { cm with mem := m0 })) = .ok (none, cm') ∧ PrivRel L V m' sm cm') ∧
-      (∀ f, (do let (r0, m0) ← (Concrete.call L ftz ctx name rty (← vs.mapM m.val) m.mem).mapError m.fault; pure (r0, { m with mem := m0 })) = .error f →
-        (do let (r0, m0) ← (Concrete.call L ftz ctx name rty (← vs.mapM cm.val) cm.mem).mapError cm.fault; pure (r0, { cm with mem := m0 })) = .error f)
-    have hfe : cm.fault = m.fault := funext h.fault_eq
-    rw [h.mapM_val_eq, hfe]
-    cases hv : vs.mapM m.val with
-    | error e =>
-      exact ⟨fun _ hm => by simp [hv, bind, Except.bind] at hm,
-             fun f hf => by simp [hv, bind, Except.bind] at hf ⊢; exact hf⟩
-    | ok xs =>
-      simp only [hv, bind, Except.bind]
-      have hcc : ∀ (mm : Mem), Concrete.call L ftz ctx name rty xs mm =
-          ((match (xs[0]? : Option Val) with | some (.int _ x) => pure x | _ => Concrete.unsup s!"{name}: integer operand") >>= fun sz =>
-           (match (xs[1]? : Option Val) with | some (.ptr _ p) => pure p | _ => Concrete.unsup s!"{name}: pointer operand") >>= fun p =>
-           Concrete.lifetime mm false sz p >>= fun m' => pure (none, m')) := by
-        intro mm; simp only [Concrete.call, hsp, hfalse]; rfl
-      rw [hcc m.mem, hcc cm.mem]
-      cases hsz : (match (xs[0]? : Option Val) with | some (.int _ x) => pure x | _ => Concrete.unsup s!"{name}: integer operand" : R UInt64) with
-      | error e =>
-        exact ⟨fun _ hm => by simp [bind, Except.bind, Except.mapError] at hm,
-               fun f hf => by simp [bind, Except.bind, Except.mapError] at hf ⊢; exact hf⟩
-      | ok sz =>
-        cases hp : (match (xs[1]? : Option Val) with | some (.ptr _ p) => pure p | _ => Concrete.unsup s!"{name}: pointer operand" : R Ptr) with
-        | error e =>
-          exact ⟨fun _ hm => by simp [bind, Except.bind, Except.mapError] at hm,
-                 fun f hf => by simp [bind, Except.bind, Except.mapError] at hf ⊢; exact hf⟩
-        | ok p =>
-          simp only [bind, Except.bind]
-          unfold Concrete.lifetime
-          unfold Mem.get?
-          by_cases hlt : p.alloc < firstId
-          · simp [hlt, pure, Except.pure, Except.mapError]; exact h
-          · simp only [hlt, ↓reduceIte]
-            by_cases hi : p.alloc - firstId < m.mem.allocs.size
-            · have hi' : p.alloc - firstId < cm.mem.allocs.size := h.size ▸ hi
-              simp only [Array.getElem?_eq_getElem hi, Array.getElem?_eq_getElem hi']
-              have hkd := (h.meta_ (p.alloc - firstId) hi hi').1
-              rw [hkd]
-              by_cases halloc : (m.mem.allocs[p.alloc - firstId].kind != .alloca) = true
-              · simp [halloc, pure, Except.pure, Except.mapError]; exact h
-              · simp [halloc, pure, Except.pure, Except.mapError]
-                exact PrivRel.kill_ok h (p.alloc - firstId)
-            · have hi' : ¬ p.alloc - firstId < cm.mem.allocs.size := h.size ▸ hi
-              simp [Array.getElem?_eq_none (Nat.le_of_not_lt hi),
-                Array.getElem?_eq_none (Nat.le_of_not_lt hi'), pure, Except.pure, Except.mapError]
-              exact h
-  call_lifetime_start V m sm cm ctx name rty vs q h hdir hv1 hclean := by
-    obtain ⟨dir, rest, hsp, htrue⟩ := lifetimeDir_split hdir
-    change (∀ m', (do let (r0, m0) ← (Concrete.call L ftz ctx name rty (← vs.mapM m.val) m.mem).mapError m.fault; pure (r0, { m with mem := m0 })) = .ok (none, m') →
-        ∃ cm', (do let (r0, m0) ← (Concrete.call L ftz ctx name rty (← vs.mapM cm.val) cm.mem).mapError cm.fault; pure (r0, { cm with mem := m0 })) = .ok (none, cm') ∧ PrivRel L V m' sm cm') ∧
-      (∀ f, (do let (r0, m0) ← (Concrete.call L ftz ctx name rty (← vs.mapM m.val) m.mem).mapError m.fault; pure (r0, { m with mem := m0 })) = .error f →
-        (do let (r0, m0) ← (Concrete.call L ftz ctx name rty (← vs.mapM cm.val) cm.mem).mapError cm.fault; pure (r0, { cm with mem := m0 })) = .error f)
-    have hfe : cm.fault = m.fault := funext h.fault_eq
-    rw [h.mapM_val_eq, hfe]
-    cases hv : vs.mapM m.val with
-    | error e =>
-      exact ⟨fun _ hm => by simp [bind, Except.bind] at hm,
-             fun f hf => by simp [bind, Except.bind] at hf ⊢; exact hf⟩
-    | ok xs =>
-      simp only [bind, Except.bind]
-      have hcc : ∀ (mm : Mem), Concrete.call L ftz ctx name rty xs mm =
-          ((match (xs[0]? : Option Val) with | some (.int _ x) => pure x | _ => Concrete.unsup s!"{name}: integer operand") >>= fun sz =>
-           (match (xs[1]? : Option Val) with | some (.ptr _ p) => pure p | _ => Concrete.unsup s!"{name}: pointer operand") >>= fun p =>
-           Concrete.lifetime mm true sz p >>= fun m' => pure (none, m')) := by
-        intro mm; simp only [Concrete.call, hsp, htrue]; rfl
-      rw [hcc m.mem, hcc cm.mem]
-      cases hsz : (match (xs[0]? : Option Val) with | some (.int _ x) => pure x | _ => Concrete.unsup s!"{name}: integer operand" : R UInt64) with
-      | error e =>
-        exact ⟨fun _ hm => by simp [bind, Except.bind, Except.mapError] at hm,
-               fun f hf => by simp [bind, Except.bind, Except.mapError] at hf ⊢; exact hf⟩
-      | ok sz =>
-        have hxs1 : xs[1]? = (m.val (.ptr 0 q)).toOption := by
-          cases vs with | mk l =>
-          have h1 : 1 < l.length := by simpa using (Array.getElem?_eq_some_iff.mp hv1).1
-          have hsz_xs : ∀ (l' r : List Val), l'.mapM m.val = .ok r → r.length = l'.length := by
-            intro l'
-            induction l' with
-            | nil => intro r hr; cases hr; rfl
-            | cons a l' ih =>
-              intro r hr
-              simp only [List.mapM_cons, bind, Except.bind] at hr
-              cases hma : m.val a <;> simp [hma] at hr
-              cases hlr : l'.mapM m.val <;> simp [hlr] at hr
-              cases hr; simp [ih _ hlr]
-          have hget : ∀ (l' r : List Val), l'.mapM m.val = .ok r →
-              ∀ i (h1 : i < l'.length) (h2 : i < r.length), m.val l'[i] = .ok r[i] := by
-            intro l'
-            induction l' with
-            | nil => intro _ _ i hi; cases hi
-            | cons a l' ih =>
-              intro r hr i hi1 hi2
-              simp only [List.mapM_cons, bind, Except.bind] at hr
-              cases ha : m.val a <;> simp [ha] at hr
-              cases hlr : l'.mapM m.val <;> simp [hlr] at hr
-              cases hr
-              cases i with
-              | zero => exact ha
-              | succ j => exact ih _ hlr j (by simpa using hi1) (by simpa using hi2)
-          rw [List.mapM_toArray] at hv
-          cases hlr : l.mapM m.val <;> simp [hlr, Functor.map, Except.map] at hv
-          cases hv
-          rename_i r
-          have hlen := hsz_xs l r hlr
-          have hv1' : l[1] = .ptr 0 q := by simpa using (Array.getElem?_eq_some_iff.mp hv1).2
-          have hmv := hget l r hlr 1 h1 (hlen.symm ▸ h1)
-          rw [hv1'] at hmv
-          rw [Array.getElem?_eq_getElem (by simpa using (hlen.symm ▸ h1))]
-          simp [hmv, Except.toOption]
-        cases hp : (match (xs[1]? : Option Val) with | some (.ptr _ p) => pure p | _ => Concrete.unsup s!"{name}: pointer operand" : R Ptr) with
-        | error e =>
-          exact ⟨fun _ hm => by simp [bind, Except.bind, Except.mapError] at hm,
-                 fun f hf => by simp [bind, Except.bind, Except.mapError] at hf ⊢; exact hf⟩
-        | ok p =>
-          simp only [bind, Except.bind]
-          unfold Concrete.lifetime
-          unfold Mem.get?
-          by_cases hlt : p.alloc < firstId
-          · simp [hlt, pure, Except.pure, Except.mapError]; exact h
-          · simp only [hlt, ↓reduceIte]
-            by_cases hi : p.alloc - firstId < m.mem.allocs.size
-            · have hi' : p.alloc - firstId < cm.mem.allocs.size := h.size ▸ hi
-              simp only [Array.getElem?_eq_getElem hi, Array.getElem?_eq_getElem hi']
-              have hmeta := h.meta_ (p.alloc - firstId) hi hi'
-              rw [hmeta.1, hmeta.2.2.1]
-              by_cases halloc : (m.mem.allocs[p.alloc - firstId].kind != .alloca) = true
-              · simp [halloc, pure, Except.pure, Except.mapError]; exact h
-              · simp only [halloc, ↓reduceIte, Bool.not_true, Bool.false_eq_true]
-                have hpq : q.alloc = m.base + (p.alloc - firstId) := by
-                  rw [hxs1] at hp
-                  simp only [Concrete.Priv.val] at hp
-                  cases hloc : m.loc q with
-                  | error _ => simp [hloc, Functor.map, Except.map, Except.toOption, Concrete.unsup] at hp
-                  | ok q' =>
-                    simp only [hloc, Functor.map, Except.map, Except.toOption, pure, Except.pure,
-                      Except.ok.injEq] at hp
-                    subst hp
-                    unfold Concrete.Priv.loc at hloc
-                    split at hloc
-                    · simp [pure, Except.pure] at hloc; subst hloc; omega
-                    · split at hloc
-                      · rename_i hrg; simp [pure, Except.pure] at hloc; subst hloc
-                        change q.alloc = m.base + (q.alloc - m.base + firstId - firstId); omega
-                      · simp [Concrete.unsup] at hloc
-                have hclean' : ∀ sl ∈ sm, sl.alloc ≠ m.base + (p.alloc - firstId) := fun sl hsl => by
-                  have hne := List.all_eq_true.mp hclean sl hsl
-                  simp only [bne_iff_ne] at hne
-                  omega
-                have halloc_eq : cm.mem.allocs[p.alloc - firstId] = m.mem.allocs[p.alloc - firstId] :=
-                  alloc_ext hmeta.1 hmeta.2.1 hmeta.2.2.1 hmeta.2.2.2.1 hmeta.2.2.2.2
-                    (fun j => h.bytes (p.alloc - firstId) hi hi' j (fun sl hsl => .inl (hclean' sl hsl)))
-                by_cases hrg : 0 ≤ p.off ∧
-                    p.off + (if sz ≥ 0x8000000000000000 then (m.mem.allocs[p.alloc - firstId].size : Int) - p.off else ↑sz.toNat) ≤
-                    m.mem.allocs[p.alloc - firstId].size
-                · simp only [hrg, ↓reduceIte]
-                  obtain ⟨hsok, hserr⟩ := PrivRel.setBytes_same_alloc h hi hi' halloc_eq hclean'
-                    (f := id)
-                    (g := fun s => fill s p.off.toNat stUninit
-                      (if sz ≥ 0x8000000000000000 then (m.mem.allocs[p.alloc - firstId].size : Int) - p.off else ↑sz.toNat).toNat)
-                    (live := some true)
-                  cases hs1 : Concrete.setBytes m.mem (p.alloc - firstId) id
-                      (fun s => fill s p.off.toNat stUninit
-                        (if sz ≥ 0x8000000000000000 then (m.mem.allocs[p.alloc - firstId].size : Int) - p.off else ↑sz.toNat).toNat)
-                      (some true) with
-                  | error e =>
-                    rw [hserr e hs1]
-                    simp [Except.mapError]
-                  | ok m1 =>
-                    obtain ⟨cm1, hcm1, hrel⟩ := hsok m1 hs1
-                    simp [hcm1, Except.mapError, pure, Except.pure]
-                    exact hrel
-                · simp only [hrg, ↓reduceIte]
-                  obtain ⟨hsok, hserr⟩ := PrivRel.setBytes_same_alloc h hi hi' halloc_eq hclean'
-                    (f := id) (g := id) (live := some true)
-                  cases hs1 : Concrete.setBytes m.mem (p.alloc - firstId) id id (some true) with
-                  | error e =>
-                    rw [hserr e hs1]
-                    simp [Except.mapError]
-                  | ok m1 =>
-                    obtain ⟨cm1, hcm1, hrel⟩ := hsok m1 hs1
-                    simp [hcm1, Except.mapError, pure, Except.pure]
-                    exact hrel
-            · have hi' : ¬ p.alloc - firstId < cm.mem.allocs.size := h.size ▸ hi
-              simp [Array.getElem?_eq_none (Nat.le_of_not_lt hi),
-                Array.getElem?_eq_none (Nat.le_of_not_lt hi'), pure, Except.pure, Except.mapError]
-              exact h
+      exact ⟨fun _ _ hm => by cases hm; exact ⟨rfl, rfl⟩, fun _ hf => by cases hf⟩
+  call_lifetime_end V m sm cm ctx name rty vs as q h hdir _ :=
+    PrivRel.call_lifetime_pair h hdir fun _ _ p _ _ hlt hi hi' halloc => by
+      simp [Concrete.lifetime, Mem.get?, hlt, Array.getElem?_eq_getElem hi,
+        Array.getElem?_eq_getElem hi', (h.meta_ _ hi hi').1, halloc, bind, Except.bind,
+        pure, Except.pure, Except.mapError]
+      exact PrivRel.kill_ok h (p.alloc - firstId)
+  call_lifetime_start V m sm cm ctx name rty vs q h hdir hv1 hclean :=
+    PrivRel.call_lifetime_pair h hdir fun xs sz p hv hp hlt hi hi' halloc => by
+      have hxs1 : xs[1]? = (m.val (.ptr 0 q)).toOption := by
+        cases vs with | mk l =>
+        rw [List.mapM_toArray] at hv
+        cases hlr : l.mapM m.val <;> simp [hlr, Functor.map, Except.map] at hv
+        cases hv; rename_i r
+        obtain ⟨hlen, hget⟩ := AIRLean.Sem.Int.V.list_mapM_get hlr
+        obtain ⟨h1, hv1'⟩ := Array.getElem?_eq_some_iff.mp hv1
+        have h1' : 1 < l.length := by simpa using h1
+        have hmv := hget 1 h1'
+        simp only [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem h1',
+          List.getElem?_eq_getElem (hlen.symm ▸ h1'), Option.getD_some] at hmv
+        rw [show l[1] = .ptr 0 q by simpa using hv1'] at hmv
+        rw [Array.getElem?_eq_getElem (by simpa using hlen.symm ▸ h1')]
+        simp [hmv, Except.toOption]
+      have hpq : q.alloc = m.base + (p.alloc - firstId) := by
+        rw [hxs1] at hp; simp only [Concrete.Priv.val] at hp
+        cases hloc : m.loc q with
+        | error _ => simp [hloc, Functor.map, Except.map, Except.toOption, Concrete.unsup] at hp
+        | ok q' =>
+          simp only [hloc, Functor.map, Except.map, Except.toOption, pure, Except.pure, Except.ok.injEq] at hp
+          subst hp
+          obtain ⟨_, _, hqeq⟩ := loc_in_range_of_ge hloc (by omega)
+          have := congrArg Ptr.alloc hqeq; simp only at this; omega
+      have hclean' : ∀ sl ∈ sm, sl.alloc ≠ m.base + (p.alloc - firstId) := fun sl hsl => by
+        have hne := List.all_eq_true.mp hclean sl hsl; simp only [bne_iff_ne] at hne; omega
+      have hmeta := h.meta_ (p.alloc - firstId) hi hi'
+      have halloc_eq : cm.mem.allocs[p.alloc - firstId] = m.mem.allocs[p.alloc - firstId] :=
+        alloc_ext hmeta.1 hmeta.2.1 hmeta.2.2.1 hmeta.2.2.2.1 hmeta.2.2.2.2
+          (fun j => h.bytes (p.alloc - firstId) hi hi' j (fun sl hsl => .inl (hclean' sl hsl)))
+      simp only [Concrete.lifetime, Mem.get?, hlt, ↓reduceIte, Array.getElem?_eq_getElem hi,
+        Array.getElem?_eq_getElem hi', hmeta.1, hmeta.2.2.1, halloc, Bool.false_eq_true]
+      let g : ByteArray → ByteArray :=
+        if 0 ≤ p.off ∧
+            p.off + (if sz ≥ 0x8000000000000000 then (m.mem.allocs[p.alloc - firstId].size : Int) - p.off else ↑sz.toNat) ≤
+            m.mem.allocs[p.alloc - firstId].size
+        then fun s => fill s p.off.toNat stUninit
+          (if sz ≥ 0x8000000000000000 then (m.mem.allocs[p.alloc - firstId].size : Int) - p.off else ↑sz.toNat).toNat
+        else id
+      have hite : ∀ (mm : Mem),
+          (if 0 ≤ p.off ∧
+              p.off + (if sz ≥ 0x8000000000000000 then (m.mem.allocs[p.alloc - firstId].size : Int) - p.off else ↑sz.toNat) ≤
+              m.mem.allocs[p.alloc - firstId].size
+           then Concrete.setBytes mm (p.alloc - firstId) id
+             (fun s => fill s p.off.toNat stUninit
+               (if sz ≥ 0x8000000000000000 then (m.mem.allocs[p.alloc - firstId].size : Int) - p.off else ↑sz.toNat).toNat)
+             (some true)
+           else Concrete.setBytes mm (p.alloc - firstId) id id (some true)) =
+          Concrete.setBytes mm (p.alloc - firstId) id g (some true) := fun mm => by
+        by_cases hc : 0 ≤ p.off ∧
+            p.off + (if sz ≥ 0x8000000000000000 then (m.mem.allocs[p.alloc - firstId].size : Int) - p.off else ↑sz.toNat) ≤
+            m.mem.allocs[p.alloc - firstId].size
+        · simp only [g, ite_eq_left_of_eq_true _ _ (eq_true hc)]
+        · simp only [g, ite_eq_right_of_eq_false _ _ (eq_false hc)]
+      rw [hite m.mem, hite cm.mem]
+      obtain ⟨hsok, hserr⟩ := PrivRel.setBytes_same_alloc h hi hi' halloc_eq hclean' (f := id) (g := g) (live := some true)
+      cases hs1 : Concrete.setBytes m.mem (p.alloc - firstId) id g (some true) with
+      | error e => rw [hserr e hs1]; simp [bind, Except.bind, Except.mapError]
+      | ok m1 =>
+        obtain ⟨cm1, hcm1, hrel⟩ := hsok m1 hs1
+        simp [hcm1, bind, Except.bind, Except.mapError, pure, Except.pure]; exact hrel
 
 end PrivConcrete
 

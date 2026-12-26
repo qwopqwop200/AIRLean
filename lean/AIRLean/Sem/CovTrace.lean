@@ -120,10 +120,6 @@ def recordEvent (cov : CovTrace) (ev : CovEvent) : CovTrace :=
       predDists := updatePredDist fi blk td fd cov.predDists
       totalSteps := cov.totalSteps + 1 }
 
-/-- Lookup `PredDist` for `(fi, blockIdx)`. -/
-def CovTrace.getPredDist (cov : CovTrace) (fi blockIdx : Nat) : Option PredDist :=
-  cov.predDists.find? (fun p => p.fi == fi && p.blockIdx == blockIdx)
-
 /-! ## Read-Only Non-Interfering Observer Wrapper -/
 
 /-- Run one step of evaluator `step : S → S` accompanied by a pure read-only event extractor

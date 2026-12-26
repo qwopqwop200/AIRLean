@@ -836,9 +836,4 @@ theorem isFtzZeroDivZero_subnormal_true :
     isFtzZeroDivZero "fdiv" (.flt .float 0x7fc00000) #[.flt .float 0x00000001, .flt .float 0x00000001] = true := by
   decide
 
-/-- Plain `0.0 / 0.0 -> NaN` (no subnormal operand) does not trigger `isFtzZeroDivZero`. -/
-theorem isFtzZeroDivZero_zero_zero_false :
-    isFtzZeroDivZero "fdiv" (.flt .float 0x7fc00000) #[.flt .float 0x00000000, .flt .float 0x00000000] = false := by
-  decide
-
 end AIRLean.Nan.ShadowRun

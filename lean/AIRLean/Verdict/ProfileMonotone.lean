@@ -53,49 +53,36 @@ theorem profile_supports_monotone {p₁ p₂ : HardwareProfile} (hle : ProfileLe
   rcases hs with ⟨⟨⟨hrule, hsrc⟩, htag⟩, htg⟩
   refine ⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩
   · cases h : f.d "rule" <;> simp only [h] at hrule ⊢
-    rename_i r
-    simp only [Bool.or_eq_true, Bool.not_eq_true'] at hrule ⊢
-    rcases hrule with hnm | hvr
-    · exact .inl hnm
-    · exact .inr (List.contains_iff_mem.mpr (hle.1 r (List.contains_iff_mem.mp hvr)))
+    simp only [Bool.or_eq_true, List.contains_iff_mem] at hrule ⊢
+    exact hrule.imp id (hle.1 _)
   · cases h : f.d "source" <;> simp only [h] at hsrc ⊢
-    rename_i s
-    simp only [Bool.or_eq_true, Bool.not_eq_true'] at hsrc ⊢
-    rcases hsrc with hnm | hvs
-    · exact .inl hnm
-    · exact .inr (List.contains_iff_mem.mpr (hle.2.1 s (List.contains_iff_mem.mp hvs)))
-  · simp only [Bool.or_eq_true, Bool.not_eq_true'] at htag ⊢
-    rcases htag with hnt | hall
-    · exact .inl hnt
-    · exact .inr (hle.2.2.1 hall)
+    simp only [Bool.or_eq_true, List.contains_iff_mem] at hsrc ⊢
+    exact hsrc.imp id (hle.2.1 _)
+  · simp only [Bool.or_eq_true] at htag ⊢
+    exact htag.imp id hle.2.2.1
   · cases h : f.d "rule" <;> simp only [h] at htg ⊢
-    rename_i r
     split at htg
     · cases hs1 : strictNatOr0 (f.d "static") <;> cases hs2 : strictNatOr0 (f.d "dynamic") <;>
-        simp only [hs1, hs2] at htg ⊢
-      rename_i sn yn
-      simp only [decide_eq_true_eq] at htg ⊢
-      have hleTg := hle.2.2.2
-      omega
+        simp only [hs1, hs2, decide_eq_true_eq] at htg ⊢
+      have := hle.2.2.2; omega
     · rfl
+
+private theorem rank_le_capStrong (t : String) :
+    rank t ≤ rank (if t = CONFIRMED ∨ t = DEFINITE then (true, SUSPECT) else (false, t)).2 := by
+  split
+  · rename_i h; rcases h with rfl | rfl <;> decide
+  · exact Nat.le_refl _
 
 /-- Monotonicity of the hardware build gate: a stronger profile `p₂` (`p₁ ≤ p₂`) never yields
 a weaker verdict (`rank` is antitone; smaller `rank` means stronger tier). -/
 theorem profile_monotone {p₁ p₂ : HardwareProfile} (hle : ProfileLe p₁ p₂) (f : Finding) :
     rank (hwGateWith f (some p₂)).2 ≤ rank (hwGateWith f (some p₁)).2 := by
-  unfold hwGateWith
-  dsimp only
+  unfold hwGateWith; dsimp only
   cases h1 : p₁.supports f
   · cases h2 : p₂.supports f
-    · simp
-    · simp only [Bool.false_eq_true, ↓reduceIte]
-      split
-      · rename_i ht
-        simp only [Bool.or_eq_true, beq_iff_eq] at ht
-        rcases ht with h | h <;> simp [h, rank, CONFIRMED, DEFINITE, SUSPECT]
-      · exact Nat.le_refl _
-  · have h2 : p₂.supports f = true := profile_supports_monotone hle f h1
-    simp [h2]
+    · exact Nat.le_refl _
+    · simpa [h1, h2] using rank_le_capStrong f.tier
+  · simp [h1, profile_supports_monotone hle f h1]
 
 /-- An untested profile (`none`) caps every `CONFIRMED`/`DEFINITE` finding that rests on measured
 evidence at `SUSPECT`. -/
@@ -103,27 +90,18 @@ theorem untested_profile_caps_measured (f : Finding)
     (hm : usesMeasuredEvidence f = true)
     (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
     (hwGateWith f none).2 = SUSPECT := by
-  have htier : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
-    rcases ht with h | h <;> simp [h]
-  simp [hwGateWith, hm, htier]
+  rcases ht with h | h <;> simp [hwGateWith, hm, h]
 
 /-- The untested profile (`none`) is the bottom element of the hardware gate: no tested profile `p`
 ever produces a weaker verdict than `none`. -/
 theorem untested_le_any_profile (p : HardwareProfile) (f : Finding) :
     rank (hwGateWith f (some p)).2 ≤ rank (hwGateWith f none).2 := by
-  unfold hwGateWith
-  dsimp only
+  unfold hwGateWith; dsimp only
   cases hm : usesMeasuredEvidence f
-  · have hs := HardwareProfile.supports_unmeasured p f hm
-    simp [hs]
+  · simp [hm, HardwareProfile.supports_unmeasured p f hm]
   · cases hs : p.supports f
-    · simp
-    · simp only [Bool.true_and, ↓reduceIte]
-      split
-      · rename_i ht
-        simp only [Bool.or_eq_true, beq_iff_eq] at ht
-        rcases ht with h | h <;> simp [h, rank, CONFIRMED, DEFINITE, SUSPECT]
-      · exact Nat.le_refl _
+    · simp [hm, hs]
+    · simpa [hm, hs] using rank_le_capStrong f.tier
 
 /-- An empty profile with no verified rules, no verified sources, and `allowsMeasuredTags = false`
 never supports any finding with `usesMeasuredEvidence f = true`. -/
@@ -136,10 +114,8 @@ theorem empty_profile_rejects_measured (p : HardwareProfile)
   simp only [hr, hs, ht, List.contains_nil, Bool.or_false]
   simp only [Bool.or_eq_true] at hm
   rcases hm with hrule | ((hsrc | hmt) | hmtab)
-  · cases h : f.d "rule" <;> simp only [h] at hrule ⊢ <;> try contradiction
-    simp [List.contains_iff_mem.mp hrule]
-  · cases h : f.d "source" <;> simp only [h] at hsrc ⊢ <;> try contradiction
-    simp [List.contains_iff_mem.mp hsrc]
+  · cases h : f.d "rule" <;> simp_all [List.contains_iff_mem]
+  · cases h : f.d "source" <;> simp_all [List.contains_iff_mem]
   · simp [hmt]
   · simp [hmtab]
 
@@ -150,9 +126,7 @@ theorem empty_profile_caps_measured (p : HardwareProfile)
     (htier : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
     (hwGateWith f (some p)).2 = SUSPECT := by
   have hsup := empty_profile_rejects_measured p hr hs ht f hm
-  have hstrong : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
-    rcases htier with h | h <;> simp [h]
-  simp [hwGateWith, hsup, hstrong]
+  rcases htier with h | h <;> simp [hwGateWith, hsup, h]
 
 /-- Well-formedness predicate for a committed hardware profile. -/
 abbrev ProfileWellFormed (p : HardwareProfile) : Prop :=

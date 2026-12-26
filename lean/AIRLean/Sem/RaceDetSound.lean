@@ -1,5 +1,6 @@
 import AIRLean.Sem.RaceDet
 import AIRLean.Model.BenignRaces
+import AIRLean.Sem.ProofUtil
 
 /-!
 # Soundness of `Sem.RaceDet` (vector clocks, benign-race rules, and conflict detection)
@@ -40,6 +41,7 @@ per-byte snapshot merge in `recWord`) to the schedule-independence theorems in
 namespace AIRLean.Sem.RaceDetSound
 open AIRLean.Sem.RaceDet
 open AIRLean.BenignRaces
+open AIRLean.Sem.ProofUtil (hashMap_fold_any_step)
 
 /-! ## Vector-clock primitives (`FrClks`, `Fr`, `VC`, `vcJoin`, `vcCovers`) -/
 
@@ -51,121 +53,48 @@ private theorem frClks_get?_insertMax (c : FrClks) (th clk t clk' : Nat) :
     simp only [FrClks.insertMax, FrClks.get?, Option.any_none, Bool.false_or]
     by_cases h : th = t
     · subst h; simp [Option.any]
-    · simp [h, beq_false_of_ne h]
+    · simp [beq_false_of_ne h]
   | one u v =>
     unfold FrClks.insertMax
     by_cases hu : u = th
-    · subst hu
-      simp only [beq_self_eq_true, ↓reduceIte, FrClks.get?]
+    · subst hu; simp only [beq_self_eq_true, ↓reduceIte, FrClks.get?]
       by_cases ht : u = t
-      · subst ht
-        simp only [beq_self_eq_true, ↓reduceIte, Option.any_some, Bool.true_and, ge_iff_le]
-        cases h1 : decide (clk' ≤ v) <;> cases h2 : decide (clk' ≤ clk) <;>
-          simp_all only [decide_eq_true_eq, decide_eq_false_iff_not, Bool.or_false,
-            Bool.or_true, Bool.false_or, decide_eq_true_iff, decide_eq_false_iff_not] <;> omega
+      · subst ht; simp only [beq_self_eq_true, ↓reduceIte, Option.any_some, Bool.true_and, ge_iff_le]
+        grind
       · simp [beq_false_of_ne ht]
     · have hne : (u == th) = false := beq_false_of_ne hu
       simp only [hne, Bool.false_eq_true, ↓reduceIte, FrClks.get?,
-        Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert,
-        Std.HashMap.getElem?_empty]
+        Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert, Std.HashMap.getElem?_empty]
       by_cases hth : th = t
-      · subst hth
-        simp only [beq_self_eq_true, ↓reduceIte, hne, Bool.false_eq_true, Option.any_some,
-          Option.any_none, Bool.false_or, Bool.true_and]
-      · have hth' : (th == t) = false := beq_false_of_ne hth
-        simp only [hth', Bool.false_eq_true, ↓reduceIte, Bool.false_and, Bool.or_false]
+      · subst hth; simp [hne]
+      · simp [beq_false_of_ne hth]
   | many m =>
-    unfold FrClks.insertMax
-    by_cases hlt : ((m.get? th).all (· < clk)) = true
-    · simp only [hlt, ↓reduceIte, FrClks.get?]
-      simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert]
-      by_cases ht : th = t
-      · subst ht
-        simp only [beq_self_eq_true, ↓reduceIte, Bool.true_and, Option.any_some]
-        cases hget : m[th]? with
-        | none => simp
-        | some v =>
-          rw [Std.HashMap.get?_eq_getElem?, hget] at hlt
-          simp only [Option.all_some, decide_eq_true_eq] at hlt
-          simp only [Option.any_some, ge_iff_le]
-          cases h1 : decide (clk' ≤ clk) <;> cases h2 : decide (clk' ≤ v) <;>
-            simp_all only [decide_eq_true_eq, decide_eq_false_iff_not, Bool.or_true,
-              Bool.false_or] <;> omega
-      · rw [beq_false_of_ne ht]; simp
-    · simp only [hlt, Bool.false_eq_true, ↓reduceIte, FrClks.get?]
-      by_cases ht : th = t
-      · subst ht
-        simp only [beq_self_eq_true, Bool.true_and]
-        cases hget : m.get? th with
-        | none => rw [hget] at hlt; simp at hlt
-        | some v =>
-          rw [hget] at hlt
-          simp only [Option.all_some, decide_eq_true_eq] at hlt
-          simp only [Option.any_some, ge_iff_le]
-          cases h1 : decide (clk' ≤ v) <;> cases h2 : decide (clk' ≤ clk) <;>
-            simp_all only [decide_eq_true_eq, decide_eq_false_iff_not, Bool.or_true,
-              Bool.true_or, Bool.false_or, Bool.or_false] <;> omega
-      · simp [beq_false_of_ne ht]
+    unfold FrClks.insertMax; dsimp only
+    by_cases ht : th = t
+    · subst ht
+      simp only [FrClks.get?, beq_self_eq_true, Bool.true_and]
+      cases hget : m.get? th with
+      | none =>
+        simp [Std.HashMap.get?_eq_getElem?]
+      | some v =>
+        by_cases hlt : v < clk
+        · simp only [Option.all_some, hlt, decide_true, ↓reduceIte, Std.HashMap.get?_eq_getElem?,
+            Std.HashMap.getElem?_insert, beq_self_eq_true, Option.any_some, ge_iff_le]
+          grind
+        · simp only [Option.all_some, hlt, decide_false, Bool.false_eq_true, ↓reduceIte,
+            hget, Option.any_some, ge_iff_le]
+          grind
+    · have hne : (th == t) = false := beq_false_of_ne ht
+      split <;> simp [FrClks.get?, Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert, hne]
 
 private theorem hashMap_fold_frClks (m1 m2 : Std.HashMap Nat Nat) (t clk : Nat) :
     ((m2.fold (fun d u c => if (d.get? u).all (· < c) then d.insert u c else d) m1).get? t).any (· ≥ clk) =
       ((m1.get? t).any (· ≥ clk) || (m2.get? t).any (· ≥ clk)) := by
-  rw [Std.HashMap.fold_eq_foldl_toList]
-  have hfold : ∀ (l : List (Nat × Nat)) (acc : Std.HashMap Nat Nat),
-      ((l.foldl (fun d kv => if (d.get? kv.1).all (· < kv.2) then d.insert kv.1 kv.2 else d) acc).get? t).any (· ≥ clk) =
-        ((acc.get? t).any (· ≥ clk) || l.any (fun kv => kv.1 == t && decide (kv.2 ≥ clk))) := by
-    intro l
-    induction l with
-    | nil => intro acc; simp
-    | cons kv rest ih =>
-      intro acc
-      obtain ⟨u, c⟩ := kv
-      simp only [List.foldl_cons, List.any_cons]
-      rw [ih]
-      have hstep := frClks_get?_insertMax (.many acc) u c t clk
-      simp only [FrClks.insertMax, FrClks.get?] at hstep
-      have hstep' : (((if (acc.get? u).all (· < c) then acc.insert u c else acc).get? t).any (· ≥ clk)) =
-          ((acc.get? t).any (· ≥ clk) || (u == t && decide (c ≥ clk))) := by
-        by_cases hc : ((acc.get? u).all (· < c)) = true
-        · simp only [hc, ↓reduceIte, FrClks.get?] at hstep ⊢; exact hstep
-        · simp only [hc, ↓reduceIte, FrClks.get?] at hstep ⊢; exact hstep
-      rw [hstep', Bool.or_assoc]
-  rw [hfold]
-  congr 1
-  cases hget : m2.get? t with
-  | none =>
-    simp only [Option.any_none]
-    apply Bool.eq_false_iff.2
-    intro h
-    rw [List.any_eq_true] at h
-    obtain ⟨⟨u, c⟩, hmem, hc⟩ := h
-    simp only [Bool.and_eq_true, beq_iff_eq] at hc
-    have hu : u = t := hc.1
-    subst hu
-    have hget' : m2.get? u = some c := by
-      rw [Std.HashMap.get?_eq_getElem?]
-      exact Std.HashMap.mem_toList_iff_getElem?_eq_some.1 hmem
-    rw [hget] at hget'; cases hget'
-  | some v =>
-    simp only [Option.any_some]
-    cases hv : decide (v ≥ clk)
-    · apply Bool.eq_false_iff.2
-      intro h
-      rw [List.any_eq_true] at h
-      obtain ⟨⟨u, c⟩, hmem, hc⟩ := h
-      simp only [Bool.and_eq_true, beq_iff_eq] at hc
-      have hu : u = t := hc.1
-      subst hu
-      have hget' : m2.get? u = some c := by
-        rw [Std.HashMap.get?_eq_getElem?]
-        exact Std.HashMap.mem_toList_iff_getElem?_eq_some.1 hmem
-      rw [hget] at hget'; injection hget' with hvc; subst hvc
-      rw [hv] at hc; cases hc.2
-    · rw [List.any_eq_true]
-      have hmem : (t, v) ∈ m2.toList := by
-        rw [Std.HashMap.mem_toList_iff_getElem?_eq_some, ← Std.HashMap.get?_eq_getElem?]
-        exact hget
-      exact ⟨(t, v), hmem, by simp [hv]⟩
+  apply hashMap_fold_any_step; intro d u c
+  have h := frClks_get?_insertMax (.many d) u c t clk
+  unfold FrClks.insertMax at h
+  by_cases hp : (d.get? u).all (· < c) = true <;>
+    simp only [hp, ↓reduceIte, Bool.false_eq_true, FrClks.get?] at h ⊢ <;> exact h
 
 theorem frClks_join_any (a b : FrClks) (t clk : Nat) :
     ((a.join b).get? t).any (· ≥ clk) =
@@ -176,77 +105,51 @@ theorem frClks_join_any (a b : FrClks) (t clk : Nat) :
     cases b with
     | empty => simp [FrClks.join, FrClks.get?]
     | one u2 v2 =>
-      unfold FrClks.join
-      rw [frClks_get?_insertMax]
-      simp only [FrClks.get?]
-      by_cases h : u2 = t
-      · subst h; simp
-      · simp [beq_false_of_ne h]
+      rw [FrClks.join, frClks_get?_insertMax]; simp only [FrClks.get?]
+      by_cases h : u2 = t <;> simp [h, beq_iff_eq]
     | many m =>
-      unfold FrClks.join
-      rw [frClks_get?_insertMax]
-      simp only [FrClks.get?, Bool.or_comm]
-      congr 1
-      by_cases h : u = t
-      · subst h; simp
-      · simp [beq_false_of_ne h]
+      rw [FrClks.join, frClks_get?_insertMax]; simp only [FrClks.get?, Bool.or_comm]
+      by_cases h : u = t <;> simp [h, beq_iff_eq]
   | many m1 =>
     cases b with
     | empty => simp [FrClks.join, FrClks.get?]
     | one u v =>
-      unfold FrClks.join
-      rw [frClks_get?_insertMax]
-      simp only [FrClks.get?]
-      by_cases h : u = t
-      · subst h; simp
-      · simp [beq_false_of_ne h]
-    | many m2 =>
-      unfold FrClks.join
-      simp only [FrClks.get?]
-      exact hashMap_fold_frClks m1 m2 t clk
+      rw [FrClks.join, frClks_get?_insertMax]; simp only [FrClks.get?]
+      by_cases h : u = t <;> simp [h, beq_iff_eq]
+    | many m2 => exact hashMap_fold_frClks m1 m2 t clk
 
 /-- Frontier coverage predicate matching `vcCovers`. -/
 def frCovers (f : Fr) (epoch th clk : Nat) : Bool :=
   epoch < f.epoch || (epoch == f.epoch && (f.clks.get? th).any (· ≥ clk))
 
+private theorem frCovers_of_epoch_lt {f g : Fr} {ep th clk : Nat} (hlt : f.epoch < g.epoch) :
+    (frCovers g ep th clk || frCovers f ep th clk) = frCovers g ep th clk := by
+  unfold frCovers; by_cases h1 : ep < g.epoch
+  · simp [h1]
+  · simp only [h1, decide_false, Bool.false_or]
+    by_cases h2 : ep < f.epoch
+    · omega
+    · by_cases h3 : ep = f.epoch
+      · omega
+      · simp [h2, beq_false_of_ne h3]
+
 theorem frCovers_join (g f : Fr) (ep th clk : Nat) :
     frCovers (g.join f) ep th clk = (frCovers g ep th clk || frCovers f ep th clk) := by
-  unfold Fr.join frCovers
+  unfold Fr.join
   by_cases he : g.epoch = f.epoch
-  · simp only [he, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, frClks_join_any]
+  · simp only [he, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, frCovers, frClks_join_any]
     cases decide (ep < f.epoch) <;> cases (ep == f.epoch) <;>
       cases (g.clks.get? th).any (· ≥ clk) <;> cases (f.clks.get? th).any (· ≥ clk) <;> rfl
-  · have hne : (g.epoch != f.epoch) = true := bne_iff_ne.2 he
-    simp only [hne, ↓reduceIte]
+  · simp only [bne_iff_ne.2 he, ↓reduceIte]
     by_cases hgt : f.epoch < g.epoch
-    · have hgt' : g.epoch > f.epoch := hgt
-      simp only [hgt', ↓reduceIte]
-      cases hf : decide (ep < f.epoch)
-      · cases hfe : (ep == f.epoch)
-        · simp
-        · simp only [beq_iff_eq] at hfe
-          have hlt : ep < g.epoch := by omega
-          simp [hlt]
-      · simp only [decide_eq_true_eq] at hf
-        have hlt : ep < g.epoch := by omega
-        simp [hlt]
+    · simp only [show g.epoch > f.epoch from hgt, ↓reduceIte]; exact (frCovers_of_epoch_lt hgt).symm
     · have hlt : g.epoch < f.epoch := by omega
-      have hgt' : ¬ g.epoch > f.epoch := by omega
-      simp only [hgt', ↓reduceIte]
-      cases hg : decide (ep < g.epoch)
-      · cases hge : (ep == g.epoch)
-        · simp
-        · simp only [beq_iff_eq] at hge
-          have hlt' : ep < f.epoch := by omega
-          simp [hlt']
-      · simp only [decide_eq_true_eq] at hg
-        have hlt' : ep < f.epoch := by omega
-        simp [hlt']
+      simp only [show ¬ g.epoch > f.epoch by omega, ↓reduceIte]
+      rw [Bool.or_comm]; exact (frCovers_of_epoch_lt hlt).symm
 
 theorem vcCovers_eq_frCovers (vc : VC) (tg ep th clk : Nat) :
-    vcCovers vc tg ep th clk = match vc.get? tg with
-      | some f => frCovers f ep th clk
-      | none => false := rfl
+    vcCovers vc tg ep th clk = (vc.get? tg).any (frCovers · ep th clk) := by
+  unfold vcCovers; cases vc.get? tg <;> rfl
 
 private theorem hashMap_empty_get? {α β : Type} [BEq α] [Hashable α] [LawfulBEq α]
     (m : Std.HashMap α β) (he : m.isEmpty = true) (k : α) : m.get? k = none := by
@@ -255,80 +158,26 @@ private theorem hashMap_empty_get? {α β : Type} [BEq α] [Hashable α] [Lawful
   | none => rfl
   | some v =>
     have hmem : k ∈ m := Std.HashMap.mem_iff_isSome_getElem?.2 (by simp [h])
-    have hne : m.isEmpty = false := Std.HashMap.isEmpty_eq_false_iff_exists_mem.2 ⟨k, hmem⟩
+    have hne := Std.HashMap.isEmpty_eq_false_iff_exists_mem.2 ⟨k, hmem⟩
     rw [he] at hne; cases hne
 
+private theorem vc_insert_join_covers (upd : Fr → Fr → Fr)
+    (hupd : ∀ g f ep th clk, frCovers (upd g f) ep th clk = (frCovers g ep th clk || frCovers f ep th clk))
+    (m : Std.HashMap Nat Fr) (k : Nat) (f : Fr) (tg ep th clk : Nat) :
+    ((m.insert k (match m.get? k with | some g => upd g f | none => f)).get? tg).any (frCovers · ep th clk) =
+      ((m.get? tg).any (frCovers · ep th clk) || (k == tg && frCovers f ep th clk)) := by
+  rw [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert]
+  by_cases hk : k = tg
+  · subst hk; simp only [beq_self_eq_true, ↓reduceIte, Bool.true_and, Option.any_some]
+    cases hget : m.get? k <;> simp [hupd]
+  · simp [beq_false_of_ne hk, Std.HashMap.get?_eq_getElem?]
+
 private theorem hashMap_fold_vcJoin (m1 m2 : Std.HashMap Nat Fr) (tg ep th clk : Nat) :
-    (match (m2.fold (fun out k f => out.insert k (match out.get? k with
-      | some g => g.join f | none => f)) m1).get? tg with
-      | some f => frCovers f ep th clk | none => false) =
-    ((match m1.get? tg with | some f => frCovers f ep th clk | none => false) ||
-     (match m2.get? tg with | some f => frCovers f ep th clk | none => false)) := by
-  rw [Std.HashMap.fold_eq_foldl_toList]
-  have hfold : ∀ (l : List (Nat × Fr)) (acc : Std.HashMap Nat Fr),
-      (match (l.foldl (fun out kf => out.insert kf.1 (match out.get? kf.1 with
-        | some g => g.join kf.2 | none => kf.2)) acc).get? tg with
-        | some f => frCovers f ep th clk | none => false) =
-      ((match acc.get? tg with | some f => frCovers f ep th clk | none => false) ||
-       l.any (fun kf => kf.1 == tg && frCovers kf.2 ep th clk)) := by
-    intro l
-    induction l with
-    | nil => intro acc; simp
-    | cons kf rest ih =>
-      intro acc
-      obtain ⟨k, f⟩ := kf
-      simp only [List.foldl_cons, List.any_cons]
-      rw [ih]
-      have hstep :
-          (match (acc.insert k (match acc.get? k with | some g => g.join f | none => f)).get? tg with
-            | some f' => frCovers f' ep th clk | none => false) =
-          ((match acc.get? tg with | some g => frCovers g ep th clk | none => false) ||
-           (k == tg && frCovers f ep th clk)) := by
-        rw [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert]
-        by_cases hk : k = tg
-        · subst hk
-          simp only [beq_self_eq_true, ↓reduceIte, Bool.true_and]
-          cases hget : acc.get? k with
-          | none => simp
-          | some g => simp [frCovers_join]
-        · simp [beq_false_of_ne hk, Std.HashMap.get?_eq_getElem?]
-      rw [hstep, Bool.or_assoc]
-  rw [hfold]
-  congr 1
-  cases hget : m2.get? tg with
-  | none =>
-    dsimp only
-    apply Bool.eq_false_iff.2
-    intro h
-    rw [List.any_eq_true] at h
-    obtain ⟨⟨k, f⟩, hmem, hc⟩ := h
-    simp only [Bool.and_eq_true, beq_iff_eq] at hc
-    have hk : k = tg := hc.1
-    subst hk
-    have hget' : m2.get? k = some f := by
-      rw [Std.HashMap.get?_eq_getElem?]
-      exact Std.HashMap.mem_toList_iff_getElem?_eq_some.1 hmem
-    rw [hget] at hget'; cases hget'
-  | some f =>
-    dsimp only
-    cases hf : frCovers f ep th clk
-    · apply Bool.eq_false_iff.2
-      intro h
-      rw [List.any_eq_true] at h
-      obtain ⟨⟨k, f'⟩, hmem, hc⟩ := h
-      simp only [Bool.and_eq_true, beq_iff_eq] at hc
-      have hk : k = tg := hc.1
-      subst hk
-      have hget' : m2.get? k = some f' := by
-        rw [Std.HashMap.get?_eq_getElem?]
-        exact Std.HashMap.mem_toList_iff_getElem?_eq_some.1 hmem
-      rw [hget] at hget'; injection hget' with hff; subst hff
-      rw [hf] at hc; cases hc.2
-    · rw [List.any_eq_true]
-      have hmem : (tg, f) ∈ m2.toList := by
-        rw [Std.HashMap.mem_toList_iff_getElem?_eq_some, ← Std.HashMap.get?_eq_getElem?]
-        exact hget
-      exact ⟨(tg, f), hmem, by simp [hf]⟩
+    ((m2.fold (fun out k f => out.insert k (match out.get? k with
+      | some g => g.join f | none => f)) m1).get? tg).any (frCovers · ep th clk) =
+    ((m1.get? tg).any (frCovers · ep th clk) || (m2.get? tg).any (frCovers · ep th clk)) := by
+  apply hashMap_fold_any_step; intro d k f
+  exact vc_insert_join_covers Fr.join frCovers_join d k f tg ep th clk
 
 /-- Exact characterization of `vcJoin`: a joined vector clock covers `(tg, ep, th, clk)` iff at
 least one of its operands does. -/
@@ -341,59 +190,43 @@ theorem vcCovers_join_iff (a b : VC) (tg ep th clk : Nat) :
     cases b with
     | empty => simp [vcJoin, VC.get?]
     | single k2 f2 =>
-      unfold vcJoin
+      unfold vcJoin; dsimp only
       by_cases hk : k1 = k2
-      · subst hk
-        simp only [beq_self_eq_true, ↓reduceIte, VC.get?]
-        by_cases ht : k1 = tg
-        · subst ht; simp [frCovers_join]
-        · simp [beq_false_of_ne ht]
+      · subst hk; simp only [beq_self_eq_true, ↓reduceIte, VC.get?]
+        by_cases ht : k1 = tg <;> simp [ht, beq_iff_eq, frCovers_join]
       · simp only [beq_false_of_ne hk, Bool.false_eq_true, ↓reduceIte, VC.get?,
-          Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert,
-          Std.HashMap.getElem?_empty]
+          Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert, Std.HashMap.getElem?_empty]
         by_cases h2 : k2 = tg
-        · subst h2
-          simp [beq_false_of_ne hk]
+        · subst h2; simp [beq_false_of_ne hk]
         · by_cases h1 : k1 = tg
-          · subst h1
-            simp [beq_false_of_ne (Ne.symm hk)]
+          · subst h1; simp [beq_false_of_ne (Ne.symm hk)]
           · simp [beq_false_of_ne h1, beq_false_of_ne h2]
     | many m =>
-      unfold vcJoin
+      unfold vcJoin; dsimp only
       by_cases hm : m.isEmpty = true
-      · simp only [hm, ↓reduceIte, VC.get?, hashMap_empty_get? m hm, Bool.or_false]
-      · simp only [hm, Bool.false_eq_true, ↓reduceIte, VC.get?,
-          Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert]
-        by_cases ht : k1 = tg
-        · subst ht
-          simp only [beq_self_eq_true, ↓reduceIte, Std.HashMap.get?_eq_getElem?]
-          cases m[k1]? with
-          | none => simp
-          | some g => simp [frCovers_join]
-        · simp [beq_false_of_ne ht, Std.HashMap.get?_eq_getElem?]
+      · simp only [hm, ↓reduceIte, VC.get?, hashMap_empty_get? m hm, Option.any_none, Bool.or_false]
+      · simp only [hm, Bool.false_eq_true, ↓reduceIte, VC.get?]
+        refine (vc_insert_join_covers (fun g f => f.join g)
+          (fun g f ep th clk => by rw [frCovers_join, Bool.or_comm]) m k1 f1 tg ep th clk).trans ?_
+        rw [Bool.or_comm]
+        by_cases ht : k1 = tg <;> simp [ht, beq_iff_eq]
   | many m1 =>
     cases b with
     | empty => simp [vcJoin, VC.get?]
     | single k2 f2 =>
-      unfold vcJoin
+      unfold vcJoin; dsimp only
       by_cases hm : m1.isEmpty = true
-      · simp only [hm, ↓reduceIte, VC.get?, hashMap_empty_get? m1 hm, Bool.false_or]
-      · simp only [hm, Bool.false_eq_true, ↓reduceIte, VC.get?,
-          Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert]
-        by_cases ht : k2 = tg
-        · subst ht
-          simp only [beq_self_eq_true, ↓reduceIte, Std.HashMap.get?_eq_getElem?]
-          cases m1[k2]? with
-          | none => simp
-          | some g => simp [frCovers_join]
-        · simp [beq_false_of_ne ht, Std.HashMap.get?_eq_getElem?]
+      · simp only [hm, ↓reduceIte, VC.get?, hashMap_empty_get? m1 hm, Option.any_none, Bool.false_or]
+      · simp only [hm, Bool.false_eq_true, ↓reduceIte, VC.get?]
+        refine (vc_insert_join_covers Fr.join frCovers_join m1 k2 f2 tg ep th clk).trans ?_
+        by_cases ht : k2 = tg <;> simp [ht, beq_iff_eq]
     | many m2 =>
-      unfold vcJoin
+      unfold vcJoin; dsimp only
       by_cases hm2 : m2.isEmpty = true
-      · simp only [hm2, ↓reduceIte, VC.get?, hashMap_empty_get? m2 hm2, Bool.or_false]
+      · simp only [hm2, ↓reduceIte, VC.get?, hashMap_empty_get? m2 hm2, Option.any_none, Bool.or_false]
       · by_cases hm1 : m1.isEmpty = true
-        · simp only [hm2, hm1, Bool.false_eq_true, ↓reduceIte, VC.get?,
-            hashMap_empty_get? m1 hm1, Bool.false_or]
+        · simp only [hm2, hm1, Bool.false_eq_true, ↓reduceIte, VC.get?, hashMap_empty_get? m1 hm1,
+            Option.any_none, Bool.false_or]
         · simp only [hm2, hm1, Bool.false_eq_true, ↓reduceIte, VC.get?]
           exact hashMap_fold_vcJoin m1 m2 tg ep th clk
 
@@ -458,84 +291,40 @@ theorem HBLe.trans {a b c : HB} (h1 : HBLe a b) (h2 : HBLe b c) : HBLe a c :=
   ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h1.2.2.1.trans h2.2.2.1,
    h1.2.2.2.1.trans h2.2.2.2.1, h1.2.2.2.2.trans h2.2.2.2.2⟩
 
+private theorem ite_some01_mono {a0 a1 b0 b1 : Bool}
+    (h0 : a0 = true → b0 = true) (h1 : a1 = true → b1 = true) :
+    ((if a0 then some 0 else if a1 then some 1 else none) = some 0 →
+      (if b0 then some 0 else if b1 then some 1 else none) = some 0) ∧
+    ((if a0 then some 0 else if a1 then some 1 else none).isSome = true →
+      (if b0 then some 0 else if b1 then some 1 else none).isSome = true) := by
+  cases a0 <;> cases a1 <;> cases b0 <;> cases b1 <;> simp_all
+
+private theorem VCLe.or_covers {a1 a2 b1 b2 : VC} (h1 : VCLe a1 a2) (h2 : VCLe b1 b2)
+    {tg ep th clk : Nat} :
+    (vcCovers a1 tg ep th clk || vcCovers b1 tg ep th clk) = true →
+    (vcCovers a2 tg ep th clk || vcCovers b2 tg ep th clk) = true := by
+  simp only [Bool.or_eq_true]; exact fun h => h.imp (h1 _ _ _ _) (h2 _ _ _ _)
+
 /-- Growing a thread's vector clocks only strengthens `hbLevel`: level 0 stays level 0, and
 ordered (`isSome`) stays ordered. -/
 theorem hbLevel_mono {S1 S2 : St} (htg : S2.tg = S1.tg) (space : Nat) (r : Rec) (th : Nat)
     (hle : HBLe (S1.hb.getD th {}) (S2.hb.getD th {})) :
     (S1.hbLevel space r th = some 0 → S2.hbLevel space r th = some 0) ∧
     ((S1.hbLevel space r th).isSome = true → (S2.hbLevel space r th).isSome = true) := by
-  unfold St.hbLevel
-  rw [htg]
+  unfold St.hbLevel; rw [htg]
   obtain ⟨hv0, hv1, ht3, ht1, htW⟩ := hle
   generalize S1.hb.getD th {} = h1 at hv0 hv1 ht3 ht1 htW ⊢
   generalize S2.hb.getD th {} = h2 at hv0 hv1 ht3 ht1 htW ⊢
   by_cases hsame : r.tg == S1.tg
   · simp only [hsame, ↓reduceIte]
     by_cases hs3 : space == 3
-    · simp only [hs3, ↓reduceIte]
-      constructor
-      · intro h0
-        split at h0
-        · next hc => simp [ht3 _ _ _ _ hc]
-        · split at h0 <;> cases h0
-      · intro hs
-        split at hs
-        · next hc => simp [ht3 _ _ _ _ hc]
-        · split at hs
-          · next hc =>
-            simp only [Bool.or_eq_true] at hc
-            have hc2 : (vcCovers h2.tgW r.tg r.epoch r.th r.clk || vcCovers h2.vc1 r.tg r.epoch r.th r.clk) = true := by
-              rcases hc with hc | hc
-              · simp [htW _ _ _ _ hc]
-              · simp [hv1 _ _ _ _ hc]
-            split <;> simp [hc2]
-          · cases hs
+    · simp only [hs3, ↓reduceIte]; exact ite_some01_mono (ht3 _ _ _ _) (htW.or_covers hv1)
     · simp only [hs3, Bool.false_eq_true, ↓reduceIte]
       by_cases hs1 : space == 1
-      · simp only [hs1, ↓reduceIte]
-        constructor
-        · intro h0
-          split at h0
-          · next hc =>
-            simp only [Bool.or_eq_true] at hc
-            have hc2 : (vcCovers h2.vc0 r.tg r.mep r.th r.clk || vcCovers h2.tg1 r.tg r.mep r.th r.clk) = true := by
-              rcases hc with hc | hc
-              · simp [hv0 _ _ _ _ hc]
-              · simp [ht1 _ _ _ _ hc]
-            simp [hc2]
-          · split at h0 <;> cases h0
-        · intro hs
-          split at hs
-          · next hc =>
-            simp only [Bool.or_eq_true] at hc
-            have hc2 : (vcCovers h2.vc0 r.tg r.mep r.th r.clk || vcCovers h2.tg1 r.tg r.mep r.th r.clk) = true := by
-              rcases hc with hc | hc
-              · simp [hv0 _ _ _ _ hc]
-              · simp [ht1 _ _ _ _ hc]
-            simp [hc2]
-          · split at hs
-            · next hc =>
-              simp only [Bool.or_eq_true] at hc
-              have hc2 : (vcCovers h2.vc1 r.tg r.epoch r.th r.clk || vcCovers h2.tgW r.tg r.epoch r.th r.clk) = true := by
-                rcases hc with hc | hc
-                · simp [hv1 _ _ _ _ hc]
-                · simp [htW _ _ _ _ hc]
-              split <;> simp [hc2]
-            · cases hs
+      · simp only [hs1, ↓reduceIte]; exact ite_some01_mono (hv0.or_covers ht1) (hv1.or_covers htW)
       · simp [hs1]
   · simp only [hsame, Bool.false_eq_true, ↓reduceIte]
-    constructor
-    · intro h0
-      split at h0
-      · next hc => simp [hv0 _ _ _ _ hc]
-      · split at h0 <;> cases h0
-    · intro hs
-      split at hs
-      · next hc => simp [hv0 _ _ _ _ hc]
-      · split at hs
-        · next hc =>
-          split <;> simp [hv1 _ _ _ _ hc]
-        · cases hs
+    exact ite_some01_mono (hv0 _ _ _ _) (hv1 _ _ _ _)
 
 private theorem array_getD_setIfInBounds {α : Type} [Inhabited α] (a : Array α) (i j : Nat) (v d : α) :
     (a.setIfInBounds i v).getD j d = if i = j ∧ i < a.size then v else a.getD j d := by
@@ -545,46 +334,40 @@ private theorem array_getD_setIfInBounds {α : Type} [Inhabited α] (a : Array �
     by_cases hj : j < a.size
     · simp only [hj, ↓reduceDIte]
       by_cases he : i = j
-      · subst he; simp [Array.getElem_set_self, hi]
+      · subst he; simp [Array.getElem_set_self]
       · simp [he, Array.getElem_set]
-    · have hne : i ≠ j := fun e => hj (e ▸ hi)
-      simp [hj, hne]
+    · simp [hj, show i ≠ j from fun e => hj (e ▸ hi)]
   · simp [hi]
 
+private theorem array_getD_modify {α : Type} [Inhabited α] (a : Array α) (i j : Nat) (f : α → α) :
+    (a.modify i f).getD j default = if i = j ∧ i < a.size then f (a.getD j default) else a.getD j default := by
+  have heq : a.modify i f = a.setIfInBounds i (f (a.getD i default)) := by
+    unfold Array.modify Array.modifyM Array.setIfInBounds Array.getD
+    by_cases hi : i < a.size <;> simp [hi, Id.run, pure, bind]
+  rw [heq, array_getD_setIfInBounds]
+  by_cases h : i = j ∧ i < a.size
+  · rcases h with ⟨rfl, hlt⟩; simp [hlt]
+  · simp [h]
+
 private theorem hble_ite {c : Bool} {h h1 h2 : HB} (h1' : HBLe h h1) (h2' : HBLe h h2) :
-    HBLe h (if c then h1 else h2) := by
-  cases c
-  · exact h2'
-  · exact h1'
-
-private theorem hble_join_vc0 (h : HB) (v : VC) : HBLe h { h with vc0 := vcJoin h.vc0 v } :=
-  ⟨.join_left _ _, .refl _, .refl _, .refl _, .refl _⟩
-private theorem hble_join_vc1 (h : HB) (v : VC) : HBLe h { h with vc1 := vcJoin h.vc1 v } :=
-  ⟨.refl _, .join_left _ _, .refl _, .refl _, .refl _⟩
-private theorem hble_join_tg3 (h : HB) (v : VC) : HBLe h { h with tg3 := vcJoin h.tg3 v } :=
-  ⟨.refl _, .refl _, .join_left _ _, .refl _, .refl _⟩
-private theorem hble_join_tg1 (h : HB) (v : VC) : HBLe h { h with tg1 := vcJoin h.tg1 v } :=
-  ⟨.refl _, .refl _, .refl _, .join_left _ _, .refl _⟩
-private theorem hble_join_tgW (h : HB) (v : VC) : HBLe h { h with tgW := vcJoin h.tgW v } :=
-  ⟨.refl _, .refl _, .refl _, .refl _, .join_left _ _⟩
-
-private theorem hble_step {h h1 h2 : HB} (a : HBLe h h1) (b : HBLe h1 h2) : HBLe h h2 :=
-  a.trans b
-
-private theorem hble_fn_ite {c : Bool} {h : HB} {f : HB → HB} (hf : ∀ x, HBLe x (f x)) :
-    HBLe h (if c then f h else h) := by
-  cases c
-  · exact .refl _
-  · exact hf h
-
-private theorem hble_compose {h : HB} {f g : HB → HB} (hf : ∀ x, HBLe x (f x)) (hg : ∀ x, HBLe x (g x)) :
-    HBLe h (g (f h)) := (hf h).trans (hg (f h))
+    HBLe h (if c then h1 else h2) := by cases c <;> assumption
 
 private theorem hble_of_eq {h1 h2 : HB}
     (h0 : h1.vc0 = h2.vc0 := by rfl) (h1' : h1.vc1 = h2.vc1 := by rfl)
     (h3 : h1.tg3 = h2.tg3 := by rfl) (h1t : h1.tg1 = h2.tg1 := by rfl)
     (hw : h1.tgW = h2.tgW := by rfl) : HBLe h1 h2 :=
   ⟨h0 ▸ .refl _, h1' ▸ .refl _, h3 ▸ .refl _, h1t ▸ .refl _, hw ▸ .refl _⟩
+
+local macro "hble_step_close" : tactic => `(tactic| (
+  try dsimp only
+  first
+  | exact HBLe.refl _
+  | exact hble_of_eq
+  | exact ⟨.join_left _ _, .refl _, .refl _, .refl _, .refl _⟩
+  | exact ⟨.refl _, .join_left _ _, .refl _, .refl _, .refl _⟩
+  | exact ⟨.refl _, .refl _, .join_left _ _, .refl _, .refl _⟩
+  | exact ⟨.refl _, .refl _, .refl _, .join_left _ _, .refl _⟩
+  | exact ⟨.refl _, .refl _, .refl _, .refl _, .join_left _ _⟩))
 
 /-- `St.syncFence` monotonically grows every thread's vector clocks (and preserves `S.tg`). -/
 theorem syncFence_hb_mono (S : St) (th : Nat) (sem : RaceDet.Sem) (j : Nat) :
@@ -593,38 +376,26 @@ theorem syncFence_hb_mono (S : St) (th : Nat) (sem : RaceDet.Sem) (j : Nat) :
   rcases sem with ⟨order, scope, flags, llvm⟩
   refine ⟨rfl, ?_⟩
   unfold St.syncFence
-  dsimp only
+  dsimp (config := { zeta := false }) only
+  extract_lets strong tgScope tgStrong3 tgStrong1 acq rel h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11
   rw [array_getD_setIfInBounds]
   by_cases hc : th = j ∧ th < S.hb.size
   · rcases hc with ⟨rfl, hlt⟩
     simp only [hlt, and_self, ↓reduceIte]
-    have hstep1 : ∀ x : HB, HBLe x (if ((scope == 1 || scope == 2 || scope == 3) && flags &&& 2 != 0 && !llvm) = true then
-        let h := if (isAcq order && !x.tgP3.isEmpty) = true then { x with tg3 := vcJoin x.tg3 x.tgP3 } else x
-        if isRel order = true then { h with tgF3 := vcJoin h.tg3 (S.own th 3) } else h else x) := fun x =>
-      hble_ite (hble_step (hble_ite (hble_join_tg3 _ _) (.refl _)) (hble_ite hble_of_eq (.refl _))) (.refl _)
-    have hstep2 : ∀ x : HB, HBLe x (if ((scope == 1 || scope == 2 || scope == 3) && flags &&& 1 != 0 && !llvm) = true then
-        let h := if (isAcq order && !x.tgP1.isEmpty) = true then { x with tg1 := vcJoin x.tg1 x.tgP1 } else x
-        if isRel order = true then { h with tgF1 := vcJoin h.tg1 (S.own th 0) } else h else x) := fun x =>
-      hble_ite (hble_step (hble_ite (hble_join_tg1 _ _) (.refl _)) (hble_ite hble_of_eq (.refl _))) (.refl _)
-    have hstep3 : ∀ x : HB, HBLe x (if (scope == 1 || scope == 2 || scope == 3 || llvm) = true then
-        let h := if (isAcq order && !x.tgPW.isEmpty) = true then { x with tgW := vcJoin x.tgW x.tgPW } else x
-        if isRel order = true then { h with tgFW := vcJoin h.tgW (S.own th 1) } else h else x) := fun x =>
-      hble_ite (hble_step (hble_ite (hble_join_tgW _ _) (.refl _)) (hble_ite hble_of_eq (.refl _))) (.refl _)
-    have hstep4 : ∀ x : HB, HBLe x (if (!(scope == 2 || scope == 3 || llvm)) = true then x else
-        let h := if ((scope == 2 || scope == 3) && flags &&& 1 != 0 && !llvm) = true then
-          let h := if (isAcq order && !x.pacq0.isEmpty) = true then { x with vc0 := vcJoin x.vc0 x.pacq0 } else x
-          if isRel order = true then { h with fvc0 := vcJoin h.vc0 (S.own th 0) } else h else x
-        let h := if (isAcq order && !h.pacq1.isEmpty) = true then { h with vc1 := vcJoin h.vc1 h.pacq1 } else h
-        if isRel order = true then { h with fvc1 := vcJoin h.vc1 (S.own th 1) } else h) := fun x =>
-      hble_ite (.refl _)
-        (hble_step
-          (hble_ite (hble_step (hble_ite (hble_join_vc0 _ _) (.refl _)) (hble_ite hble_of_eq (.refl _))) (.refl _))
-          (hble_step (hble_ite (hble_join_vc1 _ _) (.refl _)) (hble_ite hble_of_eq (.refl _))))
-    have hstep5 : ∀ x : HB, HBLe x (if (isRel order && (scope == 1 || scope == 2 || scope == 3 || llvm)) = true then
-        { x with clk := x.clk + 1 } else x) := fun _ => hble_ite hble_of_eq (.refl _)
-    exact ((((hstep1 _).trans (hstep2 _)).trans (hstep3 _)).trans (hstep4 _)).trans (hstep5 _)
-  · simp only [hc, ↓reduceIte]
-    exact .refl _
+    have s1 : HBLe h0 h1 := by dsimp only [h1]; exact hble_ite (by hble_step_close) (.refl _)
+    have s2 : HBLe h0 h2 := by dsimp only [h2]; exact hble_ite (s1.trans (hble_ite hble_of_eq (.refl _))) (.refl _)
+    have s3 : HBLe h2 h3 := by dsimp only [h3]; exact hble_ite (by hble_step_close) (.refl _)
+    have s4 : HBLe h2 h4 := by dsimp only [h4]; exact hble_ite (s3.trans (hble_ite hble_of_eq (.refl _))) (.refl _)
+    have s5 : HBLe h4 h5 := by dsimp only [h5]; exact hble_ite (by hble_step_close) (.refl _)
+    have s6 : HBLe h4 h6 := by dsimp only [h6]; exact hble_ite (s5.trans (hble_ite hble_of_eq (.refl _))) (.refl _)
+    have s7 : HBLe h6 h7 := by dsimp only [h7]; exact hble_ite (by hble_step_close) (.refl _)
+    have s8 : HBLe h6 h8 := by dsimp only [h8]; exact hble_ite (s7.trans (hble_ite hble_of_eq (.refl _))) (.refl _)
+    have s9 : HBLe h8 h9 := by dsimp only [h9]; exact hble_ite (by hble_step_close) (.refl _)
+    have s10 : HBLe h6 h10 := by
+      dsimp only [h10]; exact hble_ite (.refl _) ((s8.trans s9).trans (hble_ite hble_of_eq (.refl _)))
+    have s11 : HBLe h10 h11 := by dsimp only [h11]; exact hble_ite hble_of_eq (.refl _)
+    exact (((s2.trans s4).trans s6).trans s10).trans s11
+  · simp only [hc, ↓reduceIte]; exact .refl _
 
 /-- Thread-scope (`scope = 0`) and threadgroup-scope (`scope = 1`) non-LLVM fences never alter
 cross-threadgroup clocks `vc0` or `vc1`, and therefore never change cross-threadgroup `hbLevel`. -/
@@ -634,49 +405,31 @@ theorem syncFence_local_no_cross_tg (S : St) (th : Nat) (order scope flags : Nat
   have hvc : ((S.syncFence th (order, scope, flags, false)).hb.getD j {}).vc0 = (S.hb.getD j {}).vc0 ∧
       ((S.syncFence th (order, scope, flags, false)).hb.getD j {}).vc1 = (S.hb.getD j {}).vc1 := by
     unfold St.syncFence
-    dsimp only
+    dsimp (config := { zeta := false }) only
+    extract_lets strong tgScope tgStrong3 tgStrong1 acq rel h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11
     rw [array_getD_setIfInBounds]
     by_cases hc : th = j ∧ th < S.hb.size
     · rcases hc with ⟨rfl, hlt⟩
       simp only [hlt, and_self, ↓reduceIte]
-      have hnot : (!(scope == 2 || scope == 3 || false)) = true := by
-        rcases hlocal with rfl | rfl <;> rfl
-      have hkeep : ∀ (c : Bool) (h0 a b : HB),
-          (a.vc0 = h0.vc0 ∧ a.vc1 = h0.vc1) →
-          (b.vc0 = h0.vc0 ∧ b.vc1 = h0.vc1) →
-          (if c then a else b).vc0 = h0.vc0 ∧ (if c then a else b).vc1 = h0.vc1 := by
-        intro c h0 a b ha hb; cases c <;> assumption
-      let h0 := S.hb.getD th {}
-      have s1 : ∀ x : HB, x.vc0 = h0.vc0 ∧ x.vc1 = h0.vc1 →
-          (let h := if ((scope == 1 || scope == 2 || scope == 3) && flags &&& 2 != 0 && !false) = true then
-              let h := if (isAcq order && !x.tgP3.isEmpty) = true then { x with tg3 := vcJoin x.tg3 x.tgP3 } else x
-              if isRel order = true then { h with tgF3 := vcJoin h.tg3 (S.own th 3) } else h
-            else x
-           h.vc0 = h0.vc0 ∧ h.vc1 = h0.vc1) := fun x hx =>
-        hkeep _ h0 _ _ (hkeep _ h0 _ _ (hkeep _ h0 _ _ hx hx) (hkeep _ h0 _ _ hx hx)) hx
-      have s2 : ∀ x : HB, x.vc0 = h0.vc0 ∧ x.vc1 = h0.vc1 →
-          (let h := if ((scope == 1 || scope == 2 || scope == 3) && flags &&& 1 != 0 && !false) = true then
-              let h := if (isAcq order && !x.tgP1.isEmpty) = true then { x with tg1 := vcJoin x.tg1 x.tgP1 } else x
-              if isRel order = true then { h with tgF1 := vcJoin h.tg1 (S.own th 0) } else h
-            else x
-           h.vc0 = h0.vc0 ∧ h.vc1 = h0.vc1) := fun x hx =>
-        hkeep _ h0 _ _ (hkeep _ h0 _ _ (hkeep _ h0 _ _ hx hx) (hkeep _ h0 _ _ hx hx)) hx
-      have s3 : ∀ x : HB, x.vc0 = h0.vc0 ∧ x.vc1 = h0.vc1 →
-          (let h := if (scope == 1 || scope == 2 || scope == 3 || false) = true then
-              let h := if (isAcq order && !x.tgPW.isEmpty) = true then { x with tgW := vcJoin x.tgW x.tgPW } else x
-              if isRel order = true then { h with tgFW := vcJoin h.tgW (S.own th 1) } else h
-            else x
-           h.vc0 = h0.vc0 ∧ h.vc1 = h0.vc1) := fun x hx =>
-        hkeep _ h0 _ _ (hkeep _ h0 _ _ (hkeep _ h0 _ _ hx hx) (hkeep _ h0 _ _ hx hx)) hx
-      have hs3 := s3 _ (s2 _ (s1 h0 ⟨rfl, rfl⟩))
-      simp only [hnot, ↓reduceIte]
-      exact hkeep _ h0 _ _ hs3 hs3
-    · simp only [hc, ↓reduceIte]
-      exact ⟨trivial, trivial⟩
+      have hite : ∀ {c : Bool} {a b x : HB}, (a.vc0 = x.vc0 ∧ a.vc1 = x.vc1) →
+          (b.vc0 = x.vc0 ∧ b.vc1 = x.vc1) →
+          ((if c then a else b).vc0 = x.vc0 ∧ (if c then a else b).vc1 = x.vc1) := by
+        intro c _ _ _ ha hb; cases c <;> assumption
+      have s1 : h1.vc0 = h0.vc0 ∧ h1.vc1 = h0.vc1 := by dsimp only [h1]; exact hite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
+      have s2 : h2.vc0 = h0.vc0 ∧ h2.vc1 = h0.vc1 := by dsimp only [h2]; exact hite (hite s1 s1) ⟨rfl, rfl⟩
+      have s3 : h3.vc0 = h2.vc0 ∧ h3.vc1 = h2.vc1 := by dsimp only [h3]; exact hite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
+      have s4 : h4.vc0 = h2.vc0 ∧ h4.vc1 = h2.vc1 := by dsimp only [h4]; exact hite (hite s3 s3) ⟨rfl, rfl⟩
+      have s5 : h5.vc0 = h4.vc0 ∧ h5.vc1 = h4.vc1 := by dsimp only [h5]; exact hite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
+      have s6 : h6.vc0 = h4.vc0 ∧ h6.vc1 = h4.vc1 := by dsimp only [h6]; exact hite (hite s5 s5) ⟨rfl, rfl⟩
+      have hnot : (!(scope == 2 || scope == 3 || false)) = true := by rcases hlocal with rfl | rfl <;> rfl
+      have s10 : h10 = h6 := by dsimp only [h10]; rw [hnot]; rfl
+      have s11 : h11.vc0 = h10.vc0 ∧ h11.vc1 = h10.vc1 := by dsimp only [h11]; exact hite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
+      exact ⟨s11.1.trans ((congrArg HB.vc0 s10).trans (s6.1.trans (s4.1.trans s2.1))),
+             s11.2.trans ((congrArg HB.vc1 s10).trans (s6.2.trans (s4.2.trans s2.2)))⟩
+    · simp [hc]
   unfold St.hbLevel
   have htg : (S.syncFence th (order, scope, flags, false)).tg = S.tg := rfl
-  rw [htg, beq_false_of_ne hne]
-  simp only [Bool.false_eq_true, ↓reduceIte, hvc.1, hvc.2]
+  rw [htg, beq_false_of_ne hne]; simp only [Bool.false_eq_true, ↓reduceIte, hvc.1, hvc.2]
 
 private def syncAtomicAcqStep (order scope flags : Nat) (llvm : Bool) (ak : AKind)
     (ent? : Option (VC × VC × Option Nat)) (tgEnt? : Option (VC × VC × VC)) (h0 : HB) : HB :=
@@ -709,78 +462,36 @@ private def syncAtomicAcqStep (order scope flags : Nat) (llvm : Bool) (ak : AKin
           else if tgScope || llvm then h := { h with tgPW := vcJoin h.tgPW ltw }
     return h
 
-private theorem hble_pacq0 (h : HB) (v : VC) : HBLe h { h with pacq0 := v } :=
-  ⟨.refl _, .refl _, .refl _, .refl _, .refl _⟩
-private theorem hble_pacq1 (h : HB) (v : VC) : HBLe h { h with pacq1 := v } :=
-  ⟨.refl _, .refl _, .refl _, .refl _, .refl _⟩
-private theorem hble_tgP3 (h : HB) (v : VC) : HBLe h { h with tgP3 := v } :=
-  ⟨.refl _, .refl _, .refl _, .refl _, .refl _⟩
-private theorem hble_tgP1 (h : HB) (v : VC) : HBLe h { h with tgP1 := v } :=
-  ⟨.refl _, .refl _, .refl _, .refl _, .refl _⟩
-private theorem hble_tgPW (h : HB) (v : VC) : HBLe h { h with tgPW := v } :=
-  ⟨.refl _, .refl _, .refl _, .refl _, .refl _⟩
-
 private theorem syncAtomicAcqStep_mono (order scope flags : Nat) (llvm : Bool) (ak : AKind)
     (ent? : Option (VC × VC × Option Nat)) (tgEnt? : Option (VC × VC × VC)) (h0 : HB) :
     HBLe h0 (syncAtomicAcqStep order scope flags llvm ak ent? tgEnt? h0) := by
   unfold syncAtomicAcqStep
-  have hs_l0 : ∀ (l0 : VC) (x : HB) (k : HB → HB), (∀ y, HBLe y (k y)) →
-      HBLe x (if (!l0.isEmpty) = true then
-        if (isAcq order && ((scope == 2 || scope == 3) && !llvm && flags &&& 1 != 0)) = true then
-          k { x with vc0 := vcJoin x.vc0 l0 }
-        else if ((scope == 2 || scope == 3) && !llvm) = true then k { x with pacq0 := vcJoin x.pacq0 l0 }
-        else k x else k x) := fun l0 x k hk =>
-    hble_ite (hble_ite ((hble_join_vc0 _ _).trans (hk _))
-      (hble_ite ((hble_pacq0 _ _).trans (hk _)) (hk _))) (hk _)
-  have hs_l1 : ∀ (l1 : VC) (x : HB) (k : HB → HB), (∀ y, HBLe y (k y)) →
-      HBLe x (if (!l1.isEmpty) = true then
-        if isAcq order = true then k { x with vc1 := vcJoin x.vc1 l1 }
-        else k { x with pacq1 := vcJoin x.pacq1 l1 } else k x) := fun l1 x k hk =>
-    hble_ite (hble_ite ((hble_join_vc1 _ _).trans (hk _)) ((hble_pacq1 _ _).trans (hk _))) (hk _)
-  have hs_t3 : ∀ (lt3 : VC) (x : HB) (k : HB → HB), (∀ y, HBLe y (k y)) →
-      HBLe x (if (!lt3.isEmpty) = true then
-        if (isAcq order && ((scope == 1 || scope == 2 || scope == 3) && !llvm && flags &&& 2 != 0)) = true then
-          k { x with tg3 := vcJoin x.tg3 lt3 }
-        else if ((scope == 1 || scope == 2 || scope == 3) && !llvm) = true then k { x with tgP3 := vcJoin x.tgP3 lt3 }
-        else k x else k x) := fun lt3 x k hk =>
-    hble_ite (hble_ite ((hble_join_tg3 _ _).trans (hk _))
-      (hble_ite ((hble_tgP3 _ _).trans (hk _)) (hk _))) (hk _)
-  have hs_t1 : ∀ (lt1 : VC) (x : HB) (k : HB → HB), (∀ y, HBLe y (k y)) →
-      HBLe x (if (!lt1.isEmpty) = true then
-        if (isAcq order && ((scope == 1 || scope == 2 || scope == 3) && !llvm && flags &&& 1 != 0)) = true then
-          k { x with tg1 := vcJoin x.tg1 lt1 }
-        else if ((scope == 1 || scope == 2 || scope == 3) && !llvm) = true then k { x with tgP1 := vcJoin x.tgP1 lt1 }
-        else k x else k x) := fun lt1 x k hk =>
-    hble_ite (hble_ite ((hble_join_tg1 _ _).trans (hk _))
-      (hble_ite ((hble_tgP1 _ _).trans (hk _)) (hk _))) (hk _)
-  have hs_tw : ∀ (ltw : VC) (x : HB),
-      HBLe x (if (!ltw.isEmpty) = true then
-        if (isAcq order && (scope == 1 || scope == 2 || scope == 3 || llvm)) = true then
-          { x with tgW := vcJoin x.tgW ltw }
-        else if (scope == 1 || scope == 2 || scope == 3 || llvm) = true then { x with tgPW := vcJoin x.tgPW ltw }
-        else x else x) := fun ltw x =>
-    hble_ite (hble_ite (hble_join_tgW _ _) (hble_ite (hble_tgPW _ _) (.refl _))) (.refl _)
+  have h3 : ∀ {c1 c2 c3 : Bool} {x a b : HB} {k : HB → HB},
+      HBLe x a → HBLe x b → (∀ y, HBLe y (k y)) →
+      HBLe x (if c1 then if c2 then k a else if c3 then k b else k x else k x) :=
+    fun ha hb hk => hble_ite (hble_ite (ha.trans (hk _)) (hble_ite (hb.trans (hk _)) (hk _))) (hk _)
+  have h2 : ∀ {c1 c2 : Bool} {x a b : HB} {k : HB → HB},
+      HBLe x a → HBLe x b → (∀ y, HBLe y (k y)) →
+      HBLe x (if c1 then if c2 then k a else k b else k x) :=
+    fun ha hb hk => hble_ite (hble_ite (ha.trans (hk _)) (hb.trans (hk _))) (hk _)
   cases (ak != .store)
   · exact .refl _
   · simp only [↓reduceIte]
-    cases ent? with
-    | none =>
-      cases tgEnt? with
-      | none => exact .refl _
-      | some e =>
-        obtain ⟨lt3, lt1, ltw⟩ := e
-        dsimp only [Id.run, pure, bind]
-        exact hs_t3 lt3 h0 _ (fun x => hs_t1 lt1 x _ (fun y => hs_tw ltw y))
-    | some e1 =>
-      obtain ⟨l0, l1, _⟩ := e1
-      cases tgEnt? with
-      | none =>
-        dsimp only [Id.run, pure, bind]
-        exact hs_l0 l0 h0 _ (fun x => hs_l1 l1 x id (fun _ => .refl _))
-      | some e2 =>
-        obtain ⟨lt3, lt1, ltw⟩ := e2
-        dsimp only [Id.run, pure, bind]
-        exact hs_l0 l0 h0 _ (fun x => hs_l1 l1 x _ (fun y => hs_t3 lt3 y _ (fun z => hs_t1 lt1 z _ (fun w => hs_tw ltw w))))
+    cases ent? <;> cases tgEnt?
+    · exact .refl _
+    · dsimp only [Id.run, pure, bind]
+      apply h3 (by hble_step_close) hble_of_eq; intro y
+      apply h3 (by hble_step_close) hble_of_eq; intro z
+      exact h3 (k := id) (by hble_step_close) hble_of_eq (fun _ => .refl _)
+    · dsimp only [Id.run, pure, bind]
+      apply h3 (by hble_step_close) hble_of_eq; intro y
+      exact h2 (k := id) (by hble_step_close) hble_of_eq (fun _ => .refl _)
+    · dsimp only [Id.run, pure, bind]
+      apply h3 (by hble_step_close) hble_of_eq; intro y
+      apply h2 (by hble_step_close) hble_of_eq; intro z
+      apply h3 (by hble_step_close) hble_of_eq; intro u
+      apply h3 (by hble_step_close) hble_of_eq; intro v
+      exact h3 (k := id) (by hble_step_close) hble_of_eq (fun _ => .refl _)
 
 /-- `St.syncAtomic` monotonically grows every thread's vector clocks (and preserves `S.tg`). -/
 theorem syncAtomic_hb_mono (S : St) (th : Nat) (k : Nat × Nat × Nat) (ak : AKind) (sem : RaceDet.Sem)
@@ -824,8 +535,7 @@ theorem syncAtomic_hb_mono (S : St) (th : Nat) (k : Nat × Nat × Nat) (ak : AKi
         { S1 with sync := S1.sync.insert k (e0, e1, some S1.tg),
                   syncTg := S1.syncTg.insert tgKey (et3, et1, etw),
                   hb := S1.hb.setIfInBounds th h } := rfl
-  rw [hst]
-  dsimp only
+  rw [hst]; dsimp only
   have hS1_tg : (if (ak != .store) = true then
       { S with aread := true, rf := match S.sync.get? k with
         | some (_, _, last) => if !isAcq order && last.any (· != S.tg) then S.rf.insert (S.tg, th) else S.rf
@@ -840,23 +550,16 @@ theorem syncAtomic_hb_mono (S : St) (th : Nat) (k : Nat × Nat × Nat) (ak : AKi
         | none => S.rf } else S) = S1 at hS1_tg hS1_hb ⊢
   have hle := syncAtomicAcqStep_mono order scope flags llvm ak (S.sync.get? k)
     (S.syncTg.get? (S.tg, k.2.1, k.2.2)) (S1.hb.getD th {})
-  cases (ak == .load)
-  · simp only [Bool.false_eq_true, ↓reduceIte, hS1_tg, hS1_hb, true_and]
+  have hset : ∀ h' : HB, HBLe (S.hb.getD th {}) h' →
+      HBLe (S.hb.getD j {}) ((S.hb.setIfInBounds th h').getD j {}) := fun h' hh' => by
     rw [array_getD_setIfInBounds]
     by_cases hc : th = j ∧ th < S.hb.size
-    · rcases hc with ⟨rfl, hlt⟩
-      simp only [hlt, and_self, ↓reduceIte]
-      rw [hS1_hb] at hle
-      exact hle.trans (hble_ite hble_of_eq (.refl _))
+    · rcases hc with ⟨rfl, hlt⟩; simp only [hlt, and_self, ↓reduceIte]; exact hh'
     · simp only [hc, ↓reduceIte]; exact .refl _
-  · simp only [↓reduceIte, hS1_tg, hS1_hb, true_and]
-    rw [array_getD_setIfInBounds]
-    by_cases hc : th = j ∧ th < S.hb.size
-    · rcases hc with ⟨rfl, hlt⟩
-      simp only [hlt, and_self, ↓reduceIte]
-      rw [hS1_hb] at hle
-      exact hle
-    · simp only [hc, ↓reduceIte]; exact .refl _
+  rw [hS1_hb] at hle
+  cases (ak == .load) <;> simp only [Bool.false_eq_true, ↓reduceIte, hS1_tg, hS1_hb, true_and]
+  · exact hset _ (hle.trans (hble_ite hble_of_eq (.refl _)))
+  · exact hset _ hle
 
 private theorem vc_fold_covers (get : Nat → VC) :
     ∀ (ths : List Nat) (init : VC) (k : Nat), k ∈ ths →
@@ -917,63 +620,28 @@ private theorem hb_modify_foldl (ths : List Nat) (lv : Nat) (J : VC) (hb : Array
     let f : HB → HB := fun h => if lv == 0 then { h with vc0 := J } else { h with vc1 := J }
     have hmod_sz : (hb.modify a f).size = hb.size := Array.size_modify
     have hmod_get : ∀ k, (hb.modify a f).getD k {} =
-        if a = k ∧ a < hb.size then f (hb.getD k {}) else hb.getD k {} := by
-      intro k
-      unfold Array.modify Array.modifyM Array.getD
-      by_cases ha : a < hb.size
-      · simp only [ha, ↓reduceDIte, Id.run, pure, bind, Array.size_set]
-        by_cases hk : k < hb.size
-        · simp only [hk, ↓reduceDIte]
-          by_cases he : a = k
-          · subst he; simp [Array.getElem_set_self, ha]
-          · simp [he, Array.getElem_set]
-        · have hne : a ≠ k := fun e => hk (e ▸ ha)
-          simp [hk, hne]
-      · simp [ha]
+        if a = k ∧ a < hb.size then f (hb.getD k {}) else hb.getD k {} :=
+      fun k => array_getD_modify hb a k f
     have hrec := ih (hb.modify a f)
     refine ⟨hrec.1.trans hmod_sz, ?_, ?_, ?_⟩
-    · have hmg := hmod_get j
-      have htg_f : (f (hb.getD j {})).tg3 = (hb.getD j {}).tg3 ∧
-          (f (hb.getD j {})).tg1 = (hb.getD j {}).tg1 ∧
-          (f (hb.getD j {})).tgW = (hb.getD j {}).tgW := by
-        dsimp only [f]; cases (lv == 0) <;> exact ⟨rfl, rfl, rfl⟩
-      have htg_m : ((hb.modify a f).getD j {}).tg3 = (hb.getD j {}).tg3 ∧
+    · have htg_m : ((hb.modify a f).getD j {}).tg3 = (hb.getD j {}).tg3 ∧
           ((hb.modify a f).getD j {}).tg1 = (hb.getD j {}).tg1 ∧
           ((hb.modify a f).getD j {}).tgW = (hb.getD j {}).tgW := by
-        rw [hmg]; split
-        · exact htg_f
-        · exact ⟨rfl, rfl, rfl⟩
+        rw [hmod_get j]; split <;> (try dsimp only [f]; try cases (lv == 0)) <;> exact ⟨rfl, rfl, rfl⟩
       exact ⟨hrec.2.1.1.trans htg_m.1, hrec.2.1.2.1.trans htg_m.2.1, hrec.2.1.2.2.trans htg_m.2.2⟩
     · intro ⟨hmem, hj⟩
       by_cases hrest : j ∈ rest
       · have hr := hrec.2.2.1 ⟨hrest, hmod_sz.symm ▸ hj⟩
-        cases hlv : (lv == 0)
-        · dsimp only [f] at hr
-          simp only [hlv, Bool.false_eq_true, ↓reduceIte] at hr ⊢
-          refine ⟨hr.1, hr.2.trans ?_⟩
-          have hmg := hmod_get j
-          dsimp only [f] at hmg
-          simp only [hlv, Bool.false_eq_true, ↓reduceIte] at hmg
-          rw [hmg]
-          split <;> rfl
-        · dsimp only [f] at hr
-          simp only [hlv, ↓reduceIte] at hr ⊢
-          refine ⟨hr.1, hr.2.trans ?_⟩
-          have hmg := hmod_get j
-          dsimp only [f] at hmg
-          simp only [hlv, ↓reduceIte] at hmg
-          rw [hmg]
-          split <;> rfl
+        have hmg := hmod_get j
+        cases hlv : (lv == 0) <;> simp only [f, hlv, Bool.false_eq_true, ↓reduceIte] at hr hmg ⊢ <;>
+          exact ⟨hr.1, hr.2.trans (by rw [hmg]; split <;> rfl)⟩
       · rcases List.mem_cons.1 hmem with rfl | h'
-        · rw [hrec.2.2.2 hrest, hmod_get j]
-          simp only [hj, and_self, ↓reduceIte, f]
-          cases (lv == 0) <;> simp
+        · rw [hrec.2.2.2 hrest, hmod_get j]; simp only [hj, and_self, ↓reduceIte, f]; cases (lv == 0) <;> simp
         · exact absurd h' hrest
     · intro hnot
       simp only [List.mem_cons, not_or] at hnot
       rw [hrec.2.2.2 hnot.2, hmod_get j]
-      have hne : ¬ (a = j ∧ a < hb.size) := fun h => hnot.1 h.1.symm
-      simp [hne]
+      simp [show ¬ (a = j ∧ a < hb.size) from fun h => hnot.1 h.1.symm]
 
 private def barrierLvStep (S0 : St) (ths : List Nat) (Sa : St) (lv : Nat) : St :=
   let get (j : Nat) (lv : Nat) : VC := let h := S0.hb.getD j {}; if lv == 0 then h.vc0 else h.vc1
@@ -997,44 +665,30 @@ private theorem barrierLvStep_spec (S0 Sa : St) (ths : List Nat) (lv j : Nat)
   generalize ths.foldl (fun J k => let v := (let h := S0.hb.getD k {}; if lv == 0 then h.vc0 else h.vc1); if v.isEmpty then J else vcJoin J v) {} = J at hJdef ⊢
   cases J.isEmpty
   · simp only [Bool.false_eq_true, ↓reduceIte]
+    have hget_oob : ∀ (k : Nat) (hge : ¬ k < Sa.hb.size),
+        (ths.foldl (fun hb i => hb.modify i fun h => if lv == 0 then { h with vc0 := J } else { h with vc1 := J }) Sa.hb).getD k {} = Sa.hb.getD k {} :=
+      fun k hge => by have hsz := (hb_modify_foldl ths lv J Sa.hb k).1; simp only [Array.getD, hsz, hge, ↓reduceDIte]
     refine ⟨trivial, trivial, trivial, trivial, ?_, ?_⟩
     · intro hlv0 k
-      have hf := hb_modify_foldl ths lv J Sa.hb k
-      dsimp only at hf
+      have hf := hb_modify_foldl ths lv J Sa.hb k; dsimp only at hf
       by_cases hk : k ∈ ths ∧ k < Sa.hb.size
-      · have hu := hf.2.2.1 hk
-        simp only [hlv0, ↓reduceIte] at hu ⊢
-        exact hu.2
-      · by_cases hmem : k ∈ ths
-        · have hge : ¬ k < Sa.hb.size := fun hlt => hk ⟨hmem, hlt⟩
-          have hsz := hf.1
-          simp only [Array.getD, hsz, hge, ↓reduceDIte]
-        · rw [hf.2.2.2 hmem]
-    · have hf := hb_modify_foldl ths lv J Sa.hb j
-      dsimp only at hf
+      · have hu := hf.2.2.1 hk; simp only [hlv0, ↓reduceIte] at hu ⊢; exact hu.2
+      · by_cases hlt : k < Sa.hb.size
+        · rw [hf.2.2.2 fun hm => hk ⟨hm, hlt⟩]
+        · rw [hget_oob k hlt]
+    · have hf := hb_modify_foldl ths lv J Sa.hb j; dsimp only at hf
       by_cases hj : j ∈ ths ∧ j < Sa.hb.size
-      · have hcov := hJdef j hj.1
-        have hupd := hf.2.2.1 hj
+      · have hcov := hJdef j hj.1; have hupd := hf.2.2.1 hj
         cases hlv0 : (lv == 0)
         · simp only [hlv0, Bool.false_eq_true, ↓reduceIte] at hupd hcov hf ⊢
-          have hne : (lv != 0) = true := by simp [bne, hlv0]
-          have hag := (hagree j).2 hne
-          exact ⟨by rw [hupd.2]; exact .refl _, by rw [hupd.1, hag]; exact hcov,
-            by rw [hf.2.1.1]; exact .refl _, by rw [hf.2.1.2.1]; exact .refl _,
-            by rw [hf.2.1.2.2]; exact .refl _⟩
+          exact ⟨by rw [hupd.2]; exact .refl _, by rw [hupd.1, (hagree j).2 (by simp [bne, hlv0])]; exact hcov,
+            by rw [hf.2.1.1]; exact .refl _, by rw [hf.2.1.2.1]; exact .refl _, by rw [hf.2.1.2.2]; exact .refl _⟩
         · simp only [hlv0, ↓reduceIte] at hupd hcov hf ⊢
-          have hag := (hagree j).1 hlv0
-          exact ⟨by rw [hupd.1, hag]; exact hcov, by rw [hupd.2]; exact .refl _,
-            by rw [hf.2.1.1]; exact .refl _, by rw [hf.2.1.2.1]; exact .refl _,
-            by rw [hf.2.1.2.2]; exact .refl _⟩
-      · by_cases hmem : j ∈ ths
-        · have hge : ¬ j < Sa.hb.size := fun hlt => hj ⟨hmem, hlt⟩
-          have hget0 : Sa.hb.getD j {} = {} := by simp only [Array.getD, hge, ↓reduceDIte]
-          have hsz := hf.1
-          have hget1 : (ths.foldl (fun hb k => hb.modify k fun h => if lv == 0 then { h with vc0 := J } else { h with vc1 := J }) Sa.hb).getD j {} = {} := by
-            simp only [Array.getD, hsz, hge, ↓reduceDIte]
-          rw [hget0, hget1]; exact .refl _
-        · rw [hf.2.2.2 hmem]; exact .refl _
+          exact ⟨by rw [hupd.1, (hagree j).1 hlv0]; exact hcov, by rw [hupd.2]; exact .refl _,
+            by rw [hf.2.1.1]; exact .refl _, by rw [hf.2.1.2.1]; exact .refl _, by rw [hf.2.1.2.2]; exact .refl _⟩
+      · by_cases hlt : j < Sa.hb.size
+        · rw [hf.2.2.2 fun hm => hj ⟨hm, hlt⟩]; exact .refl _
+        · rw [hget_oob j hlt]; exact .refl _
   · simp only [↓reduceIte]
     exact ⟨trivial, trivial, trivial, trivial, (fun _ _ => trivial), .refl _⟩
 
@@ -1078,124 +732,96 @@ theorem barrier_hb_mono (S : St) (flags : Nat) (hasSync : Bool) (ths : List Nat)
 /-! ## Benign-race rules and bridge to `AIRLean.BenignRaces` -/
 
 private theorem bit255_32 (k : Nat) (hk : k < 32) : (255#32).getLsbD k = decide (k < 8) := by
-  by_cases h8 : k < 8
-  · rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 by omega) with
-      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-  · rw [BitVec.getLsbD_ofNat]
-    have hlt : (255 : Nat).testBit k = false := Nat.testBit_lt_two_pow (by
-      have : 2 ^ 8 ≤ 2 ^ k := Nat.pow_le_pow_right (by omega) (by omega)
-      omega)
-    simp [hlt, h8]
+  rw [BitVec.getLsbD_ofNat]; simp only [hk, decide_true, Bool.true_and]
+  exact Nat.testBit_two_pow_sub_one (n := 8) (i := k)
 
-private def byteMask32 : Nat → UInt32
-  | 0 => 0xFF
-  | 1 => 0xFF00
-  | 2 => 0xFF0000
-  | _ => 0xFF000000
+private def byteMask32 (i : Nat) : UInt32 := (0xFF : UInt32) <<< (8 * i).toUInt32
 
-private def bitMask8 : Nat → UInt8
-  | 0 => 1
-  | 1 => 2
-  | 2 => 4
-  | _ => 8
+private def bitMask8 (i : Nat) : UInt8 := (1 : UInt8) <<< i.toUInt8
+
+private theorem getLsbD_byteMask32 (i : Nat) (hi : i < 4) (k : Nat) (hk : k < 32) :
+    (byteMask32 i).toBitVec.getLsbD k = decide (8 * i ≤ k ∧ k < 8 * i + 8) := by
+  have hmod : ((8 * i).toUInt32.toBitVec % 32).toNat = 8 * i := by
+    change (8 * i).toUInt32.toNat % 32 = 8 * i
+    simp [Nat.mod_eq_of_lt (show 8 * i < 2 ^ 32 by omega), Nat.mod_eq_of_lt (show 8 * i < 32 by omega)]
+  simp only [byteMask32, UInt32.toBitVec_shiftLeft, BitVec.shiftLeft_eq', BitVec.getLsbD_shiftLeft,
+    hmod, show (0xFF : UInt32).toBitVec = 255#32 from rfl]
+  by_cases hle : 8 * i ≤ k
+  · simp [hk, hle, bit255_32 (k - 8 * i) (by omega), show k - 8 * i < 8 ↔ k < 8 * i + 8 by omega]
+  · simp [hk, hle]
+
+private theorem getLsbD_bitMask8 (i : Fin 4) (k : Nat) (hk : k < 8) :
+    (bitMask8 i.val).toBitVec.getLsbD k = decide (k = i.val) := by
+  have hmod : (i.val.toUInt8.toBitVec % 8).toNat = i.val := by
+    change i.val.toUInt8.toNat % 8 = i.val
+    simp [Nat.mod_eq_of_lt (show i.val < 2 ^ 8 by omega), Nat.mod_eq_of_lt (show i.val < 8 by omega)]
+  simp only [bitMask8, UInt8.toBitVec_shiftLeft, BitVec.shiftLeft_eq', BitVec.getLsbD_shiftLeft,
+    hmod, UInt8.toBitVec_one, BitVec.getLsbD_ofNat]
+  by_cases hle : i.val ≤ k
+  · have htb : (1 : Nat).testBit (k - i.val) = decide (k = i.val) := by
+      have := @Nat.testBit_two_pow 0 (k - i.val); simp only [Nat.pow_zero] at this; rw [this]; grind
+    simp [hk, hle, show k - i.val < 8 by omega, htb]
+  · simp [hk, hle, show k ≠ i.val by omega]
 
 private theorem u32_byte_eq_iff_mask (x y : UInt32) (i : Fin 4) :
     (byte x i.val = byte y i.val) ↔ ((x ^^^ y) &&& byteMask32 i.val = 0) := by
   unfold byte
-  rcases i with ⟨v, hv⟩
-  have hcase : ∀ (sh : Nat) (msk : UInt32),
-      sh + 8 ≤ 32 →
-      (∀ k, k < 32 → msk.toBitVec.getLsbD k = decide (sh ≤ k ∧ k < sh + 8)) →
-      (((x >>> sh.toUInt32) &&& 0xFF = (y >>> sh.toUInt32) &&& 0xFF) ↔
-        ((x ^^^ y) &&& msk = 0)) := by
-    intro sh msk hsh hmsk
-    have hmod : (sh.toUInt32.toBitVec % 32).toNat = sh := by
-      have h1 : sh.toUInt32.toNat = sh := by simp [Nat.mod_eq_of_lt (by omega : sh < 2 ^ 32)]
-      change sh.toUInt32.toNat % 32 = sh
-      rw [h1, Nat.mod_eq_of_lt (by omega)]
-    constructor
-    · intro h
-      apply UInt32.toBitVec_inj.1; apply BitVec.eq_of_getLsbD_eq; intro k hk
-      simp only [UInt32.toBitVec_and, UInt32.toBitVec_xor, UInt32.toBitVec_zero,
-        BitVec.getLsbD_and, BitVec.getLsbD_xor, BitVec.getLsbD_zero, hmsk k hk]
-      by_cases hr : sh ≤ k ∧ k < sh + 8
-      · simp only [hr, and_self, decide_true, Bool.and_true]
-        have hk' := congrArg (fun z : UInt32 => z.toBitVec.getLsbD (k - sh)) h
-        simp only [UInt32.toBitVec_and, UInt32.toBitVec_shiftRight, BitVec.getLsbD_and,
-          BitVec.ushiftRight_eq', BitVec.getLsbD_ushiftRight,
-          show (0xFF : UInt32).toBitVec = 255#32 from rfl, hmod,
-          bit255_32 (k - sh) (by omega), show k - sh < 8 by omega, decide_true, Bool.and_true,
-          show sh + (k - sh) = k by omega] at hk'
-        simp [hk']
-      · simp [hr]
-    · intro h
-      apply UInt32.toBitVec_inj.1; apply BitVec.eq_of_getLsbD_eq; intro k hk
+  have hsh : 8 * i.val + 8 ≤ 32 := by omega
+  have hmod : ((8 * i.val).toUInt32.toBitVec % 32).toNat = 8 * i.val := by
+    change (8 * i.val).toUInt32.toNat % 32 = 8 * i.val
+    simp [Nat.mod_eq_of_lt (show 8 * i.val < 2 ^ 32 by omega), Nat.mod_eq_of_lt (show 8 * i.val < 32 by omega)]
+  constructor
+  · intro h
+    apply UInt32.toBitVec_inj.1; apply BitVec.eq_of_getLsbD_eq; intro k hk
+    simp only [UInt32.toBitVec_and, UInt32.toBitVec_xor, UInt32.toBitVec_zero,
+      BitVec.getLsbD_and, BitVec.getLsbD_xor, BitVec.getLsbD_zero, getLsbD_byteMask32 i.val i.isLt k hk]
+    by_cases hr : 8 * i.val ≤ k ∧ k < 8 * i.val + 8
+    · simp only [hr, and_self, decide_true, Bool.and_true]
+      have hk' := congrArg (fun z : UInt32 => z.toBitVec.getLsbD (k - 8 * i.val)) h
       simp only [UInt32.toBitVec_and, UInt32.toBitVec_shiftRight, BitVec.getLsbD_and,
         BitVec.ushiftRight_eq', BitVec.getLsbD_ushiftRight,
-        show (0xFF : UInt32).toBitVec = 255#32 from rfl, hmod, bit255_32 k hk]
-      by_cases h8 : k < 8
-      · simp only [h8, decide_true, Bool.and_true]
-        have hlt32 : sh + k < 32 := by omega
-        have hk' := congrArg (fun z : UInt32 => z.toBitVec.getLsbD (sh + k)) h
-        simp only [UInt32.toBitVec_and, UInt32.toBitVec_xor, UInt32.toBitVec_zero,
-          BitVec.getLsbD_and, BitVec.getLsbD_xor, BitVec.getLsbD_zero,
-          hmsk (sh + k) hlt32, show sh ≤ sh + k ∧ sh + k < sh + 8 by omega,
-          decide_true, Bool.and_true] at hk'
-        cases hx : x.toBitVec.getLsbD (sh + k) <;> cases hy : y.toBitVec.getLsbD (sh + k) <;> simp_all
-      · simp [h8]
-  rcases (show v = 0 ∨ v = 1 ∨ v = 2 ∨ v = 3 by omega) with rfl | rfl | rfl | rfl
-  · exact hcase 0 0xFF (by omega) fun k hk => by
-      rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨
-        k = 8 ∨ k = 9 ∨ k = 10 ∨ k = 11 ∨ k = 12 ∨ k = 13 ∨ k = 14 ∨ k = 15 ∨
-        k = 16 ∨ k = 17 ∨ k = 18 ∨ k = 19 ∨ k = 20 ∨ k = 21 ∨ k = 22 ∨ k = 23 ∨
-        k = 24 ∨ k = 25 ∨ k = 26 ∨ k = 27 ∨ k = 28 ∨ k = 29 ∨ k = 30 ∨ k = 31 by omega) with
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-  · exact hcase 8 0xFF00 (by omega) fun k hk => by
-      rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨
-        k = 8 ∨ k = 9 ∨ k = 10 ∨ k = 11 ∨ k = 12 ∨ k = 13 ∨ k = 14 ∨ k = 15 ∨
-        k = 16 ∨ k = 17 ∨ k = 18 ∨ k = 19 ∨ k = 20 ∨ k = 21 ∨ k = 22 ∨ k = 23 ∨
-        k = 24 ∨ k = 25 ∨ k = 26 ∨ k = 27 ∨ k = 28 ∨ k = 29 ∨ k = 30 ∨ k = 31 by omega) with
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-  · exact hcase 16 0xFF0000 (by omega) fun k hk => by
-      rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨
-        k = 8 ∨ k = 9 ∨ k = 10 ∨ k = 11 ∨ k = 12 ∨ k = 13 ∨ k = 14 ∨ k = 15 ∨
-        k = 16 ∨ k = 17 ∨ k = 18 ∨ k = 19 ∨ k = 20 ∨ k = 21 ∨ k = 22 ∨ k = 23 ∨
-        k = 24 ∨ k = 25 ∨ k = 26 ∨ k = 27 ∨ k = 28 ∨ k = 29 ∨ k = 30 ∨ k = 31 by omega) with
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-  · exact hcase 24 0xFF000000 (by omega) fun k hk => by
-      rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨
-        k = 8 ∨ k = 9 ∨ k = 10 ∨ k = 11 ∨ k = 12 ∨ k = 13 ∨ k = 14 ∨ k = 15 ∨
-        k = 16 ∨ k = 17 ∨ k = 18 ∨ k = 19 ∨ k = 20 ∨ k = 21 ∨ k = 22 ∨ k = 23 ∨
-        k = 24 ∨ k = 25 ∨ k = 26 ∨ k = 27 ∨ k = 28 ∨ k = 29 ∨ k = 30 ∨ k = 31 by omega) with
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+        show (0xFF : UInt32).toBitVec = 255#32 from rfl, hmod,
+        bit255_32 (k - 8 * i.val) (by omega), show k - 8 * i.val < 8 by omega, decide_true,
+        Bool.and_true, show 8 * i.val + (k - 8 * i.val) = k by omega] at hk'
+      simp [hk']
+    · simp [hr]
+  · intro h
+    apply UInt32.toBitVec_inj.1; apply BitVec.eq_of_getLsbD_eq; intro k hk
+    simp only [UInt32.toBitVec_and, UInt32.toBitVec_shiftRight, BitVec.getLsbD_and,
+      BitVec.ushiftRight_eq', BitVec.getLsbD_ushiftRight,
+      show (0xFF : UInt32).toBitVec = 255#32 from rfl, hmod, bit255_32 k hk]
+    by_cases h8 : k < 8
+    · simp only [h8, decide_true, Bool.and_true]
+      have hk' := congrArg (fun z : UInt32 => z.toBitVec.getLsbD (8 * i.val + k)) h
+      simp only [UInt32.toBitVec_and, UInt32.toBitVec_xor, UInt32.toBitVec_zero,
+        BitVec.getLsbD_and, BitVec.getLsbD_xor, BitVec.getLsbD_zero,
+        getLsbD_byteMask32 i.val i.isLt (8 * i.val + k) (by omega),
+        show 8 * i.val ≤ 8 * i.val + k ∧ 8 * i.val + k < 8 * i.val + 8 by omega] at hk'
+      grind
+    · simp [h8]
 
 private theorem bit_eq_getLsbD (x : UInt8) (i : Fin 4) :
     bit x i.val = x.toBitVec.getLsbD i.val := by
   unfold bit
-  rcases i with ⟨v, hv⟩
-  have h1 : ∀ (sh : Nat), sh < 4 →
-      ((x >>> sh.toUInt8) &&& 1 == 1) = x.toBitVec.getLsbD sh := by
-    intro sh hsh
-    have hmod : (sh.toUInt8.toBitVec % 8).toNat = sh := by
-      rcases (show sh = 0 ∨ sh = 1 ∨ sh = 2 ∨ sh = 3 by omega) with rfl | rfl | rfl | rfl <;> rfl
-    cases hx : x.toBitVec.getLsbD sh
-    · simp only [beq_eq_false_iff_ne]; intro heq
-      have := congrArg (fun z : UInt8 => z.toBitVec.getLsbD 0) heq
-      simp only [UInt8.toBitVec_and, UInt8.toBitVec_shiftRight, UInt8.toBitVec_one,
-        BitVec.getLsbD_and, BitVec.ushiftRight_eq', BitVec.getLsbD_ushiftRight, hmod,
-        Nat.add_zero, hx] at this
-      simp at this
-    · simp only [beq_iff_eq]
-      apply UInt8.toBitVec_inj.1; apply BitVec.eq_of_getLsbD_eq; intro k hk
-      simp only [UInt8.toBitVec_and, UInt8.toBitVec_shiftRight, UInt8.toBitVec_one,
-        BitVec.getLsbD_and, BitVec.ushiftRight_eq', BitVec.getLsbD_ushiftRight, hmod]
-      rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 by omega) with
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp [hx]
-  exact h1 v hv
+  have hmod : (i.val.toUInt8.toBitVec % 8).toNat = i.val := by
+    change i.val.toUInt8.toNat % 8 = i.val
+    simp [Nat.mod_eq_of_lt (show i.val < 2 ^ 8 by omega), Nat.mod_eq_of_lt (show i.val < 8 by omega)]
+  cases hx : x.toBitVec.getLsbD i.val
+  · simp only [beq_eq_false_iff_ne]; intro heq
+    have := congrArg (fun z : UInt8 => z.toBitVec.getLsbD 0) heq
+    simp only [UInt8.toBitVec_and, UInt8.toBitVec_shiftRight, UInt8.toBitVec_one,
+      BitVec.getLsbD_and, BitVec.ushiftRight_eq', BitVec.getLsbD_ushiftRight, hmod,
+      Nat.add_zero, hx] at this; simp at this
+  · simp only [beq_iff_eq]
+    apply UInt8.toBitVec_inj.1; apply BitVec.eq_of_getLsbD_eq; intro k hk
+    simp only [UInt8.toBitVec_and, UInt8.toBitVec_shiftRight, UInt8.toBitVec_one,
+      BitVec.getLsbD_and, BitVec.ushiftRight_eq', BitVec.getLsbD_ushiftRight, hmod,
+      BitVec.getLsbD_ofNat, hk, decide_true, Bool.true_and]
+    by_cases hk0 : k = 0
+    · subst hk0; simp [hx]
+    · have htb : (1 : Nat).testBit k = false := by
+        have := @Nat.testBit_two_pow 0 k; simp only [Nat.pow_zero] at this; rw [this]; simp [Ne.symm hk0]
+      simp [htb]
 
 private theorem bit_and_u8 (a b : UInt8) (i : Fin 4) :
     bit (a &&& b) i.val = (bit a i.val && bit b i.val) := by
@@ -1204,37 +830,17 @@ private theorem bit_and_u8 (a b : UInt8) (i : Fin 4) :
 private theorem mask_bit_eq_zero_iff (m : UInt8) (i : Fin 4) :
     (m &&& bitMask8 i.val = 0) ↔ bit m i.val = false := by
   rw [bit_eq_getLsbD]
-  rcases i with ⟨v, hv⟩
-  have h1 : ∀ (p : Nat) (msk : UInt8), p < 4 →
-      (∀ k, k < 8 → msk.toBitVec.getLsbD k = decide (k = p)) →
-      ((m &&& msk = 0) ↔ m.toBitVec.getLsbD p = false) := by
-    intro p msk hp hmsk
-    constructor
-    · intro hz
-      have := congrArg (fun z : UInt8 => z.toBitVec.getLsbD p) hz
-      simp only [UInt8.toBitVec_and, UInt8.toBitVec_zero, BitVec.getLsbD_and,
-        BitVec.getLsbD_zero, hmsk p (by omega), decide_true, Bool.and_true] at this
-      exact this
-    · intro hf
-      apply UInt8.toBitVec_inj.1; apply BitVec.eq_of_getLsbD_eq; intro k hk
-      simp only [UInt8.toBitVec_and, UInt8.toBitVec_zero, BitVec.getLsbD_and,
-        BitVec.getLsbD_zero, hmsk k hk]
-      by_cases e : k = p
-      · subst e; simp [hf]
-      · simp [e]
-  rcases (show v = 0 ∨ v = 1 ∨ v = 2 ∨ v = 3 by omega) with rfl | rfl | rfl | rfl
-  · exact h1 0 1 (by omega) fun k hk => by
-      rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 by omega) with
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-  · exact h1 1 2 (by omega) fun k hk => by
-      rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 by omega) with
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-  · exact h1 2 4 (by omega) fun k hk => by
-      rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 by omega) with
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-  · exact h1 3 8 (by omega) fun k hk => by
-      rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 by omega) with
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+  constructor
+  · intro hz
+    have := congrArg (fun z : UInt8 => z.toBitVec.getLsbD i.val) hz
+    simp only [UInt8.toBitVec_and, UInt8.toBitVec_zero, BitVec.getLsbD_and,
+      BitVec.getLsbD_zero, getLsbD_bitMask8 i i.val (by omega), decide_true, Bool.and_true] at this
+    exact this
+  · intro hf
+    apply UInt8.toBitVec_inj.1; apply BitVec.eq_of_getLsbD_eq; intro k hk
+    simp only [UInt8.toBitVec_and, UInt8.toBitVec_zero, BitVec.getLsbD_and,
+      BitVec.getLsbD_zero, getLsbD_bitMask8 i k hk]
+    by_cases e : k = i.val <;> simp [e, hf]
 
 /-- Exact byte-wise characterization of `RaceDet.sameValue`: both accesses are plain writes, and
 on every byte `i : Fin 4` covered by both masks their snapshots agree. -/
@@ -1243,44 +849,31 @@ theorem sameValue_iff (r : RaceDet.Rec) (mask : UInt8) (a : Access) (snap : UInt
       a.write = true ∧ r.write = true ∧ a.atomic = false ∧ r.atomic = false ∧
       ∀ i : Fin 4, bit r.mask i.val = true → bit mask i.val = true →
         byte snap i.val = byte r.snap i.val := by
+  have hlane : ∀ i : Fin 4,
+      ((r.mask &&& mask) &&& bitMask8 i.val = 0 ∨ (snap ^^^ r.snap) &&& byteMask32 i.val = 0) ↔
+      (bit r.mask i.val = true → bit mask i.val = true → byte snap i.val = byte r.snap i.val) := by
+    intro i
+    rw [mask_bit_eq_zero_iff, ← u32_byte_eq_iff_mask, bit_and_u8]
+    cases bit r.mask i.val <;> cases bit mask i.val <;> simp
   unfold sameValue
   simp only [Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_true, beq_iff_eq]
-  have hm0 : ((r.mask &&& mask) &&& 1 = 0) ↔ bit (r.mask &&& mask) 0 = false :=
-    mask_bit_eq_zero_iff (r.mask &&& mask) (0 : Fin 4)
-  have hm1 : ((r.mask &&& mask) &&& 2 = 0) ↔ bit (r.mask &&& mask) 1 = false :=
-    mask_bit_eq_zero_iff (r.mask &&& mask) (1 : Fin 4)
-  have hm2 : ((r.mask &&& mask) &&& 4 = 0) ↔ bit (r.mask &&& mask) 2 = false :=
-    mask_bit_eq_zero_iff (r.mask &&& mask) (2 : Fin 4)
-  have hm3 : ((r.mask &&& mask) &&& 8 = 0) ↔ bit (r.mask &&& mask) 3 = false :=
-    mask_bit_eq_zero_iff (r.mask &&& mask) (3 : Fin 4)
-  have hd0 : ((snap ^^^ r.snap) &&& 0xFF = 0) ↔ byte snap 0 = byte r.snap 0 :=
-    (u32_byte_eq_iff_mask snap r.snap (0 : Fin 4)).symm
-  have hd1 : ((snap ^^^ r.snap) &&& 0xFF00 = 0) ↔ byte snap 1 = byte r.snap 1 :=
-    (u32_byte_eq_iff_mask snap r.snap (1 : Fin 4)).symm
-  have hd2 : ((snap ^^^ r.snap) &&& 0xFF0000 = 0) ↔ byte snap 2 = byte r.snap 2 :=
-    (u32_byte_eq_iff_mask snap r.snap (2 : Fin 4)).symm
-  have hd3 : ((snap ^^^ r.snap) &&& 0xFF000000 = 0) ↔ byte snap 3 = byte r.snap 3 :=
-    (u32_byte_eq_iff_mask snap r.snap (3 : Fin 4)).symm
-  rw [hm0, hm1, hm2, hm3, hd0, hd1, hd2, hd3]
+  change ((((a.write = true ∧ r.write = true) ∧ a.atomic = false) ∧ r.atomic = false) ∧
+    ((((r.mask &&& mask) &&& bitMask8 0 = 0 ∨ (snap ^^^ r.snap) &&& byteMask32 0 = 0) ∧
+      ((r.mask &&& mask) &&& bitMask8 1 = 0 ∨ (snap ^^^ r.snap) &&& byteMask32 1 = 0)) ∧
+      ((r.mask &&& mask) &&& bitMask8 2 = 0 ∨ (snap ^^^ r.snap) &&& byteMask32 2 = 0)) ∧
+      ((r.mask &&& mask) &&& bitMask8 3 = 0 ∨ (snap ^^^ r.snap) &&& byteMask32 3 = 0)) ↔ _
+  rw [hlane ⟨0, by omega⟩, hlane ⟨1, by omega⟩, hlane ⟨2, by omega⟩, hlane ⟨3, by omega⟩]
   constructor
   · rintro ⟨⟨⟨⟨haw, hrw⟩, haa⟩, hra⟩, ⟨⟨⟨h0, h1⟩, h2⟩, h3⟩⟩
-    refine ⟨haw, hrw, haa, hra, fun i hr hm => ?_⟩
-    have hboth : bit (r.mask &&& mask) i.val = true := by rw [bit_and_u8, hr, hm]; rfl
-    rcases i with ⟨v, hv⟩
-    rcases (show v = 0 ∨ v = 1 ∨ v = 2 ∨ v = 3 by omega) with rfl | rfl | rfl | rfl
-    · exact h0.resolve_left (by simp [hboth])
-    · exact h1.resolve_left (by simp [hboth])
-    · exact h2.resolve_left (by simp [hboth])
-    · exact h3.resolve_left (by simp [hboth])
+    exact ⟨haw, hrw, haa, hra, fun ⟨v, hv⟩ => by
+      rcases (show v = 0 ∨ v = 1 ∨ v = 2 ∨ v = 3 by omega) with rfl | rfl | rfl | rfl
+      · exact h0
+      · exact h1
+      · exact h2
+      · exact h3⟩
   · rintro ⟨haw, hrw, haa, hra, hall⟩
-    have hfor : ∀ i : Fin 4, bit (r.mask &&& mask) i.val = false ∨ byte snap i.val = byte r.snap i.val := by
-      intro i
-      cases hb : bit (r.mask &&& mask) i.val
-      · exact .inl rfl
-      · rw [bit_and_u8, Bool.and_eq_true] at hb
-        exact .inr (hall i hb.1 hb.2)
     exact ⟨⟨⟨⟨haw, hrw⟩, haa⟩, hra⟩,
-      ⟨⟨⟨hfor ⟨0, by omega⟩, hfor ⟨1, by omega⟩⟩, hfor ⟨2, by omega⟩⟩, hfor ⟨3, by omega⟩⟩⟩
+      ⟨⟨⟨hall ⟨0, by omega⟩, hall ⟨1, by omega⟩⟩, hall ⟨2, by omega⟩⟩, hall ⟨3, by omega⟩⟩⟩
 
 /-- The exact 4-byte snapshot merge performed by `recWord` when updating a thread's same-epoch
 write record (`RaceDet.lean` lines 788-793). -/
@@ -1297,18 +890,33 @@ private theorem u32_byte_lane_mask (a0 a1 a2 a3 : UInt32) (i : Fin 4) :
       | 1 => byte a1 1
       | 2 => byte a2 2
       | _ => byte a3 3 := by
+  have hm0 : (0xFF : UInt32) = byteMask32 0 := rfl
+  have hm1 : (0xFF00 : UInt32) = byteMask32 1 := rfl
+  have hm2 : (0xFF0000 : UInt32) = byteMask32 2 := rfl
+  have hm3 : (0xFF000000 : UInt32) = byteMask32 3 := rfl
+  rw [hm0, hm1, hm2, hm3]
   unfold byte
+  have hsh : ∀ (v : Nat), v < 4 → ((8 * v).toUInt32.toBitVec % 32).toNat = 8 * v := fun v hv => by
+    change (8 * v).toUInt32.toNat % 32 = 8 * v
+    simp [Nat.mod_eq_of_lt (show 8 * v < 2 ^ 32 by omega), Nat.mod_eq_of_lt (show 8 * v < 32 by omega)]
+  have hbm : ∀ (j v k : Nat), j < 4 → v < 4 → k < 8 →
+      (byteMask32 j).toBitVec.getLsbD (8 * v + k) = decide (j = v) := fun j v k hj hv hk => by
+    rw [getLsbD_byteMask32 j hj (8 * v + k) (by omega)]
+    exact Bool.eq_iff_iff.2 (by simp only [decide_eq_true_eq]; omega)
   rcases i with ⟨v, hv⟩
   rcases (show v = 0 ∨ v = 1 ∨ v = 2 ∨ v = 3 by omega) with rfl | rfl | rfl | rfl <;> (
     apply UInt32.toBitVec_inj.1; apply BitVec.eq_of_getLsbD_eq; intro k hk
     simp only [UInt32.toBitVec_and, UInt32.toBitVec_or, UInt32.toBitVec_shiftRight,
       BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.ushiftRight_eq', BitVec.getLsbD_ushiftRight,
-      show (0xFF : UInt32).toBitVec = 255#32 from rfl, bit255_32 k hk]
+      show (0xFF : UInt32).toBitVec = 255#32 from rfl, bit255_32 k hk, hsh _ (by omega)]
     by_cases h8 : k < 8
-    · rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 by omega) with
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        (cases a0.toBitVec.getLsbD _ <;> cases a1.toBitVec.getLsbD _ <;>
-         cases a2.toBitVec.getLsbD _ <;> cases a3.toBitVec.getLsbD _ <;> decide)
+    · simp only [h8, decide_true, Bool.and_true]
+      have h0 := hbm 0 _ k (by omega) (by omega) h8
+      have h1 := hbm 1 _ k (by omega) (by omega) h8
+      have h2 := hbm 2 _ k (by omega) (by omega) h8
+      have h3 := hbm 3 _ k (by omega) (by omega) h8
+      simp only [Nat.mul_zero, Nat.zero_add] at h0 h1 h2 h3 ⊢
+      simp [h0, h1, h2, h3]
     · simp [h8])
 
 /-- Byte `i` of `recWord`'s merged snapshot (`mergeSnap (mmask &&& ~~~mask) msnap snap`) keeps the
@@ -1318,36 +926,23 @@ theorem byte_mergeSnap (mmask mask : UInt8) (msnap snap : UInt32) (i : Fin 4) :
     byte (mergeSnap (mmask &&& ~~~mask) msnap snap) i.val =
       if bit mmask i.val && !bit mask i.val then byte msnap i.val else byte snap i.val := by
   unfold mergeSnap
-  have h1 : ∀ (c : Bool) (x y m : UInt32), (if c then x &&& m else y &&& m) = (if c then x else y) &&& m := by
-    intro c x y m; cases c <;> rfl
+  have h1 : ∀ (c : Bool) (x y m : UInt32), (if c then x &&& m else y &&& m) = (if c then x else y) &&& m :=
+    fun c _ _ _ => by cases c <;> rfl
   rw [h1, h1, h1, h1, u32_byte_lane_mask]
   have hold : ∀ j : Fin 4,
-      (((mmask &&& ~~~mask) &&& bitMask8 j.val) != 0) =
-        (bit mmask j.val && !bit mask j.val) := by
+      (((mmask &&& ~~~mask) &&& bitMask8 j.val) != 0) = (bit mmask j.val && !bit mask j.val) := by
     intro j
-    have hbit : bit (mmask &&& ~~~mask) j.val = (bit mmask j.val && !bit mask j.val) := by
-      rw [bit_eq_getLsbD, bit_eq_getLsbD, bit_eq_getLsbD, UInt8.toBitVec_and, UInt8.toBitVec_not,
-        BitVec.getLsbD_and, BitVec.getLsbD_not]
-      have hj8 : j.val < 8 := by omega
-      simp [hj8]
-    rw [← hbit]
-    cases hb : bit (mmask &&& ~~~mask) j.val
-    · have hz := (mask_bit_eq_zero_iff (mmask &&& ~~~mask) j).2 hb
-      simp [hz]
-    · apply bne_iff_ne.2
-      intro hz
-      have hf := (mask_bit_eq_zero_iff (mmask &&& ~~~mask) j).1 hz
-      rw [hb] at hf; cases hf
+    apply Bool.eq_iff_iff.2
+    rw [bne_iff_ne, ne_eq, mask_bit_eq_zero_iff, bit_eq_getLsbD, bit_eq_getLsbD, bit_eq_getLsbD,
+      UInt8.toBitVec_and, UInt8.toBitVec_not, BitVec.getLsbD_and, BitVec.getLsbD_not]
+    simp [show j.val < 8 by omega]
+  have h0 : ((mmask &&& ~~~mask) &&& 1 != 0) = (bit mmask 0 && !bit mask 0) := hold ⟨0, by omega⟩
+  have h1' : ((mmask &&& ~~~mask) &&& 2 != 0) = (bit mmask 1 && !bit mask 1) := hold ⟨1, by omega⟩
+  have h2 : ((mmask &&& ~~~mask) &&& 4 != 0) = (bit mmask 2 && !bit mask 2) := hold ⟨2, by omega⟩
+  have h3 : ((mmask &&& ~~~mask) &&& 8 != 0) = (bit mmask 3 && !bit mask 3) := hold ⟨3, by omega⟩
   rcases i with ⟨v, hv⟩
-  rcases (show v = 0 ∨ v = 1 ∨ v = 2 ∨ v = 3 by omega) with rfl | rfl | rfl | rfl
-  · have h : ((mmask &&& ~~~mask) &&& 1 != 0) = (bit mmask 0 && !bit mask 0) := hold (0 : Fin 4)
-    dsimp only; rw [h]; cases (bit mmask 0 && !bit mask 0) <;> rfl
-  · have h : ((mmask &&& ~~~mask) &&& 2 != 0) = (bit mmask 1 && !bit mask 1) := hold (1 : Fin 4)
-    dsimp only; rw [h]; cases (bit mmask 1 && !bit mask 1) <;> rfl
-  · have h : ((mmask &&& ~~~mask) &&& 4 != 0) = (bit mmask 2 && !bit mask 2) := hold (2 : Fin 4)
-    dsimp only; rw [h]; cases (bit mmask 2 && !bit mask 2) <;> rfl
-  · have h : ((mmask &&& ~~~mask) &&& 8 != 0) = (bit mmask 3 && !bit mask 3) := hold (3 : Fin 4)
-    dsimp only; rw [h]; cases (bit mmask 3 && !bit mask 3) <;> rfl
+  rcases (show v = 0 ∨ v = 1 ∨ v = 2 ∨ v = 3 by omega) with rfl | rfl | rfl | rfl <;>
+    (simp only [h0, h1', h2, h3]; split <;> rfl)
 
 /-- Byte-level view of a `RaceDet.Rec` as a `BenignRaces.Rec (Fin 4) UInt32`. -/
 def toBenignRec (r : RaceDet.Rec) : BenignRaces.Rec (Fin 4) UInt32 where
@@ -1424,75 +1019,42 @@ private def flushByteStep (r : RaceDet.Rec) (i : Nat) (acc : Array (Option UInt3
     | none => (acc.1.set! i (some (byte r.snap i)), acc.2)
   else acc
 
+private def flushWordStep (r : RaceDet.Rec) (s : Array (Option UInt32) × Bool) :
+    Array (Option UInt32) × Bool :=
+  [0, 1, 2, 3].foldl (fun acc k => flushByteStep r k acc) s
+
 private theorem flushStep_unfold (epoch tg : Nat) (last : Array (Option UInt32)) (n : Nat)
     (same : Bool) (r : RaceDet.Rec) :
     flushStep epoch tg (last, n, same) r =
       if r.write && !r.atomic && r.epoch == epoch && r.tg == tg then
-        let res := flushByteStep r 3 (flushByteStep r 2 (flushByteStep r 1 (flushByteStep r 0 (last, same))))
+        let res := flushWordStep r (last, same)
         (res.1, n + 1, res.2)
       else (last, n, same) := by
   unfold flushStep
   by_cases hm : (r.write && !r.atomic && r.epoch == epoch && r.tg == tg) = true
-  · simp only [hm, ↓reduceIte]
-    have hbody : ∀ (i : Nat) (acc : Array (Option UInt32) × Bool),
+  · simp only [hm, ↓reduceIte, flushWordStep, Id.run, pure, bind]
+    have hstep : ∀ (i : Nat) (acc : Array (Option UInt32) × Bool),
         (if bit r.mask i = true then
           match acc.1[i]! with
           | some x => if (x != byte r.snap i) = true then ForInStep.yield (acc.1, false) else ForInStep.yield acc
           | none => ForInStep.yield (acc.1.set! i (some (byte r.snap i)), acc.2)
-        else ForInStep.yield acc) = ForInStep.yield (flushByteStep r i acc) := by
-      intro i acc
-      unfold flushByteStep
-      by_cases hb : bit r.mask i = true
+        else ForInStep.yield acc) = ForInStep.yield (flushByteStep r i acc) := fun i acc => by
+      unfold flushByteStep; by_cases hb : bit r.mask i = true
       · simp only [hb, ↓reduceIte]
         cases acc.1[i]! with
         | none => rfl
         | some x => by_cases hx : (x != byte r.snap i) = true <;> simp [hx]
       · simp [hb]
-    have hforIn :
-        (forIn [:4] (last, same) (fun i __s =>
-          if bit r.mask i = true then
-            match __s.1[i]! with
-            | some x => if (x != byte r.snap i) = true then pure (ForInStep.yield (__s.1, false))
-                        else pure (ForInStep.yield (__s.1, __s.2))
-            | none => pure (ForInStep.yield (__s.1.set! i (some (byte r.snap i)), __s.2))
-          else pure (ForInStep.yield (__s.1, __s.2))) : Id (Array (Option UInt32) × Bool)) =
-        (forIn [:4] (last, same) (fun i __s => pure (ForInStep.yield (flushByteStep r i __s)))) := by
-      congr 1; funext i __s; exact hbody i __s
-    have hfor : (Id.run do
-        let mut last : Array (Option UInt32) := last
-        let mut same := same
-        for i in [0:4] do
-          if bit r.mask i then
-            match last[i]! with
-            | some x => if x != byte r.snap i then same := false
-            | none => last := last.set! i (some (byte r.snap i))
-        return (last, n + 1, same)) =
-      (let res := Id.run do
-        let mut s := (last, same)
-        for i in [0:4] do
-          s := flushByteStep r i s
-        return s
-       (res.1, n + 1, res.2)) := by
-      dsimp only [Id.run, pure, bind]
-      have hforIn' :
-          (forIn (m := Id) [:4] (last, same) fun i __s =>
-            if bit r.mask i = true then
-              match __s.1[i]! with
-              | some x => if (x != byte r.snap i) = true then ForInStep.yield (__s.1, false)
-                          else ForInStep.yield (__s.1, __s.2)
-              | none => ForInStep.yield (__s.1.set! i (some (byte r.snap i)), __s.2)
-            else ForInStep.yield (__s.1, __s.2)) =
-          (forIn (m := Id) [:4] (last, same) fun i __s => ForInStep.yield (flushByteStep r i __s)) := hforIn
-      rw [hforIn']
-    rw [hfor]
-    have hfold : ∀ (s : Array (Option UInt32) × Bool),
-        (Id.run do
-          let mut s := s
-          for i in [0:4] do
-            s := flushByteStep r i s
-          return s) = flushByteStep r 3 (flushByteStep r 2 (flushByteStep r 1 (flushByteStep r 0 s))) := by
-      intro s; simp [Id.run, List.range']; rfl
-    rw [hfold]
+    have hforIn : (forIn (m := Id) [:4] (last, same) fun i __s =>
+        if bit r.mask i = true then
+          match __s.1[i]! with
+          | some x => if (x != byte r.snap i) = true then ForInStep.yield (__s.1, false)
+                      else ForInStep.yield (__s.1, __s.2)
+          | none => ForInStep.yield (__s.1.set! i (some (byte r.snap i)), __s.2)
+        else ForInStep.yield (__s.1, __s.2)) =
+      (forIn (m := Id) [:4] (last, same) fun i __s => ForInStep.yield (flushByteStep r i __s)) := by
+      congr 1; funext i __s; exact hstep i __s
+    rw [hforIn]; simp [List.range', bind, pure]
   · simp [hm]
 
 private theorem array_getBang_setBang {α : Type} [Inhabited α] (a : Array α) (k j : Nat) (v : α)
@@ -1502,8 +1064,7 @@ private theorem array_getBang_setBang {α : Type} [Inhabited α] (a : Array α) 
   rw [array_getD_setIfInBounds]
   by_cases e : k = j
   · subst e; simp [hk]
-  · have hne : ¬ (k = j ∧ k < a.size) := fun h => e h.1
-    simp [e, hne]
+  · simp [e]
 
 private theorem flushByteStep_spec (r : RaceDet.Rec) (k : Nat) (hk : k < 4)
     (last : Array (Option UInt32)) (hsz : last.size = 4) (same : Bool) :
@@ -1541,6 +1102,31 @@ private theorem flushByteStep_spec (r : RaceDet.Rec) (k : Nat) (hk : k < 4)
           (fun _ _ => by rw [hget, heq]), (fun _ _ v hv => (Option.some.inj hv).symm.trans heq)⟩
   · simp [hb, hsz]
 
+private theorem flushWordStep_spec (r : RaceDet.Rec) (last : Array (Option UInt32))
+    (hsz : last.size = 4) (same : Bool) :
+    let res := flushWordStep r (last, same)
+    res.1.size = 4 ∧ (res.2 = true → same = true) ∧
+    (∀ i : Fin 4, ∀ v, last[i.val]! = some v → res.1[i.val]! = some v) ∧
+    (res.2 = true → ∀ i : Fin 4, bit r.mask i.val = true → res.1[i.val]! = some (byte r.snap i.val)) := by
+  suffices h : ∀ (ks : List Nat) (s : Array (Option UInt32) × Bool),
+      (∀ k ∈ ks, k < 4) → s.1.size = 4 →
+      let res := ks.foldl (fun acc k => flushByteStep r k acc) s
+      res.1.size = 4 ∧ (res.2 = true → s.2 = true) ∧
+      (∀ i : Fin 4, ∀ v, s.1[i.val]! = some v → res.1[i.val]! = some v) ∧
+      (res.2 = true → ∀ i : Fin 4, i.val ∈ ks → bit r.mask i.val = true → res.1[i.val]! = some (byte r.snap i.val)) by
+    obtain ⟨h1, h2, h3, h4⟩ := h [0, 1, 2, 3] (last, same) (by decide) hsz
+    exact ⟨h1, h2, h3, fun hs i hb => h4 hs i (by rcases i with ⟨v, hv⟩; simp; omega) hb⟩
+  intro ks; induction ks with
+  | nil => intro s _ hs; exact ⟨hs, id, fun _ _ hv => hv, fun _ _ hm => nomatch hm⟩
+  | cons k ks ih =>
+    intro s hks hs; simp only [List.foldl_cons]
+    have hb := flushByteStep_spec r k (hks k (List.Mem.head _)) s.1 hs s.2
+    obtain ⟨h1, h2, h3, h4⟩ := ih _ (fun x hx => hks x (List.Mem.tail _ hx)) hb.1
+    refine ⟨h1, fun hs' => hb.2.1 (h2 hs'), fun i v hv => h3 i v (hb.2.2.2.1 i v hv), fun hs' i hm hbi => ?_⟩
+    rcases List.mem_cons.1 hm with heq | hmem
+    · exact h3 i _ (heq ▸ hb.2.2.2.2.1 (h2 hs') (heq ▸ hbi))
+    · exact h4 hs' i hmem hbi
+
 /-- When `St.flushWW`'s agreement fold finishes with `same = true`, every two matching plain-write
 records in `ent` agree byte-for-byte on every byte both masks cover. -/
 theorem flushWW_agree_implies_flushOK (epoch tg : Nat) (ent : WordSlot)
@@ -1554,7 +1140,7 @@ theorem flushWW_agree_implies_flushOK (epoch tg : Nat) (ent : WordSlot)
   suffices hinv : ∀ (l : List RaceDet.Rec) (last : Array (Option UInt32)) (n : Nat) (same : Bool),
       last.size = 4 →
       (l.foldl (flushStep epoch tg) (last, n, same)).2.2 = true →
-      (l.foldl (flushStep epoch tg) (last, n, same)).1.size = 4 ∧
+      same = true ∧ (l.foldl (flushStep epoch tg) (last, n, same)).1.size = 4 ∧
       (∀ i : Fin 4, ∀ v, last[i.val]! = some v →
         (l.foldl (flushStep epoch tg) (last, n, same)).1[i.val]! = some v) ∧
       (∀ r ∈ l, (r.write && !r.atomic && r.epoch == epoch && r.tg == tg) = true →
@@ -1562,82 +1148,26 @@ theorem flushWW_agree_implies_flushOK (epoch tg : Nat) (ent : WordSlot)
           (l.foldl (flushStep epoch tg) (last, n, same)).1[i.val]! = some (byte r.snap i.val)) by
     have hr := hinv ent.toArray.toList #[none, none, none, none] 0 true rfl h
     intro r1 hr1 r2 hr2 hm1 hm2 i hb1 hb2
-    have h1 := hr.2.2 r1 (Array.mem_toList_iff.2 hr1) hm1 i hb1
-    have h2 := hr.2.2 r2 (Array.mem_toList_iff.2 hr2) hm2 i hb2
-    rw [h1] at h2
-    exact Option.some.inj h2
-  intro l
-  induction l with
-  | nil =>
-    intro last n same hsz _
-    exact ⟨hsz, fun _ _ hv => hv, fun _ hm => nomatch hm⟩
+    have h1 := hr.2.2.2 r1 (Array.mem_toList_iff.2 hr1) hm1 i hb1
+    have h2 := hr.2.2.2 r2 (Array.mem_toList_iff.2 hr2) hm2 i hb2
+    rw [h1] at h2; exact Option.some.inj h2
+  intro l; induction l with
+  | nil => intro last n same hsz hs; exact ⟨hs, hsz, fun _ _ hv => hv, fun _ hm => nomatch hm⟩
   | cons r rest ih =>
     intro last n same hsz hs
-    simp only [List.foldl_cons] at hs ⊢
-    rw [flushStep_unfold] at hs ⊢
+    simp only [List.foldl_cons] at hs ⊢; rw [flushStep_unfold] at hs ⊢
     by_cases hmatch : (r.write && !r.atomic && r.epoch == epoch && r.tg == tg) = true
     · simp only [hmatch, ↓reduceIte] at hs ⊢
-      let s0 := flushByteStep r 0 (last, same)
-      let s1 := flushByteStep r 1 s0
-      let s2 := flushByteStep r 2 s1
-      let s3 := flushByteStep r 3 s2
-      have hb0 := flushByteStep_spec r 0 (by omega) last hsz same
-      have hb1 := flushByteStep_spec r 1 (by omega) s0.1 hb0.1 s0.2
-      have hb2 := flushByteStep_spec r 2 (by omega) s1.1 hb1.1 s1.2
-      have hb3 := flushByteStep_spec r 3 (by omega) s2.1 hb2.1 s2.2
-      have hrec := ih s3.1 (n + 1) s3.2 hb3.1 hs
-      have hstep_same : ∀ (xs : List RaceDet.Rec) (la : Array (Option UInt32)) (m : Nat),
-          la.size = 4 → (xs.foldl (flushStep epoch tg) (la, m, false)).2.2 = false := by
-        intro xs
-        induction xs with
-        | nil => intro _ _ _; rfl
-        | cons r' xs' ihx =>
-          intro la m hla
-          simp only [List.foldl_cons]
-          rw [flushStep_unfold]
-          split
-          · let t0 := flushByteStep r' 0 (la, false)
-            let t1 := flushByteStep r' 1 t0
-            let t2 := flushByteStep r' 2 t1
-            let t3 := flushByteStep r' 3 t2
-            have p0 := flushByteStep_spec r' 0 (by omega) la hla false
-            have p1 := flushByteStep_spec r' 1 (by omega) t0.1 p0.1 t0.2
-            have p2 := flushByteStep_spec r' 2 (by omega) t1.1 p1.1 t1.2
-            have p3 := flushByteStep_spec r' 3 (by omega) t2.1 p2.1 t2.2
-            have hf : t3.2 = false := by
-              cases ht : t3.2
-              · rfl
-              · exact absurd (p0.2.1 (p1.2.1 (p2.2.1 (p3.2.1 ht)))) (by decide)
-            change (xs'.foldl (flushStep epoch tg) (t3.1, m + 1, t3.2)).2.2 = false
-            rw [hf]; exact ihx t3.1 (m + 1) p3.1
-          · exact ihx la m hla
-      have hs3 : s3.2 = true := by
-        cases hq : s3.2
-        · change (rest.foldl (flushStep epoch tg) (s3.1, n + 1, s3.2)).2.2 = true at hs
-          rw [hq, hstep_same rest s3.1 (n + 1) hb3.1] at hs; cases hs
-        · rfl
-      have hs2 := hb3.2.1 hs3
-      have hs1 := hb2.2.1 hs2
-      have hs0 := hb1.2.1 hs1
-      refine ⟨hrec.1, ?_, ?_⟩
-      · intro i v hv
-        exact hrec.2.1 i v (hb3.2.2.2.1 i v (hb2.2.2.2.1 i v (hb1.2.2.2.1 i v (hb0.2.2.2.1 i v hv))))
-      · intro r' hr' hm' i hbi
-        rcases List.mem_cons.1 hr' with rfl | hr'
-        · apply hrec.2.1 i (byte r'.snap i.val)
-          rcases i with ⟨v, hv⟩
-          rcases (show v = 0 ∨ v = 1 ∨ v = 2 ∨ v = 3 by omega) with rfl | rfl | rfl | rfl
-          · exact hb3.2.2.2.1 ⟨0, by omega⟩ _ (hb2.2.2.2.1 ⟨0, by omega⟩ _ (hb1.2.2.2.1 ⟨0, by omega⟩ _ (hb0.2.2.2.2.1 hs0 hbi)))
-          · exact hb3.2.2.2.1 ⟨1, by omega⟩ _ (hb2.2.2.2.1 ⟨1, by omega⟩ _ (hb1.2.2.2.2.1 hs1 hbi))
-          · exact hb3.2.2.2.1 ⟨2, by omega⟩ _ (hb2.2.2.2.2.1 hs2 hbi)
-          · exact hb3.2.2.2.2.1 hs3 hbi
-        · exact hrec.2.2 r' hr' hm' i hbi
-    · simp only [hmatch, ↓reduceIte] at hs ⊢
-      have hrec := ih last n same hsz hs
-      refine ⟨hrec.1, hrec.2.1, fun r' hr' hm' i hbi => ?_⟩
+      have hw := flushWordStep_spec r last hsz same
+      obtain ⟨hs3, hsz', hpres, hall⟩ := ih _ (n + 1) _ hw.1 hs
+      refine ⟨hw.2.1 hs3, hsz', fun i v hv => hpres i v (hw.2.2.1 i v hv), fun r' hr' hm' i hbi => ?_⟩
       rcases List.mem_cons.1 hr' with rfl | hr'
-      · exact absurd hm' hmatch
-      · exact hrec.2.2 r' hr' hm' i hbi
+      · exact hpres i _ (hw.2.2.2 hs3 i hbi)
+      · exact hall r' hr' hm' i hbi
+    · simp only [hmatch] at hs ⊢
+      obtain ⟨hs', hsz', hpres, hall⟩ := ih last n same hsz hs
+      exact ⟨hs', hsz', hpres, fun r' hr' hm' i hbi =>
+        (List.mem_cons.1 hr').elim (fun e => absurd (e ▸ hm') hmatch) (fun hr' => hall r' hr' hm' i hbi)⟩
 
 /-- **End-to-end soundness of `St.flushWW`'s benign-race rule.** When `flushWW` sees a complete
 (uncapped) word slot whose matching plain-write records correspond to `BenignRaces.recNew` for
@@ -1681,7 +1211,7 @@ theorem pairwise_sameValue_sound (m0 : Fin 4 → UInt32)
         (∀ i : Fin 4, byte snap i.val = e.val i) →
         sameValue r mask a snap = true)
     (hrep : ∀ (e : BenignRaces.Ev Nat (Fin 4) UInt32) (r : BenignRaces.Rec (Fin 4) UInt32),
-      ∃ (rr : RaceDet.Rec) (mask : UInt8) (snap : UInt32) (a : Access),
+      ∃ (rr : RaceDet.Rec) (mask : UInt8) (snap : UInt32) (_a : Access),
         toBenignRec rr = r ∧
         (∀ i : Fin 4, bit mask i.val = e.W i) ∧
         (∀ i : Fin 4, byte snap i.val = e.val i))
@@ -1736,60 +1266,13 @@ theorem info_benign_same_not_aread {i : RaceDet.Info} (h : i.benign = true)
   · rcases ht with h1 | h1 <;> rw [h1] at hdf <;> cases hdf
   · cases hsf : i.suffix <;> simp [hsf] at hwb hsuf
 
-/-- `conflict` never marks a benign race DEFINITE. -/
-theorem conflict_benign_not_definite {C : Cfg} {S S' : St} {space alloc w : Nat}
-    {r : RaceDet.Rec} {a : Access} {mask : UInt8} {snap : UInt32} {full : Bool} {o : Out}
-    (h : conflict C S space alloc w r a mask snap full = .ok (S', some o))
-    (hb : o.info.benign = true) : o.definite = false := by
-  unfold conflict at h
-  dsimp only at h
-  split at h
-  · generalize (if space == 3 && r.epoch == S.epoch then { S with raced := S.raced.insert (key alloc w) } else S) = S1 at h
-    split at h
-    · generalize (if space == 3 then S1.mep3 else if space == 1 then S1.mep1 else 0) = mep at h
-      by_cases hmf : ((C.strict && r.mep == mep) && (if C.usesAtomics then S.hbLevel space r a.th else none) != some 0) = true
-      · simp only [hmf, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-        obtain ⟨_, rfl⟩ := h; rfl
-      · simp only [hmf, Bool.false_eq_true, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; cases h.2
-    · split at h
-      · simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; cases h.2
-      · split at h
-        · simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; cases h.2
-        · simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-          obtain ⟨_, rfl⟩ := h; rfl
-      · dsimp only [bind, Except.bind, pure, Except.pure] at h
-        split at h
-        · simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-          obtain ⟨_, rfl⟩ := h; rfl
-        · split at h
-          · split at h
-            · simp only [Except.ok.injEq, Prod.mk.injEq] at h; cases h.2
-            · split at h
-              · simp only [Except.ok.injEq, Prod.mk.injEq] at h; cases h.2
-              · simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-                obtain ⟨_, rfl⟩ := h; rfl
-          · split at h
-            · simp only [throw, throwThe, MonadExceptOf.throw] at h; cases h
-            · simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-              obtain ⟨_, rfl⟩ := h; rfl
-            · split at h
-              · simp only [Except.ok.injEq, Prod.mk.injEq] at h; cases h.2
-              · simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-                obtain ⟨_, rfl⟩ := h; exfalso; revert hb; simp [RaceDet.Info.benign]; decide
-  · split at h
-    · simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; cases h.2
-    · simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-      obtain ⟨_, rfl⟩ := h; rfl
-    · dsimp only [bind, Except.bind, pure, Except.pure] at h
-      split at h
-      · simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-        obtain ⟨_, rfl⟩ := h; rfl
-      · split at h
-        · simp only [throw, throwThe, MonadExceptOf.throw] at h; cases h
-        · simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-          obtain ⟨_, rfl⟩ := h; rfl
-        · simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-          obtain ⟨_, rfl⟩ := h; exfalso; revert hb; simp [RaceDet.Info.benign]; decide
+local macro "conflict_dead " h:ident hd:ident : tactic => `(tactic| (
+  simp only [pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw,
+    Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at $h:ident
+  first
+  | (cases ($h:ident).2; done)
+  | (cases $h:ident; done)
+  | (obtain ⟨_, h2⟩ := $h:ident; rw [← h2] at $hd:ident; cases $hd:ident)))
 
 /-- Every DEFINITE conflict emitted by `conflict` is untainted, non-benign, not same-value, not a
 test-and-set flag, unordered by `hbLevel`, and (for same-TG) in the same epoch and across distinct
@@ -1804,97 +1287,73 @@ theorem conflict_definite_sound {C : Cfg} {S S' : St} {space alloc w : Nat}
     (r.tg = S.tg → r.epoch = S.epoch ∧ r.th / 32 ≠ a.th / 32 ∧ S.syncTaintTg = false ∧
       o.info.tmpl = .tg ∧ !(a.write && r.write && !a.atomic && !r.atomic) = true) ∧
     (r.tg ≠ S.tg → S.syncTaintDev = false ∧ o.info.tmpl = .dev) := by
-  unfold conflict at h
-  dsimp only at h
+  unfold conflict at h; dsimp only at h
   split at h
   · next htg =>
     simp only [beq_iff_eq] at htg
-    have hS1_sync : (if space == 3 && r.epoch == S.epoch then { S with raced := S.raced.insert (key alloc w) } else S).syncTaintTg = S.syncTaintTg := by
-      split <;> rfl
-    have hS1_ep : (if space == 3 && r.epoch == S.epoch then { S with raced := S.raced.insert (key alloc w) } else S).epoch = S.epoch := by
-      split <;> rfl
+    have hS1_sync : (if space == 3 && r.epoch == S.epoch then { S with raced := S.raced.insert (key alloc w) } else S).syncTaintTg = S.syncTaintTg := by split <;> rfl
+    have hS1_ep : (if space == 3 && r.epoch == S.epoch then { S with raced := S.raced.insert (key alloc w) } else S).epoch = S.epoch := by split <;> rfl
     generalize (if space == 3 && r.epoch == S.epoch then { S with raced := S.raced.insert (key alloc w) } else S) = S1 at h hS1_sync hS1_ep
     split at h
-    · generalize (if space == 3 then S1.mep3 else if space == 1 then S1.mep1 else 0) = mep at h
-      by_cases hmf : ((C.strict && r.mep == mep) && (if C.usesAtomics then S.hbLevel space r a.th else none) != some 0) = true
-      · simp only [hmf, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-        obtain ⟨_, rfl⟩ := h; cases hd
-      · simp only [hmf, Bool.false_eq_true, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; cases h.2
+    · (repeat' split at h) <;> conflict_dead h hd
     · next hep =>
       simp only [bne_iff_ne, ne_eq, Decidable.not_not] at hep
       split at h
-      · simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; cases h.2
-      · split at h
-        · simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; cases h.2
-        · simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-          obtain ⟨_, rfl⟩ := h; cases hd
+      · conflict_dead h hd
+      · split at h <;> conflict_dead h hd
       · next hhb =>
         dsimp only [bind, Except.bind, pure, Except.pure] at h
         split at h
-        · simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-          obtain ⟨_, rfl⟩ := h; cases hd
+        · conflict_dead h hd
         · next hnotSame =>
           split at h
-          · split at h
-            · simp only [Except.ok.injEq, Prod.mk.injEq] at h; cases h.2
-            · split at h
-              · simp only [Except.ok.injEq, Prod.mk.injEq] at h; cases h.2
-              · simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-                obtain ⟨_, rfl⟩ := h; cases hd
+          · (repeat' split at h) <;> conflict_dead h hd
           · next hnotSg =>
             split at h
-            · simp only [throw, throwThe, MonadExceptOf.throw] at h; cases h
-            · simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-              obtain ⟨_, rfl⟩ := h; cases hd
+            · conflict_dead h hd
+            · conflict_dead h hd
             · next hflag =>
               split at h
-              · simp only [Except.ok.injEq, Prod.mk.injEq] at h; cases h.2
+              · conflict_dead h hd
               · next hnotWW =>
                 simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-                obtain ⟨_, rfl⟩ := h
-                dsimp only at hd
-                rw [hS1_sync] at hd
-                have hta : a.taint = false := by
-                  cases ha : a.taint <;> simp [ha] at hd ⊢
-                have htr : r.taint = false := by
-                  cases hr : r.taint <;> simp [hta, hr] at hd ⊢
-                have hst : S.syncTaintTg = false := by
-                  cases hs : S.syncTaintTg <;> simp [hta, htr, hs] at hd ⊢
-                refine ⟨hta, htr, by simp [RaceDet.Info.benign]; decide, by simpa using hnotSame, hflag, ?_, ?_, fun hne => absurd htg hne⟩
-                · intro hua; simpa [hua] using hhb
-                · intro _
-                  exact ⟨hep.trans hS1_ep, (fun he => hnotSg (by simp [he])), hst, rfl,
-                    (by cases hww : (a.write && r.write && !a.atomic && !r.atomic) <;> simp_all)⟩
+                obtain ⟨_, rfl⟩ := h; dsimp only at hd; rw [hS1_sync] at hd
+                have ⟨hta, htr, hst⟩ : a.taint = false ∧ r.taint = false ∧ S.syncTaintTg = false := by
+                  cases h1 : a.taint <;> cases h2 : r.taint <;> cases h3 : S.syncTaintTg <;> simp_all
+                refine ⟨hta, htr, by simp [RaceDet.Info.benign]; decide, by simpa using hnotSame,
+                  hflag, fun hua => by simpa [hua] using hhb, fun _ =>
+                    ⟨hep.trans hS1_ep, fun he => hnotSg (by simp [he]), hst, rfl,
+                      by cases hww : (a.write && r.write && !a.atomic && !r.atomic) <;> simp_all⟩,
+                  fun hne => absurd htg hne⟩
   · next htg =>
     simp only [beq_iff_eq] at htg
     split at h
-    · simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; cases h.2
-    · simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-      obtain ⟨_, rfl⟩ := h; cases hd
+    · conflict_dead h hd
+    · conflict_dead h hd
     · next hhb =>
       dsimp only [bind, Except.bind, pure, Except.pure] at h
       split at h
-      · simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-        obtain ⟨_, rfl⟩ := h; cases hd
+      · conflict_dead h hd
       · next hnotSame =>
         split at h
-        · simp only [throw, throwThe, MonadExceptOf.throw] at h; cases h
-        · simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-          obtain ⟨_, rfl⟩ := h; cases hd
+        · conflict_dead h hd
+        · conflict_dead h hd
         · next hflag =>
-          simp only [bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq,
-            Option.some.injEq] at h
-          obtain ⟨_, rfl⟩ := h
-          dsimp only at hd
-          have hta : a.taint = false := by
-            cases ha : a.taint <;> simp [ha] at hd ⊢
-          have htr : r.taint = false := by
-            cases hr : r.taint <;> simp [hta, hr] at hd ⊢
-          have hst : S.syncTaintDev = false := by
-            cases hs : S.syncTaintDev <;> simp [hta, htr, hs] at hd ⊢
-          refine ⟨hta, htr, by simp [RaceDet.Info.benign]; decide, by simpa using hnotSame, hflag, ?_,
-            fun he => absurd he htg, fun _ => ⟨hst, rfl⟩⟩
-          intro hua; simpa [hua] using hhb
+          simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h; dsimp only at hd
+          have ⟨hta, htr, hst⟩ : a.taint = false ∧ r.taint = false ∧ S.syncTaintDev = false := by
+            cases h1 : a.taint <;> cases h2 : r.taint <;> cases h3 : S.syncTaintDev <;> simp_all
+          refine ⟨hta, htr, by simp [RaceDet.Info.benign]; decide, by simpa using hnotSame,
+            hflag, fun hua => by simpa [hua] using hhb, fun he => absurd he htg, fun _ => ⟨hst, rfl⟩⟩
+
+/-- `conflict` never marks a benign race DEFINITE. -/
+theorem conflict_benign_not_definite {C : Cfg} {S S' : St} {space alloc w : Nat}
+    {r : RaceDet.Rec} {a : Access} {mask : UInt8} {snap : UInt32} {full : Bool} {o : Out}
+    (h : conflict C S space alloc w r a mask snap full = .ok (S', some o))
+    (hb : o.info.benign = true) : o.definite = false := by
+  cases hd : o.definite
+  · rfl
+  · have := (conflict_definite_sound h hd).2.2.1; simp [hb] at this
 
 /-- Mixed-size or partially-overlapping atomics are never exempt from racing. -/
 theorem atomicExempt_false_of_mixed_size {aScope aOff aSize rScope rOff rSize : Nat}

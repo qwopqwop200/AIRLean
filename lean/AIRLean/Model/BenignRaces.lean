@@ -142,21 +142,13 @@ theorem interleaving_lastVal {tr tr' : List (Ev T β V)} (h : Interleaving tr tr
 theorem mem_of_agree (m0 : β → V) (i : β) (v : V) : ∀ tr : List (Ev T β V),
     (∀ t, lastVal t i tr = none ∨ lastVal t i tr = some v) →
     mem m0 tr i = v ∨ (mem m0 tr i = m0 i ∧ ∀ t, lastVal t i tr = none)
-  | [] => fun _ => Or.inr ⟨rfl, fun _ => rfl⟩
-  | e :: es => fun h => by
+  | [], _ => Or.inr ⟨rfl, fun _ => rfl⟩
+  | e :: es, h => by
     by_cases hw : e.W i = true
-    · left
-      have := h e.t
-      simp only [lastVal, hw, and_self, ite_true] at this
-      simp only [mem, hw, ite_true]
-      rcases this with h1 | h1
-      · cases h1
-      · exact Option.some.inj h1
+    · left; have := h e.t; simp only [lastVal, hw, and_self, ite_true] at this
+      simp only [mem, hw, ite_true]; exact Option.some.inj (this.resolve_left (by simp))
     · have hw' : e.W i = false := by simpa using hw
-      have hs : ∀ t, lastVal t i (e :: es) = lastVal t i es := by
-        intro t; simp [lastVal, hw']
-      simp only [mem, hw', Bool.false_eq_true, ite_false]
-      simp only [hs] at h ⊢
+      simp only [mem, lastVal, hw', Bool.false_eq_true, and_false, ite_false] at h ⊢
       exact mem_of_agree m0 i v es h
 
 /-- **Last-value rule.** If every thread's last value of each byte agrees, every interleaving
@@ -166,29 +158,18 @@ theorem final_unique_of_agree (m0 : β → V) {tr tr' : List (Ev T β V)}
   funext i
   by_cases hex : ∃ t v, lastVal t i tr = some v
   · obtain ⟨t0, v, h0⟩ := hex
-    have hall : ∀ t, lastVal t i tr = none ∨ lastVal t i tr = some v := by
-      intro t
-      cases hl : lastVal t i tr with
-      | none => exact Or.inl rfl
-      | some w => exact Or.inr (by rw [hag t t0 i w v hl h0])
-    have hall' : ∀ t, lastVal t i tr' = none ∨ lastVal t i tr' = some v := by
-      intro t; rw [← interleaving_lastVal hil]; exact hall t
+    have hall : ∀ t, lastVal t i tr = none ∨ lastVal t i tr = some v := fun t => by
+      cases hl : lastVal t i tr with | none => exact Or.inl rfl | some w => exact Or.inr (by rw [hag t t0 i w v hl h0])
     have h0' : lastVal t0 i tr' = some v := by rw [← interleaving_lastVal hil]; exact h0
-    rcases mem_of_agree m0 i v tr hall with h1 | ⟨_, h1⟩
-    · rcases mem_of_agree m0 i v tr' hall' with h2 | ⟨_, h2⟩
-      · rw [h1, h2]
-      · rw [h2 t0] at h0'; cases h0'
-    · rw [h1 t0] at h0; cases h0
-  · have hn : ∀ t, lastVal t i tr = none := by
-      intro t
-      cases hl : lastVal t i tr with
-      | none => rfl
-      | some w => exact absurd ⟨t, w, hl⟩ hex
-    have hn' : ∀ t, lastVal t i tr' = none := by
-      intro t; rw [← interleaving_lastVal hil]; exact hn t
-    have h1 := mem_of_agree m0 i (m0 i) tr (fun t => Or.inl (hn t))
-    have h2 := mem_of_agree m0 i (m0 i) tr' (fun t => Or.inl (hn' t))
-    rw [h1.elim id (·.1), h2.elim id (·.1)]
+    have h1 := (mem_of_agree m0 i v tr hall).resolve_right (fun ⟨_, hn⟩ => by rw [hn t0] at h0; cases h0)
+    have h2 := (mem_of_agree m0 i v tr' (fun t => by rw [← interleaving_lastVal hil]; exact hall t)).resolve_right
+      (fun ⟨_, hn⟩ => by rw [hn t0] at h0'; cases h0')
+    rw [h1, h2]
+  · have hn : ∀ t, lastVal t i tr = none := fun t => by
+      cases hl : lastVal t i tr with | none => rfl | some w => exact absurd ⟨t, w, hl⟩ hex
+    have h1 := (mem_of_agree m0 i (m0 i) tr (fun t => Or.inl (hn t))).elim id (·.1)
+    have h2 := (mem_of_agree m0 i (m0 i) tr' (fun t => Or.inl (by rw [← interleaving_lastVal hil]; exact hn t))).elim id (·.1)
+    rw [h1, h2]
 
 theorem mask_of_lastVal {m0 : β → V} {t : T} {i : β} {tr : List (Ev T β V)} {v : V}
     (h : lastVal t i tr = some v) :
@@ -309,41 +290,9 @@ theorem tinv_step {x0 : V} {c d : TConf ι V} (h : TInv p K ids x0 c) (hs : TSte
     TInv p K ids x0 d := by
   obtain ⟨hoff, hf, ht⟩ := h
   cases hs with
-  | @load S x i hi hst =>
+  | load hi hst | store hi hst | skip hi hst =>
     dsimp only at hoff hf ht ⊢
-    refine ⟨fun j hj => ?_, fun h0 => ?_, fun h0 => ?_⟩
-    · have : j ≠ i := fun e => hj (e ▸ hi)
-      simp [upd_other _ _ this, hoff j hj]
-    · obtain ⟨hx, hn⟩ := hf h0
-      refine ⟨hx, fun j => ?_⟩
-      by_cases hj : j = i
-      · subst hj; simp [hx, h0]
-      · simp [upd_other _ _ hj, hn j]
-    · rcases ht h0 with hx | ⟨hx, hall⟩
-      · exact Or.inl hx
-      · refine Or.inr ⟨hx, fun j => ?_⟩
-        by_cases hj : j = i
-        · subst hj; simp [hx, h0]
-        · simp [upd_other _ _ hj, hall j]
-  | @store S x i hi hst =>
-    dsimp only at hoff hf ht ⊢
-    refine ⟨fun j hj => ?_, fun h0 => ?_, fun _ => Or.inl rfl⟩
-    · have : j ≠ i := fun e => hj (e ▸ hi)
-      simp [upd_other _ _ this, hoff j hj]
-    · exact absurd hst ((hf h0).2 i)
-  | @skip S x i hi hst =>
-    dsimp only at hoff hf ht ⊢
-    refine ⟨fun j hj => ?_, fun h0 => ?_, fun h0 => ?_⟩
-    · have : j ≠ i := fun e => hj (e ▸ hi)
-      simp [upd_other _ _ this, hoff j hj]
-    · obtain ⟨hx, hn⟩ := hf h0
-      refine ⟨hx, fun j => ?_⟩
-      by_cases hj : j = i
-      · subst hj; simp
-      · simp [upd_other _ _ hj, hn j]
-    · rcases ht h0 with hx | ⟨_, hall⟩
-      · exact Or.inl hx
-      · rcases hall i with h | h <;> rw [hst] at h <;> cases h
+    grind [TInv, upd]
 
 theorem tinv_reach {x0 : V} {c : TConf ι V} (h : TReach p K ids ((fun _ => .start), x0) c) :
     TInv p K ids x0 c := by

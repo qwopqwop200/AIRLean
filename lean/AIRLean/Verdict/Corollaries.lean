@@ -1,10 +1,6 @@
 import AIRLean.Verdict.Guards
 import AIRLean.Verdict.Seal
-import AIRLean.Verdict.Trust
 import AIRLean.Verdict.ProfileMonotone
-import AIRLean.Check.Replay
-import AIRLean.Check.SyncRace
-import AIRLean.Prove.Sound
 import AIRLean.Prove.SoundExtra
 import AIRLean.Prove.EquivSound
 
@@ -66,32 +62,20 @@ theorem confirmed_or_definite_has_authorized_seal
       (c.tier = Seal.CONFIRMED → r.tier = Seal.CONFIRMED) := by
   have hviol : violation f = none := by
     unfold decideTier at hguard
-    cases hv : violation f with
-    | none => rfl
-    | some _ =>
-      rw [hv] at hguard
-      dsimp only at hguard
-      rcases ht with h | h <;> rw [h] at hguard <;> exact absurd hguard (by decide)
+    split at hguard
+    · assumption
+    · rcases ht with h | h <;> simp [h, CONFIRMED, DEFINITE, SUSPECT] at hguard
   have hnotApple : appleCode f = false := by
-    cases ha : appleCode f with
-    | false => rfl
-    | true =>
-      have hsome := violation_apple f ht ha
-      rw [hviol] at hsome
-      cases hsome
+    cases ha : appleCode f
+    · rfl
+    · exact absurd (violation_apple f ht ha) (by simp [hviol])
   have hstrong : Seal.isStrong c.tier = true := by
-    rw [hct]
-    rcases ht with h | h <;> simp [Seal.isStrong, Seal.CONFIRMED, Seal.DEFINITE, CONFIRMED, DEFINITE, h]
+    rcases ht with h | h <;> simp [hct, h, Seal.isStrong, Seal.CONFIRMED, Seal.DEFINITE, CONFIRMED, DEFINITE]
   obtain ⟨r, hr, hall, hkind, hrStrong, hrRank, _, _, _, _, _, _⟩ :=
     Seal.verifySeals_ok hseals c hc hstrong
   refine ⟨hnotApple, r, hr, hall, hkind, hrStrong, hrRank, fun hconf => ?_⟩
-  rw [hconf] at hrRank
-  have hc0 : Seal.tierRank Seal.CONFIRMED = 0 := by decide
-  have hr0 : Seal.tierRank r.tier = 0 := by omega
-  unfold Seal.tierRank at hr0
-  split at hr0
-  · exact beq_iff_eq.mp ‹_›
-  · split at hr0 <;> omega
+  simp only [hconf, Seal.tierRank] at hrRank
+  grind
 
 /-- **Top-level assumption-violation soundness.** Whenever any trust assumption in `states` is
 `.violated`, `assumptionGate f states` never emits `CONFIRMED` or `DEFINITE` and never strengthens
@@ -105,17 +89,11 @@ theorem violated_assumption_never_strong (f : Finding)
   have hrank := assumptionGate_rank f states
   by_cases ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE
   · have hcap := assumptionGate_violated_blocks_strong f states id hv ht
-    rw [hcap]
-    refine ⟨by decide, by decide, ?_⟩
-    rw [← hcap]; exact hrank
+    exact ⟨by simp [hcap, SUSPECT, CONFIRMED], by simp [hcap, SUSPECT, DEFINITE], hrank⟩
   · have hnc : f.tier ≠ CONFIRMED := fun h => ht (.inl h)
     have hnd : f.tier ≠ DEFINITE := fun h => ht (.inr h)
-    have hft : (f.tier == CONFIRMED || f.tier == DEFINITE) = false := by
-      simp [hnc, hnd]
-    have hpass : assumptionGate f states = (false, f.tier) := by
-      simp [assumptionGate, hft]
-    rw [hpass]
-    exact ⟨hnc, hnd, Nat.le_refl _⟩
+    have hpass : assumptionGate f states = (false, f.tier) := by simp [assumptionGate, hnc, hnd]
+    exact ⟨by simp [hpass, hnc], by simp [hpass, hnd], hrank⟩
 
 /-- **Top-level untested-hardware soundness.** On an untested hardware build
 (`buildTested fam mac bld chip = false`):

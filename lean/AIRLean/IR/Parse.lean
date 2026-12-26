@@ -525,7 +525,6 @@ end
 
 def tv : P Value := do tvAux (← parseFuel)
 def value (tyv : Ty) : P Value := do valueAux (← parseFuel) tyv
-def aggElems (close : String) : P (List Value) := do aggElemsAux (← parseFuel) close
 def constexpr (op : String) : P Value := do constexprAux (← parseFuel) op
 
 mutual
@@ -561,9 +560,6 @@ private def mdTupleBodyAux (fuel : Nat) : P (Array MD) := do
         expect ","
     pure items
 end
-
-/-- One element of a generic metadata tuple (`_P.md_item`). -/
-def mdItem : P MD := do mdItemAux (← parseFuel)
 
 def mdTupleBody : P (Array MD) := do mdTupleBodyAux (← parseFuel)
 

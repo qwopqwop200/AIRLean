@@ -29,9 +29,6 @@ Verifies race freedom over a concrete list of memory byte spans `[lo, hi)` tagge
 
 namespace AIRLean.Prove.SweepDisjoint
 
-theorem spanLe_refl (a : SpanItem) : spanLe a a = true := by
-  simp [spanLe]
-
 theorem spanLe_total (a b : SpanItem) : spanLe a b = true ∨ spanLe b a = true := by
   simp only [spanLe, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
   omega
@@ -91,20 +88,8 @@ theorem mem_splitList_iff {α : Type} (z : α) :
   | [] => by simp [splitList]
   | [x] => by simp [splitList]
   | x :: y :: rest => by
-    simp only [splitList, List.mem_cons]
     have ih := mem_splitList_iff z rest
-    constructor
-    · rintro ((rfl | h1) | (rfl | h2))
-      · exact Or.inl rfl
-      · exact Or.inr (Or.inr (ih.mp (Or.inl h1)))
-      · exact Or.inr (Or.inl rfl)
-      · exact Or.inr (Or.inr (ih.mp (Or.inr h2)))
-    · rintro (rfl | rfl | hrest)
-      · exact Or.inl (Or.inl rfl)
-      · exact Or.inr (Or.inl rfl)
-      · rcases ih.mpr hrest with h1 | h2
-        · exact Or.inl (Or.inr h1)
-        · exact Or.inr (Or.inr h2)
+    simp only [splitList, List.mem_cons]; grind
 
 theorem mem_mergeSpans_iff (z : SpanItem) :
     ∀ (a b : List SpanItem), z ∈ mergeSpans a b ↔ z ∈ a ∨ z ∈ b
@@ -112,15 +97,7 @@ theorem mem_mergeSpans_iff (z : SpanItem) :
   | x :: xs, [] => by simp [mergeSpans]
   | x :: xs, y :: ys => by
     unfold mergeSpans
-    split
-    · simp only [List.mem_cons]
-      rw [mem_mergeSpans_iff z xs (y :: ys)]
-      simp only [List.mem_cons]
-      grind
-    · simp only [List.mem_cons]
-      rw [mem_mergeSpans_iff z (x :: xs) ys]
-      simp only [List.mem_cons]
-      grind
+    split <;> (simp only [List.mem_cons]; rw [mem_mergeSpans_iff]; simp only [List.mem_cons]; grind)
 termination_by a b => a.length + b.length
 
 theorem mergeSpans_sorted :
@@ -131,26 +108,18 @@ theorem mergeSpans_sorted :
     unfold mergeSpans
     split
     · rename_i hle
-      refine IsSorted.cons ?_ (mergeSpans_sorted hxs (IsSorted.cons hy hys))
-      intro z hz
+      refine IsSorted.cons (fun z hz => ?_) (mergeSpans_sorted hxs (IsSorted.cons hy hys))
       rw [mem_mergeSpans_iff] at hz
-      rcases hz with hzx | hzy
-      · exact hx z hzx
-      · simp only [List.mem_cons] at hzy
-        rcases hzy with rfl | hzy'
-        · exact hle
-        · exact spanLe_trans hle (hy z hzy')
+      rcases hz with h | h
+      · exact hx z h
+      · rcases List.mem_cons.mp h with rfl | h'; exact hle; exact spanLe_trans hle (hy z h')
     · rename_i hnot
-      have hle : spanLe y x = true := spanLe_of_false (Bool.eq_false_iff.mpr hnot)
-      refine IsSorted.cons ?_ (mergeSpans_sorted (IsSorted.cons hx hxs) hys)
-      intro z hz
+      have hle := spanLe_of_false (Bool.eq_false_iff.mpr hnot)
+      refine IsSorted.cons (fun z hz => ?_) (mergeSpans_sorted (IsSorted.cons hx hxs) hys)
       rw [mem_mergeSpans_iff] at hz
-      rcases hz with hzx | hzy
-      · simp only [List.mem_cons] at hzx
-        rcases hzx with rfl | hzx'
-        · exact hle
-        · exact spanLe_trans hle (hx z hzx')
-      · exact hy z hzy
+      rcases hz with h | h
+      · rcases List.mem_cons.mp h with rfl | h'; exact hle; exact spanLe_trans hle (hx z h')
+      · exact hy z h
 termination_by a b => a.length + b.length
 
 /-- `sortSpans` preserves exact element membership. -/
@@ -159,37 +128,23 @@ theorem mem_sortSpans_iff (z : SpanItem) :
   | [] => by simp [sortSpans]
   | [x] => by simp [sortSpans]
   | x :: y :: rest => by
-    unfold sortSpans
-    dsimp only
+    unfold sortSpans; dsimp only
     rw [mem_mergeSpans_iff, mem_sortSpans_iff z (splitList (x :: y :: rest)).1,
         mem_sortSpans_iff z (splitList (x :: y :: rest)).2, mem_splitList_iff]
 termination_by xs => xs.length
-decreasing_by
-  · have h := (splitList_length_le rest).1
-    simp only [splitList, List.length_cons]
-    omega
-  · have h := (splitList_length_le rest).2
-    simp only [splitList, List.length_cons]
-    omega
+decreasing_by all_goals (have := splitList_length_le rest; simp only [splitList, List.length_cons]; omega)
 
 /-- `sortSpans xs` is always sorted by `spanLe`. -/
 theorem sortSpans_sorted : ∀ xs : List SpanItem, IsSorted (sortSpans xs)
   | [] => by simp only [sortSpans]; exact IsSorted.nil
   | [x] => by simp only [sortSpans]; exact IsSorted.cons (by simp) IsSorted.nil
   | x :: y :: rest => by
-    unfold sortSpans
-    dsimp only
+    unfold sortSpans; dsimp only
     exact mergeSpans_sorted
       (sortSpans_sorted (splitList (x :: y :: rest)).1)
       (sortSpans_sorted (splitList (x :: y :: rest)).2)
 termination_by xs => xs.length
-decreasing_by
-  · have h := (splitList_length_le rest).1
-    simp only [splitList, List.length_cons]
-    omega
-  · have h := (splitList_length_le rest).2
-    simp only [splitList, List.length_cons]
-    omega
+decreasing_by all_goals (have := splitList_length_le rest; simp only [splitList, List.length_cons]; omega)
 
 /-! ## O(1)-per-span distinct-owner `Top2` endpoint tracker -/
 
@@ -226,6 +181,13 @@ theorem Top2.okFor_sound {t : Top2} {S : List (Nat × Nat)} {lo owner : Nat}
     have hle : h2 ≤ lo := by simpa using hok
     omega
 
+private theorem Top2.covers_some_fst {t : Top2} {S : List (Nat × Nat)} {h1 o1 h o : Nat}
+    (hcov : t.Covers S) (hfst : t.fst = some (h1, o1)) (hS : (h, o) ∈ S) :
+    h ≤ h1 ∧ (o ≠ o1 → ∃ h2 o2, t.snd = some (h2, o2) ∧ h ≤ h2) := by
+  obtain ⟨⟨_, _, hxEq, hhx⟩, hsnd⟩ := hcov h o hS
+  rw [hfst] at hxEq; cases hxEq
+  exact ⟨hhx, hsnd h1 o1 hfst⟩
+
 theorem Top2.insert_covers {t : Top2} {S : List (Nat × Nat)}
     (hcov : t.Covers S) (hi owner : Nat) :
     (t.insert hi owner).Covers ((hi, owner) :: S) := by
@@ -236,101 +198,49 @@ theorem Top2.insert_covers {t : Top2} {S : List (Nat × Nat)}
   | none =>
     rcases hmem with heq | hS
     · obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
-      refine ⟨⟨h, o, rfl, Nat.le_refl h⟩, ?_⟩
-      intro h1 o1 h1eq hne
-      simp only [Option.some.injEq, Prod.mk.injEq] at h1eq
-      exact absurd h1eq.2 hne
-    · obtain ⟨⟨h1, o1, hsome, _⟩, _⟩ := hcov h o hS
-      rw [hfst] at hsome
-      cases hsome
+      exact ⟨⟨h, o, rfl, Nat.le_refl h⟩, fun _ _ heq hne => by cases heq; exact absurd rfl hne⟩
+    · obtain ⟨⟨_, _, hsome, _⟩, _⟩ := hcov h o hS; rw [hfst] at hsome; cases hsome
   | some p1 =>
-    rcases p1 with ⟨h1, o1⟩
-    dsimp only
+    rcases p1 with ⟨h1, o1⟩; dsimp only
     split
-    · rename_i hsame
-      have ho : owner = o1 := beq_iff_eq.mp hsame
-      subst ho
+    · rename_i hsame; obtain rfl : owner = o1 := beq_iff_eq.mp hsame
       rcases hmem with heq | hS
       · obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
-        refine ⟨⟨max h1 h, o, rfl, Nat.le_max_right h1 h⟩, ?_⟩
-        intro hx ox hxeq hne
-        simp only [Option.some.injEq, Prod.mk.injEq] at hxeq
-        exact absurd hxeq.2 hne
-      · obtain ⟨⟨hx, ox, hxfst, hhx⟩, hsnd⟩ := hcov h o hS
-        rw [hfst] at hxfst
-        simp only [Option.some.injEq, Prod.mk.injEq] at hxfst
-        obtain ⟨rfl, rfl⟩ := hxfst
-        refine ⟨⟨max h1 hi, owner, rfl, Nat.le_trans hhx (Nat.le_max_left h1 hi)⟩, ?_⟩
-        intro hy oy hyeq hne
-        simp only [Option.some.injEq, Prod.mk.injEq] at hyeq
-        rw [← hyeq.2] at hne
-        exact hsnd h1 owner hfst hne
-    · rename_i hdiff
-      have hneOwner : owner ≠ o1 := by
-        intro heq; apply hdiff; simp [heq]
-      split
+        exact ⟨⟨max h1 h, o, rfl, Nat.le_max_right h1 h⟩, fun _ _ heq hne => by cases heq; exact absurd rfl hne⟩
+      · obtain ⟨hh1, hsnd⟩ := Top2.covers_some_fst hcov hfst hS
+        exact ⟨⟨max h1 hi, owner, rfl, Nat.le_trans hh1 (Nat.le_max_left h1 hi)⟩,
+          fun _ _ heq hne => by cases heq; exact hsnd hne⟩
+    · split
       · rename_i hgt
         rcases hmem with heq | hS
         · obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
-          refine ⟨⟨h, o, rfl, Nat.le_refl h⟩, ?_⟩
-          intro hx ox hxeq hne
-          simp only [Option.some.injEq, Prod.mk.injEq] at hxeq
-          exact absurd hxeq.2 hne
-        · obtain ⟨⟨hx, ox, hxfst, hhx⟩, _⟩ := hcov h o hS
-          rw [hfst] at hxfst
-          simp only [Option.some.injEq, Prod.mk.injEq] at hxfst
-          obtain ⟨rfl, rfl⟩ := hxfst
-          refine ⟨⟨hi, owner, rfl, by omega⟩, ?_⟩
-          intro _ _ _ _
-          exact ⟨h1, o1, rfl, hhx⟩
+          exact ⟨⟨h, o, rfl, Nat.le_refl h⟩, fun _ _ heq hne => by cases heq; exact absurd rfl hne⟩
+        · obtain ⟨hh1, _⟩ := Top2.covers_some_fst hcov hfst hS
+          exact ⟨⟨hi, owner, rfl, by omega⟩, fun _ _ _ _ => ⟨h1, o1, rfl, hh1⟩⟩
       · rename_i hle
         cases hsndOpt : t.snd with
         | none =>
           rcases hmem with heq | hS
           · obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
-            refine ⟨⟨h1, o1, rfl, by omega⟩, ?_⟩
-            intro _ _ _ _
-            exact ⟨h, o, rfl, Nat.le_refl h⟩
-          · obtain ⟨⟨hx, ox, hxfst, hhx⟩, hsnd⟩ := hcov h o hS
-            rw [hfst] at hxfst
-            simp only [Option.some.injEq, Prod.mk.injEq] at hxfst
-            obtain ⟨rfl, rfl⟩ := hxfst
-            refine ⟨⟨h1, o1, rfl, hhx⟩, ?_⟩
-            intro hy oy hyeq hne
-            simp only [Option.some.injEq, Prod.mk.injEq] at hyeq
-            rw [← hyeq.2] at hne
-            obtain ⟨h2, o2, h2eq, _⟩ := hsnd h1 o1 hfst hne
-            rw [hsndOpt] at h2eq
-            cases h2eq
+            exact ⟨⟨h1, o1, rfl, by omega⟩, fun _ _ _ _ => ⟨h, o, rfl, Nat.le_refl h⟩⟩
+          · obtain ⟨hh1, hsnd⟩ := Top2.covers_some_fst hcov hfst hS
+            refine ⟨⟨h1, o1, rfl, hh1⟩, fun _ _ heq hne => ?_⟩
+            cases heq; obtain ⟨_, _, h2eq, _⟩ := hsnd hne; rw [hsndOpt] at h2eq; cases h2eq
         | some p2 =>
-          rcases p2 with ⟨h2, o2⟩
-          dsimp only
+          rcases p2 with ⟨h2, o2⟩; dsimp only
           split
           · rename_i hgt2
             rcases hmem with heq | hS
             · obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
-              refine ⟨⟨h1, o1, rfl, by omega⟩, ?_⟩
-              intro _ _ _ _
-              exact ⟨h, o, rfl, Nat.le_refl h⟩
-            · obtain ⟨⟨hx, ox, hxfst, hhx⟩, hsnd⟩ := hcov h o hS
-              rw [hfst] at hxfst
-              simp only [Option.some.injEq, Prod.mk.injEq] at hxfst
-              obtain ⟨rfl, rfl⟩ := hxfst
-              refine ⟨⟨h1, o1, rfl, hhx⟩, ?_⟩
-              intro hy oy hyeq hne
-              simp only [Option.some.injEq, Prod.mk.injEq] at hyeq
-              rw [← hyeq.2] at hne
-              obtain ⟨hz, oz, hzeq, hhz⟩ := hsnd h1 o1 hfst hne
-              rw [hsndOpt] at hzeq
-              simp only [Option.some.injEq, Prod.mk.injEq] at hzeq
-              obtain ⟨rfl, rfl⟩ := hzeq
-              exact ⟨hi, owner, rfl, by omega⟩
+              exact ⟨⟨h1, o1, rfl, by omega⟩, fun _ _ _ _ => ⟨h, o, rfl, Nat.le_refl h⟩⟩
+            · obtain ⟨hh1, hsnd⟩ := Top2.covers_some_fst hcov hfst hS
+              refine ⟨⟨h1, o1, rfl, hh1⟩, fun _ _ heq hne => ?_⟩
+              cases heq; obtain ⟨_, _, hzeq, hhz⟩ := hsnd hne
+              rw [hsndOpt] at hzeq; cases hzeq; exact ⟨hi, owner, rfl, by omega⟩
           · rename_i hle2
             rcases hmem with heq | hS
             · obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
-              refine ⟨⟨h1, o1, hfst, by omega⟩, ?_⟩
-              intro _ _ _ _
-              exact ⟨h2, o2, hsndOpt, by omega⟩
+              exact ⟨⟨h1, o1, hfst, by omega⟩, fun _ _ _ _ => ⟨h2, o2, hsndOpt, by omega⟩⟩
             · exact hcov h o hS
 
 /-! ## Soundness proofs -/
@@ -360,110 +270,71 @@ private theorem scanSortedSpansAux_sound :
       split at hscan
       · cases hscan
       · rename_i _hlo
-        by_cases hsameAlloc : curAlloc = some s.alloc
-        · have hbeqTrue : (curAlloc == some s.alloc) = true := by simp [hsameAlloc]
-          simp only [hbeqTrue, ↓reduceIte] at hscan
-          have hok : (if s.isWrite then allTop.okFor s.lo s.owner else writeTop.okFor s.lo s.owner) = true := by
-            cases hchk : (if s.isWrite then allTop.okFor s.lo s.owner else writeTop.okFor s.lo s.owner)
-            · simp [hchk] at hscan
-            · rfl
-          simp only [hok, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hscan
-          have hallCov' : (allTop.insert s.hi s.owner).Covers ((s :: seen).map fun p => (p.hi, p.owner)) :=
-            Top2.insert_covers hallCov s.hi s.owner
-          have hwriteCov' :
-              (if s.isWrite then writeTop.insert s.hi s.owner else writeTop).Covers
-                (((s :: seen).filter (·.isWrite)).map fun p => (p.hi, p.owner)) := by
-            cases hsw : s.isWrite
-            · simpa [List.filter_cons, hsw] using hwriteCov
-            · simpa [List.filter_cons, hsw] using Top2.insert_covers hwriteCov s.hi s.owner
-          have hseenAlloc' : ∀ p ∈ s :: seen, some s.alloc = some p.alloc := by
-            intro p hp
-            simp only [List.mem_cons] at hp
-            rcases hp with rfl | hp'
-            · rfl
-            · rw [← hsameAlloc]; exact hseenAlloc p hp'
-          have hseenLe' : ∀ p ∈ s :: seen, ∀ q ∈ rs, spanLe p q = true := by
-            intro p hp q hq
-            simp only [List.mem_cons] at hp
-            rcases hp with rfl | hp'
-            · exact hsLe q hq
+        let same := curAlloc == some s.alloc
+        let allT := if same then allTop else {}
+        let writeT := if same then writeTop else {}
+        let seen' := if same then seen else []
+        have hallT : allT.Covers (seen'.map fun p => (p.hi, p.owner)) := by
+          dsimp only [allT, seen']; split; exact hallCov; exact Top2.covers_nil
+        have hwriteT : writeT.Covers ((seen'.filter (·.isWrite)).map fun p => (p.hi, p.owner)) := by
+          dsimp only [writeT, seen']; split; exact hwriteCov; exact Top2.covers_nil
+        have hpair : (if same = true then (allTop, writeTop) else ({}, {})) = (allT, writeT) := by
+          dsimp only [allT, writeT]; split <;> rfl
+        rw [show (curAlloc == some s.alloc) = same from rfl, hpair] at hscan; dsimp only at hscan
+        have hok : (if s.isWrite then allT.okFor s.lo s.owner else writeT.okFor s.lo s.owner) = true := by
+          cases hchk : (if s.isWrite then allT.okFor s.lo s.owner else writeT.okFor s.lo s.owner)
+          · simp [hchk] at hscan
+          · rfl
+        simp only [hok, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hscan
+        have hwriteCov' :
+            (if s.isWrite then writeT.insert s.hi s.owner else writeT).Covers
+              (((s :: seen').filter (·.isWrite)).map fun p => (p.hi, p.owner)) := by
+          cases hsw : s.isWrite
+          · simpa [List.filter_cons, hsw] using hwriteT
+          · simpa [List.filter_cons, hsw] using Top2.insert_covers hwriteT s.hi s.owner
+        have hseenAlloc' : ∀ p ∈ s :: seen', some s.alloc = some p.alloc := by
+          intro p hp; rcases List.mem_cons.mp hp with rfl | hp'
+          · rfl
+          · dsimp only [seen'] at hp'
+            split at hp'
+            · rename_i hs; rw [← beq_iff_eq.mp hs]; exact hseenAlloc p hp'
+            · cases hp'
+        have hseenLe' : ∀ p ∈ s :: seen', ∀ q ∈ rs, spanLe p q = true := by
+          intro p hp q hq; rcases List.mem_cons.mp hp with rfl | hp'
+          · exact hsLe q hq
+          · dsimp only [seen'] at hp'
+            split at hp'
             · exact hseenLe p hp' q (List.mem_cons_of_mem s hq)
-          obtain ⟨ihSeen, ihRest⟩ :=
-            scanSortedSpansAux_sound rs (some s.alloc) (allTop.insert s.hi s.owner)
-              (if s.isWrite then writeTop.insert s.hi s.owner else writeTop)
-              (s :: seen) hrsSorted hseenAlloc' hseenLe' hallCov' hwriteCov' hscan
-          constructor
-          · intro p hp q hq halloc hne hw
-            simp only [List.mem_cons] at hq
-            rcases hq with rfl | hq'
-            · cases hsw : q.isWrite
+            · cases hp'
+        obtain ⟨ihSeen, ihRest⟩ :=
+          scanSortedSpansAux_sound rs (some s.alloc) (allT.insert s.hi s.owner)
+            (if s.isWrite then writeT.insert s.hi s.owner else writeT)
+            (s :: seen') hrsSorted hseenAlloc' hseenLe' (Top2.insert_covers hallT s.hi s.owner)
+            hwriteCov' hscan
+        refine ⟨fun p hp q hq halloc hne hw => ?_, fun p q hbef halloc hne hw => ?_⟩
+        · by_cases hsame : same = true
+          · rcases List.mem_cons.mp hq with rfl | hq'
+            · simp only [allT, writeT, hsame, ↓reduceIte] at hok
+              cases hsw : q.isWrite
               · simp only [hsw, Bool.false_eq_true, ↓reduceIte] at hok
-                have hpw : p.isWrite = true := by
-                  rcases hw with hp1 | hs1
-                  · exact hp1
-                  · rw [hsw] at hs1; cases hs1
-                have hmemW : (p.hi, p.owner) ∈ (seen.filter (·.isWrite)).map (fun x => (x.hi, x.owner)) :=
-                  List.mem_map.mpr ⟨p, List.mem_filter.mpr ⟨hp, hpw⟩, rfl⟩
-                exact writeTop.okFor_sound hwriteCov hok hmemW hne
+                have hpw : p.isWrite = true := by rcases hw with hp1 | hs1; exact hp1; rw [hsw] at hs1; cases hs1
+                exact writeTop.okFor_sound hwriteCov hok (List.mem_map.mpr ⟨p, List.mem_filter.mpr ⟨hp, hpw⟩, rfl⟩) hne
               · simp only [hsw, ↓reduceIte] at hok
-                have hmemA : (p.hi, p.owner) ∈ seen.map (fun x => (x.hi, x.owner)) :=
-                  List.mem_map.mpr ⟨p, hp, rfl⟩
-                exact allTop.okFor_sound hallCov hok hmemA hne
-            · exact ihSeen p (List.mem_cons_of_mem s hp) q hq' halloc hne hw
-          · intro p q hbef halloc hne hw
-            cases hbef with
-            | here hq => exact ihSeen s (List.mem_cons_self ..) q hq halloc hne hw
-            | there hbef' => exact ihRest p q hbef' halloc hne hw
-        · have hbeqFalse : (curAlloc == some s.alloc) = false := by
-            cases h : (curAlloc == some s.alloc)
-            · rfl
-            · exact absurd (beq_iff_eq.mp h) hsameAlloc
-          simp only [hbeqFalse, Bool.false_eq_true, ↓reduceIte] at hscan
-          have hokEmpty :
-              (if s.isWrite then ({} : Top2).okFor s.lo s.owner else ({} : Top2).okFor s.lo s.owner) = true := by
-            cases s.isWrite <;> rfl
-          simp only [hokEmpty, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hscan
-          have hallCov' : (({} : Top2).insert s.hi s.owner).Covers (([s]).map fun p => (p.hi, p.owner)) :=
-            Top2.insert_covers Top2.covers_nil s.hi s.owner
-          have hwriteCov' :
-              (if s.isWrite then ({} : Top2).insert s.hi s.owner else ({} : Top2)).Covers
-                ((([s]).filter (·.isWrite)).map fun p => (p.hi, p.owner)) := by
-            cases hsw : s.isWrite
-            · simpa [List.filter_cons, hsw] using Top2.covers_nil
-            · simpa [List.filter_cons, hsw] using Top2.insert_covers Top2.covers_nil s.hi s.owner
-          have hseenAlloc' : ∀ p ∈ [s], some s.alloc = some p.alloc := by
-            intro p hp
-            simp only [List.mem_singleton] at hp
-            subst hp; rfl
-          have hseenLe' : ∀ p ∈ [s], ∀ q ∈ rs, spanLe p q = true := by
-            intro p hp q hq
-            simp only [List.mem_singleton] at hp
-            subst hp; exact hsLe q hq
-          obtain ⟨ihSeen, ihRest⟩ :=
-            scanSortedSpansAux_sound rs (some s.alloc) (({} : Top2).insert s.hi s.owner)
-              (if s.isWrite then ({} : Top2).insert s.hi s.owner else ({} : Top2))
-              [s] hrsSorted hseenAlloc' hseenLe' hallCov' hwriteCov' hscan
-          constructor
-          · intro p hp q hq halloc _ _
-            exfalso
-            have hpAlloc : p.alloc ≠ s.alloc := by
-              intro heq
-              apply hsameAlloc
-              rw [hseenAlloc p hp, heq]
-            have hps : spanLe p s = true := hseenLe p hp s (List.mem_cons_self ..)
-            have hlt : p.alloc < s.alloc := by
-              simp only [spanLe, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hps
-              omega
-            simp only [List.mem_cons] at hq
-            rcases hq with rfl | hq'
+                exact allTop.okFor_sound hallCov hok (List.mem_map.mpr ⟨p, hp, rfl⟩) hne
+            · exact ihSeen p (List.mem_cons_of_mem s (by simpa [seen', hsame] using hp)) q hq' halloc hne hw
+          · exfalso
+            have hpAlloc : p.alloc ≠ s.alloc := fun heq =>
+              hsame (beq_iff_eq.mpr (by rw [hseenAlloc p hp, heq]))
+            have hps := hseenLe p hp s (List.mem_cons_self ..)
+            simp only [spanLe, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hps
+            rcases List.mem_cons.mp hq with rfl | hq'
             · omega
-            · have hsq : spanLe s q = true := hsLe q hq'
+            · have hsq := hsLe q hq'
               simp only [spanLe, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hsq
               omega
-          · intro p q hbef halloc hne hw
-            cases hbef with
-            | here hq => exact ihSeen s (List.mem_singleton.mpr rfl) q hq halloc hne hw
-            | there hbef' => exact ihRest p q hbef' halloc hne hw
+        · cases hbef with
+          | here hq => exact ihSeen s (List.mem_cons_self ..) q hq halloc hne hw
+          | there hbef' => exact ihRest p q hbef' halloc hne hw
 
 /-- **Soundness of `scanSortedSpans`**: if `xs` is sorted by `spanLe` and `scanSortedSpans xs = true`,
 then any two spans `s1, s2 ∈ xs` on the same `alloc` with distinct `owner`s (where at least one

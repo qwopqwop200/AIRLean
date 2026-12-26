@@ -68,6 +68,21 @@ def boundedPtrDisjointB (p q : BoundedPtr) : Bool :=
   (p.base + p.extent ≤ q.base) ||
   (q.base + q.extent ≤ p.base)
 
+private theorem spanDisjoint_false {a1 lo1 hi1 a2 lo2 hi2 alloc addr : Nat} {e1 e2 : Bool}
+    (h : (a1 != a2 || e1 || e2 || hi1 ≤ lo2 || hi2 ≤ lo1) = true)
+    (h1 : a1 = alloc ∧ e1 = false ∧ lo1 ≤ addr ∧ addr < hi1)
+    (h2 : a2 = alloc ∧ e2 = false ∧ lo2 ≤ addr ∧ addr < hi2) : False := by
+  simp only [Bool.or_eq_true, bne_iff_ne, decide_eq_true_eq] at h
+  rcases h with ((((hne | he1) | he2) | h12) | h21) <;> first | omega | simp_all
+
+theorem boundedPtrDisjointB_contains_false (p q : BoundedPtr)
+    (h : boundedPtrDisjointB p q = true)
+    {alloc addr : Nat} (ha : p.contains alloc addr) (hb : q.contains alloc addr) : False := by
+  obtain ⟨ha1, ha2, ha3⟩ := ha; obtain ⟨hb1, hb2, hb3⟩ := hb
+  exact spanDisjoint_false h
+    ⟨ha1, beq_eq_false_iff_ne.mpr (by omega), ha2, ha3⟩
+    ⟨hb1, beq_eq_false_iff_ne.mpr (by omega), hb2, hb3⟩
+
 /-- **Soundness of `boundedPtrDisjointB`**: if `boundedPtrDisjointB p q = true`, then no
 same-allocation byte address can lie inside both an in-bounds access through `p` and an
 in-bounds access through `q`. -/
@@ -78,27 +93,8 @@ theorem boundedPtrDisjointB_sound (p q : BoundedPtr)
     (hq : q.inBounds offQ sizeQ)
     (ha : p.base + offP ≤ addr ∧ addr < p.base + offP + sizeP)
     (hb : q.base + offQ ≤ addr ∧ addr < q.base + offQ + sizeQ) :
-    p.alloc ≠ q.alloc := by
-  have hpa := p.inBounds_contains hp ha
-  have hqb := q.inBounds_contains hq hb
-  unfold BoundedPtr.contains at hpa hqb
-  unfold boundedPtrDisjointB at h
-  simp only [Bool.or_eq_true, bne_iff_ne, beq_iff_eq, decide_eq_true_eq] at h
-  intro heq
-  rcases h with ((((hne | hp0) | hq0) | hpq) | hqp)
-  · exact hne heq
-  · omega
-  · omega
-  · omega
-  · omega
-
-theorem boundedPtrDisjointB_contains_false (p q : BoundedPtr)
-    (h : boundedPtrDisjointB p q = true)
-    {alloc addr : Nat} (ha : p.contains alloc addr) (hb : q.contains alloc addr) : False := by
-  unfold BoundedPtr.contains at ha hb
-  unfold boundedPtrDisjointB at h
-  simp only [Bool.or_eq_true, bne_iff_ne, beq_iff_eq, decide_eq_true_eq] at h
-  rcases h with ((((hne | hp0) | hq0) | hpq) | hqp) <;> omega
+    p.alloc ≠ q.alloc := fun heq =>
+  boundedPtrDisjointB_contains_false p q h (p.inBounds_contains hp ha) (heq ▸ q.inBounds_contains hq hb)
 
 /-! ## Affine byte domains (`AffineDomain`) -/
 
@@ -128,24 +124,15 @@ def AffineDomain.hullMin (d : AffineDomain) : Nat := d.base
 def AffineDomain.hullMax (d : AffineDomain) : Nat :=
   if d.isEmpty then d.base else d.base + d.stride * (d.count - 1) + d.elemBytes
 
-private theorem mul_le_mul_left_nat {a b c : Nat} (h : b ≤ c) : a * b ≤ a * c :=
-  Nat.mul_le_mul_left a h
-
 theorem AffineDomain.mem_bounds {d : AffineDomain} {alloc addr : Nat} (h : d.mem alloc addr) :
     d.alloc = alloc ∧ d.isEmpty = false ∧ d.hullMin ≤ addr ∧ addr < d.hullMax := by
   rcases h with ⟨halloc, i, byteOff, hi, hb, rfl⟩
   have hne : d.isEmpty = false := by
-    unfold AffineDomain.isEmpty
-    simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne]
-    constructor <;> omega
-  have hmul : d.stride * i ≤ d.stride * (d.count - 1) :=
-    mul_le_mul_left_nat (by omega)
+    simp only [AffineDomain.isEmpty, Bool.or_eq_false_iff, beq_eq_false_iff_ne]; constructor <;> omega
+  have hmul := Nat.mul_le_mul_left d.stride (show i ≤ d.count - 1 by omega)
   refine ⟨halloc, hne, ?_, ?_⟩
   · unfold AffineDomain.hullMin; omega
-  · unfold AffineDomain.hullMax
-    rw [hne]
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    omega
+  · simp only [AffineDomain.hullMax, hne, Bool.false_eq_true, ↓reduceIte]; omega
 
 /-! ### 1. Whole byte-hull disjointness (`hullDisjointB`) -/
 
@@ -158,17 +145,10 @@ def hullDisjointB (a b : AffineDomain) : Bool :=
 /-- **Soundness of `hullDisjointB`**: if `hullDisjointB a b = true`, no byte `(alloc, addr)` lies
 in both `a` and `b`. -/
 theorem hullDisjointB_sound (a b : AffineDomain) (h : hullDisjointB a b = true)
-    {alloc addr : Nat} (ha : a.mem alloc addr) (hb : b.mem alloc addr) : False := by
-  have ⟨haAlloc, haNE, haMin, haMax⟩ := a.mem_bounds ha
-  have ⟨hbAlloc, hbNE, hbMin, hbMax⟩ := b.mem_bounds hb
-  unfold hullDisjointB at h
-  simp only [Bool.or_eq_true, bne_iff_ne, decide_eq_true_eq] at h
-  rcases h with ((((hAE | hBE) | hne) | hab) | hba)
-  · rw [haNE] at hAE; exact Bool.false_ne_true hAE
-  · rw [hbNE] at hBE; exact Bool.false_ne_true hBE
-  · exact hne (haAlloc.trans hbAlloc.symm)
-  · omega
-  · omega
+    {alloc addr : Nat} (ha : a.mem alloc addr) (hb : b.mem alloc addr) : False :=
+  spanDisjoint_false
+    (by simp only [hullDisjointB, Bool.or_eq_true] at h ⊢; grind)
+    (a.mem_bounds ha) (b.mem_bounds hb)
 
 /-! ### 2. GCD congruence disjointness (`gcdDisjointB`) -/
 
@@ -195,35 +175,6 @@ private theorem add_mod_eq_of_dvd {x s i d g : Nat} (hg : g ∣ s) :
     omega
   rw [hre, Nat.add_mul_mod_self_left]
 
-private theorem shift_mod_cancel {base d g : Nat} (hg : 0 < g) (hd : d < g) :
-    ((base + d) % g + (g - base % g)) % g = d := by
-  have hrb : base % g < g := Nat.mod_lt base hg
-  have h1 : ((base + d) % g + (g - base % g)) % g = (base + d + (g - base % g)) % g := by
-    rw [Nat.add_mod, Nat.mod_mod, ← Nat.add_mod]
-  rw [h1]
-  have h2 : base + d + (g - base % g) = d + g * (base / g + 1) := by
-    have hdiv := Nat.div_add_mod base g
-    rw [Nat.mul_add, Nat.mul_one]
-    omega
-  rw [h2, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt hd]
-
-private theorem shift_mod_delta {baseA baseB d g : Nat} (hg : 0 < g)
-    (hsum : (baseB % g + g - baseA % g) % g + d < g) :
-    ((baseB + d) % g + (g - baseA % g)) % g = (baseB % g + g - baseA % g) % g + d := by
-  have hra : baseA % g < g := Nat.mod_lt baseA hg
-  have hrb : baseB % g < g := Nat.mod_lt baseB hg
-  have h1 : ((baseB + d) % g + (g - baseA % g)) % g =
-      ((baseB % g + g - baseA % g) + d) % g := by
-    rw [Nat.add_mod, Nat.mod_mod, ← Nat.add_mod]
-    have h2 : baseB + d + (g - baseA % g) =
-        ((baseB % g + g - baseA % g) + d) + g * (baseB / g) := by
-      have hdiv := Nat.div_add_mod baseB g
-      omega
-    rw [h2, Nat.add_mul_mod_self_left]
-  rw [h1, Nat.add_mod, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.le_add_left _ _) hsum)]
-  have hmod_d : d % g = d := Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.le_add_left _ _) hsum)
-  rw [Nat.mod_eq_of_lt hsum]
-
 /-- Exact characterization: when `a.alloc = b.alloc` and `g = Nat.gcd a.stride b.stride > 0`,
 `gcdDisjointB a b = true` holds iff all byte residues of `a` and `b` modulo `g` are pairwise
 distinct. -/
@@ -232,72 +183,46 @@ theorem gcdDisjointB_iff_mod (a b : AffineDomain) (halloc : a.alloc = b.alloc)
     gcdDisjointB a b = true ↔
       ∀ da db, da < a.elemBytes → db < b.elemBytes →
         (a.base + da) % Nat.gcd a.stride b.stride ≠ (b.base + db) % Nat.gcd a.stride b.stride := by
-  have hallocB : (a.alloc != b.alloc) = false := by simp [halloc]
-  have hgB : (Nat.gcd a.stride b.stride == 0) = false := by simp [Nat.ne_of_gt hg]
-  unfold gcdDisjointB
-  simp only [hallocB, Bool.false_eq_true, ↓reduceIte, hgB]
+  simp only [gcdDisjointB, show (a.alloc != b.alloc) = false by simp [halloc],
+    show (Nat.gcd a.stride b.stride == 0) = false by simp [Nat.ne_of_gt hg],
+    Bool.false_eq_true, ↓reduceIte]
   by_cases hempty : a.elemBytes = 0 ∨ b.elemBytes = 0
-  · have hE : (a.elemBytes == 0 || b.elemBytes == 0) = true := by
-      simp only [Bool.or_eq_true, beq_iff_eq]; exact hempty
-    simp only [hE, ↓reduceIte, true_iff]
-    intro da db hda hdb
-    rcases hempty with ha0 | hb0 <;> omega
-  · have haPos : 0 < a.elemBytes := by omega
-    have hbPos : 0 < b.elemBytes := by omega
-    have hE : (a.elemBytes == 0 || b.elemBytes == 0) = false := by
-      simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne]
-      constructor <;> omega
-    simp only [hE, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, decide_eq_true_eq]
-    generalize hgEq : Nat.gcd a.stride b.stride = g at hg ⊢
+  · simp only [show (a.elemBytes == 0 || b.elemBytes == 0) = true by simp [hempty], ↓reduceIte, true_iff]
+    intro da db hda hdb; rcases hempty with h | h <;> omega
+  · simp only [show (a.elemBytes == 0 || b.elemBytes == 0) = false by simp; omega,
+      Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, decide_eq_true_eq]
+    generalize Nat.gcd a.stride b.stride = g at hg ⊢
     let delta := (b.base % g + g - a.base % g) % g
     have hdeltaLt : delta < g := Nat.mod_lt _ hg
+    have hra := Nat.mod_lt a.base hg; have hrb := Nat.mod_lt b.base hg
+    have hdb_eq : (a.base % g + delta) % g = b.base % g := by
+      simp only [delta, Nat.add_mod_mod]
+      rw [show a.base % g + (b.base % g + g - a.base % g) = b.base % g + g by omega,
+        Nat.add_mod_right, Nat.mod_eq_of_lt hrb]
+    have key : ∀ da db, (a.base + da) % g = (b.base + db) % g ↔ da % g = (delta + db) % g := by
+      intro da db
+      have hB : (b.base + db) % g = (a.base + (delta + db)) % g := by
+        rw [Nat.add_mod b.base, ← hdb_eq, Nat.mod_add_mod, Nat.add_mod_mod,
+          Nat.add_assoc (a.base % g), Nat.mod_add_mod]
+      rw [hB]; constructor
+      · intro h
+        have h1 := congrArg (fun x => (x + (g - a.base % g)) % g) h
+        have cancel : ∀ x, ((a.base + x) % g + (g - a.base % g)) % g = x % g := fun x => by
+          rw [Nat.mod_add_mod, show a.base + x + (g - a.base % g) = x + g * (a.base / g + 1) by
+            have := Nat.div_add_mod a.base g; rw [Nat.mul_add, Nat.mul_one]; omega,
+            Nat.add_mul_mod_self_left]
+        simpa [cancel] using h1
+      · intro h; rw [Nat.add_mod a.base da, h, ← Nat.add_mod]
     constructor
     · intro ⟨h1, h2⟩ da db hda hdb heq
-      have hdaLt : da < g := by omega
-      have hsumLt : delta + db < g := by omega
-      have hshA := shift_mod_cancel (base := a.base) (d := da) hg hdaLt
-      have hshB := shift_mod_delta (baseA := a.base) (baseB := b.base) (d := db) hg hsumLt
-      rw [heq] at hshA
-      rw [hshB] at hshA
-      omega
+      have h := (key da db).mp heq
+      rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)] at h; omega
     · intro hall
-      have h1 : a.elemBytes ≤ delta := by
-        apply Decidable.byContradiction
-        intro hlt
-        have hda : delta < a.elemBytes := by omega
-        have hcol := hall delta 0 hda hbPos
-        apply hcol
-        have hrb : b.base % g < g := Nat.mod_lt b.base hg
-        have hra : a.base % g < g := Nat.mod_lt a.base hg
-        have h0 : (b.base + 0) % g = b.base % g := by simp
-        rw [h0]
-        have hd_def : delta = (b.base % g + g - a.base % g) % g := rfl
-        rw [hd_def, Nat.add_mod_mod, ← Nat.mod_add_mod]
-        have hre : a.base % g + (b.base % g + g - a.base % g) = b.base % g + g := by omega
-        rw [hre, Nat.add_mod_right, Nat.mod_eq_of_lt hrb]
-      have h2 : delta + b.elemBytes ≤ g := by
-        apply Decidable.byContradiction
-        intro hgt
-        have hdb : g - delta < b.elemBytes := by omega
-        have hcol := hall 0 (g - delta) haPos hdb
-        apply hcol
-        have hra : a.base % g < g := Nat.mod_lt a.base hg
-        have hrb : b.base % g < g := Nat.mod_lt b.base hg
-        have h0 : (a.base + 0) % g = a.base % g := by simp
-        rw [h0, ← Nat.mod_add_mod]
-        have hcases : (b.base % g + g - a.base % g) < g ∨ g ≤ (b.base % g + g - a.base % g) := by
-          omega
-        rcases hcases with hlt | hge
-        · have hdEq : delta = b.base % g + g - a.base % g := Nat.mod_eq_of_lt hlt
-          have hre : b.base % g + (g - delta) = a.base % g := by omega
-          rw [hre, Nat.mod_eq_of_lt hra]
-        · have hdEq : delta = b.base % g - a.base % g := by
-            show (b.base % g + g - a.base % g) % g = b.base % g - a.base % g
-            have hre : b.base % g + g - a.base % g = (b.base % g - a.base % g) + g := by omega
-            rw [hre, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
-          have hre : b.base % g + (g - delta) = a.base % g + g := by omega
-          rw [hre, Nat.add_mod_right, Nat.mod_eq_of_lt hra]
-      exact ⟨h1, h2⟩
+      refine ⟨Decidable.byContradiction fun hlt =>
+          hall delta 0 (by omega) (by omega) ((key delta 0).mpr (by simp)),
+        Decidable.byContradiction fun hgt =>
+          hall 0 (g - delta) (by omega) (by omega)
+            ((key 0 (g - delta)).mpr (by rw [show delta + (g - delta) = g by omega]; simp))⟩
 
 /-- **Soundness of `gcdDisjointB`**: if `gcdDisjointB a b = true`, no byte `(alloc, addr)` lies
 in both `a` and `b`. -/
@@ -401,19 +326,16 @@ def slotsSeparatedB (fact : TensorPropertyFact) (slotStride elemBytes idx1 idx2 
     | .twoDigits _ _ _ _ => true
     | .bounds _ _ _ => false
 
-private theorem disjoint_of_distinct_slots {v1 v2 slotStride elemBytes : Nat}
+private theorem disjoint_of_distinct_slots {base v1 v2 slotStride elemBytes : Nat}
     (hne : v1 ≠ v2) (hle : elemBytes ≤ slotStride) :
-    IntervalsDisjoint (v1 * slotStride) elemBytes (v2 * slotStride) elemBytes := by
+    IntervalsDisjoint (base + v1 * slotStride) elemBytes (base + v2 * slotStride) elemBytes := by
+  have aux : ∀ a b, a < b → base + a * slotStride + elemBytes ≤ base + b * slotStride := fun a b h => by
+    have := Nat.mul_le_mul_right slotStride (Nat.succ_le_of_lt h)
+    rw [Nat.succ_mul] at this; omega
   intro addr ⟨⟨h1l, h1u⟩, ⟨h2l, h2u⟩⟩
-  rcases Nat.lt_or_gt_of_ne hne with hlt | hgt
-  · have hstep : (v1 + 1) * slotStride ≤ v2 * slotStride :=
-      Nat.mul_le_mul_right slotStride (Nat.succ_le_of_lt hlt)
-    rw [Nat.add_mul, Nat.one_mul] at hstep
-    omega
-  · have hstep : (v2 + 1) * slotStride ≤ v1 * slotStride :=
-      Nat.mul_le_mul_right slotStride (Nat.succ_le_of_lt hgt)
-    rw [Nat.add_mul, Nat.one_mul] at hstep
-    omega
+  rcases Nat.lt_or_gt_of_ne hne with h | h
+  · have := aux v1 v2 h; omega
+  · have := aux v2 v1 h; omega
 
 /-- **Soundness of `slotsSeparatedB`**: when `fact.Holds table` and
 `slotsSeparatedB fact slotStride elemBytes idx1 idx2 = true`, the byte intervals
@@ -434,17 +356,15 @@ theorem slotsSeparatedB_sound
     simp only [Bool.or_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, beq_iff_eq,
       not_or, Decidable.not_not] at hpre
     rcases hpre with ⟨hle, hneIdx⟩
+    have hbase := @disjoint_of_distinct_slots 0
+    simp only [Nat.zero_add] at hbase
     cases fact with
-    | bounds alloc lo hi =>
-      exact absurd h Bool.false_ne_true
-    | injective alloc =>
-      exact disjoint_of_distinct_slots (hfact idx1 idx2 hneIdx) hle
-    | injectiveWithinRows alloc rowElems distinctElems =>
+    | bounds _ _ _ => exact absurd h Bool.false_ne_true
+    | injective _ => exact hbase (hfact idx1 idx2 hneIdx) hle
+    | injectiveWithinRows _ _ _ =>
       simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
-      rcases h with ⟨⟨⟨_, hrow⟩, hd1⟩, hd2⟩
-      exact disjoint_of_distinct_slots (hfact.2 idx1 idx2 hrow hd1 hd2 hneIdx) hle
-    | twoDigits alloc slotsPerPage elemBytes' pageStride =>
-      exact disjoint_of_distinct_slots (hfact.2 idx1 idx2 hneIdx) hle
+      exact hbase (hfact.2 idx1 idx2 h.1.1.2 h.1.2 h.2 hneIdx) hle
+    | twoDigits _ _ _ _ => exact hbase (hfact.2 idx1 idx2 hneIdx) hle
 
 /-! ### 5. Mixed-radix `TwoDigits` paged KV-cache separation (`digitsSeparatedB`) -/
 
@@ -466,59 +386,19 @@ theorem digitsSeparatedB_sound
     IntervalsDisjoint
       (p1 * pageStride + s1 * elemBytes) elemBytes
       (p2 * pageStride + s2 * elemBytes) elemBytes := by
-  unfold digitsSeparatedB at h
-  simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, bne_iff_ne] at h
+  simp only [digitsSeparatedB, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, bne_iff_ne] at h
   rcases h with ⟨⟨⟨hs1, hs2⟩, hstride⟩, hdiff⟩
-  intro addr ⟨⟨h1l, h1u⟩, ⟨h2l, h2u⟩⟩
   by_cases hp : p1 = p2
   · subst hp
-    have hsne : s1 ≠ s2 := by
-      rcases hdiff with hne | hne
-      · exact absurd rfl hne
-      · exact hne
-    rcases Nat.lt_or_gt_of_ne hsne with hlt | hgt
-    · have hstep : (s1 + 1) * elemBytes ≤ s2 * elemBytes :=
-        Nat.mul_le_mul_right elemBytes (Nat.succ_le_of_lt hlt)
-      rw [Nat.add_mul, Nat.one_mul] at hstep
-      omega
-    · have hstep : (s2 + 1) * elemBytes ≤ s1 * elemBytes :=
-        Nat.mul_le_mul_right elemBytes (Nat.succ_le_of_lt hgt)
-      rw [Nat.add_mul, Nat.one_mul] at hstep
-      omega
-  · rcases Nat.lt_or_gt_of_ne hp with hlt | hgt
-    · have hs1Step : (s1 + 1) * elemBytes ≤ slotsPerPage * elemBytes :=
-        Nat.mul_le_mul_right elemBytes (Nat.succ_le_of_lt hs1)
-      have hpStep : (p1 + 1) * pageStride ≤ p2 * pageStride :=
-        Nat.mul_le_mul_right pageStride (Nat.succ_le_of_lt hlt)
-      rw [Nat.add_mul, Nat.one_mul] at hs1Step hpStep
-      omega
-    · have hs2Step : (s2 + 1) * elemBytes ≤ slotsPerPage * elemBytes :=
-        Nat.mul_le_mul_right elemBytes (Nat.succ_le_of_lt hs2)
-      have hpStep : (p2 + 1) * pageStride ≤ p1 * pageStride :=
-        Nat.mul_le_mul_right pageStride (Nat.succ_le_of_lt hgt)
-      rw [Nat.add_mul, Nat.one_mul] at hs2Step hpStep
-      omega
-
-/-- End-to-end paged KV-cache separation combining an injective page-table `twoDigits` fact with
-`digitsSeparatedB_sound` on logical page indices `lp1, lp2` and intra-page slots `s1, s2`. -/
-theorem twoDigitsFact_separated_sound
-    (alloc slotsPerPage elemBytes pageStride : Nat)
-    (table : Nat → Nat → Nat)
-    (hfact : (TensorPropertyFact.twoDigits alloc slotsPerPage elemBytes pageStride).Holds table)
-    (lp1 s1 lp2 s2 : Nat)
-    (hs1 : s1 < slotsPerPage) (hs2 : s2 < slotsPerPage)
-    (hdiff : lp1 ≠ lp2 ∨ s1 ≠ s2) :
-    IntervalsDisjoint
-      (table alloc lp1 * pageStride + s1 * elemBytes) elemBytes
-      (table alloc lp2 * pageStride + s2 * elemBytes) elemBytes := by
-  have hpdiff : table alloc lp1 ≠ table alloc lp2 ∨ s1 ≠ s2 := by
-    rcases hdiff with hlp | hs
-    · exact Or.inl (hfact.2 lp1 lp2 hlp)
-    · exact Or.inr hs
-  apply digitsSeparatedB_sound slotsPerPage elemBytes pageStride
-    (table alloc lp1) s1 (table alloc lp2) s2
-  unfold digitsSeparatedB
-  simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, bne_iff_ne]
-  exact ⟨⟨⟨hs1, hs2⟩, hfact.1⟩, hpdiff⟩
+    exact disjoint_of_distinct_slots (hdiff.resolve_left (fun h => h rfl)) (Nat.le_refl _)
+  · have aux : ∀ a sa b, a < b → sa < slotsPerPage →
+        a * pageStride + sa * elemBytes + elemBytes ≤ b * pageStride := fun a sa b hab hsa => by
+      have h1 := Nat.mul_le_mul_right elemBytes (Nat.succ_le_of_lt hsa)
+      have h2 := Nat.mul_le_mul_right pageStride (Nat.succ_le_of_lt hab)
+      rw [Nat.succ_mul] at h1 h2; omega
+    intro addr ⟨⟨h1l, h1u⟩, ⟨h2l, h2u⟩⟩
+    rcases Nat.lt_or_gt_of_ne hp with hlt | hgt
+    · have := aux p1 s1 p2 hlt hs1; omega
+    · have := aux p2 s2 p1 hgt hs2; omega
 
 end AIRLean.Prove.SegmentCensus

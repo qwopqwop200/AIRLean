@@ -117,6 +117,11 @@ def unitDisjointB (fp : UnitFootprint) (gridCount : Nat) : Bool :=
 
 /-! ## Soundness proofs -/
 
+private theorem hullHi_ge_end (iv : AffineInterval) {g N : Nat} (hg : g < N) :
+    iv.base + iv.stride * g + iv.span ≤ iv.hullHi N := by
+  have := Nat.mul_le_mul_left iv.stride (show g ≤ N - 1 by omega)
+  simp only [AffineInterval.hullHi]; omega
+
 /-- Soundness of the O(1) pairwise affine interval disjointness checker:
 if `intervalsDisjointB a b N = true`, then no distinct threadgroups `g1 ≠ g2` in `0 ..< N`
 can access the same device byte via `a` and `b`. -/
@@ -127,41 +132,22 @@ theorem intervalsDisjointB_sound (a b : AffineInterval) (N : Nat)
   intro g1 g2 hg1 hg2 hne alloc off ⟨haAlloc, haLo, haHi⟩ ⟨hbAlloc, hbLo, hbHi⟩
   unfold intervalsDisjointB at h
   split at h
-  · rename_i hneAlloc
-    have hAllocNe : a.alloc ≠ b.alloc := by simpa using hneAlloc
-    exact hAllocNe (haAlloc.symm.trans hbAlloc)
+  · rename_i hneAlloc; exact (by simpa using hneAlloc : a.alloc ≠ b.alloc) (haAlloc.symm.trans hbAlloc)
   · split at h
     · rename_i htriv
       simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at htriv
-      rcases htriv with (hza | hzb) | hN
-      · omega
-      · omega
-      · omega
+      rcases htriv with (_ | _) | _ <;> omega
     · split at h
       · rename_i hhull
-        have hhull' : a.hullHi N ≤ b.base ∨ b.hullHi N ≤ a.base := by
-          simpa [hullsDisjointB] using hhull
-        simp only [AffineInterval.hullHi] at hhull'
-        have hm1 : a.stride * g1 ≤ a.stride * (N - 1) := Nat.mul_le_mul_left a.stride (by omega)
-        have hm2 : b.stride * g2 ≤ b.stride * (N - 1) := Nat.mul_le_mul_left b.stride (by omega)
-        rcases hhull' with h1 | h2
-        · omega
-        · omega
+        have hhull' : a.hullHi N ≤ b.base ∨ b.hullHi N ≤ a.base := by simpa [hullsDisjointB] using hhull
+        have := hullHi_ge_end a hg1; have := hullHi_ge_end b hg2
+        rcases hhull' with _ | _ <;> omega
       · split at h
         · rename_i hst
           simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hst h
-          obtain ⟨hstrideEq, _⟩ := hst
-          obtain ⟨hstepA, hstepB⟩ := h
-          rw [← hstrideEq] at hbLo hbHi
-          rcases Nat.lt_or_gt_of_ne hne with hlt | hgt
-          · have hmul : a.stride * (g1 + 1) ≤ a.stride * g2 :=
-              Nat.mul_le_mul_left a.stride hlt
-            rw [Nat.mul_succ] at hmul
-            omega
-          · have hmul : a.stride * (g2 + 1) ≤ a.stride * g1 :=
-              Nat.mul_le_mul_left a.stride hgt
-            rw [Nat.mul_succ] at hmul
-            omega
+          rw [← hst.1] at hbLo hbHi
+          rcases Nat.lt_or_gt_of_ne hne with hlt | hgt <;>
+            (have hmul := Nat.mul_le_mul_left a.stride (by assumption); rw [Nat.mul_succ] at hmul; omega)
         · cases h
 
 /-- Soundness of write-vs-read-only-shared interval disjointness. -/
@@ -171,26 +157,16 @@ theorem intervalSharedDisjointB_sound (w : AffineInterval) (s : Nat × Nat × Na
   intro g hg alloc off ⟨hwAlloc, hwLo, hwHi⟩ ⟨hsAlloc, hsLo, hsHi⟩
   rcases s with ⟨sAlloc, lo, hi⟩
   dsimp only [roSharedContains] at hsAlloc hsLo hsHi
-  unfold intervalSharedDisjointB at h
-  dsimp only at h
+  unfold intervalSharedDisjointB at h; dsimp only at h
   split at h
-  · rename_i hneAlloc
-    have hAllocNe : w.alloc ≠ sAlloc := by simpa using hneAlloc
-    exact hAllocNe (hwAlloc.symm.trans hsAlloc)
+  · rename_i hneAlloc; exact (by simpa using hneAlloc : w.alloc ≠ sAlloc) (hwAlloc.symm.trans hsAlloc)
   · split at h
     · rename_i htriv
       simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at htriv
-      rcases htriv with (hzw | hle) | hN
-      · omega
-      · omega
-      · omega
-    · have h' : w.hullHi N ≤ lo ∨ hi ≤ w.base := by
-        simpa using h
-      simp only [AffineInterval.hullHi] at h'
-      have hm : w.stride * g ≤ w.stride * (N - 1) := Nat.mul_le_mul_left w.stride (by omega)
-      rcases h' with h1 | h2
-      · omega
-      · omega
+      rcases htriv with (_ | _) | _ <;> omega
+    · have h' : w.hullHi N ≤ lo ∨ hi ≤ w.base := by simpa using h
+      have := hullHi_ge_end w hg
+      rcases h' with _ | _ <;> omega
 
 private theorem array_toList_all_mem {α : Type} {xs : Array α} {p : α → Bool}
     (h : xs.toList.all p = true) {x : α} (hx : x ∈ xs) : p x = true :=

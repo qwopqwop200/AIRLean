@@ -48,9 +48,6 @@ private theorem bind_throw' {α β : Type} {e : String} {f : α → SM β} {Q : 
     SPres ((throw e : SM α) >>= f) Q :=
   bind' (Q1 := fun _ => False) throw' fun _ h => h.elim
 
-theorem mono {α : Type} {m : SM α} {Q Q' : α → Prop} (h : SPres m Q) (hq : ∀ a, Q a → Q' a) :
-    SPres m Q' := fun ss a ss' e => let ⟨h1, h2, h3⟩ := h ss a ss' e; ⟨h1, h2, hq a h3⟩
-
 theorem liftD' {f : Dag → Dag × Arg} (hf : ∀ d d' r, f d = (d', r) → d.Sub d') :
     SPres (liftD f) (fun _ => True) := by
   intro ss a ss' e
@@ -110,8 +107,6 @@ theorem foldlM' {α β : Type} {f : β → α → SM β} (hf : ∀ b a, SPres (f
     simp only [List.foldlM_cons]
     exact bindT (hf b a) fun b' => foldlM' hf l b'
 
-theorem node' {n : Node} (h : n.op ≠ .var) : SPres (node n) (fun _ => True) :=
-  liftD' fun _ _ _ e => (node_val h e).1
 theorem bin' {op : Symb.Op} {w : Nat} {a b : Arg} (h : op ≠ .var) :
     SPres (bin op w a b) (fun _ => True) := liftD' fun _ _ _ e => (bin_val h e).1
 theorem cmp' {op : Symb.Op} {w : Nat} {a b : Arg} (h : op ≠ .var) :

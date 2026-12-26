@@ -310,23 +310,4 @@ theorem clean_module_supports_all (m : Module) (h : isClean m = true) :
   have hnil : collectModuleIssues m = [] := List.isEmpty_iff.mp h
   simp [checkModuleFeatures, EngineSupport.ofIssues, hnil]
 
-/-- The empty default module `{}` is clean and supports all 5 engines. -/
-theorem empty_module_supports_all :
-    let s := checkModuleFeatures {}
-    s.stageB = true ∧ s.stageC = true ∧ s.prove = true ∧
-    s.overflow = true ∧ s.nan = true ∧ s.disqualifiers = [] :=
-  clean_module_supports_all {} rfl
-
-/-- Monotonicity: adding more issues can never re-enable an already disabled engine. -/
-theorem ofIssues_append_mono (xs ys : List FeatureIssue) :
-    let s1 := EngineSupport.ofIssues xs
-    let s2 := EngineSupport.ofIssues (xs ++ ys)
-    (s2.stageB = true → s1.stageB = true) ∧
-    (s2.stageC = true → s1.stageC = true) ∧
-    (s2.prove = true → s1.prove = true) ∧
-    (s2.overflow = true → s1.overflow = true) ∧
-    (s2.nan = true → s1.nan = true) := by
-  simp only [EngineSupport.ofIssues, Bool.not_eq_true', List.any_append, Bool.or_eq_false_iff]
-  exact ⟨fun h => h.1, fun h => h.1, fun h => h.1, fun h => h.1, fun h => h.1⟩
-
 end AIRLean.Verdict.FeatureCheck

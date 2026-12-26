@@ -109,20 +109,10 @@ theorem fromJson_toJson (p : ReplayPrefix) :
 def interleavePair (t1 t2 k1 k2 : Nat) : List Group.Choice :=
   List.replicate k1 (.run t1) ++ List.replicate k2 (.run t2)
 
-theorem interleavePair_length (t1 t2 k1 k2 : Nat) :
-    (interleavePair t1 t2 k1 k2).length = k1 + k2 := by
-  simp [interleavePair]
-
 /-- Alternate between thread `t1` and thread `t2` for `rounds` turns (`2 * rounds` moves). -/
 def alternatePair (t1 t2 : Nat) : Nat → List Group.Choice
   | 0 => []
   | rounds + 1 => .run t1 :: .run t2 :: alternatePair t1 t2 rounds
-
-theorem alternatePair_length (t1 t2 rounds : Nat) :
-    (alternatePair t1 t2 rounds).length = 2 * rounds := by
-  induction rounds with
-  | zero => rfl
-  | succ r ih => simp [alternatePair, ih]; omega
 
 /-- Replay a threadgroup state under the guided schedule prefix `pref`. -/
 def replayWithPrefix {σ M : Type} [Inhabited σ] [Inhabited M]

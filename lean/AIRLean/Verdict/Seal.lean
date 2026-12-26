@@ -190,88 +190,32 @@ theorem record_matches_spec {r : Record} {c : Claim} (h : r.matches c = true) :
   unfold Record.matches at h
   simp only [Bool.and_eq_true, List.contains_eq_mem, decide_eq_true_eq, Bool.or_eq_true,
     beq_iff_eq, String.isEmpty_iff, Option.isNone_iff_eq_none] at h
-  refine ⟨h.1.1.1.1.1.1.1.1.1, h.1.1.1.1.1.1.1.1.2, h.1.1.1.1.1.1.1.2, h.1.1.1.1.1.1.2,
-    ?_, ?_, ?_, h.1.1.2, ?_, ?_⟩
-  · cases h.1.1.1.1.1.2 with
-    | inl hk => exact .inr hk
-    | inr hk => exact .inl hk.1
-  · cases h.1.1.1.1.2 with
-    | inl hl => exact .inr hl
-    | inr hl => exact .inl hl.1
-  · cases h.1.1.1.2 with
-    | inl hr => exact .inr hr
-    | inr hr => exact .inl hr.1
-  · intro hsome
-    cases h.1.2 with
-    | inl hnone => simp [hnone] at hsome
-    | inr heq => exact heq
-  · intro hsome
-    cases h.2 with
-    | inl hnone => simp [hnone] at hsome
-    | inr heq => exact heq
-
-theorem record_matches_line_required {r : Record} {c : Claim}
-    (h : r.matches c = true) (hl : lineRequired r.decider r.source = true) :
-    r.line = c.line := by
-  unfold Record.matches at h
-  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, hl, Bool.not_true,
-    Bool.and_false, Bool.or_false] at h
-  exact h.1.1.1.1.2
-
-theorem record_matches_rule_required {r : Record} {c : Claim}
-    (h : r.matches c = true) (hr : ruleRequired r.decider r.source = true) :
-    r.rule = c.rule := by
-  unfold Record.matches at h
-  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, hr, Bool.not_true,
-    Bool.and_false, Bool.or_false] at h
-  exact h.1.1.1.2
+  grind
 
 /-- A seal record whose `nonce` differs from a claim's required session `nonce` never matches. -/
 theorem record_mismatch_nonce_rejected {r : Record} {c : Claim} {n : String}
     (hc : c.nonce = some n) (hne : r.nonce ≠ some n) :
-    r.matches c = false := by
-  cases hm : r.matches c with
-  | false => rfl
-  | true =>
-    have hspec := (record_matches_spec hm).2.2.2.2.2.2.2.2.1
-    have hsome : c.nonce.isSome = true := by simp [hc]
-    have heq := hspec hsome
-    rw [hc] at heq
-    exact absurd heq hne
+    r.matches c = false := by simp [Record.matches, hc, hne]
 
 /-- A seal record whose `dispatchKey` differs from a claim's required `dispatchKey` never matches. -/
 theorem record_mismatch_dispatchKey_rejected {r : Record} {c : Claim} {dk : String}
     (hc : c.dispatchKey = some dk) (hne : r.dispatchKey ≠ some dk) :
-    r.matches c = false := by
-  cases hm : r.matches c with
-  | false => rfl
-  | true =>
-    have hspec := (record_matches_spec hm).2.2.2.2.2.2.2.2.2
-    have hsome : c.dispatchKey.isSome = true := by simp [hc]
-    have heq := hspec hsome
-    rw [hc] at heq
-    exact absurd heq hne
+    r.matches c = false := by simp [Record.matches, hc, hne]
 
 theorem consumeFirst_spec {p : Record → Bool} :
     ∀ {recs rest : List Record}, consumeFirst p recs = some rest →
       (∃ r ∈ recs, p r = true) ∧ (∀ x ∈ rest, x ∈ recs) ∧ rest.length + 1 = recs.length
   | [], _, h => by cases h
   | r :: rs, rest, h => by
-    unfold consumeFirst at h
+    simp only [consumeFirst] at h
     split at h
-    · next hp =>
-      cases h
-      exact ⟨⟨r, .head _, hp⟩, fun x hx => .tail _ hx, rfl⟩
+    · cases h; exact ⟨⟨r, .head _, ‹_›⟩, fun _ hx => .tail _ hx, rfl⟩
     · cases hc : consumeFirst p rs with
-      | none => rw [hc] at h; cases h
+      | none => simp [hc] at h
       | some rs' =>
-        rw [hc] at h
-        cases h
+        simp only [hc, Option.map_some, Option.some.injEq] at h; subst h
         obtain ⟨⟨w, hw, hpw⟩, hsub, hlen⟩ := consumeFirst_spec hc
-        refine ⟨⟨w, .tail _ hw, hpw⟩, fun x hx => ?_, by simp [hlen]⟩
-        cases hx with
-        | head => exact .head _
-        | tail _ hxt => exact .tail _ (hsub x hxt)
+        exact ⟨⟨w, .tail _ hw, hpw⟩, fun x hx => by cases hx with | head => exact .head _ | tail _ hxt => exact .tail _ (hsub x hxt), by simp [hlen]⟩
 
 theorem verifySealsAux_ok :
     ∀ {recs : List Record} {claims : List Claim},
@@ -279,25 +223,21 @@ theorem verifySealsAux_ok :
       ∀ c ∈ claims, isStrong c.tier = true → ∃ r ∈ recs, r.matches c = true
   | _, [], _, _, hc, _ => by cases hc
   | recs, c :: cs, h, c', hc', hs' => by
-    unfold verifySealsAux at h
-    cases hst : isStrong c.tier with
-    | false =>
-      simp only [hst, Bool.false_eq_true, ↓reduceIte] at h
-      cases hc' with
-      | head => simp [hst] at hs'
-      | tail _ hmem => exact verifySealsAux_ok h c' hmem hs'
-    | true =>
-      simp only [hst, ↓reduceIte] at h
-      cases hcf : consumeFirst (·.matches c) recs with
-      | none => rw [hcf] at h; cases h
+    simp only [verifySealsAux] at h
+    split at h
+    · cases hcf : consumeFirst (·.matches c) recs with
+      | none => simp [hcf] at h
       | some rest =>
-        rw [hcf] at h
+        simp only [hcf] at h
         obtain ⟨⟨w, hw, hmw⟩, hsub, _⟩ := consumeFirst_spec hcf
         cases hc' with
         | head => exact ⟨w, hw, hmw⟩
         | tail _ hmem =>
           obtain ⟨r, hr, hmr⟩ := verifySealsAux_ok h c' hmem hs'
           exact ⟨r, hsub r hr, hmr⟩
+    · cases hc' with
+      | head => contradiction
+      | tail _ hmem => exact verifySealsAux_ok h c' hmem hs'
 
 /-- When `verifySeals` returns no unsealed claims, every strong (`CONFIRMED`/`DEFINITE`) claim
 in `claims` is witnessed by a matching record in `records` from an authorized Lean decider. -/
@@ -309,44 +249,29 @@ theorem verifySeals_ok {records : List Record} {claims : List Claim}
         (r.kernel = "" ∨ r.kernel = c.kernel) ∧ (r.line = none ∨ r.line = c.line) ∧
         (r.rule = "" ∨ r.rule = c.rule) ∧ observedMatches r c = true ∧
         (c.nonce.isSome = true → r.nonce = c.nonce) ∧
-        (c.dispatchKey.isSome = true → r.dispatchKey = c.dispatchKey) := by
-  intro c hc hs
+        (c.dispatchKey.isSome = true → r.dispatchKey = c.dispatchKey) := fun c hc hs => by
   obtain ⟨r, hr, hm⟩ := verifySealsAux_ok h c hc hs
   exact ⟨r, hr, record_matches_spec hm⟩
 
 /-- An empty seal log never accepts a report that contains a `CONFIRMED` or `DEFINITE` claim. -/
 theorem verifySeals_empty_rejects {claims : List Claim} {c : Claim}
     (hc : c ∈ claims) (hs : isStrong c.tier = true) :
-    verifySeals [] claims ≠ [] := by
-  intro h
-  have ⟨r, hr, _⟩ := verifySeals_ok h c hc hs
-  cases hr
+    verifySeals [] claims ≠ [] := fun h => by
+  obtain ⟨_, hr, _⟩ := verifySeals_ok h c hc hs; cases hr
 
 /-- Prove-mode claims are authorized exclusively for `proveCheck`. -/
 theorem allowed_prove {c : Claim} (h : c.source = "prove") :
-    allowed c = [("proveCheck", "prove")] := by
-  simp [allowed, h]
+    allowed c = [("proveCheck", "prove")] := by simp [allowed, h]
 
 /-- A `CONFIRMED` finding requires a `CONFIRMED` seal record (a `DEFINITE` record never suffices). -/
 theorem verifySeals_confirmed_needs_confirmed {records : List Record} {claims : List Claim}
     (h : verifySeals records claims = []) {c : Claim} (hc : c ∈ claims) (ht : c.tier = CONFIRMED) :
     ∃ r ∈ records, r.tier = CONFIRMED ∧ (r.decider, r.source) ∈ allowed c ∧ r.kind = c.kind := by
-  have hs : isStrong c.tier = true := by simp [isStrong, ht]
-  obtain ⟨r, hr, hall, hkind, _, hrank, _, _, _, _, _, _⟩ := verifySeals_ok h c hc hs
-  have hr0 : tierRank r.tier = 0 := by
-    rw [ht] at hrank
-    have hc0 : tierRank CONFIRMED = 0 := by decide
-    omega
-  have hrc : r.tier = CONFIRMED := by
-    unfold tierRank at hr0
-    split at hr0
-    · exact beq_iff_eq.mp ‹_›
-    · split at hr0 <;> omega
-  exact ⟨r, hr, hrc, hall, hkind⟩
+  obtain ⟨r, hr, hall, hkind, _, hrank, _⟩ := verifySeals_ok h c hc (by simp [isStrong, ht])
+  simp only [ht, tierRank] at hrank
+  exact ⟨r, hr, by grind, hall, hkind⟩
 
 /-! ## JSON codec and log I/O -/
-
-def optNonEmptyStr (j : Json) (k : String) : Option String := jStrNE? j k
 
 private def optNEField (k : String) : Option String → List (String × Json)
   | some s => if s.isEmpty then [] else [(k, .str s)]

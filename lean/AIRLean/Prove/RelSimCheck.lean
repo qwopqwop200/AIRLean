@@ -131,28 +131,25 @@ def unrolledAffineStep {α : Type} (ops : SemiringOps α) (k : Nat)
     affineLoopStep ops s s'
 
 
+private theorem affineLoop_step_reach {α : Type} (ops : SemiringOps α)
+    (st : α × α) (rest : List (α × α)) (acc : α) :
+    Reach (affineLoopStep ops) affineLoopIn
+      (· = ⟨rest, ops.add (ops.mul st.1 acc) st.2⟩) ⟨st :: rest, acc⟩ :=
+  Reach.one (by simp [affineLoopIn]) ⟨_, st, rest, rfl, rfl⟩ fun s' hs' =>
+    affineLoopStep_det ops ⟨st :: rest, acc⟩ s' _ (by simp [affineLoopIn]) hs' ⟨st, rest, rfl, rfl⟩
+
 private theorem affineLoop_reachIter_take {α : Type} (ops : SemiringOps α) :
     ∀ (m : Nat) (steps : List (α × α)) (acc : α),
       m ≤ steps.length →
       ReachIter (affineLoopStep ops) affineLoopIn m
         ⟨steps, acc⟩ ⟨steps.drop m, runAffineLoop ops (steps.take m) acc⟩
-  | 0, steps, acc, _ => by
-    simp [ReachIter, runAffineLoop]
-  | m + 1, [], _, hm => by
-    simp at hm
+  | 0, steps, acc, _ => by simp [ReachIter, runAffineLoop]
+  | _ + 1, [], _, hm => by simp at hm
   | m + 1, st :: rest, acc, hm => by
     simp only [List.length_cons] at hm
-    have hstep : Reach (affineLoopStep ops) affineLoopIn
-        (· = ⟨rest, ops.add (ops.mul st.1 acc) st.2⟩) ⟨st :: rest, acc⟩ := by
-      refine Reach.one (by simp [affineLoopIn]) ⟨⟨rest, ops.add (ops.mul st.1 acc) st.2⟩,
-        st, rest, rfl, rfl⟩ ?_
-      intro s' hs'
-      exact affineLoopStep_det ops ⟨st :: rest, acc⟩ s' _ (by simp [affineLoopIn]) hs'
-        ⟨st, rest, rfl, rfl⟩
-    refine ⟨⟨rest, ops.add (ops.mul st.1 acc) st.2⟩, hstep, ?_⟩
+    refine ⟨_, affineLoop_step_reach ops st rest acc, ?_⟩
     simpa [List.take_succ_cons, List.drop_succ_cons, runAffineLoop] using
       affineLoop_reachIter_take ops m rest (ops.add (ops.mul st.1 acc) st.2) (by omega)
-
 
 /-- **Universal `∀ n : Nat` unroll+tail equivalence** directly proved via
 `RelSim.pairedLoop_unroll_with_tail`: for ANY `SemiringLaw ops`, ANY unroll factor `k > 0`, ANY
@@ -166,103 +163,66 @@ theorem unrolledAffine_equiv_all_n {α : Type} {ops : SemiringOps α} (law : Sem
       Reach (affineLoopStep ops) affineLoopIn (· = l') ⟨steps, init⟩ ∧
       Reach (unrolledAffineStep ops k) affineLoopIn (· = r') ⟨steps, init⟩ ∧
       l'.pending = [] ∧ r'.pending = [] ∧ l'.acc = r'.acc := by
-  let inv : Nat → AffineLoopState α → AffineLoopState α → Prop :=
-    fun rem l r =>
-      l.pending.length = rem ∧
-      r.pending.length ≤ rem ∧
-      runAffineLoop ops l.pending l.acc = runAffineLoop ops r.pending r.acc
+  let inv : Nat → AffineLoopState α → AffineLoopState α → Prop := fun rem l r =>
+    l.pending.length = rem ∧ r.pending.length ≤ rem ∧
+    runAffineLoop ops l.pending l.acc = runAffineLoop ops r.pending r.acc
   have hdropAcc : ∀ (m : Nat) (p : List (α × α)) (a : α),
-      runAffineLoop ops (p.drop m) (runAffineLoop ops (p.take m) a) = runAffineLoop ops p a := by
-    intro m p a
-    rw [← runAffineLoop_append, List.take_append_drop]
+      runAffineLoop ops (p.drop m) (runAffineLoop ops (p.take m) a) = runAffineLoop ops p a :=
+    fun m p a => by rw [← runAffineLoop_append, List.take_append_drop]
   have hUnrollOne : ∀ (p : List (α × α)) (a : α), k ≤ p.length →
       Reach (unrolledAffineStep ops k) affineLoopIn
-        (· = ⟨p.drop k, runAffineLoop ops (p.take k) a⟩) ⟨p, a⟩ := by
-    intro p a hkle
-    have hne : p ≠ [] := by intro h; simp [h] at hkle; omega
-    have hsum : applySummary ops (summarizeSteps ops (p.take k)) a =
-        runAffineLoop ops (p.take k) a := (runAffineLoop_eq_summary law (p.take k) a).symm
-    refine Reach.one hne ⟨⟨p.drop k, runAffineLoop ops (p.take k) a⟩, by
-      unfold unrolledAffineStep
-      simp only [hkle, hk, and_self, ↓reduceIte, hsum]⟩ ?_
-    intro s' hs'
-    unfold unrolledAffineStep at hs'
-    simp only [hkle, hk, and_self, ↓reduceIte, hsum] at hs'
-    exact hs'
+        (· = ⟨p.drop k, runAffineLoop ops (p.take k) a⟩) ⟨p, a⟩ := fun p a hkle => by
+    have hne : p ≠ [] := fun h => by simp [h] at hkle; omega
+    have hsum : applySummary ops (summarizeSteps ops (p.take k)) a = runAffineLoop ops (p.take k) a :=
+      (runAffineLoop_eq_summary law (p.take k) a).symm
+    refine Reach.one hne ⟨⟨p.drop k, runAffineLoop ops (p.take k) a⟩,
+      by simp [unrolledAffineStep, hkle, hk, hsum]⟩ fun s' hs' => by
+      simpa [unrolledAffineStep, hkle, hk, hsum] using hs'
   have hDrainTail : ∀ (p : List (α × α)) (a : α), p.length < k →
-      Reach (unrolledAffineStep ops k) affineLoopIn
-        (· = ⟨[], runAffineLoop ops p a⟩) ⟨p, a⟩ := by
-    intro p
-    induction p with
-    | nil =>
-      intro a _
-      exact .done rfl
+      Reach (unrolledAffineStep ops k) affineLoopIn (· = ⟨[], runAffineLoop ops p a⟩) ⟨p, a⟩ := by
+    intro p; induction p with
+    | nil => intro _ _; exact .done rfl
     | cons st rest ih =>
       intro a hlt
-      simp only [List.length_cons] at hlt
-      let nextSt : AffineLoopState α := ⟨rest, ops.add (ops.mul st.1 a) st.2⟩
-      have hnotGe : ¬ (k ≤ (st :: rest).length ∧ 0 < k) := by
-        simp only [List.length_cons]; omega
-      have h1 : Reach (unrolledAffineStep ops k) affineLoopIn (· = nextSt) ⟨st :: rest, a⟩ := by
-        refine Reach.one (by simp [affineLoopIn]) ⟨nextSt, by
-          unfold unrolledAffineStep
-          simp only [hnotGe, ↓reduceIte]
-          exact ⟨st, rest, rfl, rfl⟩⟩ ?_
-        intro s' hs'
-        unfold unrolledAffineStep at hs'
-        simp only [hnotGe, ↓reduceIte] at hs'
-        exact affineLoopStep_det ops ⟨st :: rest, a⟩ s' nextSt (by simp [affineLoopIn]) hs'
-          ⟨st, rest, rfl, rfl⟩
-      have hrest := ih (ops.add (ops.mul st.1 a) st.2) (by omega)
-      exact h1.trans (fun _ eq => by simpa [eq, nextSt, runAffineLoop] using hrest)
+      have hnotGe : ¬ (k ≤ (st :: rest).length ∧ 0 < k) := by simp only [List.length_cons] at hlt ⊢; omega
+      have h1 : Reach (unrolledAffineStep ops k) affineLoopIn
+          (· = ⟨rest, ops.add (ops.mul st.1 a) st.2⟩) ⟨st :: rest, a⟩ :=
+        Reach.one (by simp [affineLoopIn]) ⟨⟨rest, ops.add (ops.mul st.1 a) st.2⟩, by
+          unfold unrolledAffineStep; simp only [hnotGe, ↓reduceIte]; exact ⟨st, rest, rfl, rfl⟩⟩
+          fun s' hs' => by
+            simp only [unrolledAffineStep, hnotGe, ↓reduceIte] at hs'
+            exact affineLoopStep_det ops ⟨st :: rest, a⟩ s' _ (by simp [affineLoopIn]) hs' ⟨st, rest, rfl, rfl⟩
+      exact h1.trans fun _ eq => by simpa [eq, runAffineLoop] using ih _ (by simp at hlt; omega)
+  have hAdvanceR : ∀ (m : Nat) (rp : List (α × α)) (ra : α), rp.length ≤ m + k →
+      ∃ r', Reach (unrolledAffineStep ops k) affineLoopIn (· = r') ⟨rp, ra⟩ ∧
+        r'.pending.length ≤ m ∧ runAffineLoop ops r'.pending r'.acc = runAffineLoop ops rp ra := by
+    intro m rp ra hrLe
+    by_cases hrGe : k ≤ rp.length
+    · exact ⟨⟨rp.drop k, runAffineLoop ops (rp.take k) ra⟩, hUnrollOne rp ra hrGe,
+        by simp; omega, hdropAcc k rp ra⟩
+    · exact ⟨⟨[], runAffineLoop ops rp ra⟩, hDrainTail rp ra (by omega), by simp, rfl⟩
   have hunroll : ∀ m l r, inv (m + k) l r →
-      ∃ l' r',
-        ReachIter (affineLoopStep ops) affineLoopIn k l l' ∧
-        Reach (unrolledAffineStep ops k) affineLoopIn (· = r') r ∧
-        inv m l' r' := by
+      ∃ l' r', ReachIter (affineLoopStep ops) affineLoopIn k l l' ∧
+        Reach (unrolledAffineStep ops k) affineLoopIn (· = r') r ∧ inv m l' r' := by
     rintro m ⟨lp, la⟩ ⟨rp, ra⟩ ⟨hlLen, hrLe, hAcc⟩
     dsimp only at hlLen hrLe hAcc
-    have hL : ReachIter (affineLoopStep ops) affineLoopIn k ⟨lp, la⟩
-        ⟨lp.drop k, runAffineLoop ops (lp.take k) la⟩ :=
-      affineLoop_reachIter_take ops k lp la (by omega)
-    by_cases hrGe : k ≤ rp.length
-    · refine ⟨⟨lp.drop k, runAffineLoop ops (lp.take k) la⟩,
-        ⟨rp.drop k, runAffineLoop ops (rp.take k) ra⟩, hL, hUnrollOne rp ra hrGe, ?_⟩
-      refine ⟨by simp [hlLen], by simp; omega, ?_⟩
-      rw [hdropAcc, hdropAcc, hAcc]
-    · have hrLt : rp.length < k := by omega
-      refine ⟨⟨lp.drop k, runAffineLoop ops (lp.take k) la⟩,
-        ⟨[], runAffineLoop ops rp ra⟩, hL, hDrainTail rp ra hrLt, ?_⟩
-      refine ⟨by simp [hlLen], by simp, ?_⟩
-      rw [hdropAcc, hAcc]
-      rfl
+    obtain ⟨r', hR, hrLen, hrAcc⟩ := hAdvanceR m rp ra hrLe
+    exact ⟨⟨lp.drop k, runAffineLoop ops (lp.take k) la⟩, r',
+      affineLoop_reachIter_take ops k lp la (by omega), hR,
+      by simp [hlLen], hrLen, by rw [hdropAcc, hAcc, hrAcc]⟩
   have htail : ∀ m l r, m < k → inv (m + 1) l r →
-      ∃ l' r',
-        Reach (affineLoopStep ops) affineLoopIn (· = l') l ∧
-        Reach (unrolledAffineStep ops k) affineLoopIn (· = r') r ∧
-        inv m l' r' := by
+      ∃ l' r', Reach (affineLoopStep ops) affineLoopIn (· = l') l ∧
+        Reach (unrolledAffineStep ops k) affineLoopIn (· = r') r ∧ inv m l' r' := by
     rintro m ⟨lp, la⟩ ⟨rp, ra⟩ hlt ⟨hlLen, hrLe, hAcc⟩
     dsimp only at hlLen hrLe hAcc
     cases lp with
     | nil => simp at hlLen
     | cons st rest =>
       simp only [List.length_cons] at hlLen
-      let nextL : AffineLoopState α := ⟨rest, ops.add (ops.mul st.1 la) st.2⟩
-      have hL : Reach (affineLoopStep ops) affineLoopIn (· = nextL) ⟨st :: rest, la⟩ := by
-        refine Reach.one (by simp [affineLoopIn]) ⟨nextL, st, rest, rfl, rfl⟩ ?_
-        intro s' hs'
-        exact affineLoopStep_det ops ⟨st :: rest, la⟩ s' nextL (by simp [affineLoopIn]) hs'
-          ⟨st, rest, rfl, rfl⟩
-      have hAccL : runAffineLoop ops nextL.pending nextL.acc = runAffineLoop ops (st :: rest) la := rfl
-      by_cases hrGe : k ≤ rp.length
-      · refine ⟨nextL, ⟨rp.drop k, runAffineLoop ops (rp.take k) ra⟩, hL, hUnrollOne rp ra hrGe, ?_⟩
-        refine ⟨by dsimp [nextL]; omega, by simp; omega, ?_⟩
-        rw [hAccL, hdropAcc, hAcc]
-      · have hrLt : rp.length < k := by omega
-        refine ⟨nextL, ⟨[], runAffineLoop ops rp ra⟩, hL, hDrainTail rp ra hrLt, ?_⟩
-        refine ⟨by dsimp [nextL]; omega, by simp, ?_⟩
-        rw [hAccL, hAcc]
-        rfl
+      obtain ⟨r', hR, hrLen, hrAcc⟩ := hAdvanceR m rp ra (by omega)
+      exact ⟨⟨rest, ops.add (ops.mul st.1 la) st.2⟩, r',
+        affineLoop_step_reach ops st rest la, hR,
+        by dsimp only; omega, hrLen, by rw [← hrAcc] at hAcc; exact hAcc⟩
   obtain ⟨l', r', hL, hR, hlLen0, hrLe0, hAcc0⟩ :=
     pairedLoop_unroll_with_tail k hk inv hunroll htail n ⟨steps, init⟩ ⟨steps, init⟩
       ⟨hlen, Nat.le_of_eq hlen, rfl⟩
@@ -288,166 +248,53 @@ theorem affineLoop_chunkList_regionRefines {α : Type} {ops : SemiringOps α} (l
 /-! ## Parameterized bijections (`transposeBijection`, `tileOrderBijection`) -/
 
 
+private def swapCoord (a b k : Nat) : Nat := (k % b) * a + k / b
+
+private theorem swapCoord_lt {a b k : Nat} (hk : k < a * b) : swapCoord a b k < a * b := by
+  have hb : 0 < b := Nat.pos_of_mul_pos_left (Nat.zero_lt_of_lt hk)
+  have hdiv : k / b < a := Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact hk)
+  have hle : (k % b + 1) * a ≤ b * a := Nat.mul_le_mul_right a (Nat.mod_lt k hb)
+  rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm b a] at hle
+  unfold swapCoord; omega
+
+private theorem swapCoord_inv {a b k : Nat} (hk : k < a * b) :
+    swapCoord b a (swapCoord a b k) = k := by
+  have ha : 0 < a := Nat.pos_of_mul_pos_right (Nat.zero_lt_of_lt hk)
+  have hdiv : k / b < a := Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact hk)
+  unfold swapCoord
+  rw [Nat.mul_comm (k % b) a, Nat.mul_add_mod, Nat.mod_eq_of_lt hdiv,
+    Nat.mul_add_div ha, Nat.div_eq_of_lt hdiv, Nat.add_zero, Nat.mul_comm]
+  exact Nat.div_add_mod k b
+
+private def prefixBijection {m n : Nat} (b : IterBijection m) (hmn : m ≤ n) : IterBijection n where
+  rank k := if h : k.val < m then ⟨(b.rank ⟨k.val, h⟩).val, Nat.lt_of_lt_of_le (b.rank _).isLt hmn⟩ else k
+  inv k := if h : k.val < m then ⟨(b.inv ⟨k.val, h⟩).val, Nat.lt_of_lt_of_le (b.inv _).isLt hmn⟩ else k
+  left_inv k := by
+    apply Fin.ext; split
+    · rename_i h; simp only [(b.rank ⟨k.val, h⟩).isLt, ↓reduceDIte]; exact congrArg Fin.val (b.left_inv ⟨k.val, h⟩)
+    · rfl
+  right_inv k := by
+    apply Fin.ext; split
+    · rename_i h; simp only [(b.inv ⟨k.val, h⟩).isLt, ↓reduceDIte]; exact congrArg Fin.val (b.right_inv ⟨k.val, h⟩)
+    · rfl
+
 /-- Exact 2D loop-interchange transpose bijection `Fin (rows * cols) ≃ Fin (rows * cols)` mapping
 row-major index `i * cols + j` to column-major index `j * rows + i` for ALL `rows, cols : Nat`. -/
 def transposeBijection (rows cols : Nat) : IterBijection (rows * cols) where
-  rank k :=
-    ⟨(k.val % cols) * rows + k.val / cols, by
-      have hk := k.isLt
-      have hcols : 0 < cols := by
-        cases cols with
-        | zero => simp at hk
-        | succ _ => omega
-      have hmod : k.val % cols < cols := Nat.mod_lt k.val hcols
-      have hkComm : k.val < cols * rows := by rw [Nat.mul_comm cols rows]; exact hk
-      have hdiv : k.val / cols < rows := Nat.div_lt_of_lt_mul hkComm
-      have hle : (k.val % cols + 1) * rows ≤ cols * rows := Nat.mul_le_mul_right rows hmod
-      rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm cols rows] at hle
-      omega⟩
-  inv k :=
-    ⟨(k.val % rows) * cols + k.val / rows, by
-      have hk := k.isLt
-      have hrows : 0 < rows := by
-        cases rows with
-        | zero => simp at hk
-        | succ _ => omega
-      have hmod : k.val % rows < rows := Nat.mod_lt k.val hrows
-      have hdiv : k.val / rows < cols := Nat.div_lt_of_lt_mul hk
-      have hle : (k.val % rows + 1) * cols ≤ rows * cols := Nat.mul_le_mul_right cols hmod
-      rw [Nat.add_mul, Nat.one_mul] at hle
-      omega⟩
-  left_inv k := by
-    apply Fin.ext
-    dsimp only
-    have hk := k.isLt
-    have hrows : 0 < rows := by
-      cases rows with
-      | zero => simp at hk
-      | succ _ => omega
-    have hcols : 0 < cols := by
-      cases cols with
-      | zero => simp at hk
-      | succ _ => omega
-    have hkComm : k.val < cols * rows := by rw [Nat.mul_comm cols rows]; exact hk
-    have hdivLt : k.val / cols < rows := Nat.div_lt_of_lt_mul hkComm
-    have hmod_eq : ((k.val % cols) * rows + k.val / cols) % rows = k.val / cols := by
-      rw [Nat.mul_comm (k.val % cols) rows, Nat.mul_add_mod, Nat.mod_eq_of_lt hdivLt]
-    have hdiv_eq : ((k.val % cols) * rows + k.val / cols) / rows = k.val % cols := by
-      rw [Nat.mul_comm (k.val % cols) rows, Nat.mul_add_div hrows, Nat.div_eq_of_lt hdivLt, Nat.add_zero]
-    rw [hmod_eq, hdiv_eq]
-    have hdm := Nat.div_add_mod k.val cols
-    rw [Nat.mul_comm] at hdm
-    exact hdm
-  right_inv k := by
-    apply Fin.ext
-    dsimp only
-    have hk := k.isLt
-    have hrows : 0 < rows := by
-      cases rows with
-      | zero => simp at hk
-      | succ _ => omega
-    have hcols : 0 < cols := by
-      cases cols with
-      | zero => simp at hk
-      | succ _ => omega
-    have hdivLt : k.val / rows < cols := Nat.div_lt_of_lt_mul hk
-    have hmod_eq : ((k.val % rows) * cols + k.val / rows) % cols = k.val / rows := by
-      rw [Nat.mul_comm (k.val % rows) cols, Nat.mul_add_mod, Nat.mod_eq_of_lt hdivLt]
-    have hdiv_eq : ((k.val % rows) * cols + k.val / rows) / cols = k.val % rows := by
-      rw [Nat.mul_comm (k.val % rows) cols, Nat.mul_add_div hcols, Nat.div_eq_of_lt hdivLt, Nat.add_zero]
-    rw [hmod_eq, hdiv_eq]
-    have hdm := Nat.div_add_mod k.val rows
-    rw [Nat.mul_comm] at hdm
-    exact hdm
+  rank k := ⟨swapCoord rows cols k.val, swapCoord_lt k.isLt⟩
+  inv k := ⟨swapCoord cols rows k.val,
+    Nat.lt_of_lt_of_eq (swapCoord_lt (Nat.lt_of_lt_of_eq k.isLt (Nat.mul_comm rows cols))) (Nat.mul_comm cols rows)⟩
+  left_inv k := Fin.ext (swapCoord_inv k.isLt)
+  right_inv k := Fin.ext (swapCoord_inv (Nat.lt_of_lt_of_eq k.isLt (Nat.mul_comm rows cols)))
 
 
 /-- Arbitrary-`N` strip-mine / tiled-lane bijection `Fin n ≃ Fin n` for ANY `n : Nat` and ANY
 `tileSize > 0` (including non-multiple trip counts `tileSize ∤ n`):
 * on the full-tile prefix `[0, (n / tileSize) * tileSize)`, transposes `(tileIdx, lane) ↔ (lane, tileIdx)`;
 * on the remainder tail `[(n / tileSize) * tileSize, n)`, acts as the identity. -/
-def tileOrderBijection (n tileSize : Nat) (hT : 0 < tileSize) : IterBijection n :=
-  let q := n / tileSize
-  let full := q * tileSize
-  have hfullLe : full ≤ n := by
-    have hdm := Nat.div_add_mod n tileSize
-    have : q * tileSize = tileSize * (n / tileSize) := Nat.mul_comm q tileSize
-    omega
-  { rank := fun k =>
-      if hlt : k.val < full then
-        ⟨(k.val % tileSize) * q + k.val / tileSize, by
-          have hmod : k.val % tileSize < tileSize := Nat.mod_lt k.val hT
-          have hdiv : k.val / tileSize < q :=
-            Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact hlt)
-          have hle : (k.val % tileSize + 1) * q ≤ tileSize * q := Nat.mul_le_mul_right q hmod
-          rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm tileSize q] at hle
-          omega⟩
-      else k
-    inv := fun k =>
-      if hlt : k.val < full then
-        ⟨(k.val % q) * tileSize + k.val / q, by
-          have hqPos : 0 < q := by
-            by_cases hq : q = 0
-            · simp [full, hq] at hlt
-            · exact Nat.pos_of_ne_zero hq
-          have hmod : k.val % q < q := Nat.mod_lt k.val hqPos
-          have hdiv : k.val / q < tileSize := Nat.div_lt_of_lt_mul hlt
-          have hle : (k.val % q + 1) * tileSize ≤ q * tileSize :=
-            Nat.mul_le_mul_right tileSize hmod
-          rw [Nat.add_mul, Nat.one_mul] at hle
-          omega⟩
-      else k
-    left_inv := fun k => by
-      apply Fin.ext
-      split
-      · rename_i hlt
-        have hqPos : 0 < q := by
-          by_cases hq : q = 0
-          · simp [full, hq] at hlt
-          · exact Nat.pos_of_ne_zero hq
-        have hmod : k.val % tileSize < tileSize := Nat.mod_lt k.val hT
-        have hdiv : k.val / tileSize < q :=
-          Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact hlt)
-        have hvalLt : (k.val % tileSize) * q + k.val / tileSize < full := by
-          have hle : (k.val % tileSize + 1) * q ≤ tileSize * q := Nat.mul_le_mul_right q hmod
-          rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm tileSize q] at hle
-          omega
-        simp only [hvalLt, ↓reduceDIte]
-        have hm : ((k.val % tileSize) * q + k.val / tileSize) % q = k.val / tileSize := by
-          rw [Nat.mul_comm (k.val % tileSize) q, Nat.mul_add_mod, Nat.mod_eq_of_lt hdiv]
-        have hd : ((k.val % tileSize) * q + k.val / tileSize) / q = k.val % tileSize := by
-          rw [Nat.mul_comm (k.val % tileSize) q, Nat.mul_add_div hqPos, Nat.div_eq_of_lt hdiv,
-            Nat.add_zero]
-        rw [hm, hd]
-        have hdm := Nat.div_add_mod k.val tileSize
-        rw [Nat.mul_comm] at hdm
-        exact hdm
-      · rfl
-    right_inv := fun k => by
-      apply Fin.ext
-      split
-      · rename_i hlt
-        have hqPos : 0 < q := by
-          by_cases hq : q = 0
-          · simp [full, hq] at hlt
-          · exact Nat.pos_of_ne_zero hq
-        have hmod : k.val % q < q := Nat.mod_lt k.val hqPos
-        have hdiv : k.val / q < tileSize := Nat.div_lt_of_lt_mul hlt
-        have hvalLt : (k.val % q) * tileSize + k.val / q < full := by
-          have hle : (k.val % q + 1) * tileSize ≤ q * tileSize :=
-            Nat.mul_le_mul_right tileSize hmod
-          rw [Nat.add_mul, Nat.one_mul] at hle
-          omega
-        simp only [hvalLt, ↓reduceDIte]
-        have hm : ((k.val % q) * tileSize + k.val / q) % tileSize = k.val / q := by
-          rw [Nat.mul_comm (k.val % q) tileSize, Nat.mul_add_mod, Nat.mod_eq_of_lt hdiv]
-        have hd : ((k.val % q) * tileSize + k.val / q) / tileSize = k.val % q := by
-          rw [Nat.mul_comm (k.val % q) tileSize, Nat.mul_add_div hT, Nat.div_eq_of_lt hdiv,
-            Nat.add_zero]
-        rw [hm, hd]
-        have hdm := Nat.div_add_mod k.val q
-        rw [Nat.mul_comm] at hdm
-        exact hdm
-      · rfl }
+def tileOrderBijection (n tileSize : Nat) (_hT : 0 < tileSize) : IterBijection n :=
+  prefixBijection (transposeBijection (n / tileSize) tileSize) (by
+    have := Nat.div_add_mod n tileSize; rw [Nat.mul_comm] at this; omega)
 
 
 /-! ## Parameterized-`N` certificate (`ParamNCert`), semantic contract (`ParamNSafe`), and checker -/

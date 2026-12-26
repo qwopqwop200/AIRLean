@@ -114,12 +114,6 @@ theorem wrAt_mono {i : ι} {h h' : List (Ev V T C ι)} {a : α} {n : Nat}
   obtain ⟨r, rfl⟩ := hs
   exact ⟨r ++ q, e, p, s, mi, v, nx, by simp, h2, h3, h4⟩
 
-theorem rdAt_mono {i : ι} {h h' : List (Ev V T C ι)} {a : α} {n : Nat}
-    (hw : RdAt K S0 m0 i h a n) (hs : h <:+ h') : RdAt K S0 m0 i h' a n := by
-  obtain ⟨q, e, p, s, mi, k, rfl, h2, h3, h4⟩ := hw
-  obtain ⟨r, rfl⟩ := hs
-  exact ⟨r ++ q, e, p, s, mi, k, by simp, h2, h3, h4⟩
-
 /-- A write in a history extended by one event is an old write or the new event. -/
 theorem wrAt_cons {i : ι} {h : List (Ev V T C ι)} {e : Ev V T C ι} {s : σ} {mi : α → V}
     (hrep : replay K i (S0 i, m0) h = some (s, mi)) {a : α} {n : Nat}
@@ -206,30 +200,19 @@ theorem view_extend {i : ι} {h : List (Ev V T C ι)} {s1 : σ} {m1 : α → V}
 
 /-- The largest natural number below a bound with a property. -/
 theorem exists_max (P : Nat → Prop) :
-    ∀ B, (∃ n, P n) → (∀ n, P n → n ≤ B) → ∃ n, P n ∧ ∀ m, P m → m ≤ n := by
-  intro B
-  induction B with
-  | zero => intro ⟨n, hn⟩ hb; exact ⟨n, hn, fun m hm => by have := hb m hm; have := hb n hn; omega⟩
-  | succ B ih =>
-    intro hex hb
+    ∀ B, (∃ n, P n) → (∀ n, P n → n ≤ B) → ∃ n, P n ∧ ∀ m, P m → m ≤ n
+  | 0, ⟨n, hn⟩, hb => ⟨n, hn, fun m hm => by have := hb m hm; have := hb n hn; omega⟩
+  | B + 1, hex, hb => by
     by_cases h : P (B + 1)
     · exact ⟨B + 1, h, hb⟩
-    · exact ih hex (fun n hn => by
-        have := hb n hn
-        rcases Nat.lt_or_ge n (B + 1) with h' | h'
-        · omega
-        · have : n = B + 1 := by omega
-          subst this; exact absurd hn h)
+    · exact exists_max P B hex fun n hn => by have := hb n hn; have : n ≠ B + 1 := fun he => h (he ▸ hn); omega
 
-theorem le_sum {f : ι → Nat} : ∀ {l : List ι} {k : ι}, k ∈ l → f k ≤ (l.map f).sum := by
-  intro l
-  induction l with
-  | nil => intro k hk; cases hk
-  | cons x l ih =>
-    intro k hk
+theorem le_sum {f : ι → Nat} : ∀ {l : List ι} {k : ι}, k ∈ l → f k ≤ (l.map f).sum
+  | [], _, hk => nomatch hk
+  | _ :: _, _, hk => by
     rcases List.mem_cons.mp hk with rfl | hk
     · simp
-    · have := ih hk; simp; omega
+    · have := le_sum (f := f) hk; simp; omega
 
 end Lemmas
 
@@ -239,145 +222,93 @@ section Inv
 variable [DecidableEq α] [DecidableEq ι] [DecidableEq G] (K : Kernel σ α V ι T C R G)
 variable {S0 : ι → σ} {m0 : α → V}
 
-theorem memInvP_start : MemInvP K S0 m0 (XCfg.start S0 m0 : XCfg σ α V T C ι) := by
-  refine ⟨fun _ _ => rfl, fun a j _ n mj hw => ?_⟩
-  obtain ⟨q, e, p, _, _, _, _, h1, _⟩ := hw
-  simp [XCfg.start] at h1
+theorem memInvP_start : MemInvP K S0 m0 (XCfg.start S0 m0 : XCfg σ α V T C ι) :=
+  ⟨fun _ _ => rfl, fun _ _ _ _ _ ⟨_, _, _, _, _, _, _, h1, _⟩ => by simp [XCfg.start] at h1⟩
+
+private theorem memInvP_keep {y z : XCfg σ α V T C ι} (hm : MemInvP K S0 m0 y)
+    (hWy : Wf K S0 m0 y) (heq : z.m = y.m) (hsuf : ∀ j ∈ K.ids, y.H j <:+ z.H j)
+    (hW : ∀ j ∈ K.ids, ∀ b n, WrAt K S0 m0 j (z.H j) b n → WrAt K S0 m0 j (y.H j) b n)
+    (hrep : ∀ j ∈ K.ids, ∀ mj, replay K j (S0 j, m0) (y.H j) = some (y.S j, mj) →
+      replay K j (S0 j, m0) (z.H j) = some (z.S j, mj)) : MemInvP K S0 m0 z := by
+  refine ⟨fun b hb => heq ▸ hm.1 b fun j hj n h => hb j hj n (wrAt_mono K h (hsuf j hj)),
+    fun b j hj n mj hw hmax hrj => ?_⟩
+  obtain ⟨⟨mj', hr'⟩, _⟩ := hWy j hj
+  have h1 := hrep j hj mj' hr'; rw [h1] at hrj; cases hrj
+  exact heq ▸ hm.2 b j hj n mj (hW j hj b n hw)
+    (fun k hk n' hk' => hmax k hk n' (wrAt_mono K hk' (hsuf k hk))) hr'
 
 theorem memInvP_step {Hc : ι → List (Ev V T C ι)} (hrf : PhaseRaceFree K S0 m0 Hc)
     {y z : XCfg σ α V T C ι} (hWy : Wf K S0 m0 y) (hGy : GInv K y) (hs : XStep K y z)
     (hsuf : ∀ i ∈ K.ids, z.H i <:+ Hc i) (hm : MemInvP K S0 m0 y) : MemInvP K S0 m0 z := by
-  obtain ⟨hfree, hlast⟩ := hm
+  have hsufY : ∀ j ∈ K.ids, y.H j <:+ z.H j := fun j _ => xstep_suffix K hs j
   cases hs with
   | @rd S m H i a k hi hst =>
     obtain ⟨⟨mi, hrep⟩, _⟩ := hWy i hi
-    -- writes of the new histories are the old ones
-    have hW : ∀ j ∈ K.ids, ∀ b n, WrAt K S0 m0 j (upd H i (.rd (m a) :: H i) j) b n →
-        WrAt K S0 m0 j (H j) b n := by
-      intro j _ b n hw
-      by_cases hji : j = i
-      · subst hji
-        simp only [upd_same] at hw
-        rcases wrAt_cons K hrep hw with h | ⟨⟨v, nx, h⟩, _⟩
-        · exact h
-        · rw [hst] at h; cases h
-      · simpa [upd, hji] using hw
-    refine ⟨fun b hb => hfree b (fun j hj n h => hb j hj n (by
-        by_cases hji : j = i
-        · subst hji; simp only [upd_same]; exact wrAt_mono K h (List.suffix_cons _ _)
-        · simpa [upd, hji] using h)), fun b j hj n mj hw hmax hrj => ?_⟩
-    refine hlast b j hj n mj (hW j hj b n hw) (fun k hk n' hk' => hmax k hk n' ?_) ?_
-    · by_cases hki : k = i
-      · subst hki; simp only [upd_same]; exact wrAt_mono K hk' (List.suffix_cons _ _)
-      · simpa [upd, hki] using hk'
+    refine memInvP_keep K hm hWy rfl hsufY (fun j _ b n hw => ?_) (fun j _ mj hj => ?_)
     · by_cases hji : j = i
-      · subst hji
-        simp only [upd_same, replay_cons, hrep, Option.bind_some, rstep, hst] at hrj
-        cases hrj; exact hrep
-      · simpa [upd, hji] using hrj
+      · subst hji; simp only [upd_same] at hw
+        rcases wrAt_cons K hrep hw with h | ⟨⟨_, _, h⟩, _⟩
+        · exact h
+        · dsimp only at h; rw [hst] at h; cases h
+      · simpa [upd, hji] using hw
+    · by_cases hji : j = i
+      · subst hji; rw [hrep] at hj; cases hj; simp [upd, replay_cons, hrep, rstep, hst]
+      · simpa [upd, hji] using hj
   | @wr S m H i a v nx hi hst =>
     obtain ⟨⟨mi, hrep⟩, _⟩ := hWy i hi
-    have hlive : K.step (S i) ≠ .halt := by rw [hst]; exact fun h => by cases h
     have hWi : WrAt K S0 m0 i (Hc i) a (ph (H i)) := by
       have := hsuf i hi; simp only [upd_same] at this
       exact wrAt_mono K ⟨[], .wr, H i, S i, mi, v, nx, rfl, hrep, hst, rfl⟩ this
-    -- every other thread's write to `a` has a lower phase
     have hlow : ∀ k ∈ K.ids, k ≠ i → ∀ n', WrAt K S0 m0 k (H k) a n' → n' < ph (H i) := by
       intro k hk hki n' hw
-      have hsk : H k <:+ Hc k := by have := hsuf k hk; simpa [upd, hki] using this
-      obtain ⟨hg, hne⟩ := hrf i hi k hk (Ne.symm hki) a _ n' hWi
-        (Or.inr (wrAt_mono K hw hsk))
-      have h1 : n' ≤ ph (H k) := wrAt_le K hw
-      have h2 : ph (H k) ≤ ph (H i) := ph_le_live K hGy hi hk hg.symm hlive
-      omega
+      have hsk : H k <:+ Hc k := by simpa [upd, hki] using hsuf k hk
+      obtain ⟨hg, hne⟩ := hrf i hi k hk (Ne.symm hki) a _ n' hWi (Or.inr (wrAt_mono K hw hsk))
+      have := wrAt_le K hw; have : ph (H k) ≤ ph (H i) := ph_le_live K hGy hi hk hg.symm (by simp [hst]); omega
     have hW : ∀ j ∈ K.ids, ∀ b n, WrAt K S0 m0 j (upd H i (.wr :: H i) j) b n →
-        WrAt K S0 m0 j (H j) b n ∨ (j = i ∧ b = a ∧ n = ph (H i)) := by
-      intro j _ b n hw
+        WrAt K S0 m0 j (H j) b n ∨ (j = i ∧ b = a ∧ n = ph (H i)) := fun j _ b n hw => by
       by_cases hji : j = i
-      · subst hji
-        simp only [upd_same] at hw
-        rcases wrAt_cons K hrep hw with h | ⟨⟨v', nx', h⟩, hn⟩
+      · subst hji; simp only [upd_same] at hw
+        rcases wrAt_cons K hrep hw with h | ⟨⟨_, _, h⟩, hn⟩
         · exact Or.inl h
         · rw [hst] at h; cases h; exact Or.inr ⟨rfl, rfl, hn⟩
       · left; simpa [upd, hji] using hw
     refine ⟨fun b hb => ?_, fun b j hj n mj hw hmax hrj => ?_⟩
     · by_cases hba : b = a
-      · subst hba
-        exact absurd (by simp only [upd_same]; exact ⟨[], .wr, H i, S i, mi, v, nx, rfl, hrep,
-          hst, rfl⟩) (hb i hi (ph (H i)))
+      · subst hba; exact absurd (by simp only [upd_same]; exact ⟨[], .wr, H i, S i, mi, v, nx, rfl, hrep, hst, rfl⟩) (hb i hi (ph (H i)))
       · show upd m a v b = m0 b
-        rw [upd_other _ _ hba]
-        exact hfree b (fun j hj n h => hb j hj n (by
-          by_cases hji : j = i
-          · subst hji; simp only [upd_same]; exact wrAt_mono K h (List.suffix_cons _ _)
-          · simpa [upd, hji] using h))
-    · have hrj' : replay K j (S0 j, m0) (upd H i (.wr :: H i) j) = some (upd S i nx j, mj) :=
-        hrj
-      by_cases hji : j = i
-      · subst hji
-        simp only [upd_same, replay_cons, hrep, Option.bind_some, rstep, hst] at hrj'
-        cases hrj'
+        rw [upd_other _ _ hba]; exact hm.1 b fun j hj n h => hb j hj n (wrAt_mono K h (hsufY j hj))
+    · by_cases hji : j = i
+      · subst hji; simp only [upd_same, replay_cons, hrep, Option.bind_some, rstep, hst] at hrj; cases hrj
         by_cases hba : b = a
         · subst hba; simp
         · dsimp only; rw [upd_other _ _ hba, upd_other _ _ hba]
-          rcases hW j hj b n hw with h | ⟨_, h, _⟩
-          · refine hlast b j hj n mi h (fun k hk n' hk' => hmax k hk n' ?_) hrep
-            by_cases hkj : k = j
-            · subst hkj; simp only [upd_same]; exact wrAt_mono K hk' (List.suffix_cons _ _)
-            · simpa [upd, hkj] using hk'
-          · exact absurd h hba
-      · have hwj : WrAt K S0 m0 j (H j) b n := by
-          rcases hW j hj b n hw with h | ⟨h, _⟩
-          · exact h
-          · exact absurd h hji
+          have hw' := (hW j hj b n hw).resolve_right (fun h => hba h.2.1)
+          exact hm.2 b j hj n mi hw' (fun k hk n' hk' => hmax k hk n' (wrAt_mono K hk' (hsufY k hk))) hrep
+      · have hwj := (hW j hj b n hw).resolve_right (fun h => hji h.1)
         by_cases hba : b = a
         · subst hba
-          have h1 := hlow j hj hji n hwj
-          have h2 := hmax i hi (ph (H i)) (by simp only [upd_same]; exact ⟨[], .wr, H i, S i, mi,
-            v, nx, rfl, hrep, hst, rfl⟩)
+          have := hlow j hj hji n hwj
+          have := hmax i hi (ph (H i)) (by simp only [upd_same]; exact ⟨[], .wr, H i, S i, mi, v, nx, rfl, hrep, hst, rfl⟩)
           omega
         · dsimp only; rw [upd_other _ _ hba]
-          refine hlast b j hj n mj hwj (fun k hk n' hk' => hmax k hk n' ?_) (by simpa [upd, hji]
-            using hrj')
-          by_cases hki : k = i
-          · subst hki; simp only [upd_same]; exact wrAt_mono K hk' (List.suffix_cons _ _)
-          · simpa [upd, hki] using hk'
-  | @coll S m H g t hex hall =>
-    -- histories gain collective events only; views and memory do not change
-    have hH : ∀ j ∈ K.ids, (∃ q, fireH K S H g t j = q ++ H j ∧
-        ∀ mj, replay K j (S0 j, m0) (H j) = some (S j, mj) →
-          replay K j (S0 j, m0) (fireH K S H g t j) = some (fire K S g t j, mj)) ∧
-        ∀ b n, WrAt K S0 m0 j (fireH K S H g t j) b n → WrAt K S0 m0 j (H j) b n := by
-      intro j hj
-      cases hp : part K S g j with
-      | none =>
-        simp only [fireH_of_none K hp, fire_of_none K hp]
-        exact ⟨⟨[], rfl, fun _ h => h⟩, fun _ _ h => h⟩
-      | some cj =>
-        obtain ⟨_, hg, t', k, hstj⟩ := part_eq_some K hp
-        simp only [fireH_of_some K hp, fire_of_coll K hj hg hstj]
-        obtain ⟨⟨mj, hrep⟩, _⟩ := hWy j hj
-        refine ⟨⟨[.coll (t, part K S g)], rfl, fun mj' h => ?_⟩, fun b n hw => ?_⟩
-        · rw [hrep] at h; cases h
-          simp [replay_cons, hrep, rstep, hstj]
-        · rcases wrAt_cons K hrep hw with h | ⟨⟨v, nx, h⟩, _⟩
-          · exact h
-          · rw [hstj] at h; cases h
-    refine ⟨fun b hb => hfree b (fun j hj n h => hb j hj n ?_), fun b j hj n mj hw hmax hrj => ?_⟩
-    · obtain ⟨⟨q, hq, _⟩, _⟩ := hH j hj
-      show WrAt K S0 m0 j (fireH K S H g t j) b n
-      rw [hq]; exact wrAt_mono K h (List.suffix_append q _)
-    · obtain ⟨⟨mj', hrep⟩, _⟩ := hWy j hj
-      obtain ⟨⟨_, _, hrep'⟩, hWj⟩ := hH j hj
-      have : mj = mj' := by
-        have h1 := hrep' mj' hrep
-        have h2 : replay K j (S0 j, m0) (fireH K S H g t j) = some (fire K S g t j, mj) := hrj
-        rw [h1] at h2; cases h2; rfl
-      subst this
-      refine hlast b j hj n mj (hWj b n hw) (fun k hk n' hk' => hmax k hk n' ?_) hrep
-      obtain ⟨⟨q, hq, _⟩, _⟩ := hH k hk
-      show WrAt K S0 m0 k (fireH K S H g t k) b n'
-      rw [hq]; exact wrAt_mono K hk' (List.suffix_append q _)
+          exact hm.2 b j hj n mj hwj (fun k hk n' hk' => hmax k hk n' (wrAt_mono K hk' (hsufY k hk)))
+            (by simpa [upd, hji] using hrj)
+  | @coll S m H g t _ _ =>
+    refine memInvP_keep K hm hWy rfl hsufY (fun j hj b n hw => ?_) (fun j hj mj hrep => ?_)
+    · cases hp : part K S g j with
+      | none => simpa only [fireH_of_none K hp] using hw
+      | some _ =>
+        obtain ⟨_, _, _, _, hstj⟩ := part_eq_some K hp
+        obtain ⟨⟨_, hrep⟩, _⟩ := hWy j hj
+        simp only [fireH_of_some K hp] at hw
+        rcases wrAt_cons K hrep hw with h | ⟨⟨_, _, h⟩, _⟩
+        · exact h
+        · dsimp only at h; rw [hstj] at h; cases h
+    · cases hp : part K S g j with
+      | none => simp only [fireH_of_none K hp, fire_of_none K hp]; exact hrep
+      | some _ =>
+        obtain ⟨_, hg, _, _, hstj⟩ := part_eq_some K hp
+        simp only [fireH_of_some K hp, fire_of_coll K hj hg hstj, replay_cons, hrep, rstep, hstj, Option.bind_some]
 
 end Inv
 
@@ -669,21 +600,9 @@ theorem epoch_det_sg {c : XCfg σ α V T C ι} (hc : XStar K (XCfg.start S0 m0) 
   obtain ⟨y, hy, rfl⟩ := lift K (XCfg.start S0 m0) hd
   obtain ⟨hsuf, hmem⟩ := trackP K hc hcs hrf hy
   obtain ⟨hsufc, hmemc⟩ := trackP K hc hcs hrf hc
-  obtain ⟨hWc, _⟩ := xstar_inv K S0 m0 hc
-  obtain ⟨hWy, _⟩ := xstar_inv K S0 m0 hy
-  have hH : ∀ i ∈ K.ids, y.H i = c.H i := fun i hi => by
-    obtain ⟨⟨mi, hrep⟩, _⟩ := hWy i hi
-    exact (stopped_eq K hWc hi (hsuf i hi) hrep (hds i hi)).symm
-  have hS : y.S = c.S := funext fun i => by
-    by_cases hi : i ∈ K.ids
-    · obtain ⟨⟨mi, hrep⟩, _⟩ := hWy i hi
-      obtain ⟨⟨mc, hrc⟩, _⟩ := hWc i hi
-      rw [← hH i hi, hrep] at hrc
-      exact (Prod.mk.inj (Option.some.inj hrc)).1
-    · rw [(xstar_frame K hy i hi).1, (xstar_frame K hc i hi).1]
-  have hm : y.m = c.m := final_eq K ⟨hy, hsuf, hmem⟩ ⟨hc, hsufc, hmemc⟩ hH
-  show (y.S, y.m) = (c.S, c.m)
-  rw [hS, hm]
+  obtain ⟨hH, hS⟩ := epoch_det_SH K hc hy hsuf hds
+  have hm := final_eq K ⟨hy, hsuf, hmem⟩ ⟨hc, hsufc, hmemc⟩ (fun j hj => (hH j hj).symm)
+  show (y.S, y.m) = (c.S, c.m); rw [hS, hm]
 
 end Track
 
@@ -707,29 +626,13 @@ barrier interval, every complete execution of the kernel ends in exactly `fin`. 
 theorem phased_det_sg (hne : K.ids ≠ []) {S0 : ι → σ} {m0 : α → V} {fin : Config σ α V ι}
     (hr : RunP K S0 m0 fin) :
     ∀ d, Star (PStep K) (S0, m0) d → (∀ i ∈ K.ids, K.step (d.1 i) = .halt) → d = fin := by
-  obtain ⟨i0, hi0⟩ := List.exists_mem_of_ne_nil _ hne
   induction hr with
-  | @last S0 m0 c hc hch hrf =>
-    intro d hd hdh
-    have hcs : Stopped K c.S := fun i hi => Or.inl (hch i hi)
-    rcases star_split K hd with h1 | ⟨y, t, hy, hbar, _⟩
-    · exact epoch_det_sg K hc hcs hrf h1 (fun i hi => Or.inl (hdh i hi))
-    · have := epoch_det_sg K hc hcs hrf hy (fun i hi => Or.inr ⟨t, hbar i hi⟩)
-      obtain ⟨n, hn⟩ := hbar i0 hi0
-      rw [this] at hn; rw [hch i0 hi0] at hn; cases hn
-  | @next S0 m0 fin c t hc hcb hrf _ ih =>
-    intro d hd hdh
-    have hcs : Stopped K c.S := fun i hi => Or.inr ⟨t, hcb i hi⟩
-    rcases star_split K hd with h1 | ⟨y, t', hy, hbar, hrest⟩
-    · have := epoch_det_sg K hc hcs hrf h1 (fun i hi => Or.inl (hdh i hi))
-      obtain ⟨n, hn⟩ := hcb i0 hi0
-      subst this
-      have h0 := hdh i0 hi0
-      simp only at h0
-      rw [h0] at hn; cases hn
-    · have := epoch_det_sg K hc hcs hrf hy (fun i hi => Or.inr ⟨t', hbar i hi⟩)
-      rw [this] at hrest
-      exact ih d hrest hdh
+  | last c hc hch hrf =>
+    exact fun d hd hdh => phased_last_of K hne
+      (fun d' hd' hds' => epoch_det_sg K hc (fun i hi => Or.inl (hch i hi)) hrf hd' hds') hch hd hdh
+  | next c t hc hcb hrf _ ih =>
+    exact fun d hd hdh => phased_next_of K hne
+      (fun d' hd' hds' => epoch_det_sg K hc (fun i hi => Or.inr ⟨t, hcb i hi⟩) hrf hd' hds') hcb ih hd hdh
 
 end Main
 

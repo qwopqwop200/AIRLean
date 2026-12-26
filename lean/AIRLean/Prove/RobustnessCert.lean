@@ -49,15 +49,7 @@ theorem robustnessCert_sound (c : RobustnessCert)
     exact (execBudget_step_bound_sound c.loopTree c.maxStepBudget hbud s hex).2
   · unfold diagnoseRobustness
     simp only [hbudUnf.1.1, hbudUnf.1.2, hbudUnf.2, hspin, ↓reduceIte, Bool.false_eq_true, List.append_nil]
-    have hfm : ∀ gs : List GuardAuditSpec, (∀ g ∈ gs, checkGuardCompleteB g = true) →
-        gs.filterMap (fun g => match auditGuard g with | some d => some (RobustnessFailure.guardDefect g.accessName d) | none => none) = [] := by
-      intro gs hgs
-      induction gs with
-      | nil => rfl
-      | cons g rest ih =>
-        have hg : auditGuard g = none := Option.isNone_iff_eq_none.mp (hgs g List.mem_cons_self)
-        simp only [List.filterMap_cons, hg]
-        exact ih (fun x hx => hgs x (List.mem_cons_of_mem _ hx))
-    exact hfm c.guards hguards
+    exact List.filterMap_eq_nil_iff.mpr fun g hg => by
+      simp [Option.isNone_iff_eq_none.mp (hguards g hg)]
 
 end AIRLean.Prove.RobustnessCert

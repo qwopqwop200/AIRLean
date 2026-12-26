@@ -1625,12 +1625,8 @@ private def callAux (fuel : Nat) (ins : Instr) (callee : String) (args : List Va
 end
 
 def v (val : Value) (env : EnvL) : M (Option Val) := vAux 10000 val env
-def vStep (s : Step) (env : EnvL) : M (Option Val) := vStepAux 10000 s env
 def instr (ins : Instr) (env : EnvL) : M (Option Val) := instrAux 10000 ins env
-def shiftPair (ins : Instr) (env : EnvL) (k : Int) (w : Nat) : M (Option IntV) := shiftPairAux 10000 ins env k w
 def phi (ins : Instr) (inc : List (Value × String)) (env : EnvL) : M (Option Val) := phiAux 10000 ins inc env
-def accSelect (phiI : Instr) (back outside : List (Value × String)) (lp : Loop)
-    (lbl : String) (env : EnvL) : M (Option Val) := accSelectAux 10000 phiI back outside lp lbl env
 def gep (base0 : Value) (idxs : List Value) (src : Ty) (env : EnvL) (ins : Option Instr) :
     M (Option Val) := gepAux 10000 base0 idxs src env ins
 def load (ins : Instr) (ty : Ty) (p0 : Value) (env : EnvL) : M (Option Val) := loadAux 10000 ins ty p0 env

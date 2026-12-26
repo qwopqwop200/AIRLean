@@ -53,8 +53,7 @@ theorem mem_dedup {β : Type _} [DecidableEq β] {a : β} : ∀ {l : List β}, a
   | [] => by simp [dedup]
   | b :: l => by
     by_cases h : b ∈ l
-    · simp only [dedup, h, ite_true, mem_dedup, List.mem_cons]
-      exact ⟨Or.inr, fun h' => h'.elim (fun e => e ▸ h) id⟩
+    · simp only [dedup, h, ite_true, mem_dedup, List.mem_cons]; exact ⟨Or.inr, fun h' => h'.elim (· ▸ h) id⟩
     · simp [dedup, h, mem_dedup]
 
 theorem nodup_dedup {β : Type _} [DecidableEq β] : ∀ (l : List β), (dedup l).Nodup
@@ -62,8 +61,7 @@ theorem nodup_dedup {β : Type _} [DecidableEq β] : ∀ (l : List β), (dedup l
   | b :: l => by
     by_cases h : b ∈ l
     · simp only [dedup, h, ite_true]; exact nodup_dedup l
-    · simp only [dedup, h, ite_false]
-      exact List.nodup_cons.mpr ⟨fun h' => h (mem_dedup.mp h'), nodup_dedup l⟩
+    · simp only [dedup, h, ite_false]; exact List.nodup_cons.mpr ⟨fun h' => h (mem_dedup.mp h'), nodup_dedup l⟩
 
 
 set_option linter.unusedSectionVars false
@@ -116,88 +114,72 @@ variable {step m0}
 
 theorem run_succ_some {s0 : σ} {j : Nat} {s s' : σ} {g g' : α → V → V}
     (h : run step m0 s0 j = some (s, g)) (h' : soloStep step m0 (s, g) = some (s', g')) :
-    run step m0 s0 (j + 1) = some (s', g') := by
-  simp [run, h, h']
+    run step m0 s0 (j + 1) = some (s', g') := by simp [run, h, h']
 
 theorem run_succ_inv {s0 : σ} {j : Nat} {s : σ} {g : α → V → V}
     (h : run step m0 s0 (j + 1) = some (s, g)) :
     ∃ s' g', run step m0 s0 j = some (s', g') ∧ soloStep step m0 (s', g') = some (s, g) := by
-  simp only [run] at h
-  cases hj : run step m0 s0 j with
-  | none => rw [hj] at h; cases h
-  | some p => rw [hj] at h; exact ⟨p.1, p.2, rfl, h⟩
+  simp only [run, Option.bind_eq_some_iff] at h
+  obtain ⟨⟨s', g'⟩, h1, h2⟩ := h; exact ⟨s', g', h1, h2⟩
 
 theorem run_none_le {s0 : σ} {k k' : Nat} (h : run step m0 s0 k = none) (hk : k ≤ k') :
     run step m0 s0 k' = none := by
-  induction hk with
-  | refl => exact h
-  | step _ ih => simp [run, ih]
+  induction hk with | refl => exact h | step _ ih => simp [run, ih]
 
 theorem run_halt {s0 : σ} {k : Nat} {s : σ} {g : α → V → V}
     (h : run step m0 s0 k = some (s, g)) (hh : step s = .halt) :
-    run step m0 s0 (k + 1) = none := by
-  simp [run, h, soloStep, hh]
+    run step m0 s0 (k + 1) = none := by simp [run, h, soloStep, hh]
 
 theorem halt_unique {s0 : σ} {k k' : Nat} {s s' : σ} {g g' : α → V → V}
     (h : run step m0 s0 k = some (s, g)) (hh : step s = .halt)
     (h' : run step m0 s0 k' = some (s', g')) (hh' : step s' = .halt) :
     k = k' ∧ s = s' ∧ g = g' := by
-  rcases Nat.lt_trichotomy k k' with hlt | heq | hgt
-  · have := run_none_le (run_halt h hh) (Nat.succ_le_of_lt hlt)
-    rw [h'] at this; cases this
-  · subst heq; rw [h] at h'; cases h'; exact ⟨rfl, rfl, rfl⟩
-  · have := run_none_le (run_halt h' hh') (Nat.succ_le_of_lt hgt)
-    rw [h] at this; cases this
+  rcases Nat.lt_trichotomy k k' with hlt | rfl | hgt
+  · have := run_none_le (run_halt h hh) (Nat.succ_le_of_lt hlt); rw [h'] at this; cases this
+  · rw [h] at h'; cases h'; exact ⟨rfl, rfl, rfl⟩
+  · have := run_none_le (run_halt h' hh') (Nat.succ_le_of_lt hgt); rw [h] at this; cases this
 
 /-- The effect map of an address the thread never modifies stays the identity. -/
 theorem eff_id {s0 : σ} {a : α} (hw : ¬ Writes step m0 s0 a) (hr : ¬ Rmws step m0 s0 a) :
-    ∀ {j : Nat} {s : σ} {g : α → V → V}, run step m0 s0 j = some (s, g) → g a = id := by
-  intro j
-  induction j with
-  | zero => intro s g h; simp [run] at h; rw [← h.2]
-  | succ j ih =>
-    intro s g h
+    ∀ {j : Nat} {s : σ} {g : α → V → V}, run step m0 s0 j = some (s, g) → g a = id
+  | 0, _, _, h => by simp [run] at h; rw [← h.2]
+  | j + 1, _, _, h => by
     obtain ⟨s', g', hj, hst⟩ := run_succ_inv h
     simp only [soloStep] at hst
     cases hs : step s' with
-    | rd b k => rw [hs] at hst; cases hst; exact ih hj
+    | rd _ _ => rw [hs] at hst; cases hst; exact eff_id hw hr hj
     | wr b v n =>
       rw [hs] at hst; cases hst
       have hne : a ≠ b := fun he => hw ⟨j, s', g', v, _, hj, he ▸ hs⟩
-      rw [upd_other _ _ hne]; exact ih hj
+      rw [upd_other _ _ hne]; exact eff_id hw hr hj
     | rmw b f k =>
       rw [hs] at hst; cases hst
       have hne : a ≠ b := fun he => hr ⟨j, s', g', f, k, hj, he ▸ hs⟩
-      rw [upd_other _ _ hne]; exact ih hj
+      rw [upd_other _ _ hne]; exact eff_id hw hr hj
     | halt => rw [hs] at hst; cases hst
 
 theorem wroteBy_succ {s0 : σ} {j : Nat} {s : σ} {g : α → V → V} {a : α}
     (hj : run step m0 s0 j = some (s, g)) :
     WroteBy step m0 s0 (j + 1) a ↔ WroteBy step m0 s0 j a ∨ ∃ v n, step s = .wr a v n := by
-  constructor
-  · rintro ⟨j', hj', s', g', v, n, hr, hs⟩
-    rcases Nat.lt_succ_iff_lt_or_eq.mp hj' with hlt | heq
-    · exact Or.inl ⟨j', hlt, s', g', v, n, hr, hs⟩
-    · subst heq; rw [hj] at hr; cases hr; exact Or.inr ⟨v, n, hs⟩
-  · rintro (⟨j', hj', s', g', v, n, hr, hs⟩ | ⟨v, n, hs⟩)
-    · exact ⟨j', Nat.lt_succ_of_lt hj', s', g', v, n, hr, hs⟩
-    · exact ⟨j, Nat.lt_succ_self j, s, g, v, n, hj, hs⟩
+  refine ⟨?_, fun h => h.elim (fun ⟨j', hj', s', g', v, n, hr, hs⟩ => ⟨j', Nat.lt_succ_of_lt hj', s', g', v, n, hr, hs⟩)
+    (fun ⟨v, n, hs⟩ => ⟨j, Nat.lt_succ_self j, s, g, v, n, hj, hs⟩)⟩
+  rintro ⟨j', hj', s', g', v, n, hr, hs⟩
+  rcases Nat.lt_succ_iff_lt_or_eq.mp hj' with hlt | rfl
+  · exact Or.inl ⟨j', hlt, s', g', v, n, hr, hs⟩
+  · rw [hj] at hr; cases hr; exact Or.inr ⟨v, n, hs⟩
 
 theorem wroteBy_writes {s0 : σ} {K : Nat} {a : α} (h : WroteBy step m0 s0 K a) :
-    Writes step m0 s0 a := by
-  obtain ⟨j, _, s, g, v, n, hr, hs⟩ := h
-  exact ⟨j, s, g, v, n, hr, hs⟩
+    Writes step m0 s0 a := let ⟨j, _, s, g, v, n, hr, hs⟩ := h; ⟨j, s, g, v, n, hr, hs⟩
 
 /-- A thread that has halted after `K` steps has done all its writes within those steps. -/
 theorem wroteBy_of_halt {s0 : σ} {K : Nat} {s : σ} {g : α → V → V} {a : α}
     (h : run step m0 s0 K = some (s, g)) (hh : step s = .halt) (hw : Writes step m0 s0 a) :
     WroteBy step m0 s0 K a := by
   obtain ⟨j, s', g', v, n, hr, hs⟩ := hw
-  rcases Nat.lt_trichotomy j K with hlt | heq | hgt
+  rcases Nat.lt_trichotomy j K with hlt | rfl | hgt
   · exact ⟨j, hlt, s', g', v, n, hr, hs⟩
-  · subst heq; rw [h] at hr; cases hr; rw [hh] at hs; cases hs
-  · have := run_none_le (run_halt h hh) (Nat.succ_le_of_lt hgt)
-    rw [hr] at this; cases this
+  · rw [h] at hr; cases hr; rw [hh] at hs; cases hs
+  · have := run_none_le (run_halt h hh) (Nat.succ_le_of_lt hgt); rw [hr] at this; cases this
 
 end Solo
 
@@ -308,40 +290,23 @@ def Inv (c : Config σ α V ι) : Prop := ∃ K G, InvKG step ids init m0 K G c
 variable {step ids init m0}
 
 theorem inv_init : Inv step ids init m0 (init, m0) := by
-  refine ⟨fun _ => 0, fun _ _ => id, ⟨fun i _ => rfl, fun _ _ => rfl, ?_, ?_, ?_⟩⟩
-  · intro a _ i hi hm
-    rfl
-  · intro a _
-    refine ⟨?_, fun _ _ _ _ _ => rfl⟩
-    have : compAll (fun (_ : ι) => (id : V → V)) (dedup ids) = id := by
-      generalize (dedup ids) = l
-      induction l with
-      | nil => rfl
-      | cons j l ih => simp [compAll, ih]
-    simp [this]
-  · intro a _
-    refine ⟨fun _ => rfl, ?_⟩
-    rintro ⟨j, _, j', hj', _⟩
-    exact absurd hj' (Nat.not_lt_zero _)
+  have hid : ∀ l : List ι, compAll (fun (_ : ι) => (id : V → V)) l = id := fun l => by
+    induction l with | nil => rfl | cons _ _ ih => simp [compAll, ih]
+  exact ⟨fun _ => 0, fun _ _ => id, ⟨fun _ _ => rfl, fun _ _ => rfl, fun _ _ _ _ _ => rfl,
+    fun _ _ => ⟨by simp [hid], fun _ _ _ _ _ => rfl⟩,
+    fun _ _ => ⟨fun _ => rfl, fun ⟨_, _, _, hj', _⟩ => absurd hj' (Nat.not_lt_zero _)⟩⟩⟩
 
 /-- Effect maps after thread `i` changes its own effect at `a` leave other addresses alone. -/
 theorem upd_eff_other {G : ι → α → V → V} {i j : ι} {a b : α} {e : V → V} (h : b ≠ a) :
     upd G i (upd (G i) a e) j b = G j b := by
-  by_cases hji : j = i
-  · subst hji; rw [upd_same, upd_other _ _ h]
-  · rw [upd_other _ _ hji]
+  by_cases hji : j = i <;> simp [upd, hji, h]
 
 theorem upd_K_wrote {K : ι → Nat} {i : ι} {s : σ} {g : α → V → V} {b : α}
     (hrun : run step m0 (init i) (K i) = some (s, g)) (hnw : ∀ v n, step s ≠ .wr b v n) (j : ι) :
     WroteBy step m0 (init j) (upd K i (K i + 1) j) b ↔ WroteBy step m0 (init j) (K j) b := by
   by_cases hji : j = i
-  · subst hji
-    rw [upd_same, wroteBy_succ hrun]
-    constructor
-    · rintro (h | ⟨v, n, h⟩)
-      · exact h
-      · exact absurd h (hnw v n)
-    · exact Or.inl
+  · subst hji; rw [upd_same, wroteBy_succ hrun]
+    exact ⟨fun h => h.elim id (fun ⟨v, n, h⟩ => absurd h (hnw v n)), Or.inl⟩
   · rw [upd_other _ _ hji]
 
 /-- The `last` clause at an address `b` the step does not change. -/
@@ -356,9 +321,33 @@ theorem last_frame {K : ι → Nat} {G G' : ι → α → V → V} {m m' : α �
         ∃ j ∈ ids, WroteBy step m0 (init j) (upd K i (K i + 1) j) b ∧
           m' b = G' j b (m0 b)) := by
   simp only [upd_K_wrote hrun hnw]
-  refine ⟨fun hn => hm ▸ h.1 hn, fun he => ?_⟩
-  obtain ⟨j, hj, hw, hv⟩ := h.2 he
-  exact ⟨j, hj, hw, by rw [hm, hv, hG]⟩
+  exact ⟨fun hn => hm ▸ h.1 hn, fun he => let ⟨j, hj, hw, hv⟩ := h.2 he; ⟨j, hj, hw, by rw [hm, hv, hG]⟩⟩
+
+private theorem inv_run_upd {K : ι → Nat} {G G' : ι → α → V → V} {S : ι → σ} {i : ι} {s' : σ}
+    (hrun : ∀ j ∈ ids, run step m0 (init j) (K j) = some (S j, G j))
+    (hstep : soloStep step m0 (S i, G i) = some (s', G' i)) (hG : ∀ j, j ≠ i → G' j = G j)
+    (hi : i ∈ ids) : ∀ j ∈ ids, run step m0 (init j) (upd K i (K i + 1) j) = some (upd S i s' j, G' j) :=
+  fun j hj => by
+    by_cases hji : j = i
+    · subst hji; simpa only [upd_same] using run_succ_some (hrun j hj) hstep
+    · simp only [upd_other _ _ hji, hG j hji]; exact hrun j hj
+
+private theorem inv_mod_free_excl {K : ι → Nat} {G : ι → α → V → V} {S : ι → σ} {m : α → V}
+    (hI : InvKG step ids init m0 K G (S, m)) {i : ι} {a : α} {v' : V} {e : V → V}
+    (hi : i ∈ ids) (hmod : Mods step m0 (init i) a)
+    (hex : Excl step ids init m0 a → v' = e (m0 a)) :
+    (∀ b, (∀ j ∈ ids, ¬ Mods step m0 (init j) b) → upd m a v' b = m0 b) ∧
+    (∀ b, Excl step ids init m0 b → ∀ j ∈ ids, Mods step m0 (init j) b →
+      upd m a v' b = upd G i (upd (G i) a e) j b (m0 b)) := by
+  refine ⟨fun b hb => ?_, fun b hb j hj hmj => ?_⟩
+  · by_cases hba : b = a
+    · subst hba; exact absurd hmod (hb i hi)
+    · rw [upd_other _ _ hba]; exact hI.free b hb
+  · by_cases hba : b = a
+    · subst hba
+      have hji : j = i := Classical.byContradiction fun hne => hb i hi j hj (Ne.symm hne) hmod (Or.inr hmj)
+      subst hji; simp [hex hb]
+    · rw [upd_other _ _ hba, upd_eff_other hba]; exact hI.excl b hb j hj hmj
 
 theorem inv_step (hsafe : Safe step ids init m0) {c d : Config σ α V ι}
     (hc : Inv step ids init m0 c) (hs : IStep step ids c d) : Inv step ids init m0 d := by
@@ -367,7 +356,6 @@ theorem inv_step (hsafe : Safe step ids init m0) {c d : Config σ α V ι}
   | @rd S m i a k hi hst =>
     have hrun := hI.run i hi
     have hra : Reads step m0 (init i) a := ⟨K i, S i, G i, k, hrun, hst⟩
-    -- the value read is the thread's solo value
     have hval : m a = G i a (m0 a) := by
       rcases hsafe a with hx | hx | hx
       · by_cases hm : ∃ j ∈ ids, Mods step m0 (init j) a
@@ -376,133 +364,65 @@ theorem inv_step (hsafe : Safe step ids init m0) {c d : Config σ α V ι}
           · subst hji; exact hI.excl a hx j hj hmj
           · exact absurd (Or.inl hra) (hx j hj i hi hji hmj)
         · have hn : ∀ j ∈ ids, ¬ Mods step m0 (init j) a := fun j hj h => hm ⟨j, hj, h⟩
-          have hmi := hn i hi
-          rw [show m a = m0 a from hI.free a hn, eff_id (fun h => hmi (Or.inl h)) (fun h => hmi (Or.inr h)) hrun]
-          rfl
+          rw [show m a = m0 a from hI.free a hn, eff_id (fun h => hn i hi (Or.inl h)) (fun h => hn i hi (Or.inr h)) hrun]; rfl
       · exact absurd hra (hx.1 i hi).1
       · exact absurd hra (hx.1 i hi).1
-    refine ⟨upd K i (K i + 1), G, ⟨?_, hI.free, hI.excl, hI.atom, ?_⟩⟩
-    · intro j hj
-      by_cases hji : j = i
-      · subst hji
-        simp only [upd_same]
-        refine run_succ_some hrun ?_
-        simp [soloStep, hst, hval]
-      · simp only [upd_other _ _ hji]; exact hI.run j hj
-    · intro b hb
-      exact last_frame hrun (by intro v n h; rw [hst] at h; cases h) rfl (fun _ => rfl)
-        (hI.last b hb)
+    exact ⟨upd K i (K i + 1), G, ⟨inv_run_upd hI.run (by simp [soloStep, hst, hval]) (fun _ _ => rfl) hi,
+      hI.free, hI.excl, hI.atom, fun b hb =>
+        last_frame hrun (by intro _ _ h; rw [hst] at h; cases h) rfl (fun _ => rfl) (hI.last b hb)⟩⟩
   | @wr S m i a v n hi hst =>
     have hrun := hI.run i hi
     have hwa : Writes step m0 (init i) a := ⟨K i, S i, G i, v, n, hrun, hst⟩
-    refine ⟨upd K i (K i + 1), upd G i (upd (G i) a (fun _ => v)), ⟨?_, ?_, ?_, ?_, ?_⟩⟩
-    · intro j hj
-      by_cases hji : j = i
-      · subst hji
-        simp only [upd_same]
-        exact run_succ_some hrun (by simp [soloStep, hst])
-      · simp only [upd_other _ _ hji]; exact hI.run j hj
-    · intro b hb
-      by_cases hba : b = a
-      · subst hba; exact absurd (Or.inl hwa) (hb i hi)
-      · show upd m a v b = m0 b
-        rw [upd_other _ _ hba]; exact hI.free b hb
-    · intro b hb j hj hmj
-      by_cases hba : b = a
-      · subst hba
-        have hji : j = i := by
-          refine Classical.byContradiction fun hji => ?_
-          exact hb i hi j hj (Ne.symm hji) (Or.inl hwa) (Or.inr hmj)
-        subst hji
-        show upd m b v b = _
-        simp
-      · show upd m a v b = _
-        rw [upd_other _ _ hba, upd_eff_other hba]; exact hI.excl b hb j hj hmj
+    obtain ⟨hfree, hexcl⟩ := inv_mod_free_excl hI hi (Or.inl hwa) (v' := v) (e := fun _ => v) (fun _ => rfl)
+    refine ⟨upd K i (K i + 1), upd G i (upd (G i) a (fun _ => v)),
+      ⟨inv_run_upd hI.run (by simp [soloStep, hst]) (fun _ h => upd_other _ _ h) hi, hfree, hexcl, ?_, ?_⟩⟩
     · intro b hb
       by_cases hba : b = a
       · subst hba; exact absurd hwa (hb.1 i hi).2
-      · obtain ⟨h1, h2⟩ := hI.atom b hb
-        dsimp only at h1
-        refine ⟨?_, fun j hj f hf x => ?_⟩
-        · show upd m a v b = _
-          rw [upd_other _ _ hba, h1]
-          simp only [upd_eff_other hba]
-        · rw [upd_eff_other hba]; exact h2 j hj f hf x
+      · obtain ⟨h1, h2⟩ := hI.atom b hb; dsimp only at h1
+        exact ⟨by show upd m a v b = _; rw [upd_other _ _ hba, h1]; simp only [upd_eff_other hba],
+          fun j hj f hf x => by rw [upd_eff_other hba]; exact h2 j hj f hf x⟩
     · intro b hb
       by_cases hba : b = a
       · subst hba
-        refine ⟨fun hn => absurd ?_ (hn i hi), fun _ => ⟨i, hi, ?_, ?_⟩⟩
-        · rw [upd_same, wroteBy_succ hrun]; exact Or.inr ⟨v, n, hst⟩
-        · rw [upd_same, wroteBy_succ hrun]; exact Or.inr ⟨v, n, hst⟩
-        · show upd m b v b = _
-          simp
-      · exact last_frame hrun (by intro v' n' h; rw [hst] at h; cases h; exact hba rfl)
-          (upd_other _ _ hba) (fun j => upd_eff_other hba) (hI.last b hb)
+        have hwi : WroteBy step m0 (init i) (upd K i (K i + 1) i) b := by rw [upd_same, wroteBy_succ hrun]; exact Or.inr ⟨v, n, hst⟩
+        exact ⟨fun hn => absurd hwi (hn i hi), fun _ => ⟨i, hi, hwi, by show upd m b v b = _; simp⟩⟩
+      · exact last_frame hrun (fun _ _ h => by rw [hst] at h; cases h; exact hba rfl)
+          (upd_other _ _ hba) (fun _ => upd_eff_other hba) (hI.last b hb)
   | @rmw S m i a f k hi hst =>
     have hrun := hI.run i hi
     have hua : Rmws step m0 (init i) a := ⟨K i, S i, G i, f, k, hrun, hst⟩
     have hupd : Upd step ids init m0 a f := ⟨i, hi, K i, S i, G i, k, hrun, hst⟩
-    -- the continuation sees the solo value, or ignores it
     have hk : k (m a) = k (G i a (m0 a)) := by
       rcases hsafe a with hx | hx | hx
       · rw [show m a = G i a (m0 a) from hI.excl a hx i hi (Or.inr hua)]
       · exact hx.2.1 i hi _ _ _ _ _ hrun hst _ _
       · exact absurd hua (hx.1 i hi).2
-    refine ⟨upd K i (K i + 1), upd G i (upd (G i) a (f ∘ G i a)), ⟨?_, ?_, ?_, ?_, ?_⟩⟩
-    · intro j hj
-      by_cases hji : j = i
-      · subst hji
-        simp only [upd_same]
-        exact run_succ_some hrun (by simp [soloStep, hst, hk])
-      · simp only [upd_other _ _ hji]; exact hI.run j hj
+    obtain ⟨hfree, hexcl⟩ := inv_mod_free_excl hI hi (Or.inr hua) (v' := f (m a)) (e := f ∘ G i a)
+      (fun hx => by simp [show m a = G i a (m0 a) from hI.excl a hx i hi (Or.inr hua)])
+    refine ⟨upd K i (K i + 1), upd G i (upd (G i) a (f ∘ G i a)),
+      ⟨inv_run_upd hI.run (by simp [soloStep, hst, hk]) (fun _ h => upd_other _ _ h) hi, hfree, hexcl, ?_, ?_⟩⟩
     · intro b hb
-      by_cases hba : b = a
-      · subst hba; exact absurd (Or.inr hua) (hb i hi)
-      · show upd m a _ b = m0 b
-        rw [upd_other _ _ hba]; exact hI.free b hb
-    · intro b hb j hj hmj
-      by_cases hba : b = a
-      · subst hba
-        have hji : j = i := by
-          refine Classical.byContradiction fun hji => ?_
-          exact hb i hi j hj (Ne.symm hji) (Or.inr hua) (Or.inr hmj)
-        subst hji
-        show upd m b _ b = _
-        simp [show m b = G j b (m0 b) from hI.excl b hb j hj hmj]
-      · show upd m a _ b = _
-        rw [upd_other _ _ hba, upd_eff_other hba]; exact hI.excl b hb j hj hmj
-    · intro b hb
-      obtain ⟨h1, h2⟩ := hI.atom b hb
-      dsimp only at h1
+      obtain ⟨h1, h2⟩ := hI.atom b hb; dsimp only at h1
       by_cases hba : b = a
       · subst hba
         refine ⟨?_, fun j hj f' hf' x => ?_⟩
-        · show upd m b _ b = _
+        · show upd m b (f (m b)) b = _
           rw [upd_same, h1]
-          have hfun : (fun j => upd G i (upd (G i) b (f ∘ G i b)) j b) =
-              upd (fun j => G j b) i (f ∘ G i b) := by
-            funext j
-            by_cases hji : j = i
-            · subst hji; simp
-            · simp [upd_other _ _ hji]
+          have hfun : (fun j => upd G i (upd (G i) b (f ∘ G i b)) j b) = upd (fun j => G j b) i (f ∘ G i b) :=
+            funext fun j => by by_cases hji : j = i <;> simp [upd, hji]
           rw [hfun, compAll_upd (nodup_dedup ids) (mem_dedup.mpr hi)
-            (fun j hj x => h2 j (mem_dedup.mp hj) f hupd x)]
-          rfl
+            (fun j hj x => h2 j (mem_dedup.mp hj) f hupd x)]; rfl
         · by_cases hji : j = i
-          · subst hji
-            simp only [upd_same, Function.comp]
-            rw [hb.2.2 f' f hf' hupd, h2 j hj f' hf' x]
+          · subst hji; simp only [upd_same, Function.comp]; rw [hb.2.2 f' f hf' hupd, h2 j hj f' hf' x]
           · rw [upd_other _ _ hji]; exact h2 j hj f' hf' x
-      · refine ⟨?_, fun j hj f' hf' x => ?_⟩
-        · show upd m a _ b = _
-          rw [upd_other _ _ hba, h1]
-          simp only [upd_eff_other hba]
-        · rw [upd_eff_other hba]; exact h2 j hj f' hf' x
+      · exact ⟨by show upd m a _ b = _; rw [upd_other _ _ hba, h1]; simp only [upd_eff_other hba],
+          fun j hj f' hf' x => by rw [upd_eff_other hba]; exact h2 j hj f' hf' x⟩
     · intro b hb
       by_cases hba : b = a
       · subst hba; exact absurd hua (hb.1 i hi).2
-      · exact last_frame hrun (by intro v' n' h; rw [hst] at h; cases h)
-          (upd_other _ _ hba) (fun j => upd_eff_other hba) (hI.last b hb)
+      · exact last_frame hrun (fun _ _ h => by rw [hst] at h; cases h)
+          (upd_other _ _ hba) (fun _ => upd_eff_other hba) (hI.last b hb)
 
 theorem inv_reach (hsafe : Safe step ids init m0) {c : Config σ α V ι}
     (h : Reach step ids (init, m0) c) : Inv step ids init m0 c := by
@@ -635,13 +555,7 @@ theorem AOp.comm (o : AOp) (x y : BitVec 32) : o.eval x y = o.eval y x := by
   · exact BitVec.and_comm x y
   · exact BitVec.or_comm x y
   · exact BitVec.xor_comm x y
-  all_goals
-    by_cases h1 : x.toNat ≤ y.toNat <;> by_cases h2 : y.toNat ≤ x.toNat <;>
-    by_cases h3 : x.toInt ≤ y.toInt <;> by_cases h4 : y.toInt ≤ x.toInt <;>
-    simp only [h1, h2, h3, h4, ite_true, ite_false] <;> first
-      | rfl
-      | (apply BitVec.eq_of_toNat_eq; omega)
-      | (apply BitVec.eq_of_toInt_eq; omega)
+  all_goals grind [BitVec.eq_of_toNat_eq, BitVec.eq_of_toInt_eq]
 
 theorem AOp.assoc (o : AOp) (x y z : BitVec 32) :
     o.eval (o.eval x y) z = o.eval x (o.eval y z) := by
@@ -650,13 +564,7 @@ theorem AOp.assoc (o : AOp) (x y z : BitVec 32) :
   · exact BitVec.and_assoc x y z
   · exact BitVec.or_assoc x y z
   · exact BitVec.xor_assoc x y z
-  all_goals first
-    | (by_cases h1 : x.toNat ≤ y.toNat <;> by_cases h2 : y.toNat ≤ z.toNat <;>
-        by_cases h3 : x.toNat ≤ z.toNat <;> simp only [h1, h2, h3, ite_true, ite_false] <;>
-        first | rfl | (apply BitVec.eq_of_toNat_eq; omega); done)
-    | (by_cases h1 : x.toInt ≤ y.toInt <;> by_cases h2 : y.toInt ≤ z.toInt <;>
-        by_cases h3 : x.toInt ≤ z.toInt <;> simp only [h1, h2, h3, ite_true, ite_false] <;>
-        first | rfl | (apply BitVec.eq_of_toInt_eq; omega); done)
+  all_goals grind [BitVec.eq_of_toNat_eq, BitVec.eq_of_toInt_eq]
 
 /-! ## The returned old values are schedule dependent -/
 

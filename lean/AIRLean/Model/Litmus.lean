@@ -43,10 +43,7 @@ theorem allowedUnderProfile_implies_msl (profile : HardwareProfile) (kind : Litm
     (scope : MemScope) (order : MemOrder) (fence : FenceKind) (out : LitmusOutcome)
     (h : allowedUnderProfile profile kind scope order fence out = true) :
     allowedUnderMslSpec kind scope order fence out = true := by
-  unfold allowedUnderProfile at h
-  cases hmsl : allowedUnderMslSpec kind scope order fence out with
-  | true => rfl
-  | false => simp [hmsl] at h
+  unfold allowedUnderProfile at h; cases hmsl : allowedUnderMslSpec kind scope order fence out <;> simp_all
 
 /-- Non-weak (sequentially consistent) outcomes are always allowed by both MSL and every hardware
 profile. -/
@@ -106,9 +103,7 @@ theorem litmus_specViolation_implies_not_allowed (profile : HardwareProfile) (t 
     allowedUnderMslSpec t.kind t.scope t.order t.fence out = false ∧
     allowedUnderProfile profile t.kind t.scope t.order t.fence out = false := by
   unfold isSpecViolation at hv
-  cases hmsl : allowedUnderMslSpec t.kind t.scope t.order t.fence out with
-  | true => simp [hmsl] at hv
-  | false => exact ⟨rfl, by simp [allowedUnderProfile, hmsl]⟩
+  cases hmsl : allowedUnderMslSpec t.kind t.scope t.order t.fence out <;> simp_all [allowedUnderProfile]
 
 /-- Store Buffering (`SB`) weak `(0, 0)` is forbidden under `seqCst` (or any scope-covering fence),
 while `acqRel` without a fence still permits `(0, 0)` under MSL. -/

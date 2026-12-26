@@ -42,6 +42,40 @@ theorem PEnd.sameStop_refl {e : PEnd} (hnf : ∀ why, e ≠ .fault why)
   | fault why => exact (hnf why rfl).elim
   | join fn pc dp => exact (hnj fn pc dp rfl).elim
 
+/-- Shared obligation-guarding fold (`all` + `imp` over `q.obls`) used by `mergeOne_ok` and `mergeJoinOne_ok`. -/
+private theorem mergeObls_ok {conds : List Arg} {obls0 obls : Array (Arg × String)}
+    {qObls : Array (Arg × String)} {pc : Arg} {d d2 d3 : Dag}
+    (h1 : (dm (·.all conds)).run d = .ok (pc, d2))
+    (h2 : (qObls.toList.foldlM (fun (obls : Array (Arg × String)) (o, why) => do
+        pure (obls.push (← dm (·.imp pc o), why))) obls0).run d2 = .ok (obls, d3)) :
+    d.Sub d3 ∧ (∀ o ∈ obls0, o ∈ obls) ∧
+    (∀ V mf, d3.Cons V m0 mf → (holds V pc ↔ ∀ x ∈ conds, holds V x)) ∧
+    (∀ V mf, d3.Cons V m0 mf → (∀ o ∈ obls, holds V o.1) →
+      (∀ o ∈ obls0, holds V o.1) ∧ ((∀ x ∈ conds, holds V x) → ∀ o ∈ qObls, holds V o.1)) := by
+  obtain ⟨s1, v1⟩ := all_val (DM.dm_ok h1)
+  obtain ⟨s2, hsubO, v2⟩ := DM.foldlM_ok qObls.toList (fun xs obls d =>
+      (∀ o ∈ obls0, o ∈ obls) ∧
+      ∀ V mf, d.Cons V m0 mf → (∀ o ∈ obls, holds V o.1) →
+        (∀ o ∈ obls0, holds V o.1) ∧ (holds V pc → ∀ o ∈ xs, holds V o.1))
+    (fun xs x rest b d b' d' _ hp e => by
+      obtain ⟨a, d4, e1, e2⟩ := DM.bind_ok e
+      obtain ⟨rfl, rfl⟩ := DM.pure_ok e2
+      obtain ⟨s, v⟩ := imp_val (DM.dm_ok e1)
+      refine ⟨s, fun o ho => Array.mem_push.mpr (.inl (hp.1 o ho)), fun V mf hc ho => ?_⟩
+      have := hp.2 V mf (hc.mono s) fun o h => ho o (Array.mem_push.mpr (.inl h))
+      refine ⟨this.1, fun hpc o ho' => ?_⟩
+      rcases List.mem_append.mp ho' with h' | h'
+      · exact this.2 hpc o h'
+      · simp only [List.mem_singleton] at h'; subst h'
+        exact (v V m0 mf hc).mp (ho _ (Array.mem_push.mpr (.inr rfl))) hpc)
+    qObls.toList [] obls0 d2 obls d3 rfl
+    ⟨fun _ h => h, fun _ _ _ ho => ⟨ho, fun _ _ h => by simp at h⟩⟩ h2
+  have hpcv : ∀ V mf, d3.Cons V m0 mf → (holds V pc ↔ ∀ x ∈ conds, holds V x) := fun V mf hc =>
+    v1 V m0 mf (hc.mono s2)
+  exact ⟨s1.trans s2, hsubO, hpcv, fun V mf hc ho =>
+    let r := v2 V mf hc ho
+    ⟨r.1, fun hpc o h => r.2 ((hpcv V mf hc).mpr hpc) o (by simpa using h)⟩⟩
+
 /-- One path folded into `merge`'s accumulator. -/
 theorem mergeOne_ok {acc acc' : MAcc} {pe : Path × PEnd} {d d' : Dag}
     (hnj : ∀ fn pc dp, pe.2 ≠ .join fn pc dp)
@@ -60,47 +94,20 @@ theorem mergeOne_ok {acc acc' : MAcc} {pe : Path × PEnd} {d d' : Dag}
         (∀ e1, acc.stop = some e1 → e0 = e1)) := by
   obtain ⟨q, e⟩ := pe
   unfold mergeOne at h
-  obtain ⟨pc, d2, h1, hA⟩ := DM.bind_ok h
-  clear h
-  obtain ⟨s1, v1⟩ := all_val (DM.dm_ok h1)
-  obtain ⟨obls, d3, h2, hB⟩ := DM.bind_ok hA
-  clear hA
-  -- the obligations under the path condition
-  obtain ⟨s2, v2⟩ := DM.foldlM_ok (q.obls.toList) (fun xs (obls : Array (Arg × String)) d =>
-      ∀ V mf, d.Cons V m0 mf → (∀ o ∈ obls, holds V o.1) →
-        (∀ o ∈ acc.obls, holds V o.1) ∧ (holds V pc → ∀ o ∈ xs, holds V o.1))
-    (fun xs x rest b d b' d' _ hp e => by
-      obtain ⟨a, d4, e1, e2⟩ := DM.bind_ok e
-      obtain ⟨he, rfl⟩ := DM.pure_ok e2
-      obtain ⟨s, v⟩ := imp_val (DM.dm_ok e1)
-      subst he
-      refine ⟨s, fun V mf hc ho => ?_⟩
-      have := hp V mf (hc.mono s) fun o h => ho o (Array.mem_push.mpr (.inl h))
-      refine ⟨this.1, fun hpc o ho' => ?_⟩
-      rcases List.mem_append.mp ho' with h' | h'
-      · exact this.2 hpc o h'
-      · simp only [List.mem_singleton] at h'
-        subst h'
-        exact (v V m0 mf hc).mp (ho _ (Array.mem_push.mpr (.inr rfl))) hpc)
-    q.obls.toList [] acc.obls d2 obls d3 rfl
-    (fun V mf _ ho => ⟨ho, fun _ o h => by simp at h⟩) h2
+  obtain ⟨pc, d2, h1, hA⟩ := DM.bind_ok h; clear h
+  obtain ⟨obls, d3, h2, hB⟩ := DM.bind_ok hA; clear hA
+  obtain ⟨s12, -, hpcv0, hobl0⟩ := mergeObls_ok (m0 := m0) h1 h2
+  have hpcv : ∀ V m0 mf, d3.Cons V m0 mf → (holds V pc ↔ PC V q) := fun V m0' mf hc => by
+    obtain ⟨_, -, hv, _⟩ := mergeObls_ok (m0 := m0') h1 h2; rw [hv V mf hc]; simp [PC]
   have hobl : ∀ V mf, d3.Cons V m0 mf → (∀ o ∈ obls, holds V o.1) →
-      (∀ o ∈ acc.obls, holds V o.1) ∧ (PC V q → ∀ o ∈ q.obls, holds V o.1) := by
-    intro V mf hc ho
-    have := v2 V mf hc ho
-    refine ⟨this.1, fun hpc o h => this.2 ((v1 V m0 mf (hc.mono s2)).mpr ?_) o (by simpa using h)⟩
-    intro x hx; exact hpc x (by simpa using hx)
-  have hrd : ∀ l, l ∈ q.reads.fold (·.insert ·) acc.reads ↔ l ∈ q.reads ∨ l ∈ acc.reads :=
-    hs_fold_insert _ _
-  have hpcv : ∀ V m0 mf, d3.Cons V m0 mf → (holds V pc ↔ PC V q) := fun V m0 mf hc => by
-    rw [v1 V m0 mf (hc.mono s2)]; simp [PC]
+      (∀ o ∈ acc.obls, holds V o.1) ∧ (PC V q → ∀ o ∈ q.obls, holds V o.1) := fun V mf hc ho =>
+    let r := hobl0 V mf hc ho; ⟨r.1, fun hpc => r.2 (fun x hx => hpc x (by simpa using hx))⟩
+  have hrd : ∀ l, l ∈ q.reads.fold (·.insert ·) acc.reads ↔ l ∈ q.reads ∨ l ∈ acc.reads := hs_fold_insert _ _
   by_cases hf : ∃ why, e = .fault why
-  · obtain ⟨why, rfl⟩ := hf
-    dsimp only at hB
-    obtain ⟨n1, d4, h3, hC⟩ := DM.bind_ok hB
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok hC
+  · obtain ⟨why, rfl⟩ := hf; dsimp only at hB
+    obtain ⟨n1, d4, h3, hC⟩ := DM.bind_ok hB; obtain ⟨rfl, rfl⟩ := DM.pure_ok hC
     obtain ⟨s3, v3⟩ := not1_val (DM.dm_ok h3)
-    refine ⟨s1.trans (s2.trans s3), hrd, fun l h => (hs_foldl_insert _ _ l).mpr (.inr h),
+    refine ⟨s12.trans s3, hrd, fun l h => (hs_foldl_insert _ _ l).mpr (.inr h),
       fun l h => (hs_foldl_insert _ _ l).mpr (.inl h),
       fun r h => Array.mem_append_left _ h, fun r h => Array.mem_append_right _ h,
       fun V mf hc ho => ?_, fun _ => ⟨rfl, rfl, rfl⟩, fun hn => (hn why rfl).elim⟩
@@ -108,8 +115,7 @@ theorem mergeOne_ok {acc acc' : MAcc} {pe : Path × PEnd} {d d' : Dag}
     have hn := (v3 V m0 mf hc).mp (ho _ (Array.mem_push.mpr (.inr rfl)))
     exact ⟨this.1, fun hpc => (hn ((hpcv V m0 mf (hc.mono s3)).mpr hpc)).elim⟩
   · have hnf : ∀ why, e ≠ .fault why := fun why h => hf ⟨why, h⟩
-    split at hB
-    · exact (hnf _ rfl).elim
+    split at hB; · exact (hnf _ rfl).elim
     have key : ∃ e0, d3 = d' ∧ acc' = MAcc.mk obls (q.reads.fold (fun x y => x.insert y) acc.reads)
         (q.worder.foldl (fun x y => x.insert y) acc.wset) (acc.regions ++ q.regions)
         (acc.live.push (q, pc))
@@ -117,28 +123,23 @@ theorem mergeOne_ok {acc acc' : MAcc} {pe : Path × PEnd} {d d' : Dag}
         (some e0) ∧ e0.sameStop e = true ∧ ∀ e1, acc.stop = some e1 → e0 = e1 := by
       cases hs : acc.stop with
       | none =>
-        simp only [hs, bind, pure_bind] at hB
-        obtain ⟨rfl, rfl⟩ := DM.pure_ok hB
-        exact ⟨e, rfl, rfl, PEnd.sameStop_refl hnf hnj, fun e1 h => by simp [hs] at h⟩
+        simp only [hs, bind] at hB; obtain ⟨rfl, rfl⟩ := DM.pure_ok hB
+        exact ⟨e, rfl, rfl, PEnd.sameStop_refl hnf hnj, fun _ h => by simp at h⟩
       | some e0 =>
         simp only [hs] at hB
         cases hb : e0.sameStop e with
         | true =>
-          simp only [hb, ↓reduceIte, bind, pure_bind] at hB
-          obtain ⟨rfl, rfl⟩ := DM.pure_ok hB
-          exact ⟨e0, rfl, rfl, hb, fun e1 h => by simp [hs] at h; exact h⟩
+          simp only [hb, ↓reduceIte, bind] at hB; obtain ⟨rfl, rfl⟩ := DM.pure_ok hB
+          exact ⟨e0, rfl, rfl, hb, fun _ h => by simpa using h⟩
         | false =>
           simp only [hb, Bool.false_eq_true, ↓reduceIte] at hB
-          obtain ⟨_, _, h3, _⟩ := DM.bind_ok hB
-          exact (DM.throw_ok h3).elim
+          exact (DM.throw_ok (DM.bind_ok hB).choose_spec.choose_spec.1).elim
     obtain ⟨e0, rfl, rfl, hss, hst⟩ := key
-    refine ⟨s1.trans s2, hrd, fun l h => (hs_foldl_insert _ _ l).mpr (.inr h),
+    refine ⟨s12, hrd, fun l h => (hs_foldl_insert _ _ l).mpr (.inr h),
       fun l h => (hs_foldl_insert _ _ l).mpr (.inl h),
       fun r h => Array.mem_append_left _ h, fun r h => Array.mem_append_right _ h,
-      fun V mf hc ho => ?_, fun ⟨why, hw⟩ => (hnf why hw).elim,
-      fun _ => ⟨pc, rfl, rfl, hpcv, e0, rfl, hss, hst⟩⟩
-    have := hobl V mf hc ho
-    exact ⟨this.1, fun hpc => ⟨this.2 hpc, hnf⟩⟩
+      fun V mf hc ho => let r := hobl V mf hc ho; ⟨r.1, fun hpc => ⟨r.2 hpc, hnf⟩⟩,
+      fun ⟨why, hw⟩ => (hnf why hw).elim, fun _ => ⟨pc, rfl, rfl, hpcv, e0, rfl, hss, hst⟩⟩
 
 /-- What `merge`'s fold over the paths gathers. -/
 def MInv (m0 : Loc → UInt8) (xs : List (Path × PEnd)) (acc : MAcc) (d : Dag) : Prop :=
@@ -269,26 +270,74 @@ theorem afilterMap_full {α β : Type} [Inhabited α] [Inhabited β] {f : α →
 def Pick (V : Nat → PBV) (cs : Array Arg) (n i0 : Nat) : Prop :=
   i0 < n ∧ (i0 + 1 < n → holds V cs[i0]!) ∧ ∀ i < i0, ¬ holds V cs[i]!
 
+private theorem chain_pick_val {w : Nat} {cs vs : Array Arg} {d d' : Dag} {r : Arg}
+    (h : (chain w cs vs).run d = .ok (r, d')) :
+    d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → ∀ i0, Pick V cs vs.size i0 → r.val V w = vs[i0]!.val V w := by
+  by_cases h0 : vs.size = 0
+  · unfold chain at h; dsimp only at h; rw [show vs.size - 1 = 0 by omega] at h
+    simp only [List.range_zero, List.foldlM_nil] at h; obtain ⟨rfl, rfl⟩ := DM.pure_ok h
+    exact ⟨Dag.Sub.refl _, fun _ _ _ _ i0 hp => by have := hp.1; omega⟩
+  · obtain ⟨s, v⟩ := chain_val (by omega) h
+    exact ⟨s, fun V m0 mf hc i0 hp => v V m0 mf hc i0 hp.1 hp.2.1 hp.2.2⟩
+
 theorem chain_case {cs : Array Arg} {vs : Array SV} {g : SV → Option Arg} {mk : Arg → SV}
     {w : Nat} {d d' : Dag} {c : Arg} (hg : ∀ v x, g v = some x → v = mk x)
     (hmk : ∀ V x y v, x.val V w = y.val V w → SVOK V (mk x) v → SVOK V (mk y) v)
     (hs : (vs.filterMap g).size = vs.size) (h : (chain w cs (vs.filterMap g)).run d = .ok (c, d')) :
     d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → ∀ i0, Pick V cs vs.size i0 →
       ∀ v, SVOK V vs[i0]! v → SVOK V (mk c) v := by
-  by_cases h0 : vs.size = 0
-  · have h0' : (vs.filterMap g).size - 1 = 0 := by omega
-    unfold chain at h
-    dsimp only at h
-    rw [h0'] at h
-    simp only [List.range_zero, List.foldlM_nil] at h
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok h
-    exact ⟨Dag.Sub.refl _, fun _ _ _ _ i0 hp => by have := hp.1; omega⟩
-  obtain ⟨s1, v1⟩ := chain_val (by omega) h
+  obtain ⟨s1, v1⟩ := chain_pick_val h
   refine ⟨s1, fun V m0 mf hc i0 hp v hv => ?_⟩
-  have hf := hg _ _ (afilterMap_full hs hp.1)
-  rw [hf] at hv
-  exact hmk V _ _ v (v1 V m0 mf hc i0 (by rw [hs]; exact hp.1)
-    (fun h => hp.2.1 (by rw [← hs]; exact h)) hp.2.2).symm hv
+  rw [hg _ _ (afilterMap_full hs hp.1)] at hv
+  exact hmk V _ _ v (v1 V m0 mf hc i0 ⟨by rw [hs]; exact hp.1,
+    fun h => hp.2.1 (by rw [← hs]; exact h), hp.2.2⟩).symm hv
+
+private theorem mergeSVScalar_ok {cs : Array Arg} {vs : Array SV} {g : SV → Option Arg} {mk : Arg → SV}
+    {w : Nat} {d d' : Dag} {r : SV}
+    (hg : ∀ v x, g v = some x → v = mk x)
+    (hmk : ∀ V x y v, x.val V w = y.val V w → SVOK V (mk x) v → SVOK V (mk y) v)
+    (h : (if (vs.filterMap g).size == vs.size then do pure (mk (← chain w cs (vs.filterMap g)))
+          else pure .unset : DM SV).run d = .ok (r, d')) :
+    d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → ∀ i0, Pick V cs vs.size i0 →
+      ∀ v, SVOK V vs[i0]! v → SVOK V r v := by
+  split at h
+  · rename_i hs; obtain ⟨c, d2, h1, h2⟩ := DM.bind_ok h; obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
+    exact chain_case hg hmk (by simpa using hs) h1
+  · obtain ⟨rfl, rfl⟩ := DM.pure_ok h
+    exact ⟨Dag.Sub.refl _, fun _ _ _ _ _ _ _ _ => trivial⟩
+
+private theorem mergeSVSeq_ok {cs : Array Arg} {es0 : List SV} {vs : Array SV}
+    {of : SV → Option (List SV)} {mkSV : List SV → SV} {mkVal : Array Val → Val}
+    {d d' : Dag} {r : SV}
+    (hof : ∀ v es, of v = some es → v = mkSV es ∧ es.length = es0.length)
+    (hval : ∀ V es v, SVOK V (mkSV es) v ↔ ∃ vsC : Array Val, v = mkVal vsC ∧ SVsOK V es vsC.toList)
+    (hlist : ∀ {ess : Array (List SV)} {d1 d2 : Dag} {res : List SV},
+      (mergeSVList cs es0 0 ess).run d1 = .ok (res, d2) →
+      d1.Sub d2 ∧ ∀ V m0 mf, d2.Cons V m0 mf → ∀ i0, Pick V cs ess.size i0 →
+        ∀ vsC : List Val, vsC.length = es0.length →
+          (∀ k (h1 : k < es0.length) (h2 : k < vsC.length), SVOK V (ess[i0]!.getD (0 + k) .unset) vsC[k]) →
+          SVsOK V res vsC)
+    (h : (if (vs.filterMap of).size == vs.size then do pure (mkSV (← mergeSVList cs es0 0 (vs.filterMap of)))
+          else pure .unset : DM SV).run d = .ok (r, d')) :
+    d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → ∀ i0, Pick V cs vs.size i0 →
+      ∀ v, SVOK V vs[i0]! v → SVOK V r v := by
+  split at h
+  · rename_i hs
+    obtain ⟨res, d2, h1, h2⟩ := DM.bind_ok h; obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
+    have hs' : (vs.filterMap of).size = vs.size := by simpa using hs
+    obtain ⟨s1, v1⟩ := hlist h1
+    refine ⟨s1, fun V m0 mf hc i0 hp v hv => ?_⟩
+    have hf := afilterMap_full hs' hp.1
+    obtain ⟨hvi, hlen'⟩ := hof _ _ hf
+    rw [hvi, hval] at hv; obtain ⟨vsC, rfl, hv'⟩ := hv
+    rw [hval]; refine ⟨vsC, rfl, ?_⟩
+    have hvlen : vsC.toList.length = es0.length := by rw [← SVsOK.length hv', hlen']
+    refine v1 V m0 mf hc i0 ⟨by rw [hs']; exact hp.1,
+      fun hlt => hp.2.1 (by rw [← hs']; exact hlt), hp.2.2⟩ vsC.toList hvlen fun k h1' h2' => ?_
+    rw [Nat.zero_add, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega), Option.getD_some]
+    exact SVsOK.getElem hv' k (by omega) h2'
+  · obtain ⟨rfl, rfl⟩ := DM.pure_ok h
+    exact ⟨Dag.Sub.refl _, fun _ _ _ _ _ _ _ _ => trivial⟩
 
 mutual
 theorem mergeSVAux_ok {cs : Array Arg} : ∀ (v0 : SV) {vs : Array SV} {d d' : Dag} {r : SV},
@@ -297,114 +346,43 @@ theorem mergeSVAux_ok {cs : Array Arg} : ∀ (v0 : SV) {vs : Array SV} {d d' : D
       ∀ v, SVOK V vs[i0]! v → SVOK V r v
   | .int w _, vs, d, d', r, h => by
     unfold mergeSVAux at h; dsimp only at h
-    split at h
-    · rename_i hs
-      obtain ⟨c, d2, h1, h2⟩ := DM.bind_ok h
-      obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
-      refine chain_case (mk := SV.int w) (fun v x e => ?_) (fun V x y v e hv => ?_)
-        (by simpa using hs) h1
-      · cases v <;> simp [intOf] at e
-        obtain ⟨rfl, rfl⟩ := e; rfl
-      · simp only [SVOK] at hv ⊢; rw [hv, e]
-    · obtain ⟨rfl, rfl⟩ := DM.pure_ok h
-      exact ⟨Dag.Sub.refl _, fun _ _ _ _ _ _ _ _ => trivial⟩
+    exact mergeSVScalar_ok (mk := SV.int w)
+      (fun v x e => by cases v <;> simp [intOf] at e; obtain ⟨rfl, rfl⟩ := e; rfl)
+      (fun V x y v e hv => by simp only [SVOK] at hv ⊢; rw [hv, e]) h
   | .flt k _, vs, d, d', r, h => by
     unfold mergeSVAux at h; dsimp only at h
-    split at h
-    · rename_i hs
-      obtain ⟨c, d2, h1, h2⟩ := DM.bind_ok h
-      obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
-      refine chain_case (mk := SV.flt k) (fun v x e => ?_) (fun V x y v e hv => ?_)
-        (by simpa using hs) h1
-      · cases v <;> simp [fltOf] at e
-        obtain ⟨h1, rfl⟩ := e
-        rename_i k' _
-        have : k' = k := by
-          cases k' <;> cases k <;> first | rfl | exact absurd h1 (by decide)
-        rw [this]
-      · simp only [SVOK] at hv ⊢; rw [hv, e]
-    · obtain ⟨rfl, rfl⟩ := DM.pure_ok h
-      exact ⟨Dag.Sub.refl _, fun _ _ _ _ _ _ _ _ => trivial⟩
+    exact mergeSVScalar_ok (mk := SV.flt k)
+      (fun v x e => by cases v <;> simp [fltOf] at e; obtain ⟨rfl, rfl⟩ := e; rfl)
+      (fun V x y v e hv => by simp only [SVOK] at hv ⊢; rw [hv, e]) h
   | .ptr as al _, vs, d, d', r, h => by
     unfold mergeSVAux at h; dsimp only at h
-    split at h
-    · rename_i hs
-      obtain ⟨c, d2, h1, h2⟩ := DM.bind_ok h
-      obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
-      refine chain_case (mk := SV.ptr as al) (fun v x e => ?_) (fun V x y v e hv => ?_)
-        (by simpa using hs) h1
-      · cases v <;> simp [ptrOf] at e
-        obtain ⟨⟨rfl, rfl⟩, rfl⟩ := e; rfl
-      · simp only [SVOK] at hv ⊢; rw [hv, e]
-    · obtain ⟨rfl, rfl⟩ := DM.pure_ok h
-      exact ⟨Dag.Sub.refl _, fun _ _ _ _ _ _ _ _ => trivial⟩
+    exact mergeSVScalar_ok (mk := SV.ptr as al)
+      (fun v x e => by cases v <;> simp [ptrOf] at e; obtain ⟨⟨rfl, rfl⟩, rfl⟩ := e; rfl)
+      (fun V x y v e hv => by simp only [SVOK] at hv ⊢; rw [hv, e]) h
   | .vec es0, vs, d, d', r, h => by
     unfold mergeSVAux at h; dsimp only at h
-    split at h
-    · rename_i hs
-      obtain ⟨res, d2, h1, h2⟩ := DM.bind_ok h
-      obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
-      have hs' : (vs.filterMap (vecOf es0.length)).size = vs.size := by simpa using hs
-      obtain ⟨s1, v1⟩ := mergeSVList_ok es0 h1
-      refine ⟨s1, fun V m0 mf hc i0 hp v hv => ?_⟩
-      have hf := afilterMap_full hs' hp.1
-      cases hvi : vs[i0]! with
-      | vec es =>
-        rw [hvi] at hf hv
-        simp only [vecOf] at hf
-        split at hf
-        · rename_i hlen
-          simp only [Option.some.injEq] at hf
-          have hlen' : es.length = es0.length := by simpa using hlen
-          cases v with
-          | vec vsC =>
-            simp only [SVOK] at hv ⊢
-            have hvlen : vsC.toList.length = es0.length := by rw [← SVsOK.length hv, hlen']
-            refine v1 V m0 mf hc i0 ⟨by rw [hs']; exact hp.1,
-              fun hlt => hp.2.1 (by rw [← hs']; exact hlt), hp.2.2⟩ vsC.toList hvlen ?_
-            intro k h1' h2'
-            rw [← hf, Nat.zero_add, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega), Option.getD_some]
-            exact SVsOK.getElem hv k (by omega) h2'
-          | _ => simp [SVOK] at hv
-        · cases hf
-      | _ => rw [hvi] at hf; simp [vecOf] at hf
-    · obtain ⟨rfl, rfl⟩ := DM.pure_ok h
-      exact ⟨Dag.Sub.refl _, fun _ _ _ _ _ _ _ _ => trivial⟩
+    exact mergeSVSeq_ok (mkSV := SV.vec) (mkVal := Val.vec)
+      (fun v es e => by
+        cases v with
+        | vec xs =>
+          simp only [vecOf] at e; split at e
+          · cases e; exact ⟨rfl, beq_iff_eq.mp ‹_›⟩
+          · cases e
+        | _ => simp [vecOf] at e)
+      (fun V es v => by cases v <;> simp [SVOK]) (fun h1 => mergeSVList_ok es0 h1) h
   | .agg fs0, vs, d, d', r, h => by
     unfold mergeSVAux at h; dsimp only at h
-    split at h
-    · rename_i hs
-      obtain ⟨res, d2, h1, h2⟩ := DM.bind_ok h
-      obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
-      have hs' : (vs.filterMap (aggOf fs0.length)).size = vs.size := by simpa using hs
-      obtain ⟨s1, v1⟩ := mergeSVList_ok fs0 h1
-      refine ⟨s1, fun V m0 mf hc i0 hp v hv => ?_⟩
-      have hf := afilterMap_full hs' hp.1
-      cases hvi : vs[i0]! with
-      | agg fs =>
-        rw [hvi] at hf hv
-        simp only [aggOf] at hf
-        split at hf
-        · rename_i hlen
-          simp only [Option.some.injEq] at hf
-          have hlen' : fs.length = fs0.length := by simpa using hlen
-          cases v with
-          | agg vsC =>
-            simp only [SVOK] at hv ⊢
-            have hvlen : vsC.toList.length = fs0.length := by rw [← SVsOK.length hv, hlen']
-            refine v1 V m0 mf hc i0 ⟨by rw [hs']; exact hp.1,
-              fun hlt => hp.2.1 (by rw [← hs']; exact hlt), hp.2.2⟩ vsC.toList hvlen ?_
-            intro k h1' h2'
-            rw [← hf, Nat.zero_add, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega), Option.getD_some]
-            exact SVsOK.getElem hv k (by omega) h2'
-          | _ => simp [SVOK] at hv
-        · cases hf
-      | _ => rw [hvi] at hf; simp [aggOf] at hf
-    · obtain ⟨rfl, rfl⟩ := DM.pure_ok h
-      exact ⟨Dag.Sub.refl _, fun _ _ _ _ _ _ _ _ => trivial⟩
+    exact mergeSVSeq_ok (mkSV := SV.agg) (mkVal := Val.agg)
+      (fun v es e => by
+        cases v with
+        | agg xs =>
+          simp only [aggOf] at e; split at e
+          · cases e; exact ⟨rfl, beq_iff_eq.mp ‹_›⟩
+          · cases e
+        | _ => simp [aggOf] at e)
+      (fun V es v => by cases v <;> simp [SVOK]) (fun h1 => mergeSVList_ok fs0 h1) h
   | .unset, _, _, _, _, h => by
-    unfold mergeSVAux at h
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok h
+    unfold mergeSVAux at h; obtain ⟨rfl, rfl⟩ := DM.pure_ok h
     exact ⟨Dag.Sub.refl _, fun _ _ _ _ _ _ _ _ => trivial⟩
 
 theorem mergeSVList_ok {cs : Array Arg} : ∀ (es0 : List SV) {idx : Nat} {ess : Array (List SV)}
@@ -412,54 +390,41 @@ theorem mergeSVList_ok {cs : Array Arg} : ∀ (es0 : List SV) {idx : Nat} {ess :
     (mergeSVList cs es0 idx ess).run d = .ok (res, d') →
     d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → ∀ i0, Pick V cs ess.size i0 →
       ∀ vsC : List Val, vsC.length = es0.length →
-        (∀ k (h1 : k < es0.length) (h2 : k < vsC.length), SVOK V (ess[i0]!.getD (idx + k) .unset) vsC[k]) →
+        (∀ k (_ : k < es0.length) (h2 : k < vsC.length), SVOK V (ess[i0]!.getD (idx + k) .unset) vsC[k]) →
         SVsOK V res vsC
   | [], _, _, d, d', res, h => by
-    unfold mergeSVList at h
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok h
-    refine ⟨Dag.Sub.refl _, fun _ _ _ _ _ _ vsC hlen _ => ?_⟩
-    cases vsC with
-    | nil => trivial
-    | cons _ _ => simp at hlen
+    unfold mergeSVList at h; obtain ⟨rfl, rfl⟩ := DM.pure_ok h
+    exact ⟨Dag.Sub.refl _, fun _ _ _ _ _ _ vsC hlen _ => by cases vsC; trivial; simp at hlen⟩
   | e :: rest, idx, ess, d, d', res, h => by
-    unfold mergeSVList at h
-    dsimp only at h
+    unfold mergeSVList at h; dsimp only at h
     have hsplit : ∃ v d1,
         (d.Sub d1 ∧ ∀ V m0 mf, d1.Cons V m0 mf → ∀ i0, Pick V cs ess.size i0 →
           ∀ vC, SVOK V (ess[i0]!.getD idx .unset) vC → SVOK V v vC) ∧
         (do let vs ← mergeSVList cs rest (idx + 1) ess; pure (v :: vs) : DM (List SV)).run d1 = .ok (res, d') := by
       cases hall : ((ess.map fun es => es.getD idx .unset).all (· == e)) with
       | true =>
-        simp only [hall, ↓reduceIte, bind, pure_bind] at h
-        refine ⟨e, d, ⟨Dag.Sub.refl _, fun V m0 mf _ i0 hp vC hvC => ?_⟩, h⟩
+        simp only [hall, ↓reduceIte, bind] at h
+        refine ⟨e, d, ⟨Dag.Sub.refl _, fun _ _ _ _ i0 hp vC hvC => ?_⟩, h⟩
         rw [Array.all_eq_true] at hall
-        have hi0 : i0 < (ess.map fun es => es.getD idx .unset).size := by simpa using hp.1
-        have heq := SV.eq_of_beq (hall i0 hi0)
-        simp only [Array.getElem_map] at heq
-        rw [getElem!_pos ess i0 hp.1] at hvC
-        rwa [heq] at hvC
+        have heq := SV.eq_of_beq (hall i0 (by simpa using hp.1))
+        simp only [Array.getElem_map] at heq; rw [getElem!_pos ess i0 hp.1] at hvC; rwa [heq] at hvC
       | false =>
         simp only [hall, Bool.false_eq_true, ↓reduceIte] at h
-        obtain ⟨v, d1, h1, h2⟩ := DM.bind_ok h
-        obtain ⟨s0, v0⟩ := mergeSVAux_ok e h1
+        obtain ⟨v, d1, h1, h2⟩ := DM.bind_ok h; obtain ⟨s0, v0⟩ := mergeSVAux_ok e h1
         refine ⟨v, d1, ⟨s0, fun V m0 mf hc i0 hp vC hvC => ?_⟩, h2⟩
         refine v0 V m0 mf hc i0 ⟨by simpa using hp.1, fun h => hp.2.1 (by simpa using h), hp.2.2⟩ vC ?_
-        rw [getElem!_pos _ i0 (by simpa using hp.1), Array.getElem_map, ← getElem!_pos ess i0 hp.1]
-        exact hvC
+        rw [getElem!_pos _ i0 (by simpa using hp.1), Array.getElem_map, ← getElem!_pos ess i0 hp.1]; exact hvC
     obtain ⟨v, d1, hv, h2⟩ := hsplit
-    obtain ⟨vs, d2, h3, h4⟩ := DM.bind_ok h2
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok h4
+    obtain ⟨vs, d2, h3, h4⟩ := DM.bind_ok h2; obtain ⟨rfl, rfl⟩ := DM.pure_ok h4
     obtain ⟨s2, v2⟩ := mergeSVList_ok rest h3
     refine ⟨hv.1.trans s2, fun V m0 mf hc i0 hp vsC hlen hall => ?_⟩
     cases vsC with
     | nil => simp at hlen
     | cons vC restC =>
-      refine ⟨hv.2 V m0 mf (hc.mono s2) i0 hp vC ?_,
+      refine ⟨hv.2 V m0 mf (hc.mono s2) i0 hp vC (by simpa using hall 0 (Nat.zero_lt_succ _) (Nat.zero_lt_succ _)),
         v2 V m0 mf hc i0 hp restC (by simpa using hlen) fun k h1' h2' => ?_⟩
-      · have := hall 0 (Nat.zero_lt_succ _) (Nat.zero_lt_succ _)
-        simpa using this
-      · have := hall (k + 1) (Nat.succ_lt_succ h1') (Nat.succ_lt_succ h2')
-        rwa [show idx + (k + 1) = idx + 1 + k by omega] at this
+      have := hall (k + 1) (Nat.succ_lt_succ h1') (Nat.succ_lt_succ h2')
+      rwa [show idx + (k + 1) = idx + 1 + k by omega] at this
 end
 
 /-- A merged register stands for what the picked path's does. -/
@@ -583,20 +548,13 @@ theorem write_entry (hinit : InitOK init tg m0) {live : Array (Path × Arg)} {l 
     (fun pe d a d' e => let r := byte_val' hinit e; ⟨r.1, r.2.1, r.2.2⟩)
     (fun _ _ _ _ hp hs => ⟨hp.1, fun V mf hc => hp.2 V mf (Dag.Cons.mono hs hc)⟩) _ _ _ _ h1
   simp only [Array.length_toList] at hl
-  refine ⟨s1.trans (Dag.Sub.trans (by
-      by_cases h0 : vs.toArray.size = 0
-      · unfold chain at h3; dsimp only at h3
-        rw [show vs.toArray.size - 1 = 0 by omega] at h3
-        simp only [List.range_zero, List.foldlM_nil] at h3
-        obtain ⟨rfl, rfl⟩ := DM.pure_ok h3; exact Dag.Sub.refl _
-      · exact (chain_val (by omega) h3).1) (Dag.Sub.refl _)), rfl,
+  obtain ⟨s2, v2⟩ := chain_pick_val h3
+  refine ⟨s1.trans s2, rfl,
     fun i hi => by
       have := (v1 i (by omega) (by simpa using hi)).1
       rwa [Array.getElem_toList] at this, fun V mf hc i0 hp => ?_⟩
   have hsz : vs.toArray.size = live.size := by simp [hl]
-  obtain ⟨s2, v2⟩ := chain_val (by rw [hsz]; exact Nat.lt_of_le_of_lt (Nat.zero_le _) hp.1) h3
-  rw [v2 V m0 mf hc i0 (by rw [hsz]; exact hp.1) (fun h => hp.2.1 (by rw [← hsz]; exact h))
-    (by simpa using hp.2.2)]
+  rw [v2 V m0 mf hc i0 ⟨by rw [hsz]; exact hp.1, fun h => hp.2.1 (by rw [← hsz]; exact h), hp.2.2⟩]
   have := (v1 i0 (by rw [hl]; exact hp.1) (by simpa using hp.1)).2 V mf (hc.mono s2)
   rw [getElem!_pos vs.toArray i0 (by rw [hsz]; exact hp.1), getElem!_pos live i0 hp.1]
   rw [Array.getElem_toList] at this
@@ -664,6 +622,37 @@ theorem wrP_mono {live : Array (Path × Arg)} {l : Loc} {e : Loc × Arg} {d d' :
     (hp : WrP m0 tg shared live l e d) (hs : d.Sub d') : WrP m0 tg shared live l e d' :=
   ⟨hp.1, hp.2.1, fun V mf hc => hp.2.2 V mf (hc.mono hs)⟩
 
+/-- Generic HashMap `foldlM` with per-key `Pick`-indexed synthesis (unifies `cond_fold_ok` and `privBytes_fold_ok`). -/
+private theorem map_fold_pick_ok {K : Type} [BEq K] [Hashable K] [LawfulBEq K]
+    {live : Array (Path × Arg)} {step : Std.HashMap K Arg → K → DM (Std.HashMap K Arg)}
+    (R : (Nat → PBV) → Nat → K → Arg → Prop)
+    (hstep : ∀ mA k d m1 d', (step mA k).run d = .ok (m1, d') →
+      ∃ v, m1 = mA.insert k v ∧ d.Sub d' ∧
+        ∀ V mf, d'.Cons V m0 mf → ∀ i0, Pick V (live.map (·.2)) live.size i0 → R V i0 k v) :
+    ∀ (ls : List K) (m0m m : Std.HashMap K Arg) (d d' : Dag),
+    (ls.foldlM step m0m).run d = .ok (m, d') →
+    d.Sub d' ∧ ∀ V mf, d'.Cons V m0 mf → ∀ i0, Pick V (live.map (·.2)) live.size i0 →
+      (∀ k ∈ ls, R V i0 k (m.getD k (.imm 0))) ∧ (∀ k, k ∉ ls → m.get? k = m0m.get? k)
+  | [], m0m, m, d, d', h => by
+    simp only [List.foldlM_nil] at h; obtain ⟨rfl, rfl⟩ := DM.pure_ok h
+    exact ⟨Dag.Sub.refl _, fun _ _ _ _ _ => ⟨fun _ hk => by simp at hk, fun _ _ => rfl⟩⟩
+  | k :: ls, m0m, m, d, d', h => by
+    simp only [List.foldlM_cons] at h
+    obtain ⟨m1, d1, h1, h2⟩ := DM.bind_ok h
+    obtain ⟨v, rfl, s1, v1⟩ := hstep m0m k d m1 d1 h1
+    obtain ⟨s2, v2⟩ := map_fold_pick_ok R hstep ls (m0m.insert k v) m d1 d' h2
+    refine ⟨s1.trans s2, fun V mf hc i0 hpick => ?_⟩
+    obtain ⟨hin, hout⟩ := v2 V mf hc i0 hpick
+    refine ⟨fun k' hk' => ?_, fun k' hk' => ?_⟩
+    · by_cases hmem : k' ∈ ls
+      · exact hin k' hmem
+      · have ek : k' = k := (List.mem_cons.mp hk').resolve_right hmem
+        subst ek
+        rw [getD_of_get? (by rw [hout k' hmem]; exact ProofUtil.hashMap_get?_insert_self ..)]
+        exact v1 V mf (hc.mono s2) i0 hpick
+    · have hne : k ≠ k' := fun e => hk' (e ▸ List.mem_cons_self)
+      rw [hout k' (fun h' => hk' (List.mem_cons_of_mem _ h')), ProofUtil.hashMap_get?_insert_ne _ _ hne]
+
 /-- The merged per-byte guards (`wcond` or `rcond`) match the picked path's guards on every byte in `ls`. -/
 theorem cond_fold_ok {live : Array (Path × Arg)} (getC : Path → Std.HashMap Loc Arg) :
     ∀ (ls : List Loc) (wc0 wc : Std.HashMap Loc Arg) (d d' : Dag),
@@ -674,104 +663,22 @@ theorem cond_fold_ok {live : Array (Path × Arg)} (getC : Path → Std.HashMap L
         pure (wc.insert l g)) wc0).run d = .ok (wc, d') →
     d.Sub d' ∧ ∀ V mf, d'.Cons V m0 mf → ∀ i0, Pick V (live.map (·.2)) live.size i0 →
       (∀ l ∈ ls, holds V (wc.getD l (.imm 0)) ↔ holds V ((getC live[i0]!.1).getD l (.imm 0))) ∧
-      (∀ l, l ∉ ls → wc.get? l = wc0.get? l)
-  | [], wc0, wc, d, d', h => by
-    simp only [List.foldlM_nil] at h
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok h
-    exact ⟨Dag.Sub.refl _, fun _ _ _ _ _ => ⟨fun _ hl => by simp at hl, fun _ _ => rfl⟩⟩
-  | l :: ls, wc0, wc, d, d', h => by
-    simp only [List.foldlM_cons] at h
-    obtain ⟨wc1, d1, h1, h2⟩ := DM.bind_ok h
-    have hgv : ∃ g, wc1 = wc0.insert l g ∧ d.Sub d1 ∧
-        ∀ V mf, d1.Cons V m0 mf → ∀ i0, Pick V (live.map (·.2)) live.size i0 →
-          (holds V g ↔ holds V ((getC live[i0]!.1).getD l (.imm 0))) := by
-      split at h1
+      (∀ l, l ∉ ls → wc.get? l = wc0.get? l) := fun ls wc0 wc d d' h =>
+  map_fold_pick_ok (m0 := m0) (live := live)
+    (fun V i0 l g => holds V g ↔ holds V ((getC live[i0]!.1).getD l (.imm 0)))
+    (fun m0' l d m1 d' hg => by
+      dsimp only at hg; split at hg
       · rename_i hall
-        obtain ⟨g, d2, hg, hpure⟩ := DM.bind_ok h1
-        obtain ⟨rfl, rfl⟩ := DM.pure_ok hg
-        obtain ⟨rfl, rfl⟩ := DM.pure_ok hpure
-        refine ⟨Arg.imm 1, rfl, Dag.Sub.refl _, fun V mf _ i0 hpick => ?_⟩
+        obtain ⟨g, d2, h1, h2⟩ := DM.bind_ok hg; obtain ⟨rfl, rfl⟩ := DM.pure_ok h1; obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
+        refine ⟨.imm 1, rfl, Dag.Sub.refl _, fun V _ _ i0 hpick => ?_⟩
         rw [Array.all_eq_true] at hall
-        have h1' := hall i0 (by simpa using hpick.1)
-        simp only [Array.getElem_map, beq_iff_eq] at h1'
+        have h1' := hall i0 (by simpa using hpick.1); simp only [Array.getElem_map, beq_iff_eq] at h1'
         rw [getElem!_pos live i0 hpick.1, h1']
-      · obtain ⟨g, d2, hg, hpure⟩ := DM.bind_ok h1
-        obtain ⟨rfl, rfl⟩ := DM.pure_ok hpure
-        by_cases h0 : live.size = 0
-        · have h0' : (live.map fun (pe : Path × Arg) => (getC pe.1).getD l (Arg.imm 0)).size - 1 = 0 := by
-            simp [h0]
-          unfold chain at hg; dsimp only at hg; rw [h0'] at hg
-          simp only [List.range_zero, List.foldlM_nil] at hg
-          obtain ⟨rfl, rfl⟩ := DM.pure_ok hg
-          exact ⟨_, rfl, Dag.Sub.refl _, fun _ _ _ i0 hp => by have := hp.1; omega⟩
-        · obtain ⟨sc, vc⟩ := chain_val (by simp; omega) hg
-          refine ⟨g, rfl, sc, fun V mf hc i0 hpick => ?_⟩
-          have := vc V m0 mf hc i0 (by simp; exact hpick.1) (by simpa using hpick.2.1)
-            (by simpa using hpick.2.2)
-          rw [amap_get! hpick.1] at this
-          simp only [holds, this]
-    obtain ⟨g, rfl, s1, v1⟩ := hgv
-    obtain ⟨s2, v2⟩ := cond_fold_ok getC ls (wc0.insert l g) wc d1 d' h2
-    refine ⟨s1.trans s2, fun V mf hc i0 hpick => ?_⟩
-    obtain ⟨hin, hout⟩ := v2 V mf hc i0 hpick
-    refine ⟨fun l' hl' => ?_, fun l' hl' => ?_⟩
-    · by_cases hmem : l' ∈ ls
-      · exact hin l' hmem
-      · have el : l' = l := by
-          rcases List.mem_cons.mp hl' with rfl | h'
-          · rfl
-          · exact (hmem h').elim
-        subst el
-        rw [Std.HashMap.getD_eq_getD_getElem?, ← Std.HashMap.get?_eq_getElem?, hout l' hmem]
-        simp only [Std.HashMap.get?_insert, beq_self_eq_true, ite_true, Option.getD_some]
-        exact v1 V mf (hc.mono s2) i0 hpick
-    · have hne : l' ≠ l := fun e => hl' (e ▸ List.mem_cons_self)
-      have hnin : l' ∉ ls := fun h' => hl' (List.mem_cons_of_mem _ h')
-      rw [hout l' hnin, Std.HashMap.get?_insert, show (l == l') = false by
-        simp only [beq_eq_false_iff_ne]; exact fun e => hne e.symm]
-      rfl
-
-private theorem pk_inner : ∀ (ls : List (Nat × Arg)) (ks : Array Nat) (seen : Std.HashSet Nat),
-    (∀ k ∈ seen, k ∈ ks) →
-    let r := ls.foldl (fun (os : Array Nat × Std.HashSet Nat) (kv : Nat × Arg) =>
-      if os.2.contains kv.1 then os else (os.1.push kv.1, os.2.insert kv.1)) (ks, seen)
-    (∀ k ∈ r.2, k ∈ r.1) ∧ (∀ kv ∈ ls, kv.1 ∈ r.2) ∧ (∀ k ∈ ks, k ∈ r.1) ∧ (∀ k ∈ seen, k ∈ r.2)
-  | [], ks, seen, h => ⟨h, by simp, fun _ h => h, fun _ h => h⟩
-  | kv :: ls, ks, seen, h => by
-    simp only [List.foldl_cons]
-    split
-    · rename_i hx
-      obtain ⟨a1, a2, a3, a4⟩ := pk_inner ls ks seen h
-      refine ⟨a1, fun kv' hkv => ?_, a3, a4⟩
-      rcases List.mem_cons.mp hkv with rfl | hkv
-      · exact a4 _ (Std.HashSet.mem_iff_contains.mpr hx)
-      · exact a2 kv' hkv
-    · obtain ⟨a1, a2, a3, a4⟩ := pk_inner ls (ks.push kv.1) (seen.insert kv.1) (fun k hk => by
-        rcases Std.HashSet.mem_insert.mp hk with h' | h'
-        · simp only [beq_iff_eq] at h'; subst h'; exact Array.mem_push_self
-        · exact Array.mem_push.mpr (.inl (h k h')))
-      refine ⟨a1, fun kv' hkv => ?_, fun k hk => a3 k (Array.mem_push.mpr (.inl hk)),
-        fun k hk => a4 k (Std.HashSet.mem_insert.mpr (.inr hk))⟩
-      rcases List.mem_cons.mp hkv with rfl | hkv
-      · exact a4 _ (Std.HashSet.mem_insert.mpr (.inl (by simp)))
-      · exact a2 kv' hkv
-
-private theorem pk_outer (i : Nat) : ∀ (ps : List (Path × Arg)) (ks : Array Nat) (seen : Std.HashSet Nat),
-    (∀ k ∈ seen, k ∈ ks) →
-    let r := ps.foldl (fun (os : Array Nat × Std.HashSet Nat) (pe : Path × Arg) =>
-      pe.1.th.priv.allocs[i]!.bytes.toList.foldl (fun (os : Array Nat × Std.HashSet Nat) (kv : Nat × Arg) =>
-        if os.2.contains kv.1 then os else (os.1.push kv.1, os.2.insert kv.1)) os) (ks, seen)
-    (∀ k ∈ r.2, k ∈ r.1) ∧ (∀ pe ∈ ps, ∀ kv ∈ pe.1.th.priv.allocs[i]!.bytes.toList, kv.1 ∈ r.2) ∧
-    (∀ k ∈ seen, k ∈ r.2)
-  | [], ks, seen, h => ⟨h, by simp, fun _ h => h⟩
-  | x :: ps, ks, seen, h => by
-    simp only [List.foldl_cons]
-    obtain ⟨b1, b2, -, b4⟩ := pk_inner x.1.th.priv.allocs[i]!.bytes.toList ks seen h
-    obtain ⟨a1, a2, a3⟩ := pk_outer i ps _ _ b1
-    refine ⟨a1, fun pe hpe kv hkv => ?_, fun k hk => a3 k (b4 k hk)⟩
-    rcases List.mem_cons.mp hpe with rfl | hpe
-    · exact a3 _ (b2 kv hkv)
-    · exact a2 pe hpe kv hkv
+      · obtain ⟨g, d2, h1, h2⟩ := DM.bind_ok hg; obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
+        obtain ⟨sc, vc⟩ := chain_pick_val h1
+        refine ⟨g, rfl, sc, fun V mf hc i0 hpick => ?_⟩
+        have := vc V m0 mf hc i0 ⟨by simpa using hpick.1, by simpa using hpick.2.1, hpick.2.2⟩
+        rw [amap_get! hpick.1] at this; simp only [holds, this]) ls wc0 wc d d' h
 
 private theorem privBytes_fold_ok {live : Array (Path × Arg)} {i : Nat} :
     ∀ (ks : List Nat) (m0m m : Std.HashMap Nat Arg) (d d' : Dag),
@@ -781,73 +688,42 @@ private theorem privBytes_fold_ok {live : Array (Path × Arg)} {i : Nat} :
         pure (m.insert k v)) m0m).run d = .ok (m, d') →
     d.Sub d' ∧ ∀ V mf, d'.Cons V m0 mf → ∀ i0, Pick V (live.map (·.2)) live.size i0 →
       (∀ k ∈ ks, (m.getD k (.imm 0)).val V 8 = (live[i0]!.1.th.priv.allocs[i]!.bytes.getD k (.imm 0)).val V 8) ∧
-      (∀ k, k ∉ ks → m.get? k = m0m.get? k)
-  | [], m0m, m, d, d', h => by
-    simp only [List.foldlM_nil] at h
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok h
-    exact ⟨Dag.Sub.refl _, fun _ _ _ _ _ => ⟨fun _ hk => by simp at hk, fun _ _ => rfl⟩⟩
-  | k :: ks, m0m, m, d, d', h => by
-    simp only [List.foldlM_cons] at h
-    obtain ⟨m1, d1, h1, h2⟩ := DM.bind_ok h
-    obtain ⟨v, d2, hv, hpure⟩ := DM.bind_ok h1
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok hpure
-    have hcv : d.Sub d1 ∧ ∀ V mf, d1.Cons V m0 mf → ∀ i0, Pick V (live.map (·.2)) live.size i0 →
-        v.val V 8 = (live[i0]!.1.th.priv.allocs[i]!.bytes.getD k (.imm 0)).val V 8 := by
-      by_cases h0 : live.size = 0
-      · have h0' : (live.map fun (p, _) => p.th.priv.allocs[i]!.bytes.getD k (.imm 0)).size - 1 = 0 := by simp [h0]
-        unfold chain at hv; dsimp only at hv; rw [h0'] at hv
-        simp only [List.range_zero, List.foldlM_nil] at hv
-        obtain ⟨rfl, rfl⟩ := DM.pure_ok hv
-        exact ⟨Dag.Sub.refl _, fun _ _ _ i0 hp => by have := hp.1; omega⟩
-      · obtain ⟨sc, vc⟩ := chain_val (by simp; omega) hv
-        refine ⟨sc, fun V mf hc i0 hpick => ?_⟩
-        have := vc V m0 mf hc i0 (by simp; exact hpick.1) (by simpa using hpick.2.1) (by simpa using hpick.2.2)
-        rw [amap_get! hpick.1] at this
-        exact this
-    obtain ⟨s2, v2⟩ := privBytes_fold_ok ks (m0m.insert k v) m d1 d' h2
-    refine ⟨hcv.1.trans s2, fun V mf hc i0 hpick => ?_⟩
-    obtain ⟨hin, hout⟩ := v2 V mf hc i0 hpick
-    refine ⟨fun k' hk' => ?_, fun k' hk' => ?_⟩
-    · by_cases hmem : k' ∈ ks
-      · exact hin k' hmem
-      · have ek : k' = k := by
-          rcases List.mem_cons.mp hk' with rfl | h'
-          · rfl
-          · exact (hmem h').elim
-        subst ek
-        rw [Std.HashMap.getD_eq_getD_getElem?, ← Std.HashMap.get?_eq_getElem?, hout k' hmem]
-        simp only [Std.HashMap.get?_insert, beq_self_eq_true, ite_true, Option.getD_some]
-        exact hcv.2 V mf (hc.mono s2) i0 hpick
-    · have hne : k' ≠ k := fun e => hk' (e ▸ List.mem_cons_self)
-      have hnin : k' ∉ ks := fun h' => hk' (List.mem_cons_of_mem _ h')
-      rw [hout k' hnin, Std.HashMap.get?_insert, beq_false_of_ne (fun e => hne e.symm)]
-      rfl
+      (∀ k, k ∉ ks → m.get? k = m0m.get? k) := fun ks m0m m d d' h =>
+  map_fold_pick_ok (m0 := m0) (live := live)
+    (fun V i0 k v => v.val V 8 = (live[i0]!.1.th.priv.allocs[i]!.bytes.getD k (.imm 0)).val V 8)
+    (fun m0' k d m1 d' hv => by
+      dsimp only at hv
+      obtain ⟨v, d2, h1, h2⟩ := DM.bind_ok hv; obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
+      obtain ⟨sc, vc⟩ := chain_pick_val h1
+      refine ⟨v, rfl, sc, fun V mf hc i0 hpick => ?_⟩
+      have := vc V m0 mf hc i0 ⟨by simpa using hpick.1, by simpa using hpick.2.1, hpick.2.2⟩
+      rwa [amap_get! hpick.1] at this) ks m0m m d d' h
 
-private def AllocP (m0 : Loc → UInt8) (live : Array (Path × Arg)) (i : Nat) (sa : SAlloc) (d : Dag) : Prop :=
-  ∀ V mf, d.Cons V m0 mf → ∀ i0, Pick V (live.map (·.2)) live.size i0 →
-    ∀ a : Sem.Alloc, AllocOK V live[i0]!.1.th.priv.allocs[i]! a → AllocOK V sa a
+local macro "dm_unless" h:ident name:ident : tactic =>
+  `(tactic| (split at $h:ident; rotate_left; · exact (DM.throw_ok (DM.bind_ok $h:ident).choose_spec.choose_spec.1).elim
+             rename_i $name:ident))
 
-private theorem allocP_mono {live : Array (Path × Arg)} {i : Nat} {sa : SAlloc} {d d' : Dag}
-    (hp : AllocP m0 live i sa d) (hs : d.Sub d') : AllocP m0 live i sa d' :=
+/-- Unified `Pick`-indexed relation for `DM.mapM_ok` over merged allocations, frames, and collective args. -/
+private abbrev PickRel {I α β : Type} (m0 : Loc → UInt8) (live : Array (Path × Arg))
+    (R : (Nat → PBV) → Nat → I → α → β → Prop) (idx : I) (res : α) (d : Dag) : Prop :=
+  ∀ V mf, d.Cons V m0 mf → ∀ i0, Pick V (live.map (·.2)) live.size i0 → ∀ x, R V i0 idx res x
+
+private theorem pickRel_mono {I α β : Type} {live : Array (Path × Arg)}
+    {R : (Nat → PBV) → Nat → I → α → β → Prop} {idx : I} {res : α} {d d' : Dag}
+    (hp : PickRel m0 live R idx res d) (hs : d.Sub d') : PickRel m0 live R idx res d' :=
   fun V mf hc => hp V mf (hc.mono hs)
 
 private theorem allocP_step {live : Array (Path × Arg)} {i : Nat} {d d' : Dag} {sa : SAlloc}
     (e : (mergeAlloc (live.map (·.2)) live i).run d = .ok (sa, d')) :
-    d.Sub d' ∧ AllocP m0 live i sa d' := by
-  unfold mergeAlloc at e
-  dsimp only at e
-  split at e
-  rotate_left; · exact (DM.throw_ok (DM.bind_ok e).choose_spec.choose_spec.1).elim
-  rename_i hasz
-  obtain ⟨bytes, d1', hbytes, hpure'⟩ := DM.bind_ok e
-  obtain ⟨rfl, rfl⟩ := DM.pure_ok hpure'
+    d.Sub d' ∧ PickRel m0 live (fun V i0 i sa (a : Sem.Alloc) =>
+      AllocOK V live[i0]!.1.th.priv.allocs[i]! a → AllocOK V sa a) i sa d' := by
+  unfold mergeAlloc at e; dsimp only at e
+  dm_unless e hasz
+  obtain ⟨bytes, d1', hbytes, hpure'⟩ := DM.bind_ok e; obtain ⟨rfl, rfl⟩ := DM.pure_ok hpure'
   have hasz' : ∀ j (hj : j < live.size),
       live[j].1.th.priv.allocs[i]!.size = live[0]!.1.th.priv.allocs[i]!.size ∧
       live[j].1.th.priv.allocs[i]!.live = live[0]!.1.th.priv.allocs[i]!.live := by
-    rw [Array.all_eq_true] at hasz
-    intro j hj
-    have h' := hasz j hj
-    simpa [Bool.and_eq_true, beq_iff_eq] using h'
+    rw [Array.all_eq_true] at hasz; intro j hj; simpa [Bool.and_eq_true, beq_iff_eq] using hasz j hj
   obtain ⟨sb, vb⟩ := privBytes_fold_ok (m0 := m0) (live := live) (i := i) _ {} _ _ _ hbytes
   refine ⟨sb, fun V mf hc i0 hpick a ha => ?_⟩
   obtain ⟨hin, _⟩ := vb V mf hc i0 hpick
@@ -856,126 +732,82 @@ private theorem allocP_step {live : Array (Path × Arg)} {i : Nat} {d d' : Dag} 
   refine ⟨ha.1, ha.2.1, hszeq ▸ ha.2.2.1, hlveq ▸ ha.2.2.2.1, fun j hj hmem => ?_⟩
   have hj' : j < live[i0]!.1.th.priv.allocs[i]!.size := by dsimp only at hj; omega
   have hmem_all : live.all (fun (p, _) => p.th.priv.allocs[i]!.init.contains j) = true := by
-    dsimp only at hmem
-    obtain ⟨hj0, hfilt⟩ := Std.HashSet.mem_filter.mp hmem
-    rwa [Std.HashSet.get_eq hj0] at hfilt
+    dsimp only at hmem; obtain ⟨hj0, hfilt⟩ := Std.HashSet.mem_filter.mp hmem; rwa [Std.HashSet.get_eq hj0] at hfilt
   have hmem_i0 : j ∈ live[i0]!.1.th.priv.allocs[i]!.init := by
-    rw [Array.all_eq_true] at hmem_all
-    have hc_i0 := hmem_all i0 hpick.1
-    dsimp only at hc_i0
-    rw [← getElem!_pos live i0 hpick.1] at hc_i0
+    rw [Array.all_eq_true] at hmem_all; have hc_i0 := hmem_all i0 hpick.1
+    dsimp only at hc_i0; rw [← getElem!_pos live i0 hpick.1] at hc_i0
     exact Std.HashSet.contains_iff_mem.mp hc_i0
   obtain ⟨hdat, hst⟩ := ha.2.2.2.2 j hj' hmem_i0
-  refine ⟨?_, hst⟩
-  rw [hdat, hin j (Std.HashSet.mem_toList.mpr hmem)]
+  exact ⟨by rw [hdat, hin j (Std.HashSet.mem_toList.mpr hmem)], hst⟩
 
 /-- Merging `SPriv` across live paths at a barrier preserves `PrivOK`. -/
 theorem mergePriv_ok {live : Array (Path × Arg)} {sp : SPriv} {d d' : Dag}
     (h : (mergePriv (live.map (·.2)) live).run d = .ok (sp, d')) :
     d.Sub d' ∧ ∀ V mf, d'.Cons V m0 mf → ∀ i0, Pick V (live.map (·.2)) live.size i0 →
       ∀ pm, PrivOK V live[i0]!.1.th.priv pm → PrivOK V sp pm := by
-  unfold mergePriv at h
-  dsimp only at h
+  unfold mergePriv at h; dsimp only at h
   split at h
-  · rename_i h1
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok h
-    have hs1 : live.size = 1 := by simpa using h1
-    refine ⟨Dag.Sub.refl _, fun V mf _ i0 hpick pm hpm => ?_⟩
-    have hi0 : i0 = 0 := by have := hpick.1; omega
-    subst hi0; exact hpm
-  · split at h
-    rotate_left; · exact (DM.throw_ok (DM.bind_ok h).choose_spec.choose_spec.1).elim
-    rename_i hshape
-    obtain ⟨allocs, d1, hallocs, hpure⟩ := DM.bind_ok h
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok hpure
+  · rename_i h1; obtain ⟨rfl, rfl⟩ := DM.pure_ok h; have hs1 : live.size = 1 := by simpa using h1
+    exact ⟨Dag.Sub.refl _, fun _ _ _ i0 hpick _ hpm => by obtain rfl : i0 = 0 := (by have := hpick.1; omega); exact hpm⟩
+  · dm_unless h hshape
+    obtain ⟨allocs, d1, hallocs, hpure⟩ := DM.bind_ok h; obtain ⟨rfl, rfl⟩ := DM.pure_ok hpure
     have hshape' : ∀ i (hi : i < live.size),
         live[i].1.th.priv.base = live[0]!.1.th.priv.base ∧
         live[i].1.th.priv.allocs.size = live[0]!.1.th.priv.allocs.size := by
-      rw [Array.all_eq_true] at hshape
-      intro i hi
-      have h' := hshape i hi
-      simpa [Bool.and_eq_true, beq_iff_eq] using h'
-    obtain ⟨s1, hlen, valloc⟩ := DM.mapM_ok (AllocP m0 live)
-      (fun _ _ _ _ e => allocP_step e) (fun _ _ _ _ hp hs => allocP_mono hp hs) _ _ _ _ hallocs
+      rw [Array.all_eq_true] at hshape; intro i hi; simpa [Bool.and_eq_true, beq_iff_eq] using hshape i hi
+    obtain ⟨s1, hlen, valloc⟩ := DM.mapM_ok
+      (PickRel m0 live fun V i0 i sa (a : Sem.Alloc) => AllocOK V live[i0]!.1.th.priv.allocs[i]! a → AllocOK V sa a)
+      (fun _ _ _ _ e => allocP_step e) (fun _ _ _ _ hp hs => pickRel_mono hp hs) _ _ _ _ hallocs
     refine ⟨s1, fun V mf hc i0 hpick pm hpm => ?_⟩
-    obtain ⟨hbase, hsz⟩ := hshape' i0 hpick.1
-    rw [← getElem!_pos live i0 hpick.1] at hbase hsz
+    obtain ⟨hbase, hsz⟩ := hshape' i0 hpick.1; rw [← getElem!_pos live i0 hpick.1] at hbase hsz
     refine ⟨hbase ▸ hpm.1, hbase ▸ hpm.2.1, by simp [hlen, ← hsz, hpm.2.2.1], fun i h1 h2 => ?_⟩
     have hi1 : i < allocs.length := by simpa using h1
     have hi2 : i < (List.range live[0]!.1.th.priv.allocs.size).length := by rw [← hlen]; exact hi1
     have hi_p : i < live[i0]!.1.th.priv.allocs.size := by rw [hsz]; simpa using hi2
-    have hvi := valloc i hi1 hi2 V mf hc i0 hpick pm.mem.allocs[i]
+    simpa [List.getElem_range] using valloc i hi1 hi2 V mf hc i0 hpick pm.mem.allocs[i]
       (by simp only [List.getElem_range]; rw [getElem!_pos _ i hi_p]; exact hpm.2.2.2 i hi_p h2)
-    simpa [List.getElem_range] using hvi
 
 private theorem stackOK_length {V : Nat → PBV} : ∀ {sfs : List SFrame} {fs : List Frame},
     StackOK V sfs fs → sfs.length = fs.length
-  | [], [], _ => rfl
-  | _ :: _, _ :: _, h => congrArg (· + 1) (stackOK_length h.2)
-  | [], _ :: _, h => h.elim
-  | _ :: _, [], h => h.elim
+  | [], [], _ => rfl | _ :: _, _ :: _, h => congrArg (· + 1) (stackOK_length h.2)
+  | [], _ :: _, h | _ :: _, [], h => h.elim
 
 private theorem stackOK_getElem {V : Nat → PBV} : ∀ {sfs : List SFrame} {fs : List Frame},
     StackOK V sfs fs → ∀ i (h1 : i < sfs.length) (h2 : i < fs.length), FrameOK V sfs[i] fs[i]
   | [], [], _, _, h1, _ => absurd h1 (Nat.not_lt_zero _)
   | _ :: _, _ :: _, h, 0, _, _ => h.1
   | _ :: _, _ :: _, h, i + 1, h1, h2 => stackOK_getElem h.2 i (Nat.lt_of_succ_lt_succ h1) (Nat.lt_of_succ_lt_succ h2)
-  | [], _ :: _, h, _, _, _ => h.elim
-  | _ :: _, [], h, _, _, _ => h.elim
+  | [], _ :: _, h, _, _, _ | _ :: _, [], h, _, _, _ => h.elim
 
 private theorem stackOK_of_getElem {V : Nat → PBV} : ∀ {sfs : List SFrame} {fs : List Frame},
     sfs.length = fs.length → (∀ i (h1 : i < sfs.length) (h2 : i < fs.length), FrameOK V sfs[i] fs[i]) →
     StackOK V sfs fs
   | [], [], _, _ => trivial
-  | _ :: _, _ :: _, hl, hall =>
-    ⟨hall 0 (Nat.zero_lt_succ _) (Nat.zero_lt_succ _),
-      stackOK_of_getElem (Nat.succ.inj hl) fun i h1 h2 =>
-        hall (i + 1) (Nat.succ_lt_succ h1) (Nat.succ_lt_succ h2)⟩
-  | [], _ :: _, hl, _ => by simp at hl
-  | _ :: _, [], hl, _ => by simp at hl
-
-private def FrameRegP (m0 : Loc → UInt8) (live : Array (Path × Arg)) (fi r : Nat) (sv : SV) (d : Dag) : Prop :=
-  ∀ V mf, d.Cons V m0 mf → ∀ i0, Pick V (live.map (·.2)) live.size i0 →
-    ∀ v, SVOK V (live[i0]!.1.th.stack[fi]!.regs.getD r .unset) v → SVOK V sv v
-
-private theorem frameRegP_mono {live : Array (Path × Arg)} {fi r : Nat} {sv : SV} {d d' : Dag}
-    (hp : FrameRegP m0 live fi r sv d) (hs : d.Sub d') : FrameRegP m0 live fi r sv d' :=
-  fun V mf hc => hp V mf (hc.mono hs)
-
-private def FrameP (m0 : Loc → UInt8) (live : Array (Path × Arg)) (fi : Nat) (sf : SFrame) (d : Dag) : Prop :=
-  ∀ V mf, d.Cons V m0 mf → ∀ i0, Pick V (live.map (·.2)) live.size i0 →
-    ∀ f : Frame, FrameOK V live[i0]!.1.th.stack[fi]! f → FrameOK V sf f
-
-private theorem frameP_mono {live : Array (Path × Arg)} {fi : Nat} {sf : SFrame} {d d' : Dag}
-    (hp : FrameP m0 live fi sf d) (hs : d.Sub d') : FrameP m0 live fi sf d' :=
-  fun V mf hc => hp V mf (hc.mono hs)
+  | _ :: _, _ :: _, hl, hall => ⟨hall 0 (Nat.zero_lt_succ _) (Nat.zero_lt_succ _),
+      stackOK_of_getElem (Nat.succ.inj hl) fun i h1 h2 => hall (i + 1) (Nat.succ_lt_succ h1) (Nat.succ_lt_succ h2)⟩
+  | [], _ :: _, hl, _ | _ :: _, [], hl, _ => by simp at hl
 
 private theorem frameP_step {live : Array (Path × Arg)} {fi : Nat} {d d' : Dag} {sf : SFrame}
     (e : (mergeFrame (live.map (·.2)) live fi).run d = .ok (sf, d')) :
-    d.Sub d' ∧ FrameP m0 live fi sf d' := by
-  unfold mergeFrame at e
-  dsimp only at e
-  split at e
-  rotate_left; · exact (DM.throw_ok (DM.bind_ok e).choose_spec.choose_spec.1).elim
-  rename_i hfsh
-  obtain ⟨regs, d1', hregs, hpure'⟩ := DM.bind_ok e
-  obtain ⟨rfl, rfl⟩ := DM.pure_ok hpure'
+    d.Sub d' ∧ PickRel m0 live (fun V i0 fi sf (f : Frame) =>
+      FrameOK V live[i0]!.1.th.stack[fi]! f → FrameOK V sf f) fi sf d' := by
+  unfold mergeFrame at e; dsimp only at e
+  dm_unless e hfsh
+  obtain ⟨regs, d1', hregs, hpure'⟩ := DM.bind_ok e; obtain ⟨rfl, rfl⟩ := DM.pure_ok hpure'
   have hfsh' : ∀ j (hj : j < live.size),
       live[j].1.th.stack[fi]!.fn = live[0]!.1.th.stack[fi]!.fn ∧
       live[j].1.th.stack[fi]!.pc = live[0]!.1.th.stack[fi]!.pc ∧
       live[j].1.th.stack[fi]!.rdst = live[0]!.1.th.stack[fi]!.rdst ∧
       live[j].1.th.stack[fi]!.allocs = live[0]!.1.th.stack[fi]!.allocs ∧
       live[j].1.th.stack[fi]!.regs.size = live[0]!.1.th.stack[fi]!.regs.size := by
-    rw [Array.all_eq_true] at hfsh
-    intro j hj
-    have h' := hfsh j hj
-    simpa [Bool.and_eq_true, beq_iff_eq, and_assoc] using h'
-  obtain ⟨sr, hrl, vr⟩ := DM.mapM_ok (FrameRegP m0 live fi)
+    rw [Array.all_eq_true] at hfsh; intro j hj; simpa [Bool.and_eq_true, beq_iff_eq, and_assoc] using hfsh j hj
+  obtain ⟨sr, hrl, vr⟩ := DM.mapM_ok (PickRel m0 live fun V i0 r sv v =>
+      SVOK V (live[i0]!.1.th.stack[fi]!.regs.getD r .unset) v → SVOK V sv v)
     (fun r d sv d' e' => by
       obtain ⟨s', v'⟩ := mergeSV_ok e'
       refine ⟨s', fun V mf hc i0 hpick v hv => v' V m0 mf hc i0 (by simpa using hpick) v ?_⟩
-      rw [amap_get! hpick.1]; exact hv)
-    (fun _ _ _ _ hp hs => frameRegP_mono hp hs) _ _ _ _ hregs
+      rwa [amap_get! hpick.1])
+    (fun _ _ _ _ hp hs => pickRel_mono hp hs) _ _ _ _ hregs
   refine ⟨sr, fun V mf hc i0 hpick f hf => ?_⟩
   obtain ⟨hfn, hpc, hrd, hall, hrsz⟩ := hfsh' i0 hpick.1
   rw [← getElem!_pos live i0 hpick.1] at hfn hpc hrd hall hrsz
@@ -983,57 +815,33 @@ private theorem frameP_step {live : Array (Path × Arg)} {fi : Nat} {d d' : Dag}
     hall ▸ hf.allocs, hrd ▸ hf.rdst⟩
   have hj1 : j < regs.length := by simpa using h1
   have hj2 : j < (List.range live[0]!.1.th.stack[fi]!.regs.size).length := by rw [← hrl]; exact hj1
-  have hvr := vr j hj1 hj2 V mf hc i0 hpick f.regs[j]
-  simp only [List.getElem_range] at hvr
-  simp only [List.getElem_toArray]
-  apply hvr
   have hjp : j < live[i0]!.1.th.stack[fi]!.regs.size := by rw [hf.regs.1]; exact h2
-  simp only [Array.getD, hjp, dite_true]
-  exact hf.regs.2 j hjp h2
+  have hvr := vr j hj1 hj2 V mf hc i0 hpick f.regs[j]
+  simp only [List.getElem_range] at hvr; simp only [List.getElem_toArray]
+  exact hvr (by simp only [Array.getD, hjp, dite_true]; exact hf.regs.2 j hjp h2)
 
 /-- Merging call stacks across live paths at a barrier preserves `StackOK`. -/
 theorem mergeStack_ok {live : Array (Path × Arg)} {stk : List SFrame} {d d' : Dag}
     (h : (mergeStack (live.map (·.2)) live).run d = .ok (stk, d')) :
     d.Sub d' ∧ ∀ V mf, d'.Cons V m0 mf → ∀ i0, Pick V (live.map (·.2)) live.size i0 →
       ∀ fs, StackOK V live[i0]!.1.th.stack fs → StackOK V stk fs := by
-  unfold mergeStack at h
-  dsimp only at h
+  unfold mergeStack at h; dsimp only at h
   split at h
-  · rename_i h1
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok h
-    have hs1 : live.size = 1 := by simpa using h1
-    refine ⟨Dag.Sub.refl _, fun V mf _ i0 hpick fs hfs => ?_⟩
-    have hi0 : i0 = 0 := by have := hpick.1; omega
-    subst hi0; exact hfs
-  · split at h
-    rotate_left; · exact (DM.throw_ok (DM.bind_ok h).choose_spec.choose_spec.1).elim
-    rename_i hslen
+  · rename_i h1; obtain ⟨rfl, rfl⟩ := DM.pure_ok h; have hs1 : live.size = 1 := by simpa using h1
+    exact ⟨Dag.Sub.refl _, fun _ _ _ i0 hpick _ hfs => by obtain rfl : i0 = 0 := (by have := hpick.1; omega); exact hfs⟩
+  · dm_unless h hslen
     have hslen' : ∀ j (hj : j < live.size), live[j].1.th.stack.length = live[0]!.1.th.stack.length := by
-      rw [Array.all_eq_true] at hslen
-      intro j hj; simpa [beq_iff_eq] using hslen j hj
-    obtain ⟨s1, hlen, vfr⟩ := DM.mapM_ok (FrameP m0 live)
-      (fun _ _ _ _ e => frameP_step e) (fun _ _ _ _ hp hs => frameP_mono hp hs) _ _ _ _ h
+      rw [Array.all_eq_true] at hslen; intro j hj; simpa [beq_iff_eq] using hslen j hj
+    obtain ⟨s1, hlen, vfr⟩ := DM.mapM_ok
+      (PickRel m0 live fun V i0 fi sf (f : Frame) => FrameOK V live[i0]!.1.th.stack[fi]! f → FrameOK V sf f)
+      (fun _ _ _ _ e => frameP_step e) (fun _ _ _ _ hp hs => pickRel_mono hp hs) _ _ _ _ h
     refine ⟨s1, fun V mf hc i0 hpick fs hfs => ?_⟩
-    have hli0 := hslen' i0 hpick.1
-    rw [← getElem!_pos live i0 hpick.1] at hli0
-    have hfslen : stk.length = fs.length := by
-      rw [hlen, List.length_range, ← hli0, stackOK_length hfs]
-    refine stackOK_of_getElem hfslen fun fi h1 h2 => ?_
+    have hli0 := hslen' i0 hpick.1; rw [← getElem!_pos live i0 hpick.1] at hli0
+    refine stackOK_of_getElem (by rw [hlen, List.length_range, ← hli0, stackOK_length hfs]) fun fi h1 h2 => ?_
     have hfi2 : fi < (List.range live[0]!.1.th.stack.length).length := by rw [← hlen]; exact h1
     have hfip : fi < live[i0]!.1.th.stack.length := by rw [hli0]; simpa using hfi2
-    have hv := vfr fi h1 hfi2 V mf hc i0 hpick fs[fi]
+    simpa [List.getElem_range] using vfr fi h1 hfi2 V mf hc i0 hpick fs[fi]
       (by simp only [List.getElem_range]; rw [getElem!_pos _ fi hfip]; exact stackOK_getElem hfs fi hfip h2)
-    simpa [List.getElem_range] using hv
-
-private def CollArgP (m0 : Loc → UInt8) (live : Array (Path × Arg)) (collArgs : Array (Array SV))
-    (k : Nat) (sv : SV) (d : Dag) : Prop :=
-  ∀ V mf, d.Cons V m0 mf → ∀ i0, Pick V (live.map (·.2)) live.size i0 →
-    ∀ v, SVOK V (collArgs[i0]!.getD k .unset) v → SVOK V sv v
-
-private theorem collArgP_mono {live : Array (Path × Arg)} {collArgs : Array (Array SV)}
-    {k : Nat} {sv : SV} {d d' : Dag}
-    (hp : CollArgP m0 live collArgs k sv d) (hs : d.Sub d') : CollArgP m0 live collArgs k sv d' :=
-  fun V mf hc => hp V mf (hc.mono hs)
 
 theorem mergeCollArgs_ok {live : Array (Path × Arg)} {collArgs : Array (Array SV)}
     (hcasz : collArgs.size = live.size) {n : Nat} {margs : List SV} {d d' : Dag}
@@ -1043,78 +851,48 @@ theorem mergeCollArgs_ok {live : Array (Path × Arg)} {collArgs : Array (Array S
     ∀ V mf, d'.Cons V m0 mf → ∀ i0, Pick V (live.map (·.2)) live.size i0 →
       ∀ (a3 : Array SV) (argsC : Array Val), collArgs[i0]! = a3 → a3.size = n →
         SVsOK V a3.toList argsC.toList → SVsOK V margs.toArray.toList argsC.toList := by
-  obtain ⟨s, hlen, vm⟩ := DM.mapM_ok (CollArgP m0 live collArgs)
+  obtain ⟨s, hlen, vm⟩ := DM.mapM_ok (PickRel m0 live fun V i0 k sv v =>
+      SVOK V (collArgs[i0]!.getD k .unset) v → SVOK V sv v)
     (fun k dd sv dd' e => by
       obtain ⟨sm, v⟩ := mergeSV_ok e
-      refine ⟨sm, fun V mf hc i0 hp w hw => ?_⟩
-      refine v V m0 mf hc i0 ⟨by rw [Array.size_map, hcasz]; exact hp.1,
-        fun hlt => hp.2.1 (by rw [Array.size_map, hcasz] at hlt; exact hlt), hp.2.2⟩ w ?_
-      rw [amap_get! (by rw [hcasz]; exact hp.1)]; exact hw)
-    (fun _ _ _ _ hp hs => collArgP_mono hp hs) _ _ _ _ h
+      refine ⟨sm, fun V mf hc i0 hp w hw => v V m0 mf hc i0
+        ⟨by rw [Array.size_map, hcasz]; exact hp.1, fun hlt => hp.2.1 (by rw [Array.size_map, hcasz] at hlt; exact hlt), hp.2.2⟩ w ?_⟩
+      rwa [amap_get! (by rw [hcasz]; exact hp.1)])
+    (fun _ _ _ _ hp hs => pickRel_mono hp hs) _ _ _ _ h
   simp only [List.length_range] at hlen
   refine ⟨s, hlen, fun V mf hc i0 hp a3 argsC hca3 ha3sz hargsC => ?_⟩
-  have hlenC : margs.toArray.toList.length = argsC.toList.length := by
-    have htl : margs.toArray.toList = margs := rfl
-    rw [htl, hlen, ← ha3sz, ← Array.length_toList, SVsOK.length hargsC]
-  refine svsOK_of_getElem hlenC fun k hk1 hk2 => ?_
+  refine svsOK_of_getElem (by change margs.length = _; rw [hlen, ← ha3sz, ← Array.length_toList, SVsOK.length hargsC])
+    fun k hk1 hk2 => ?_
   have hk1' : k < margs.length := by simpa using hk1
-  have hk2' : k < (List.range n).length := by simp; omega
   have hk_a3 : k < a3.size := by omega
-  have hvk := vm k hk1' hk2' V mf hc i0 hp argsC.toList[k]
+  have hvk := vm k hk1' (by simp; omega) V mf hc i0 hp argsC.toList[k]
   simp only [List.getElem_range] at hvk
-  simp only [List.getElem_toArray]
-  apply hvk
-  rw [hca3, Array.getD, dite_eq_left hk_a3]
-  exact SVsOK.getElem hargsC k (by simpa using hk_a3) hk2
+  exact hvk (by rw [hca3, Array.getD, dite_eq_left hk_a3]; exact SVsOK.getElem hargsC k (by simpa using hk_a3) hk2)
 
 /-- Every non-empty condition array has an index selected by `chain`. -/
 theorem exists_pick (V : Nat → PBV) (cs : Array Arg) :
-    ∀ {n : Nat}, 0 < n → ∃ i0, Pick V cs n i0 := by
-  suffices ∀ m k, 0 < m → (∀ i < k, ¬ holds V cs[i]!) → ∃ i0, k ≤ i0 ∧ Pick V cs (k + m) i0 by
-    intro n hn
-    obtain ⟨i0, _, hp⟩ := this n 0 hn (fun _ h => by omega)
-    rw [Nat.zero_add] at hp
-    exact ⟨i0, hp⟩
-  intro m
-  induction m with
-  | zero => intro _ h; omega
-  | succ m ih =>
-    intro k _ hprev
-    cases m with
-    | zero => exact ⟨k, Nat.le_refl _, ⟨by omega, fun h => by omega, hprev⟩⟩
-    | succ m' =>
-      by_cases hk : holds V cs[k]!
-      · exact ⟨k, Nat.le_refl _, ⟨by omega, fun _ => hk, hprev⟩⟩
-      · obtain ⟨i0, hge, hi1, hi2, hi3⟩ := ih (k + 1) (by omega) fun i hi => by
-          by_cases hlt : i < k
-          · exact hprev i hlt
-          · have : i = k := by omega
-            subst this; exact hk
-        exact ⟨i0, by omega, by omega, fun h => hi2 (by omega), hi3⟩
+    ∀ {n : Nat}, 0 < n → ∃ i0, Pick V cs n i0
+  | 0, h => by omega
+  | 1, _ => ⟨0, by omega, fun h => by omega, fun _ h => by omega⟩
+  | n + 2, _ => by
+    obtain ⟨i0, hi1, hi2, hi3⟩ := exists_pick V cs (n := n + 1) (by omega)
+    by_cases hlt : i0 < n
+    · exact ⟨i0, by omega, fun _ => hi2 (by omega), hi3⟩
+    · have heq : i0 = n := by omega
+      subst heq
+      by_cases h : holds V cs[i0]!
+      · exact ⟨i0, by omega, fun _ => h, hi3⟩
+      · exact ⟨i0 + 1, by omega, fun h' => by omega, fun i hi => by
+          by_cases hlt' : i < i0
+          · exact hi3 i hlt'
+          · have : i = i0 := (by omega); subst this; exact h⟩
 
 /-- Lookup specification for building a `Std.HashMap` from an association list `ws`. -/
 theorem wmap_fold_spec : ∀ (ws : List (Loc × Arg)) (m : Std.HashMap Loc Arg) (l : Loc) (Q : Arg → Prop),
     (∀ e ∈ ws, e.1 = l → Q e.2) →
     ((∃ e ∈ ws, e.1 = l) → ∃ b, (ws.foldl (fun m (k, v) => m.insert k v) m).get? l = some b ∧ Q b) ∧
-    ((∀ e ∈ ws, e.1 ≠ l) → (ws.foldl (fun m (k, v) => m.insert k v) m).get? l = m.get? l)
-  | [], m, l, _, _ => ⟨fun ⟨_, h, _⟩ => by simp at h, fun _ => rfl⟩
-  | (k, v) :: ws, m, l, Q, hQ => by
-    have hQ' : ∀ e ∈ ws, e.1 = l → Q e.2 := fun e he => hQ e (List.mem_cons_of_mem _ he)
-    obtain ⟨h1, h2⟩ := wmap_fold_spec ws (m.insert k v) l Q hQ'
-    refine ⟨fun ⟨e, he, hel⟩ => ?_, fun hne => ?_⟩
-    · by_cases hrest : ∃ e' ∈ ws, e'.1 = l
-      · exact h1 hrest
-      · have hne' : ∀ e' ∈ ws, e'.1 ≠ l := fun e' he' h => hrest ⟨e', he', h⟩
-        rcases List.mem_cons.mp he with rfl | he'
-        · have hkl : k = l := hel
-          subst hkl
-          refine ⟨v, ?_, hQ (k, v) List.mem_cons_self rfl⟩
-          simp only [List.foldl_cons, h2 hne', Std.HashMap.get?_insert, beq_self_eq_true, ↓reduceIte]
-        · exact (hne' e he' hel).elim
-    · rw [List.foldl_cons, h2 (fun e he => hne e (List.mem_cons_of_mem _ he)),
-          Std.HashMap.get?_insert, show (k == l) = false by
-            simp only [beq_eq_false_iff_ne]; exact hne (k, v) List.mem_cons_self]
-      rfl
+    ((∀ e ∈ ws, e.1 ≠ l) → (ws.foldl (fun m (k, v) => m.insert k v) m).get? l = m.get? l) :=
+  fun ws m _ _ hQ => aw_list ws m hQ
 
 /-- Merging thread states across live paths (at a barrier, collective, or diamond join). -/
 theorem mergeTh_ok {endAt0 : PEnd} {live : Array (Path × Arg)} {d3 d4 : Dag} {thM : STh}
@@ -1128,44 +906,23 @@ theorem mergeTh_ok {endAt0 : PEnd} {live : Array (Path × Arg)} {d3 d4 : Dag} {t
   | done =>
     obtain ⟨rfl, rfl⟩ := DM.pure_ok hthM
     exact ⟨Dag.Sub.refl _, fun h => (h rfl).elim⟩
-  | fault why =>
+  | _ =>
     dsimp only at hthM
-    split at hthM
-    rotate_left; · exact (DM.throw_ok (DM.bind_ok hthM).choose_spec.choose_spec.1).elim
+    dm_unless hthM hstAll
     obtain ⟨regs, d4a, hregs, hthM⟩ := DM.bind_ok hthM
     obtain ⟨stk, d4b, hstk, hthM⟩ := DM.bind_ok hthM
     obtain ⟨priv, d4c, hpriv, hpure⟩ := DM.bind_ok hthM
     obtain ⟨rfl, rfl⟩ := DM.pure_ok hpure
-    obtain ⟨s4a, _, _⟩ := DM.mapM_ok (RegP m0 live) (fun r d sv d' e => regP_step e)
-      (fun _ _ _ _ hp hs => regP_mono hp hs) _ _ _ _ hregs
-    obtain ⟨s4b, _⟩ := mergeStack_ok (m0 := m0) hstk
-    obtain ⟨s4c, _⟩ := mergePriv_ok (m0 := m0) hpriv
-    exact ⟨s4a.trans (s4b.trans s4c), fun _ h => (h why rfl).elim⟩
-  | barrier prio line pc | coll site prio coll args0 dst pc | join fn jpc depth =>
-    dsimp only at hthM
-    split at hthM
-    rotate_left; · exact (DM.throw_ok (DM.bind_ok hthM).choose_spec.choose_spec.1).elim
-    rename_i hstAll
-    obtain ⟨regs, d4a, hregs, hthM⟩ := DM.bind_ok hthM
-    obtain ⟨stk, d4b, hstk, hthM⟩ := DM.bind_ok hthM
-    obtain ⟨priv, d4c, hpriv, hpure⟩ := DM.bind_ok hthM
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok hpure
-    obtain ⟨s4a, hrl, vr⟩ := DM.mapM_ok (RegP m0 live) (fun r d sv d' e => regP_step e)
+    obtain ⟨s4a, hrl, vr⟩ := DM.mapM_ok (RegP m0 live) (fun _ _ _ _ e => regP_step e)
       (fun _ _ _ _ hp hs => regP_mono hp hs) _ _ _ _ hregs
     obtain ⟨s4b, vstk⟩ := mergeStack_ok (m0 := m0) hstk
     obtain ⟨s4c, vpriv⟩ := mergePriv_ok (m0 := m0) hpriv
     have hstAll' : ∀ j (hj : j < live.size),
-        live[j].1.th.fn = live[0]!.1.th.fn ∧
-        live[j].1.th.pc = live[0]!.1.th.pc ∧
-        live[j].1.th.rdst = live[0]!.1.th.rdst ∧
-        live[j].1.th.allocs = live[0]!.1.th.allocs ∧
-        live[j].1.th.depth = live[0]!.1.th.depth ∧
-        live[j].1.th.regs.size = live[0]!.1.th.regs.size ∧
+        live[j].1.th.fn = live[0]!.1.th.fn ∧ live[j].1.th.pc = live[0]!.1.th.pc ∧
+        live[j].1.th.rdst = live[0]!.1.th.rdst ∧ live[j].1.th.allocs = live[0]!.1.th.allocs ∧
+        live[j].1.th.depth = live[0]!.1.th.depth ∧ live[j].1.th.regs.size = live[0]!.1.th.regs.size ∧
         live[j].1.th.lane = live[0]!.1.th.lane := by
-      rw [Array.all_eq_true] at hstAll
-      intro j hj
-      have h' := hstAll j hj
-      simpa [Bool.and_eq_true, beq_iff_eq, and_assoc] using h'
+      rw [Array.all_eq_true] at hstAll; intro j hj; simpa [Bool.and_eq_true, beq_iff_eq, and_assoc] using hstAll j hj
     refine ⟨s4a.trans (s4b.trans s4c), fun _ _ V mf hc4 i0 hpick th' hg' => ?_⟩
     obtain ⟨hfn, hpc, hrd, hall, hdp, hrsz, hlane⟩ := hstAll' i0 hpick.1
     rw [← getElem!_pos live i0 hpick.1] at hfn hpc hrd hall hdp hrsz hlane
@@ -1175,14 +932,10 @@ theorem mergeTh_ok {endAt0 : PEnd} {live : Array (Path × Arg)} {d3 d4 : Dag} {t
       hdp ▸ hg'.t.depth, ?_, vpriv V mf hc4 i0 hpick th'.pm hg'.t.priv⟩,
       hg'.stage, hg'.spin, hg'.cap, hlane ▸ hg'.lane⟩
     · have hj : j < regs.length := by simpa using h1
-      have hj' : j < (List.range live[0]!.1.th.regs.size).length := by rw [← hrl]; exact hj
-      have := vr j hj hj' V mf (hc4.mono (s4b.trans s4c)) i0 hpick th'.t.regs[j]
-      simp only [List.getElem_range] at this
-      simp only [List.getElem_toArray]
-      apply this
       have hjq : j < live[i0]!.1.th.regs.size := by rw [hg'.t.regs.1]; exact h2
-      simp only [Array.getD, hjq, dite_true]
-      exact hg'.t.regs.2 j hjq h2
+      have := vr j hj (by rw [← hrl]; exact hj) V mf (hc4.mono (s4b.trans s4c)) i0 hpick th'.t.regs[j]
+      simp only [List.getElem_range] at this; simp only [List.getElem_toArray]
+      exact this (by simp only [Array.getD, hjq, dite_true]; exact hg'.t.regs.2 j hjq h2)
     · refine Nat.le_trans hg'.t.steps ?_
       show live[i0]!.1.th.steps ≤ Array.foldl (fun m (x : Path × Arg) => max m x.1.th.steps) 0 live
       rw [← Array.foldl_toList, getElem!_pos live i0 hpick.1]
@@ -1228,63 +981,32 @@ theorem mergeJoinOne_ok {nCond : Nat} {acc acc' : JAcc} {pe : Path × PEnd} {d d
       (∀ V m0 mf, d'.Cons V m0 mf → (holds V pc ↔ RelPC V nCond pe.1))) := by
   obtain ⟨q, e⟩ := pe
   unfold mergeJoinOne at h
-  obtain ⟨pc, d2, h1, hA⟩ := DM.bind_ok h
-  clear h
-  obtain ⟨s1, v1⟩ := all_val (DM.dm_ok h1)
-  obtain ⟨obls, d3, h2, hB⟩ := DM.bind_ok hA
-  clear hA
-  obtain ⟨s2, v2⟩ := DM.foldlM_ok (q.obls.toList) (fun xs (obls : Array (Arg × String)) d =>
-      (∀ o ∈ acc.obls, o ∈ obls) ∧
-      ∀ V mf, d.Cons V m0 mf → (∀ o ∈ obls, holds V o.1) →
-        (∀ o ∈ acc.obls, holds V o.1) ∧ (holds V pc → ∀ o ∈ xs, holds V o.1))
-    (fun xs x rest b d b' d' _ hp e => by
-      obtain ⟨a, d4, e1, e2⟩ := DM.bind_ok e
-      obtain ⟨he, rfl⟩ := DM.pure_ok e2
-      obtain ⟨s, v⟩ := imp_val (DM.dm_ok e1)
-      subst he
-      refine ⟨s, fun o ho => Array.mem_push.mpr (.inl (hp.1 o ho)), fun V mf hc ho => ?_⟩
-      have := hp.2 V mf (hc.mono s) fun o h => ho o (Array.mem_push.mpr (.inl h))
-      refine ⟨this.1, fun hpc o ho' => ?_⟩
-      rcases List.mem_append.mp ho' with h' | h'
-      · exact this.2 hpc o h'
-      · simp only [List.mem_singleton] at h'
-        subst h'
-        exact (v V m0 mf hc).mp (ho _ (Array.mem_push.mpr (.inr rfl))) hpc)
-    q.obls.toList [] acc.obls d2 obls d3 rfl
-    ⟨fun _ h => h, fun V mf _ ho => ⟨ho, fun _ o h => by simp at h⟩⟩ h2
-  have hobl_sub : ∀ o ∈ acc.obls, o ∈ obls := v2.1
-  have hpcv : ∀ V m0 mf, d3.Cons V m0 mf → (holds V pc ↔ RelPC V nCond q) := fun V m0 mf hc => by
-    rw [v1 V m0 mf (hc.mono s2)]
-    simp only [RelPC, Array.mem_toList_iff]
+  obtain ⟨pc, d2, h1, hA⟩ := DM.bind_ok h; clear h
+  obtain ⟨obls, d3, h2, hB⟩ := DM.bind_ok hA; clear hA
+  obtain ⟨s12, hobl_sub, -, hobl0⟩ := mergeObls_ok (m0 := m0) h1 h2
+  have hpcv : ∀ V m0 mf, d3.Cons V m0 mf → (holds V pc ↔ RelPC V nCond q) := fun V m0' mf hc => by
+    obtain ⟨_, -, hv, _⟩ := mergeObls_ok (m0 := m0') h1 h2
+    rw [hv V mf hc]; simp only [RelPC, Array.mem_toList_iff]
   have hobl : ∀ V mf, d3.Cons V m0 mf → (∀ o ∈ obls, holds V o.1) →
-      (∀ o ∈ acc.obls, holds V o.1) ∧ (RelPC V nCond q → ∀ o ∈ q.obls, holds V o.1) := by
-    intro V mf hc ho
-    have := v2.2 V mf hc ho
-    refine ⟨this.1, fun hpc o h => this.2 ((hpcv V m0 mf hc).mpr hpc) o (by simpa using h)⟩
-  have hrd : ∀ l, l ∈ q.reads.fold (·.insert ·) acc.reads ↔ l ∈ q.reads ∨ l ∈ acc.reads :=
-    hs_fold_insert _ _
+      (∀ o ∈ acc.obls, holds V o.1) ∧ (RelPC V nCond q → ∀ o ∈ q.obls, holds V o.1) := fun V mf hc ho =>
+    let r := hobl0 V mf hc ho; ⟨r.1, fun hpc => r.2 (fun x hx => hpc x (Array.mem_toList_iff.mp hx))⟩
+  have hrd : ∀ l, l ∈ q.reads.fold (·.insert ·) acc.reads ↔ l ∈ q.reads ∨ l ∈ acc.reads := hs_fold_insert _ _
   by_cases hf : ∃ why, e = .fault why
-  · obtain ⟨why, rfl⟩ := hf
-    dsimp only at hB
-    obtain ⟨n1, d4, h3, hC⟩ := DM.bind_ok hB
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok hC
+  · obtain ⟨why, rfl⟩ := hf; dsimp only at hB
+    obtain ⟨n1, d4, h3, hC⟩ := DM.bind_ok hB; obtain ⟨rfl, rfl⟩ := DM.pure_ok hC
     obtain ⟨s3, v3⟩ := not1_val (DM.dm_ok h3)
-    refine ⟨s1.trans (s2.trans s3), fun o ho => Array.mem_push.mpr (.inl (hobl_sub o ho)),
+    refine ⟨s12.trans s3, fun o ho => Array.mem_push.mpr (.inl (hobl_sub o ho)),
       hrd, fun r h => Array.mem_append_left _ h, fun r h => Array.mem_append_right _ h,
       fun V mf hc ho => ?_, fun _ => rfl, fun hn => (hn why rfl).elim⟩
     have := hobl V mf (hc.mono s3) fun o h => ho o (Array.mem_push.mpr (.inl h))
     have hn := (v3 V m0 mf hc).mp (ho _ (Array.mem_push.mpr (.inr rfl)))
     exact ⟨this.1, fun hpc => (hn ((hpcv V m0 mf (hc.mono s3)).mpr hpc)).elim⟩
   · have hnf : ∀ why, e ≠ .fault why := fun why h => hf ⟨why, h⟩
-    split at hB
-    · exact (hnf _ rfl).elim
+    split at hB; · exact (hnf _ rfl).elim
     obtain ⟨rfl, rfl⟩ := DM.pure_ok hB
-    refine ⟨s1.trans s2, hobl_sub, hrd,
-      fun r h => Array.mem_append_left _ h, fun r h => Array.mem_append_right _ h,
-      fun V mf hc ho => ?_, fun ⟨why, hw⟩ => (hnf why hw).elim,
-      fun _ => ⟨pc, rfl, hpcv⟩⟩
-    have := hobl V mf hc ho
-    exact ⟨this.1, fun hpc => ⟨this.2 hpc, hnf⟩⟩
+    exact ⟨s12, hobl_sub, hrd, fun r h => Array.mem_append_left _ h, fun r h => Array.mem_append_right _ h,
+      fun V mf hc ho => let r := hobl V mf hc ho; ⟨r.1, fun hpc => ⟨r.2 hpc, hnf⟩⟩,
+      fun ⟨why, hw⟩ => (hnf why hw).elim, fun _ => ⟨pc, rfl, hpcv⟩⟩
 
 /-- Invariant gathered while folding `mergeJoinOne` over diamond arm paths. -/
 def JInv (m0 : Loc → UInt8) (nCond : Nat) (acc0 : JAcc) (xs : List (Path × PEnd)) (acc : JAcc) (d : Dag) : Prop :=
@@ -1354,6 +1076,110 @@ theorem mergeJoin_fold {nCond : Nat} {acc0 a : JAcc} (hinitL : acc0.live = #[])
       fun _ _ _ ho => ⟨ho, fun _ h => by simp at h⟩,
       ⟨[], List.Sublist.slnil, by simp [hinitL], fun _ h => by simp at h⟩,
       fun i hi => by simp [hinitL] at hi⟩
+
+/-- Characterization of `tryMergeJoin` outcomes (`.merged`, `.allFault`, `.fallback`). -/
+theorem tryMergeJoin_ok {p0 : Path} {arms : Array (Path × PEnd)} {fn jpc depth : Nat}
+    {res : JoinMerge} {d dM : Dag}
+    (h : (tryMergeJoin shared init p0 arms fn jpc depth).run d = .ok (res, dM)) :
+    let want := PEnd.join fn jpc depth
+    match res with
+    | .merged pm =>
+      arms.all (fun (_, e) => e == want || match e with | .fault _ => true | _ => false) = true ∧
+      ∃ acc d4a, 0 < acc.live.size ∧
+        (arms.toList.foldlM (mergeJoinOne p0.conds.size)
+          { obls := p0.obls, reads := p0.reads, regions := p0.regions, live := #[] }).run d = .ok (acc, d4a) ∧
+        (mergeJoinBuild shared init p0 want acc).run d4a = .ok (pm, dM)
+    | .allFault pm =>
+      ∃ acc, d.Sub dM ∧
+        JInv m0 p0.conds.size { obls := p0.obls, reads := p0.reads, regions := p0.regions, live := #[] }
+          arms.toList acc dM ∧
+        pm = { p0 with obls := acc.obls, reads := acc.reads, regions := acc.regions }
+    | .fallback => d.Sub dM := by
+  unfold tryMergeJoin at h; dsimp only at h
+  split at h
+  · rename_i hallWant
+    obtain ⟨acc, d4a, hfold, h⟩ := DM.bind_ok h
+    split at h
+    · obtain ⟨hEq, rfl⟩ := DM.pure_ok h
+      cases res with
+      | allFault pm =>
+        cases hEq
+        obtain ⟨sfold, hj⟩ := mergeJoin_fold (m0 := m0) rfl hfold
+        exact ⟨acc, sfold, hj, rfl⟩
+      | _ => cases hEq
+    · rename_i hneLive
+      have hpos : 0 < acc.live.size := by
+        cases hsz : acc.live.size with
+        | zero => exfalso; exact hneLive (by simp [Array.isEmpty, hsz])
+        | succ _ => omega
+      obtain ⟨d0, d4a', hget, h2⟩ := DM.bind_ok h
+      obtain ⟨rfl, rfl⟩ := DM.get_ok hget
+      cases hbuild : (mergeJoinBuild shared init p0 (.join fn jpc depth) acc).run d4a' with
+      | error _ =>
+        rw [hbuild] at h2; obtain ⟨hEq, rfl⟩ := DM.pure_ok h2
+        cases res with
+        | fallback => exact (mergeJoin_fold (m0 := m0) rfl hfold).1
+        | _ => cases hEq
+      | ok bres =>
+        rcases bres with ⟨pm', dM'⟩; rw [hbuild] at h2
+        obtain ⟨_, dM'', hset, h3⟩ := DM.bind_ok h2
+        obtain rfl := DM.set_ok hset
+        obtain ⟨hEq, rfl⟩ := DM.pure_ok h3
+        cases res with
+        | merged pm => cases hEq; exact ⟨hallWant, acc, d4a', hpos, hfold, hbuild⟩
+        | _ => cases hEq
+  · obtain ⟨hEq, rfl⟩ := DM.pure_ok h
+    cases res with
+    | fallback => exact Dag.Sub.refl _
+    | _ => cases hEq
+
+theorem wmap_fold_contains (ws : List (Loc × Arg)) (l : Loc) :
+    (ws.foldl (fun (m : Std.HashMap Loc Arg) (k, v) => m.insert k v) {}).contains l = true ↔
+      ∃ e ∈ ws, e.1 = l := by
+  suffices ∀ (xs : List (Loc × Arg)) (m : Std.HashMap Loc Arg),
+      (xs.foldl (fun m (k, v) => m.insert k v) m).contains l = true ↔ (∃ e ∈ xs, e.1 = l) ∨ m.contains l = true by
+    simpa [Std.HashMap.contains_empty] using this ws {}
+  intro xs; induction xs with
+  | nil => intro m; simp
+  | cons kv rest ih =>
+    intro m; rcases kv with ⟨k, v⟩
+    rw [List.foldl_cons, ih, Std.HashMap.contains_insert]
+    simp only [Bool.or_eq_true, beq_iff_eq, List.mem_cons]
+    constructor
+    · rintro (⟨e, he, hel⟩ | hkl | hm); exact .inl ⟨e, .inr he, hel⟩; exact .inl ⟨(k, v), .inl rfl, hkl⟩; exact .inr hm
+    · rintro (⟨e, rfl | he, hel⟩ | hm); exact .inr (.inl hel); exact .inl ⟨e, he, hel⟩; exact .inr (.inr hm)
+
+theorem PEnd.beq_join_iff {e : PEnd} {fn pc dp : Nat} :
+    (e == PEnd.join fn pc dp) = true ↔ e = PEnd.join fn pc dp := by
+  cases e with
+  | join a b c =>
+    change (a == fn && (b == pc && c == dp)) = true ↔ _
+    simp only [Bool.and_eq_true, beq_iff_eq, PEnd.join.injEq]
+  | _ =>
+    change false = true ↔ _
+    simp
+
+/-- Extract live-list indexing and `Pick` witness from a `ys` sublist matching `live.toList.map (·.1)`. -/
+theorem live_pick_spec {V : Nat → PBV} {live : Array (Path × Arg)} {ys : List (Path × PEnd)}
+    {Pred : Path → Prop} {q : Path × PEnd}
+    (hmap : live.toList.map (·.1) = ys.map (·.1))
+    (hlv : ∀ i < live.size, holds V live[i]!.2 ↔ Pred live[i]!.1)
+    (hpw : ys.Pairwise (fun a b => ¬ (Pred a.1 ∧ Pred b.1)))
+    (hq : q ∈ ys) (hpq : Pred q.1) :
+    ∃ i0, i0 < ys.length ∧ i0 < live.size ∧ live[i0]!.1 = q.1 ∧ ys[i0]! = q ∧
+      Pick V (live.map (·.2)) live.size i0 := by
+  have hlen : live.size = ys.length := by have := congrArg List.length hmap; simpa using this
+  have hli : ∀ i (h1 : i < live.size) (h2 : i < ys.length), live[i].1 = ys[i].1 := by
+    intro i h1 h2; have := congrArg (fun l => l[i]?) hmap
+    simp only [List.getElem?_map, Array.getElem?_toList] at this
+    rw [Array.getElem?_eq_getElem h1, List.getElem?_eq_getElem h2] at this; simpa using this
+  obtain ⟨i0, hi0, hyq⟩ := List.getElem_of_mem hq
+  refine ⟨i0, hi0, by omega, by rw [getElem!_pos live i0 (by omega), hli i0 (by omega) hi0, hyq],
+    by rw [getElem!_pos ys i0 hi0, hyq], by omega, fun _ => ?_, fun i hi => ?_⟩
+  · rw [amap_get! (by omega), hlv i0 (by omega), getElem!_pos live i0 (by omega), hli i0 (by omega) hi0, hyq]
+    exact hpq
+  · rw [amap_get! (by omega), hlv i (by omega), getElem!_pos live i (by omega), hli i (by omega) (by omega)]
+    intro hpi; exact List.pairwise_iff_getElem.mp hpw i i0 (by omega) hi0 hi ⟨hpi, by rw [hyq]; exact hpq⟩
 
 end Merge
 

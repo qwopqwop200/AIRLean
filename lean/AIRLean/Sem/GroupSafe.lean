@@ -54,9 +54,6 @@ theorem tableSafe_iff (log : List Row) :
     TableSafe log ↔ ∀ tg e a, safeB (accsAt log tg e a) = true := by
   simp only [TableSafe, safeB_iff]
 
-theorem tableSafe_of_excl {log : List Row} (h : TableExcl log) : TableSafe log :=
-  fun tg e a => Or.inl (h tg e a)
-
 /-! ## Last writes in a table -/
 
 /-- The value of thread `i`'s last plain write in a per-byte list. -/

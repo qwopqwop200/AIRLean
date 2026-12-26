@@ -55,19 +55,6 @@ def ops {P : Type} (t : ByteArray) (o : Ops P) : Ops P :=
         | _, _ => o.fbin op fl k x y
       else o.fbin op fl k x y }
 
-/-- Unmarked or non-fp32-`fdiv` operations are unchanged by `FastDiv.ops`. -/
-theorem ops_unmarked {P : Type} (t : ByteArray) (o : Ops P) (op : BinOp) (fl : Flags) (k : FKind)
-    (x y : Val) (h : (op == .fdiv && k == .float && fl.contains fastFlag) = false) :
-    (ops t o).fbin op fl k x y = o.fbin op fl k x y := by
-  simp only [ops]; rw [h]; rfl
-
-/-- A marked fast fp32 division evaluates via `FastDiv.fdiv t`. -/
-theorem ops_marked {P : Type} (t : ByteArray) (o : Ops P) (fl : Flags) (a b : UInt64)
-    (h : fl.contains fastFlag = true) :
-    (ops t o).fbin .fdiv fl .float (.flt .float a) (.flt .float b) =
-      pure (.flt .float (fdiv t a b)) := by
-  simp only [ops, beq_self_eq_true, Bool.true_and]; rw [h]; rfl
-
 /-- Values explored from a quotient (the interpreter's `index_path` explores 64). -/
 def limit : Nat := 32
 

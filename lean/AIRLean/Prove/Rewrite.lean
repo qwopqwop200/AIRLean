@@ -204,14 +204,6 @@ theorem or_shl_zext_concat {w k : Nat} (_hk0 : 0 < k) (_hkw : k < w)
     have hlt : i - k < w := by omega
     simp [hik, hlt, BitVec.getLsbD_of_ge lo i hge]
 
-/-- Symmetric operand order of `or_shl_zext_concat`:
-`zext k w lo ||| (zext (w - k) w hi <<< k) = concat (w - k) w hi lo`. -/
-theorem or_zext_shl_concat {w k : Nat} (hk0 : 0 < k) (hkw : k < w)
-    (hi : BitVec (w - k)) (lo : BitVec k) :
-    lo.setWidth w ||| (hi.setWidth w <<< k) = (hi ++ lo).setWidth w := by
-  rw [BitVec.or_comm]
-  exact or_shl_zext_concat hk0 hkw hi lo
-
 /-- Packing two disjoint fields via `(zext (w - k) w hi <<< k) + zext k w lo` equals
 `concat (w - k) w hi lo` for `0 < k < w` (no carry across bit `k`). -/
 theorem add_shl_zext_concat {w k : Nat} (hk0 : 0 < k) (hkw : k < w)
@@ -226,14 +218,6 @@ theorem add_shl_zext_concat {w k : Nat} (hk0 : 0 < k) (hkw : k < w)
     · simp [BitVec.getLsbD_of_ge lo i (Nat.le_of_not_lt hik)]
   rw [BitVec.add_eq_or_of_and_eq_zero _ _ hdisj]
   exact or_shl_zext_concat hk0 hkw hi lo
-
-/-- Symmetric operand order of `add_shl_zext_concat`:
-`zext k w lo + (zext (w - k) w hi <<< k) = concat (w - k) w hi lo`. -/
-theorem add_zext_shl_concat {w k : Nat} (hk0 : 0 < k) (hkw : k < w)
-    (hi : BitVec (w - k)) (lo : BitVec k) :
-    lo.setWidth w + (hi.setWidth w <<< k) = (hi ++ lo).setWidth w := by
-  rw [BitVec.add_comm]
-  exact add_shl_zext_concat hk0 hkw hi lo
 
 /-- Extracting bits strictly below a left-shift amount `k` yields zero. -/
 theorem extract_shl_lo {w : Nat} (x : BitVec w) (k lo ew : Nat) (h : lo + ew ≤ k) :
@@ -255,11 +239,6 @@ theorem extract_shl_zext_bf16 (x : BitVec 16) :
     (x.setWidth 32 <<< 16).extractLsb' 16 16 = x := by
   rw [extract_shl_hi _ 16 16 16 (by omega) (by omega), Nat.sub_self,
     extract_zext x 32 0 16 (by omega) (by omega), BitVec.extractLsb'_eq_self]
-
-/-- `bf16` promotion lower half extraction: `extract 0 16 (zext 16 32 x <<< 16) = 0`. -/
-theorem extract_shl_zext_bf16_lo (x : BitVec 16) :
-    (x.setWidth 32 <<< 16).extractLsb' 0 16 = 0#16 :=
-  extract_shl_lo _ 16 0 16 (by omega)
 
 /-- General upper-bit mask absorption for left shifts: if `m` at width `w` has all bits
 `k .. w - 1` set (`(m % 2 ^ w) >>> k = 2 ^ (w - k) - 1`), then `(x <<< k) &&& m = x <<< k`. -/

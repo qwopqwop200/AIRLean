@@ -1,6 +1,7 @@
 import AIRLean.Prove.Roundoff
 import AIRLean.Prove.RoundoffExt
 import AIRLean.Prove.FpCertDefs
+import AIRLean.Prove.ProofUtil
 
 /-!
 # Proof-Carrying Floating-Point Error-Bound Certificate Prover & Verifier (`Prove/FpCert.lean`)
@@ -44,129 +45,18 @@ namespace AIRLean.Prove.FpCert
 
 open AIRLean.IR
 open AIRLean.Prove
+open AIRLean.Prove.ProofUtil
 open Lean (Json JsonNumber)
 
-/-! ## Local rational helper lemmas (pure Lean 4, zero Mathlib) -/
-
-
-private theorem two_zpow_pos (k : Int) : (0 : Rat) < (2 : Rat) ^ k := by
-  cases k with
-  | ofNat n =>
-    change (0 : Rat) < (2 : Rat) ^ n
-    induction n with
-    | zero => decide
-    | succ m ih =>
-      rw [Rat.pow_succ]
-      exact Rat.mul_pos ih (by decide : (0 : Rat) < 2)
-  | negSucc n =>
-    change (0 : Rat) < ((2 : Rat) ^ (n + 1))⁻¹
-    have hpow : (0 : Rat) < (2 : Rat) ^ (n + 1) := by
-      induction n with
-      | zero => decide
-      | succ m ih =>
-        rw [Rat.pow_succ]
-        exact Rat.mul_pos ih (by decide : (0 : Rat) < 2)
-    exact Rat.inv_pos.mpr hpow
-
-
-private theorem rat_abs_neg (x : Rat) : (-x).abs = x.abs := by
-  unfold Rat.abs
-  by_cases h : 0 ≤ x
-  · by_cases h0 : x = 0
-    · subst h0; decide
-    · have hneg : ¬ (0 ≤ -x) := by grind
-      simp [h, hneg]
-  · have hneg : 0 ≤ -x := by grind
-    simp [h, hneg]
-
-
-private theorem rat_abs_le_iff (x b : Rat) : x.abs ≤ b ↔ -b ≤ x ∧ x ≤ b := by
-  unfold Rat.abs
-  split <;> grind
-
-
-private theorem rat_le_abs (x : Rat) : x ≤ x.abs := by
-  unfold Rat.abs
-  split <;> grind
-
-
-private theorem rat_neg_le_abs (x : Rat) : -x ≤ x.abs := by
-  unfold Rat.abs
-  split <;> grind
-
-
-private theorem rat_abs_add_le (x y : Rat) : (x + y).abs ≤ x.abs + y.abs := by
-  rw [rat_abs_le_iff]
-  have hx1 := rat_le_abs x
-  have hx2 := rat_neg_le_abs x
-  have hy1 := rat_le_abs y
-  have hy2 := rat_neg_le_abs y
-  grind
-
-
-private theorem rat_abs_sub_le (x y z : Rat) : (x - z).abs ≤ (x - y).abs + (y - z).abs := by
-  have h : x - z = (x - y) + (y - z) := by grind
-  rw [h]
-  exact rat_abs_add_le (x - y) (y - z)
-
-
-private theorem rat_abs_sub_comm (x y : Rat) : (x - y).abs = (y - x).abs := by
-  have h : x - y = -(y - x) := by grind
-  rw [h, rat_abs_neg]
-
-
-private theorem rat_abs_of_nonneg {x : Rat} (h : 0 ≤ x) : x.abs = x := by
-  simp [Rat.abs, h]
-
-
-private theorem rat_abs_mul (x y : Rat) : (x * y).abs = x.abs * y.abs := by
-  unfold Rat.abs
-  by_cases hx : 0 ≤ x
-  · by_cases hy : 0 ≤ y
-    · have hxy : 0 ≤ x * y := Rat.mul_nonneg hx hy
-      simp [hx, hy, hxy]
-    · have hny : 0 ≤ -y := by grind
-      have hxy_le : x * y ≤ 0 := by
-        have h := Rat.mul_nonneg hx hny
-        have heq : x * (-y) = -(x * y) := by grind
-        grind
-      by_cases hxy0 : x * y = 0
-      · have : x * (-y) = 0 := by grind
-        simp [hx, hy, hxy0, this]
-      · have hnot : ¬ (0 ≤ x * y) := by grind
-        simp only [hx, hy, hnot, ↓reduceIte]
-        grind
-  · have hnx : 0 ≤ -x := by grind
-    by_cases hy : 0 ≤ y
-    · have hxy_le : x * y ≤ 0 := by
-        have h := Rat.mul_nonneg hnx hy
-        have heq : (-x) * y = -(x * y) := by grind
-        grind
-      by_cases hxy0 : x * y = 0
-      · have : (-x) * y = 0 := by grind
-        simp [hx, hy, hxy0, this]
-      · have hnot : ¬ (0 ≤ x * y) := by grind
-        simp only [hx, hy, hnot, ↓reduceIte]
-        grind
-    · have hny : 0 ≤ -y := by grind
-      have hxy : 0 ≤ x * y := by
-        have h := Rat.mul_nonneg hnx hny
-        have heq : (-x) * (-y) = x * y := by grind
-        grind
-      simp only [hx, hy, hxy, ↓reduceIte]
-      grind
-
+/-! ## Local rational helper lemma -/
 
 private theorem rat_sq_eq_unique {a b : Rat} (ha : 0 ≤ a) (hb : 0 ≤ b)
     (heq : a * a = b * b) : a = b := by
-  have hdiff : (a - b) * (a + b) = 0 := by grind
   by_cases hab : a = b
   · exact hab
-  · have hne : a - b ≠ 0 := by grind
-    have hsum : a + b = 0 := by
-      have h := congrArg (fun t => (a - b)⁻¹ * t) hdiff
-      rw [← Rat.mul_assoc, Rat.inv_mul_cancel (a - b) hne, Rat.one_mul, Rat.mul_zero] at h
-      exact h
+  · have hsum : a + b = 0 := by
+      have h := congrArg (fun t => (a - b)⁻¹ * t) (show (a - b) * (a + b) = 0 by grind)
+      rwa [← Rat.mul_assoc, Rat.inv_mul_cancel (a - b) (by grind), Rat.one_mul, Rat.mul_zero] at h
     grind
 
 
@@ -327,20 +217,26 @@ theorem findVarWithIdx_sound {box : InputBox} {name : String} {i : Nat} {iv : Dy
 /-! ## Certified `DyEst` abstract evaluators (`evalEstRounded?`, `evalEstExact?`) -/
 
 
-/-- Helper: extract soundness from `roundAddFmtChecked?`. -/
-private theorem roundAddFmtChecked?_sound {e e' : DyEst} {fk : FKind} {ftz : Bool}
-    {impl impl' exact : Rat}
-    (he : e.Holds impl exact)
-    (hchk : e.roundAddFmtChecked? fk ftz = some e')
-    (hrnd : AppleAddRoundStep fk ftz impl impl') :
-    e'.Holds impl' exact := by
-  unfold DyEst.roundAddFmtChecked? at hchk
-  split at hchk
-  · simp only [Option.some.injEq] at hchk
-    subst hchk
-    exact DyEst.roundAddFmt_sound he hrnd
-  · cases hchk
+private theorem varLookup_ok {α : Type} {box : InputBox} {name : String} {f : Nat → DyInterval → α} {r : α}
+    (h : (match findVarWithIdx box name with
+      | some (idx, iv) => if iv.lo.leB iv.hi then some (f idx iv) else none
+      | none => none) = some r) :
+    ∃ idx iv, box[idx]? = some (name, iv) ∧ (name, iv) ∈ box ∧ r = f idx iv := by
+  cases hf : findVarWithIdx box name with
+  | none => simp [hf] at h
+  | some p =>
+    rcases p with ⟨idx, iv⟩; simp only [hf] at h
+    split at h
+    · simp only [Option.some.injEq] at h; exact ⟨idx, iv, (findVarWithIdx_sound hf).1, (findVarWithIdx_sound hf).2, h.symm⟩
+    · cases h
 
+private theorem roundAddFmtChecked?_sound {e e' : DyEst} {fk : FKind} {ftz : Bool}
+    {impl impl' exact : Rat} (he : e.Holds impl exact)
+    (hchk : e.roundAddFmtChecked? fk ftz = some e') (hrnd : AppleAddRoundStep fk ftz impl impl') :
+    e'.Holds impl' exact := by
+  unfold DyEst.roundAddFmtChecked? at hchk; split at hchk
+  · simp only [Option.some.injEq] at hchk; subst hchk; exact DyEst.roundAddFmt_sound he hrnd
+  · cases hchk
 
 /-- **Soundness of `evalEstRounded?`**: whenever `evalEstRounded? cfg box expr = some e`, every
 valuation `env` inside `box` with exact value `exact` and rounded execution `impl` satisfies
@@ -355,116 +251,69 @@ theorem evalEstRounded?_sound {cfg : FpConfig} {box : InputBox} {expr : FpExpr} 
   induction expr generalizing e impl exact with
   | var name =>
     cases hrnd; cases hexact
-    simp only [evalEstRounded?] at heval
-    cases hf : findVarWithIdx box name with
-    | none => simp [hf] at heval
-    | some p =>
-      rcases p with ⟨i, iv⟩
-      simp only [hf] at heval
-      split at heval
-      · simp only [Option.some.injEq] at heval
-        subst heval
-        have hmem := (findVarWithIdx_sound hf).2
-        have ⟨hlo, hhi⟩ := hbox (name, iv) hmem
-        exact DyEst.var_sound hlo hhi
-      · cases heval
+    obtain ⟨_, iv, _, hmem, rfl⟩ := varLookup_ok (f := fun _ iv => DyEst.var iv.lo iv.hi) heval
+    have ⟨hlo, hhi⟩ := hbox (name, iv) hmem; exact DyEst.var_sound hlo hhi
   | const c =>
     cases hrnd; cases hexact
-    simp only [evalEstRounded?, Option.some.injEq] at heval
-    subst heval
-    exact DyEst.const_sound c
+    simp only [evalEstRounded?, Option.some.injEq] at heval; subst heval; exact DyEst.const_sound c
   | neg a iha =>
-    cases hrnd with
-    | neg hra =>
-      cases hexact with
-      | neg hea =>
-        simp only [evalEstRounded?, Option.map_eq_some_iff] at heval
-        obtain ⟨ea, hea_eq, rfl⟩ := heval
-        exact DyEst.neg_sound (iha hea_eq hra hea)
+    cases hrnd with | neg hra => cases hexact with | neg hea =>
+      simp only [evalEstRounded?, Option.map_eq_some_iff] at heval
+      obtain ⟨ea, hea_eq, rfl⟩ := heval; exact DyEst.neg_sound (iha hea_eq hra hea)
   | add a b iha ihb =>
-    cases hrnd with
-    | add hra hrb hfa hfb hstep =>
-      cases hexact with
-      | add hea heb =>
-        simp only [evalEstRounded?, bind, Option.bind_eq_some_iff] at heval
-        obtain ⟨ea, hea_eq, eb, heb_eq, hchk⟩ := heval
-        have ha' := DyEst.flushInput_sound (iha hea_eq hra hea) hfa
-        have hb' := DyEst.flushInput_sound (ihb heb_eq hrb heb) hfb
-        exact roundAddFmtChecked?_sound (DyEst.add_sound ha' hb') hchk hstep
+    cases hrnd with | add hra hrb hfa hfb hstep => cases hexact with | add hea heb =>
+      simp only [evalEstRounded?, bind, Option.bind_eq_some_iff] at heval
+      obtain ⟨ea, hea_eq, eb, heb_eq, hchk⟩ := heval
+      exact roundAddFmtChecked?_sound
+        (DyEst.add_sound (DyEst.flushInput_sound (iha hea_eq hra hea) hfa)
+          (DyEst.flushInput_sound (ihb heb_eq hrb heb) hfb)) hchk hstep
   | sub a b iha ihb =>
-    cases hrnd with
-    | sub hra hrb hfa hfb hstep =>
-      cases hexact with
-      | sub hea heb =>
-        simp only [evalEstRounded?, bind, Option.bind_eq_some_iff] at heval
-        obtain ⟨ea, hea_eq, eb, heb_eq, hchk⟩ := heval
-        have ha' := DyEst.flushInput_sound (iha hea_eq hra hea) hfa
-        have hb' := DyEst.flushInput_sound (ihb heb_eq hrb heb) hfb
-        cases hst : cfg.useSterbenz with
-        | true =>
-          simp only [hst, ↓reduceIte] at hchk hstep
-          split at hchk
-          · simp only [Option.some.injEq] at hchk
-            subst hchk
-            refine DyEst.subRoundFmt_sound ha' hb' ?_
-            split
-            · rename_i hsb
-              exact hstep.1 (DyEst.sterbenzExactB_sound ha' hb' hsb)
-            · exact hstep.2
-          · cases hchk
-        | false =>
-          simp only [hst, Bool.false_eq_true, ↓reduceIte] at hchk hstep
-          exact roundAddFmtChecked?_sound (DyEst.sub_sound ha' hb') hchk hstep
+    cases hrnd with | sub hra hrb hfa hfb hstep => cases hexact with | sub hea heb =>
+      simp only [evalEstRounded?, bind, Option.bind_eq_some_iff] at heval
+      obtain ⟨ea, hea_eq, eb, heb_eq, hchk⟩ := heval
+      have ha' := DyEst.flushInput_sound (iha hea_eq hra hea) hfa
+      have hb' := DyEst.flushInput_sound (ihb heb_eq hrb heb) hfb
+      cases hst : cfg.useSterbenz with
+      | true =>
+        simp only [hst, ↓reduceIte] at hchk hstep; split at hchk
+        · simp only [Option.some.injEq] at hchk; subst hchk
+          refine DyEst.subRoundFmt_sound ha' hb' ?_
+          split
+          · rename_i hsb; exact hstep.1 (DyEst.sterbenzExactB_sound ha' hb' hsb)
+          · exact hstep.2
+        · cases hchk
+      | false =>
+        simp only [hst, Bool.false_eq_true, ↓reduceIte] at hchk hstep
+        exact roundAddFmtChecked?_sound (DyEst.sub_sound ha' hb') hchk hstep
   | mul a b iha ihb =>
-    cases hrnd with
-    | mul hra hrb hfa hfb hstep =>
-      cases hexact with
-      | mul hea heb =>
-        simp only [evalEstRounded?, bind, Option.bind_eq_some_iff] at heval
-        obtain ⟨ea, hea_eq, eb, heb_eq, hchk⟩ := heval
-        have ha' := DyEst.flushInput_sound (iha hea_eq hra hea) hfa
-        have hb' := DyEst.flushInput_sound (ihb heb_eq hrb heb) hfb
-        exact (DyEst.roundFmtChecked?_sound (DyEst.mul_sound ha' hb') hchk).2 _ hstep
+    cases hrnd with | mul hra hrb hfa hfb hstep => cases hexact with | mul hea heb =>
+      simp only [evalEstRounded?, bind, Option.bind_eq_some_iff] at heval
+      obtain ⟨ea, hea_eq, eb, heb_eq, hchk⟩ := heval
+      exact (DyEst.roundFmtChecked?_sound
+        (DyEst.mul_sound (DyEst.flushInput_sound (iha hea_eq hra hea) hfa)
+          (DyEst.flushInput_sound (ihb heb_eq hrb heb) hfb)) hchk).2 _ hstep
   | fma a b c iha ihb ihc =>
-    cases hrnd with
-    | fma hra hrb hrc hfa hfb hfc hstep =>
-      cases hexact with
-      | fma hea heb hec =>
-        simp only [evalEstRounded?, bind, Option.bind_eq_some_iff] at heval
-        obtain ⟨ea, hea_eq, eb, heb_eq, ec, hec_eq, hchk⟩ := heval
-        have ha' := DyEst.flushInput_sound (iha hea_eq hra hea) hfa
-        have hb' := DyEst.flushInput_sound (ihb heb_eq hrb heb) hfb
-        have hc' := DyEst.flushInput_sound (ihc hec_eq hrc hec) hfc
-        have hraw := DyEst.fma_sound ha' hb' hc'
-        cases hbf : cfg.appleBfloatFma with
-        | true =>
-          simp only [hbf, ↓reduceIte] at hchk hstep
-          exact (DyEst.fmaRoundFmtChecked?_sound hraw hchk hstep).1
-        | false =>
-          simp only [hbf, Bool.false_eq_true, ↓reduceIte] at hchk hstep
-          exact (DyEst.roundFmtChecked?_sound hraw hchk).2 _ hstep
+    cases hrnd with | fma hra hrb hrc hfa hfb hfc hstep => cases hexact with | fma hea heb hec =>
+      simp only [evalEstRounded?, bind, Option.bind_eq_some_iff] at heval
+      obtain ⟨ea, hea_eq, eb, heb_eq, ec, hec_eq, hchk⟩ := heval
+      have hraw := DyEst.fma_sound (DyEst.flushInput_sound (iha hea_eq hra hea) hfa)
+        (DyEst.flushInput_sound (ihb heb_eq hrb heb) hfb) (DyEst.flushInput_sound (ihc hec_eq hrc hec) hfc)
+      cases hbf : cfg.appleBfloatFma with
+      | true => simp only [hbf, ↓reduceIte] at hchk hstep; exact (DyEst.fmaRoundFmtChecked?_sound hraw hchk hstep).1
+      | false => simp only [hbf, Bool.false_eq_true, ↓reduceIte] at hchk hstep; exact (DyEst.roundFmtChecked?_sound hraw hchk).2 _ hstep
   | div a b iha ihb =>
-    cases hrnd with
-    | div hra hrb hfa hfb _ hstep =>
-      cases hexact with
-      | div hea heb _ =>
-        simp only [evalEstRounded?, bind, Option.bind_eq_some_iff] at heval
-        obtain ⟨ea, hea_eq, eb, heb_eq, raw, hdiv, hchk⟩ := heval
-        have ha' := DyEst.flushInput_sound (iha hea_eq hra hea) hfa
-        have hb' := DyEst.flushInput_sound (ihb heb_eq hrb heb) hfb
-        have ⟨_, _, hraw⟩ := DyEst.div?_sound ha' hb' hdiv
-        exact (DyEst.roundFmtChecked?_sound hraw hchk).2 _ hstep
+    cases hrnd with | div hra hrb hfa hfb _ hstep => cases hexact with | div hea heb _ =>
+      simp only [evalEstRounded?, bind, Option.bind_eq_some_iff] at heval
+      obtain ⟨ea, hea_eq, eb, heb_eq, raw, hdiv, hchk⟩ := heval
+      have ⟨_, _, hraw⟩ := DyEst.div?_sound (DyEst.flushInput_sound (iha hea_eq hra hea) hfa)
+        (DyEst.flushInput_sound (ihb heb_eq hrb heb) hfb) hdiv
+      exact (DyEst.roundFmtChecked?_sound hraw hchk).2 _ hstep
   | sqrt a iha =>
-    cases hrnd with
-    | sqrt hra hfa hrNN hrSq hstep =>
-      cases hexact with
-      | sqrt hea heNN heSq =>
-        simp only [evalEstRounded?, bind, Option.bind_eq_some_iff] at heval
-        obtain ⟨ea, hea_eq, raw, hsq, hchk⟩ := heval
-        have ha' := DyEst.flushInput_sound (iha hea_eq hra hea) hfa
-        have hraw := DyEst.sqrt?_sound ha' hsq hrNN hrSq heNN heSq
-        exact (DyEst.roundFmtChecked?_sound hraw hchk).2 _ hstep
-
+    cases hrnd with | sqrt hra hfa hrNN hrSq hstep => cases hexact with | sqrt hea heNN heSq =>
+      simp only [evalEstRounded?, bind, Option.bind_eq_some_iff] at heval
+      obtain ⟨ea, hea_eq, raw, hsq, hchk⟩ := heval
+      have hraw := DyEst.sqrt?_sound (DyEst.flushInput_sound (iha hea_eq hra hea) hfa) hsq hrNN hrSq heNN heSq
+      exact (DyEst.roundFmtChecked?_sound hraw hchk).2 _ hstep
 
 /-- **Soundness of `evalEstExact?`**: whenever `evalEstExact? box expr = some e`, every valuation
 `env` inside `box` with exact value `exact` satisfies `e.Holds exact exact`. -/
@@ -477,71 +326,38 @@ theorem evalEstExact?_sound {box : InputBox} {expr : FpExpr} {e : DyEst}
   induction expr generalizing e exact with
   | var name =>
     cases hexact
-    simp only [evalEstExact?] at heval
-    cases hf : findVarWithIdx box name with
-    | none => simp [hf] at heval
-    | some p =>
-      rcases p with ⟨i, iv⟩
-      simp only [hf] at heval
-      split at heval
-      · simp only [Option.some.injEq] at heval
-        subst heval
-        have hmem := (findVarWithIdx_sound hf).2
-        have ⟨hlo, hhi⟩ := hbox (name, iv) hmem
-        exact DyEst.var_sound hlo hhi
-      · cases heval
+    obtain ⟨_, iv, _, hmem, rfl⟩ := varLookup_ok (f := fun _ iv => DyEst.var iv.lo iv.hi) heval
+    have ⟨hlo, hhi⟩ := hbox (name, iv) hmem; exact DyEst.var_sound hlo hhi
   | const c =>
-    cases hexact
-    simp only [evalEstExact?, Option.some.injEq] at heval
-    subst heval
-    exact DyEst.const_sound c
+    cases hexact; simp only [evalEstExact?, Option.some.injEq] at heval; subst heval; exact DyEst.const_sound c
   | neg a iha =>
-    cases hexact with
-    | neg hea =>
+    cases hexact with | neg hea =>
       simp only [evalEstExact?, Option.map_eq_some_iff] at heval
-      obtain ⟨ea, hea_eq, rfl⟩ := heval
-      exact DyEst.neg_sound (iha hea_eq hea)
+      obtain ⟨ea, hea_eq, rfl⟩ := heval; exact DyEst.neg_sound (iha hea_eq hea)
   | add a b iha ihb =>
-    cases hexact with
-    | add hea heb =>
-      simp only [evalEstExact?, bind, Option.bind_eq_some_iff] at heval
-      obtain ⟨ea, hea_eq, eb, heb_eq, hsome⟩ := heval
-      simp only [Option.some.injEq] at hsome
-      subst hsome
-      exact DyEst.add_sound (iha hea_eq hea) (ihb heb_eq heb)
+    cases hexact with | add hea heb =>
+      simp only [evalEstExact?, bind, Option.bind_eq_some_iff, Option.some.injEq] at heval
+      obtain ⟨ea, hea_eq, eb, heb_eq, rfl⟩ := heval; exact DyEst.add_sound (iha hea_eq hea) (ihb heb_eq heb)
   | sub a b iha ihb =>
-    cases hexact with
-    | sub hea heb =>
-      simp only [evalEstExact?, bind, Option.bind_eq_some_iff] at heval
-      obtain ⟨ea, hea_eq, eb, heb_eq, hsome⟩ := heval
-      simp only [Option.some.injEq] at hsome
-      subst hsome
-      exact DyEst.sub_sound (iha hea_eq hea) (ihb heb_eq heb)
+    cases hexact with | sub hea heb =>
+      simp only [evalEstExact?, bind, Option.bind_eq_some_iff, Option.some.injEq] at heval
+      obtain ⟨ea, hea_eq, eb, heb_eq, rfl⟩ := heval; exact DyEst.sub_sound (iha hea_eq hea) (ihb heb_eq heb)
   | mul a b iha ihb =>
-    cases hexact with
-    | mul hea heb =>
-      simp only [evalEstExact?, bind, Option.bind_eq_some_iff] at heval
-      obtain ⟨ea, hea_eq, eb, heb_eq, hsome⟩ := heval
-      simp only [Option.some.injEq] at hsome
-      subst hsome
-      exact DyEst.mul_sound (iha hea_eq hea) (ihb heb_eq heb)
+    cases hexact with | mul hea heb =>
+      simp only [evalEstExact?, bind, Option.bind_eq_some_iff, Option.some.injEq] at heval
+      obtain ⟨ea, hea_eq, eb, heb_eq, rfl⟩ := heval; exact DyEst.mul_sound (iha hea_eq hea) (ihb heb_eq heb)
   | fma a b c iha ihb ihc =>
-    cases hexact with
-    | fma hea heb hec =>
-      simp only [evalEstExact?, bind, Option.bind_eq_some_iff] at heval
-      obtain ⟨ea, hea_eq, eb, heb_eq, ec, hec_eq, hsome⟩ := heval
-      simp only [Option.some.injEq] at hsome
-      subst hsome
+    cases hexact with | fma hea heb hec =>
+      simp only [evalEstExact?, bind, Option.bind_eq_some_iff, Option.some.injEq] at heval
+      obtain ⟨ea, hea_eq, eb, heb_eq, ec, hec_eq, rfl⟩ := heval
       exact DyEst.fma_sound (iha hea_eq hea) (ihb heb_eq heb) (ihc hec_eq hec)
   | div a b iha ihb =>
-    cases hexact with
-    | div hea heb _ =>
+    cases hexact with | div hea heb _ =>
       simp only [evalEstExact?, bind, Option.bind_eq_some_iff] at heval
       obtain ⟨ea, hea_eq, eb, heb_eq, hdiv⟩ := heval
       exact (DyEst.div?_sound (iha hea_eq hea) (ihb heb_eq heb) hdiv).2.2
   | sqrt a iha =>
-    cases hexact with
-    | sqrt hea hrNN hrSq =>
+    cases hexact with | sqrt hea hrNN hrSq =>
       simp only [evalEstExact?, bind, Option.bind_eq_some_iff] at heval
       obtain ⟨ea, hea_eq, hsq⟩ := heval
       exact DyEst.sqrt?_sound (iha hea_eq hea) hsq hrNN hrSq hrNN hrSq
@@ -572,150 +388,97 @@ private theorem algEquivAux_sound :
       algEquivAux fuel e1 e2 = true →
       EvalExact e1 env v1 → EvalExact e2 env v2 → v1 = v2
   | 0, e1, e2, _, _, _, h, h1, h2 => by
-    simp only [algEquivAux, decide_eq_true_eq] at h
-    subst h
-    exact EvalExact.det h1 h2
+    simp only [algEquivAux, decide_eq_true_eq] at h; subst h; exact EvalExact.det h1 h2
   | fuel + 1, e1, e2, env, v1, v2, h, h1, h2 => by
+    have hDist : ∀ {a b c a1 b1 a2 c1 : FpExpr} {va vb vc va1 vb1 va2 vc1 : Rat},
+        ((algEquivAux fuel a a1 && algEquivAux fuel a a2) &&
+          ((algEquivAux fuel b b1 && algEquivAux fuel c c1) ||
+           (algEquivAux fuel b c1 && algEquivAux fuel c b1))) = true →
+        EvalExact a env va → EvalExact b env vb → EvalExact c env vc →
+        EvalExact a1 env va1 → EvalExact b1 env vb1 → EvalExact a2 env va2 → EvalExact c1 env vc1 →
+        va * (vb + vc) = va1 * vb1 + va2 * vc1 := fun hd ha hb hc ha1 hb1 ha2 hc1 => by
+      simp only [Bool.and_eq_true, Bool.or_eq_true] at hd
+      have eA1 := algEquivAux_sound fuel _ _ hd.1.1 ha ha1
+      have eA2 := algEquivAux_sound fuel _ _ hd.1.2 ha ha2
+      rcases hd.2 with ⟨hbb, hcc⟩ | ⟨hbc, hcb⟩
+      · have := algEquivAux_sound fuel _ _ hbb hb hb1; have := algEquivAux_sound fuel _ _ hcc hc hc1; grind
+      · have := algEquivAux_sound fuel _ _ hbc hb hc1; have := algEquivAux_sound fuel _ _ hcb hc hb1; grind
     unfold algEquivAux at h
     split at h
-    · rename_i heq
-      subst heq
-      exact EvalExact.det h1 h2
-    · dsimp only at h
-      simp only [Bool.or_eq_true] at h
+    · subst_vars; exact EvalExact.det h1 h2
+    · dsimp only at h; simp only [Bool.or_eq_true] at h
       rcases h with ((((((((hNeg | hA1) | hA2) | hAC) | hM1) | hM2) | hMC) | hD1) | hD2) | hDS
-      · match e1, e2, hNeg with
-        | .neg (.neg a), b, hn =>
-          cases h1 with | neg h1' => cases h1' with | neg ha =>
-            have := algEquivAux_sound fuel a b hn ha h2; grind
-        | .var _, .neg (.neg b), hn | .const _, .neg (.neg b), hn
-        | .add _ _, .neg (.neg b), hn | .sub _ _, .neg (.neg b), hn
-        | .mul _ _, .neg (.neg b), hn | .fma _ _ _, .neg (.neg b), hn
-        | .div _ _, .neg (.neg b), hn | .sqrt _, .neg (.neg b), hn =>
-          cases h2 with | neg h2' => cases h2' with | neg hb =>
-            have := algEquivAux_sound fuel _ b hn h1 hb; grind
-        | .neg a, .neg (.neg b), hn =>
-          cases a with
-          | neg a0 =>
-            cases h1 with | neg h1' => cases h1' with | neg ha =>
-              have := algEquivAux_sound fuel a0 (.neg (.neg b)) hn ha h2; grind
-          | _ =>
-            cases h2 with | neg h2' => cases h2' with | neg hb =>
-              have := algEquivAux_sound fuel (.neg _) b hn h1 hb; grind
-        | .neg a, .neg b, hn =>
-          cases a with
-          | neg a0 =>
-            cases h1 with | neg h1' => cases h1' with | neg ha =>
-              have := algEquivAux_sound fuel a0 (.neg b) hn ha h2; grind
-          | _ =>
-            cases b with
-            | neg b0 =>
-              cases h2 with | neg h2' => cases h2' with | neg hb =>
-                have := algEquivAux_sound fuel (.neg _) b0 hn h1 hb; grind
-            | _ =>
-              cases h1 with | neg ha => cases h2 with | neg hb =>
-                have := algEquivAux_sound fuel _ _ hn ha hb; grind
-      · match e1, e2, hA1 with
-        | .add (.add a b) c, .add a' (.add b' c'), ha =>
-          cases h1 with | add h1ab h1c => cases h1ab with | add h1a h1b =>
+      · split at hNeg
+        · cases h1 with | neg h1' => cases h1' with | neg ha =>
+            have := algEquivAux_sound fuel _ _ hNeg ha h2; grind
+        · cases h2 with | neg h2' => cases h2' with | neg hb =>
+            have := algEquivAux_sound fuel _ _ hNeg h1 hb; grind
+        · cases h1 with | neg ha => cases h2 with | neg hb =>
+            have := algEquivAux_sound fuel _ _ hNeg ha hb; grind
+        · cases hNeg
+      · split at hA1
+        · cases h1 with | add h1ab h1c => cases h1ab with | add h1a h1b =>
           cases h2 with | add h2a h2bc => cases h2bc with | add h2b h2c =>
-          simp only [Bool.and_eq_true] at ha
-          have eA := algEquivAux_sound fuel a a' ha.1.1 h1a h2a
-          have eB := algEquivAux_sound fuel b b' ha.1.2 h1b h2b
-          have eC := algEquivAux_sound fuel c c' ha.2 h1c h2c
-          grind
-      · match e1, e2, hA2 with
-        | .add a (.add b c), .add (.add a' b') c', ha =>
-          cases h1 with | add h1a h1bc => cases h1bc with | add h1b h1c =>
+          simp only [Bool.and_eq_true] at hA1
+          have := algEquivAux_sound fuel _ _ hA1.1.1 h1a h2a
+          have := algEquivAux_sound fuel _ _ hA1.1.2 h1b h2b
+          have := algEquivAux_sound fuel _ _ hA1.2 h1c h2c; grind
+        · cases hA1
+      · split at hA2
+        · cases h1 with | add h1a h1bc => cases h1bc with | add h1b h1c =>
           cases h2 with | add h2ab h2c => cases h2ab with | add h2a h2b =>
-          simp only [Bool.and_eq_true] at ha
-          have eA := algEquivAux_sound fuel a a' ha.1.1 h1a h2a
-          have eB := algEquivAux_sound fuel b b' ha.1.2 h1b h2b
-          have eC := algEquivAux_sound fuel c c' ha.2 h1c h2c
-          grind
-      · match e1, e2, hAC with
-        | .add a b, .add c d, ha =>
-          cases h1 with | add h1a h1b => cases h2 with | add h2c h2d =>
-          simp only [Bool.or_eq_true, Bool.and_eq_true] at ha
-          rcases ha with ⟨hl, hr⟩ | ⟨hl, hr⟩
-          · have e1 := algEquivAux_sound fuel a c hl h1a h2c
-            have e2 := algEquivAux_sound fuel b d hr h1b h2d
-            grind
-          · have e1 := algEquivAux_sound fuel a d hl h1a h2d
-            have e2 := algEquivAux_sound fuel b c hr h1b h2c
-            grind
-      · match e1, e2, hM1 with
-        | .mul (.mul a b) c, .mul a' (.mul b' c'), hm =>
-          cases h1 with | mul h1ab h1c => cases h1ab with | mul h1a h1b =>
+          simp only [Bool.and_eq_true] at hA2
+          have := algEquivAux_sound fuel _ _ hA2.1.1 h1a h2a
+          have := algEquivAux_sound fuel _ _ hA2.1.2 h1b h2b
+          have := algEquivAux_sound fuel _ _ hA2.2 h1c h2c; grind
+        · cases hA2
+      · split at hAC
+        · cases h1 with | add h1a h1b => cases h2 with | add h2c h2d =>
+          simp only [Bool.or_eq_true, Bool.and_eq_true] at hAC
+          rcases hAC with ⟨hl, hr⟩ | ⟨hl, hr⟩
+          · have := algEquivAux_sound fuel _ _ hl h1a h2c; have := algEquivAux_sound fuel _ _ hr h1b h2d; grind
+          · have := algEquivAux_sound fuel _ _ hl h1a h2d; have := algEquivAux_sound fuel _ _ hr h1b h2c; grind
+        · cases hAC
+      · split at hM1
+        · cases h1 with | mul h1ab h1c => cases h1ab with | mul h1a h1b =>
           cases h2 with | mul h2a h2bc => cases h2bc with | mul h2b h2c =>
-          simp only [Bool.and_eq_true] at hm
-          have eA := algEquivAux_sound fuel a a' hm.1.1 h1a h2a
-          have eB := algEquivAux_sound fuel b b' hm.1.2 h1b h2b
-          have eC := algEquivAux_sound fuel c c' hm.2 h1c h2c
-          grind
-      · match e1, e2, hM2 with
-        | .mul a (.mul b c), .mul (.mul a' b') c', hm =>
-          cases h1 with | mul h1a h1bc => cases h1bc with | mul h1b h1c =>
+          simp only [Bool.and_eq_true] at hM1
+          have := algEquivAux_sound fuel _ _ hM1.1.1 h1a h2a
+          have := algEquivAux_sound fuel _ _ hM1.1.2 h1b h2b
+          have := algEquivAux_sound fuel _ _ hM1.2 h1c h2c; grind
+        · cases hM1
+      · split at hM2
+        · cases h1 with | mul h1a h1bc => cases h1bc with | mul h1b h1c =>
           cases h2 with | mul h2ab h2c => cases h2ab with | mul h2a h2b =>
-          simp only [Bool.and_eq_true] at hm
-          have eA := algEquivAux_sound fuel a a' hm.1.1 h1a h2a
-          have eB := algEquivAux_sound fuel b b' hm.1.2 h1b h2b
-          have eC := algEquivAux_sound fuel c c' hm.2 h1c h2c
-          grind
-      · match e1, e2, hMC with
-        | .mul a b, .mul c d, hm =>
-          cases h1 with | mul h1a h1b => cases h2 with | mul h2c h2d =>
-          simp only [Bool.or_eq_true, Bool.and_eq_true] at hm
-          rcases hm with ⟨hl, hr⟩ | ⟨hl, hr⟩
-          · have e1 := algEquivAux_sound fuel a c hl h1a h2c
-            have e2 := algEquivAux_sound fuel b d hr h1b h2d
-            grind
-          · have e1 := algEquivAux_sound fuel a d hl h1a h2d
-            have e2 := algEquivAux_sound fuel b c hr h1b h2c
-            grind
-      · match e1, e2, hD1 with
-        | .mul a (.add b c), .add (.mul a1 b1) (.mul a2 c1), hd =>
-          cases h1 with | mul h1a h1bc => cases h1bc with | add h1b h1c =>
+          simp only [Bool.and_eq_true] at hM2
+          have := algEquivAux_sound fuel _ _ hM2.1.1 h1a h2a
+          have := algEquivAux_sound fuel _ _ hM2.1.2 h1b h2b
+          have := algEquivAux_sound fuel _ _ hM2.2 h1c h2c; grind
+        · cases hM2
+      · split at hMC
+        · cases h1 with | mul h1a h1b => cases h2 with | mul h2c h2d =>
+          simp only [Bool.or_eq_true, Bool.and_eq_true] at hMC
+          rcases hMC with ⟨hl, hr⟩ | ⟨hl, hr⟩
+          · have := algEquivAux_sound fuel _ _ hl h1a h2c; have := algEquivAux_sound fuel _ _ hr h1b h2d; grind
+          · have := algEquivAux_sound fuel _ _ hl h1a h2d; have := algEquivAux_sound fuel _ _ hr h1b h2c; grind
+        · cases hMC
+      · split at hD1
+        · cases h1 with | mul h1a h1bc => cases h1bc with | add h1b h1c =>
           cases h2 with | add h2l h2r => cases h2l with | mul h2a1 h2b1 => cases h2r with | mul h2a2 h2c1 =>
-          simp only [Bool.and_eq_true, Bool.or_eq_true] at hd
-          rcases hd with ⟨⟨ha1, ha2⟩, ⟨hb, hc⟩ | ⟨hb, hc⟩⟩
-          · have eA1 := algEquivAux_sound fuel a a1 ha1 h1a h2a1
-            have eA2 := algEquivAux_sound fuel a a2 ha2 h1a h2a2
-            have eB := algEquivAux_sound fuel b b1 hb h1b h2b1
-            have eC := algEquivAux_sound fuel c c1 hc h1c h2c1
-            grind
-          · have eA1 := algEquivAux_sound fuel a a1 ha1 h1a h2a1
-            have eA2 := algEquivAux_sound fuel a a2 ha2 h1a h2a2
-            have eB := algEquivAux_sound fuel b c1 hb h1b h2c1
-            have eC := algEquivAux_sound fuel c b1 hc h1c h2b1
-            grind
-      · match e1, e2, hD2 with
-        | .add (.mul a1 b1) (.mul a2 c1), .mul a (.add b c), hd =>
-          cases h1 with | add h1l h1r => cases h1l with | mul h1a1 h1b1 => cases h1r with | mul h1a2 h1c1 =>
+          exact hDist hD1 h1a h1b h1c h2a1 h2b1 h2a2 h2c1
+        · cases hD1
+      · split at hD2
+        · cases h1 with | add h1l h1r => cases h1l with | mul h1a1 h1b1 => cases h1r with | mul h1a2 h1c1 =>
           cases h2 with | mul h2a h2bc => cases h2bc with | add h2b h2c =>
-          simp only [Bool.and_eq_true, Bool.or_eq_true] at hd
-          rcases hd with ⟨⟨ha1, ha2⟩, ⟨hb, hc⟩ | ⟨hb, hc⟩⟩
-          · have eA1 := algEquivAux_sound fuel a a1 ha1 h2a h1a1
-            have eA2 := algEquivAux_sound fuel a a2 ha2 h2a h1a2
-            have eB := algEquivAux_sound fuel b b1 hb h2b h1b1
-            have eC := algEquivAux_sound fuel c c1 hc h2c h1c1
-            grind
-          · have eA1 := algEquivAux_sound fuel a a1 ha1 h2a h1a1
-            have eA2 := algEquivAux_sound fuel a a2 ha2 h2a h1a2
-            have eB := algEquivAux_sound fuel b c1 hb h2b h1c1
-            have eC := algEquivAux_sound fuel c b1 hc h2c h1b1
-            grind
-      · match e1, e2, hDS with
-        | .div a b, .div c d, hdiv =>
-          cases h1 with | div h1a h1b _ => cases h2 with | div h2c h2d _ =>
-          simp only [Bool.and_eq_true] at hdiv
-          have e1 := algEquivAux_sound fuel a c hdiv.1 h1a h2c
-          have e2 := algEquivAux_sound fuel b d hdiv.2 h1b h2d
-          rw [e1, e2]
-        | .sqrt a, .sqrt b, hsq =>
-          cases h1 with | sqrt h1a hr1 hsq1 => cases h2 with | sqrt h2b hr2 hsq2 =>
-          have e1 := algEquivAux_sound fuel a b hsq h1a h2b
-          exact rat_sq_eq_unique hr1 hr2 (hsq1.trans (e1.trans hsq2.symm))
+          exact (hDist hD2 h2a h2b h2c h1a1 h1b1 h1a2 h1c1).symm
+        · cases hD2
+      · split at hDS
+        · cases h1 with | div h1a h1b _ => cases h2 with | div h2c h2d _ =>
+          simp only [Bool.and_eq_true] at hDS
+          rw [algEquivAux_sound fuel _ _ hDS.1 h1a h2c, algEquivAux_sound fuel _ _ hDS.2 h1b h2d]
+        · cases h1 with | sqrt h1a hr1 hsq1 => cases h2 with | sqrt h2b hr2 hsq2 =>
+          exact rat_sq_eq_unique hr1 hr2 (hsq1.trans ((algEquivAux_sound fuel _ _ hDS h1a h2b).trans hsq2.symm))
+        · cases hDS
 
 
 /-- **Soundness of `exactEquivB`**: when `exactEquivB e1 e2 = true`, `e1` and `e2` have identical
@@ -737,101 +500,47 @@ private def mkBoxEps (box : InputBox) (env : String → Rat) : Nat → Rat :=
     | none => 0
 
 
-private theorem mkBoxEps_valid {box : InputBox} {env : String → Rat} (hbox : InBox box env) :
-    DyAffine.ValidEps (mkBoxEps box env) := by
-  intro idx
-  unfold mkBoxEps
-  cases hget : box[idx]? with
-  | none => change (0 : Rat).abs ≤ 1; decide
-  | some p =>
-    rcases p with ⟨name, iv⟩
-    have hmem : (name, iv) ∈ box := List.mem_of_getElem? hget
-    have ⟨hlo, hhi⟩ := hbox (name, iv) hmem
-    dsimp only
-    let mid := (iv.lo.add iv.hi).half
-    let rad := (iv.hi.sub iv.lo).half
-    have hmid : mid.toRat * 2 = iv.lo.toRat + iv.hi.toRat := by
-      have h := Dy.half_toRat_mul_two (iv.lo.add iv.hi)
-      rw [Dy.add_toRat] at h; exact h
-    have hrad : rad.toRat * 2 = iv.hi.toRat - iv.lo.toRat := by
-      have h := Dy.half_toRat_mul_two (iv.hi.sub iv.lo)
-      rw [Dy.sub_toRat] at h; exact h
-    split
-    · change (0 : Rat).abs ≤ 1; decide
-    · rename_i hrm
-      have hrad_pos : 0 < rad.toRat := by
-        have hnn : 0 ≤ rad.toRat := by grind
-        have hm_ne : rad.m ≠ 0 := fun hm => hrm (beq_iff_eq.mpr hm)
-        have h2pos := two_zpow_pos rad.e
-        by_cases hm_pos : 0 < rad.m
-        · have hmR : (0 : Rat) < (rad.m : Rat) := by
-            simpa using (Rat.intCast_lt_intCast (a := 0) (b := rad.m)).mpr hm_pos
-          exact Rat.mul_pos hmR h2pos
-        · have hm_lt : rad.m < 0 := by omega
-          have hmR : (rad.m : Rat) < 0 := by
-            simpa using (Rat.intCast_lt_intCast (a := rad.m) (b := 0)).mpr hm_lt
-          have hnegR : (0 : Rat) < -(rad.m : Rat) := by grind
-          have hprod : (0 : Rat) < (-(rad.m : Rat)) * (2 : Rat) ^ rad.e := Rat.mul_pos hnegR h2pos
-          simp only [Dy.toRat] at hnn
-          grind
-      have hdiff : (env name - mid.toRat).abs ≤ rad.toRat := by
-        rw [rat_abs_le_iff]; grind
-      have hne : rad.toRat ≠ 0 := by grind
-      have hinv_pos : 0 < rad.toRat⁻¹ := Rat.inv_pos.mpr hrad_pos
-      have h1 : ((env name - mid.toRat) * rad.toRat⁻¹).abs =
-          (env name - mid.toRat).abs * rad.toRat⁻¹ := by
-        rw [rat_abs_mul, rat_abs_of_nonneg (Rat.le_of_lt hinv_pos)]
-      rw [h1]
-      have h2 := Rat.mul_le_mul_of_nonneg_right hdiff (Rat.le_of_lt hinv_pos)
-      rw [Rat.mul_inv_cancel rad.toRat hne] at h2
-      exact h2
+private theorem mkBoxEps_spec {box : InputBox} {env : String → Rat} {name : String} {idx : Nat}
+    {iv : DyInterval} (hbox : InBox box env) (hget : box[idx]? = some (name, iv)) :
+    (mkBoxEps box env idx).abs ≤ 1 ∧
+    (iv.lo.add iv.hi).half.toRat + (iv.hi.sub iv.lo).half.toRat * mkBoxEps box env idx = env name := by
+  have ⟨hlo, hhi⟩ := hbox (name, iv) (List.mem_of_getElem? hget)
+  let mid := (iv.lo.add iv.hi).half; let rad := (iv.hi.sub iv.lo).half
+  have hmid : mid.toRat * 2 = iv.lo.toRat + iv.hi.toRat := by rw [Dy.half_toRat_mul_two, Dy.add_toRat]
+  have hrad : rad.toRat * 2 = iv.hi.toRat - iv.lo.toRat := by rw [Dy.half_toRat_mul_two, Dy.sub_toRat]
+  unfold mkBoxEps; simp only [hget]
+  split
+  · rename_i hrm; have hrad0 := Dy.zero_m_toRat (beq_iff_eq.mp hrm)
+    exact ⟨by change (0 : Rat).abs ≤ 1; decide, by grind⟩
+  · rename_i hrm
+    have hrad_pos := Dy.pos_of_nonneg_of_m_ne (by grind) (fun hm => hrm (beq_iff_eq.mpr hm))
+    have hinv_pos : 0 < rad.toRat⁻¹ := Rat.inv_pos.mpr hrad_pos
+    have hdiff : (env name - mid.toRat).abs ≤ rad.toRat := by rw [rat_abs_le_iff]; grind
+    have h2 := Rat.mul_le_mul_of_nonneg_right hdiff (Rat.le_of_lt hinv_pos)
+    rw [Rat.mul_inv_cancel rad.toRat (by grind)] at h2
+    refine ⟨by rw [rat_abs_mul, rat_abs_of_nonneg (Rat.le_of_lt hinv_pos)]; exact h2, ?_⟩
+    rw [show rad.toRat * ((env name - mid.toRat) * rad.toRat⁻¹) =
+      (env name - mid.toRat) * (rad.toRat * rad.toRat⁻¹) by grind, Rat.mul_inv_cancel rad.toRat (by grind)]
+    grind
 
+private theorem mkBoxEps_valid {box : InputBox} {env : String → Rat} (hbox : InBox box env) :
+    DyAffine.ValidEps (mkBoxEps box env) := fun idx => by
+  cases hget : box[idx]? with
+  | none => unfold mkBoxEps; simp only [hget]; change (0 : Rat).abs ≤ 1; decide
+  | some p => exact (mkBoxEps_spec hbox hget).1
 
 private theorem mkBoxEps_var {box : InputBox} {env : String → Rat} {name : String} {idx : Nat}
     {iv : DyInterval} (hbox : InBox box env) (hget : box[idx]? = some (name, iv)) :
     (DyAffine.var idx iv.lo iv.hi).HoldsWith (mkBoxEps box env) (env name) := by
-  have hmem : (name, iv) ∈ box := List.mem_of_getElem? hget
-  have ⟨hlo, hhi⟩ := hbox (name, iv) hmem
-  let mid := (iv.lo.add iv.hi).half
-  let rad := (iv.hi.sub iv.lo).half
-  have hmid : mid.toRat * 2 = iv.lo.toRat + iv.hi.toRat := by
-    have h := Dy.half_toRat_mul_two (iv.lo.add iv.hi)
-    rw [Dy.add_toRat] at h; exact h
-  have hrad : rad.toRat * 2 = iv.hi.toRat - iv.lo.toRat := by
-    have h := Dy.half_toRat_mul_two (iv.hi.sub iv.lo)
-    rw [Dy.sub_toRat] at h; exact h
+  have ⟨_, hval⟩ := mkBoxEps_spec hbox hget
   refine ⟨mkBoxEps_valid hbox, by simp [DyAffine.var], ?_⟩
-  by_cases hrm : rad.m == 0
-  · have hrad0 : rad.toRat = 0 := Dy.zero_m_toRat (beq_iff_eq.mp hrm)
-    have hxeq : env name = mid.toRat := by grind
-    simp only [DyAffine.var, mid, rad, hrm, ↓reduceIte, DyAffine.evalNoise, Dy.zero_toRat, hxeq,
-      Rat.abs]
-    grind
-  · have hrad_ne : rad.toRat ≠ 0 := by
-      have hm_ne : rad.m ≠ 0 := fun hm => hrm (beq_iff_eq.mpr hm)
-      have h2pos := two_zpow_pos rad.e
-      by_cases hm_pos : 0 < rad.m
-      · have hmR : (0 : Rat) < (rad.m : Rat) := by
-          simpa using (Rat.intCast_lt_intCast (a := 0) (b := rad.m)).mpr hm_pos
-        have := Rat.mul_pos hmR h2pos
-        simp only [Dy.toRat]; grind
-      · have hm_lt : rad.m < 0 := by omega
-        have hmR : (rad.m : Rat) < 0 := by
-          simpa using (Rat.intCast_lt_intCast (a := rad.m) (b := 0)).mpr hm_lt
-        have hnegR : (0 : Rat) < -(rad.m : Rat) := by grind
-        have hprod : (0 : Rat) < (-(rad.m : Rat)) * (2 : Rat) ^ rad.e := Rat.mul_pos hnegR h2pos
-        simp only [Dy.toRat]; grind
-    have hval : mid.toRat + rad.toRat * ((env name - mid.toRat) * rad.toRat⁻¹) = env name := by
-      calc mid.toRat + rad.toRat * ((env name - mid.toRat) * rad.toRat⁻¹)
-          = mid.toRat + (env name - mid.toRat) * (rad.toRat * rad.toRat⁻¹) := by grind
-        _ = mid.toRat + (env name - mid.toRat) * 1 := by rw [Rat.mul_inv_cancel rad.toRat hrad_ne]
-        _ = env name := by grind
-    simp only [DyAffine.var, rad, hrm, Bool.false_eq_true, ↓reduceIte, DyAffine.evalNoise,
-      Dy.zero_toRat, mkBoxEps, hget]
-    have h0 : env name - (mid.toRat + (rad.toRat * ((env name - mid.toRat) * rad.toRat⁻¹) + 0)) = 0 := by
-      grind
-    rw [h0]; decide
-
+  unfold DyAffine.var; dsimp only; split
+  · rename_i hrm; have hrad0 := Dy.zero_m_toRat (beq_iff_eq.mp hrm)
+    simp only [DyAffine.evalNoise, Dy.zero_toRat]
+    rw [show env name - ((iv.lo.add iv.hi).half.toRat + 0) = 0 by grind]; decide
+  · simp only [DyAffine.evalNoise, Dy.zero_toRat]
+    rw [show env name - ((iv.lo.add iv.hi).half.toRat + ((iv.hi.sub iv.lo).half.toRat * mkBoxEps box env idx + 0)) = 0 by grind]
+    decide
 
 /-- Soundness of correlated `evalAffine?` under the shared box noise assignment `mkBoxEps`. -/
 theorem evalAffine?_sound {box : InputBox} {expr : FpExpr} {a : DyAffine}
@@ -843,63 +552,38 @@ theorem evalAffine?_sound {box : InputBox} {expr : FpExpr} {a : DyAffine}
   induction expr generalizing a exact with
   | var name =>
     cases hexact
-    simp only [evalAffine?] at heval
-    cases hf : findVarWithIdx box name with
-    | none => simp [hf] at heval
-    | some p =>
-      rcases p with ⟨idx, iv⟩
-      simp only [hf] at heval
-      split at heval
-      · simp only [Option.some.injEq] at heval
-        subst heval
-        exact mkBoxEps_var hbox (findVarWithIdx_sound hf).1
-      · cases heval
+    obtain ⟨idx, iv, hget, _, rfl⟩ := varLookup_ok (f := fun idx iv => DyAffine.var idx iv.lo iv.hi) heval
+    exact mkBoxEps_var hbox hget
   | const c =>
-    cases hexact
-    simp only [evalAffine?, Option.some.injEq] at heval
-    subst heval
+    cases hexact; simp only [evalAffine?, Option.some.injEq] at heval; subst heval
     exact DyAffine.const_sound_with c (mkBoxEps_valid hbox)
   | neg x ih =>
-    cases hexact with
-    | neg hx =>
+    cases hexact with | neg hx =>
       simp only [evalAffine?, Option.map_eq_some_iff] at heval
-      obtain ⟨ax, hax, rfl⟩ := heval
-      exact DyAffine.neg_sound_with (ih hax hx)
+      obtain ⟨ax, hax, rfl⟩ := heval; exact DyAffine.neg_sound_with (ih hax hx)
   | add x y ihx ihy =>
-    cases hexact with
-    | add hx hy =>
-      simp only [evalAffine?, bind, Option.bind_eq_some_iff] at heval
-      obtain ⟨ax, hax, ay, hay, hsome⟩ := heval
-      simp only [Option.some.injEq] at hsome
-      subst hsome
-      exact DyAffine.add_sound (ihx hax hx) (ihy hay hy)
+    cases hexact with | add hx hy =>
+      simp only [evalAffine?, bind, Option.bind_eq_some_iff, Option.some.injEq] at heval
+      obtain ⟨ax, hax, ay, hay, rfl⟩ := heval; exact DyAffine.add_sound (ihx hax hx) (ihy hay hy)
   | sub x y ihx ihy =>
-    cases hexact with
-    | sub hx hy =>
-      simp only [evalAffine?, bind, Option.bind_eq_some_iff] at heval
-      obtain ⟨ax, hax, ay, hay, hsome⟩ := heval
-      simp only [Option.some.injEq] at hsome
-      subst hsome
-      exact DyAffine.sub_sound (ihx hax hx) (ihy hay hy)
+    cases hexact with | sub hx hy =>
+      simp only [evalAffine?, bind, Option.bind_eq_some_iff, Option.some.injEq] at heval
+      obtain ⟨ax, hax, ay, hay, rfl⟩ := heval; exact DyAffine.sub_sound (ihx hax hx) (ihy hay hy)
   | mul x y ihx ihy =>
-    cases hexact with
-    | mul hx hy =>
-      simp only [evalAffine?, bind, Option.bind_eq_some_iff] at heval
-      obtain ⟨ax, hax, ay, hay, hsome⟩ := heval
-      simp only [Option.some.injEq] at hsome
-      subst hsome
-      exact DyAffine.mul_sound (ihx hax hx) (ihy hay hy)
+    cases hexact with | mul hx hy =>
+      simp only [evalAffine?, bind, Option.bind_eq_some_iff, Option.some.injEq] at heval
+      obtain ⟨ax, hax, ay, hay, rfl⟩ := heval; exact DyAffine.mul_sound (ihx hax hx) (ihy hay hy)
   | fma x y z ihx ihy ihz =>
-    cases hexact with
-    | fma hx hy hz =>
-      simp only [evalAffine?, bind, Option.bind_eq_some_iff] at heval
-      obtain ⟨ax, hax, ay, hay, az, haz, hsome⟩ := heval
-      simp only [Option.some.injEq] at hsome
-      subst hsome
+    cases hexact with | fma hx hy hz =>
+      simp only [evalAffine?, bind, Option.bind_eq_some_iff, Option.some.injEq] at heval
+      obtain ⟨ax, hax, ay, hay, az, haz, rfl⟩ := heval
       exact DyAffine.add_sound (DyAffine.mul_sound (ihx hax hx) (ihy hay hy)) (ihz haz hz)
-  | div _ _ => simp [evalAffine?] at heval
-  | sqrt _ => simp [evalAffine?] at heval
+  | div _ _ | sqrt _ => simp [evalAffine?] at heval
 
+private theorem abs_le_max_endpoints {lo hi : Dy} {x : Rat} (hlo : lo.toRat ≤ x) (hhi : x ≤ hi.toRat) :
+    0 ≤ (lo.abs.max hi.abs).toRat ∧ x.abs ≤ (lo.abs.max hi.abs).toRat := by
+  have habs := DyEst.abs_le_maxAbs (e := { lo := lo, hi := hi, absErr := Dy.zero, relErr := Dy.zero }) hlo hhi
+  exact ⟨Rat.le_trans Rat.abs_nonneg habs, habs⟩
 
 theorem boundAlgDiff_sound {box : InputBox} {ref opt : FpExpr} {eRef eOpt : DyEst}
     {env : String → Rat} {vRef exactRef vOpt exactOpt : Rat}
@@ -910,71 +594,18 @@ theorem boundAlgDiff_sound {box : InputBox} {ref opt : FpExpr} {eRef eOpt : DyEs
     (exactOpt - exactRef).abs ≤ (boundAlgDiff box ref opt eRef eOpt).toRat := by
   unfold boundAlgDiff
   split
-  · rename_i heq
-    have hsame := exactEquivB_sound heq hExRef hExOpt
-    subst hsame
-    refine ⟨by simp, ?_⟩
-    simp only [Dy.zero_toRat, Rat.abs]
-    grind
-  · cases haOpt : evalAffine? box opt with
-    | some aOpt =>
-      cases haRef : evalAffine? box ref with
-      | some aRef =>
-        have h1 := evalAffine?_sound hbox haOpt hExOpt
-        have h2 := evalAffine?_sound hbox haRef hExRef
-        have hdiff : (aOpt.sub aRef).Holds (exactOpt - exactRef) :=
-          ⟨mkBoxEps box env, DyAffine.sub_sound h1 h2⟩
-        have ⟨hlo, hhi⟩ := DyAffine.toInterval_sound hdiff
-        have hL : (aOpt.sub aRef).toInterval.1.toRat.abs ≤
-            ((aOpt.sub aRef).toInterval.1.abs.max (aOpt.sub aRef).toInterval.2.abs).toRat := by
-          rw [← Dy.abs_toRat]; exact Dy.max_ge_left _ _
-        have hR : (aOpt.sub aRef).toInterval.2.toRat.abs ≤
-            ((aOpt.sub aRef).toInterval.1.abs.max (aOpt.sub aRef).toInterval.2.abs).toRat := by
-          rw [← Dy.abs_toRat]; exact Dy.max_ge_right _ _
-        have habs : (exactOpt - exactRef).abs ≤
-            ((aOpt.sub aRef).toInterval.1.abs.max (aOpt.sub aRef).toInterval.2.abs).toRat := by
-          have hhi_abs := rat_le_abs (aOpt.sub aRef).toInterval.2.toRat
-          have hlo_abs := rat_neg_le_abs (aOpt.sub aRef).toInterval.1.toRat
-          unfold Rat.abs; split <;> grind
-        exact ⟨Rat.le_trans Rat.abs_nonneg habs, habs⟩
-      | none =>
-        rcases heRef with ⟨hrLo, hrHi, _, _, _⟩
-        rcases heOpt with ⟨hoLo, hoHi, _, _, _⟩
-        have hlo : (eOpt.lo.sub eRef.hi).toRat ≤ exactOpt - exactRef := by
-          rw [Dy.sub_toRat]; grind
-        have hhi : exactOpt - exactRef ≤ (eOpt.hi.sub eRef.lo).toRat := by
-          rw [Dy.sub_toRat]; grind
-        have hL : (eOpt.lo.sub eRef.hi).toRat.abs ≤
-            ((eOpt.lo.sub eRef.hi).abs.max (eOpt.hi.sub eRef.lo).abs).toRat := by
-          rw [← Dy.abs_toRat]; exact Dy.max_ge_left _ _
-        have hR : (eOpt.hi.sub eRef.lo).toRat.abs ≤
-            ((eOpt.lo.sub eRef.hi).abs.max (eOpt.hi.sub eRef.lo).abs).toRat := by
-          rw [← Dy.abs_toRat]; exact Dy.max_ge_right _ _
-        have habs : (exactOpt - exactRef).abs ≤
-            ((eOpt.lo.sub eRef.hi).abs.max (eOpt.hi.sub eRef.lo).abs).toRat := by
-          have hhi_abs := rat_le_abs (eOpt.hi.sub eRef.lo).toRat
-          have hlo_abs := rat_neg_le_abs (eOpt.lo.sub eRef.hi).toRat
-          unfold Rat.abs; split <;> grind
-        exact ⟨Rat.le_trans Rat.abs_nonneg habs, habs⟩
-    | none =>
-      rcases heRef with ⟨hrLo, hrHi, _, _, _⟩
-      rcases heOpt with ⟨hoLo, hoHi, _, _, _⟩
-      have hlo : (eOpt.lo.sub eRef.hi).toRat ≤ exactOpt - exactRef := by
-        rw [Dy.sub_toRat]; grind
-      have hhi : exactOpt - exactRef ≤ (eOpt.hi.sub eRef.lo).toRat := by
-        rw [Dy.sub_toRat]; grind
-      have hL : (eOpt.lo.sub eRef.hi).toRat.abs ≤
-          ((eOpt.lo.sub eRef.hi).abs.max (eOpt.hi.sub eRef.lo).abs).toRat := by
-        rw [← Dy.abs_toRat]; exact Dy.max_ge_left _ _
-      have hR : (eOpt.hi.sub eRef.lo).toRat.abs ≤
-          ((eOpt.lo.sub eRef.hi).abs.max (eOpt.hi.sub eRef.lo).abs).toRat := by
-        rw [← Dy.abs_toRat]; exact Dy.max_ge_right _ _
-      have habs : (exactOpt - exactRef).abs ≤
-          ((eOpt.lo.sub eRef.hi).abs.max (eOpt.hi.sub eRef.lo).abs).toRat := by
-        have hhi_abs := rat_le_abs (eOpt.hi.sub eRef.lo).toRat
-        have hlo_abs := rat_neg_le_abs (eOpt.lo.sub eRef.hi).toRat
-        unfold Rat.abs; split <;> grind
-      exact ⟨Rat.le_trans Rat.abs_nonneg habs, habs⟩
+  · rename_i heq; rw [exactEquivB_sound heq hExRef hExOpt]
+    exact ⟨by simp, by simp only [Dy.zero_toRat, Rat.abs]; grind⟩
+  · have hfallback : 0 ≤ ((eOpt.lo.sub eRef.hi).abs.max (eOpt.hi.sub eRef.lo).abs).toRat ∧
+        (exactOpt - exactRef).abs ≤ ((eOpt.lo.sub eRef.hi).abs.max (eOpt.hi.sub eRef.lo).abs).toRat := by
+      rcases heRef with ⟨hrLo, hrHi, _, _, _⟩; rcases heOpt with ⟨hoLo, hoHi, _, _, _⟩
+      exact abs_le_max_endpoints (by rw [Dy.sub_toRat]; grind) (by rw [Dy.sub_toRat]; grind)
+    match haOpt : evalAffine? box opt, haRef : evalAffine? box ref with
+    | some aOpt, some aRef =>
+      have ⟨hlo, hhi⟩ := DyAffine.toInterval_sound (a := aOpt.sub aRef)
+        ⟨mkBoxEps box env, DyAffine.sub_sound (evalAffine?_sound hbox haOpt hExOpt) (evalAffine?_sound hbox haRef hExRef)⟩
+      exact abs_le_max_endpoints hlo hhi
+    | some _, none | none, _ => exact hfallback
 
 
 /-! ## Differential `(opt, ref)` error envelope & exact-rational tolerance checker -/

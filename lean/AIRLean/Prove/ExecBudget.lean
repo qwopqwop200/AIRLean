@@ -48,25 +48,12 @@ private theorem pureExitsB_implies_noSpinExit :
     exact ⟨pureExitsB_implies_noSpinExit a h.1, pureExitsB_implies_noSpinExit b h.2⟩
   | .loop _ slice body, h => by
     simp only [LoopTree.pureExitsB, ExitSlice.isPure, Bool.and_eq_true, List.all_eq_true] at h
-    refine ⟨?_, pureExitsB_implies_noSpinExit body h.2⟩
-    intro op hop
+    refine ⟨fun op hop => ?_, pureExitsB_implies_noSpinExit body h.2⟩
     have hp := h.1 op hop
-    cases op with
-    | pureArith =>
-      exact ⟨(fun h' => by cases h'), (fun h' => by cases h'),
-        (fun _ h' => by cases h'), (fun h' => by cases h')⟩
-    | readMem sp =>
-      cases sp with
-      | thread =>
-        exact ⟨(fun h' => by cases h'), (fun h' => by cases h'),
-          (fun _ h' => by cases h'), (fun h' => by cases h')⟩
-      | constant =>
-        exact ⟨(fun h' => by cases h'), (fun h' => by cases h'),
-          (fun _ h' => by cases h'), (fun h' => by cases h')⟩
-      | device => simp [ExitSliceOp.isPure] at hp
-      | threadgroup => simp [ExitSliceOp.isPure] at hp
-    | atomicRmw _ => simp [ExitSliceOp.isPure] at hp
-    | externalCall => simp [ExitSliceOp.isPure] at hp
+    cases op <;> try (rename_i sp; cases sp)
+    all_goals first
+      | (simp [ExitSliceOp.isPure] at hp; done)
+      | exact ⟨by rintro ⟨⟩, by rintro ⟨⟩, fun _ => by rintro ⟨⟩, by rintro ⟨⟩⟩
 
 /-- **Headline Theorem 1 (`execBudget_pureExit_noSpin`)**: if `checkExecBudgetB tree maxBudget = true`,
 then NO loop anywhere in `tree` depends on `device` memory, `threadgroup` memory, atomics, or
@@ -117,44 +104,22 @@ inductive ExecSteps : LoopTree → Nat → Prop where
 private theorem execSteps_le_budget :
     ∀ {tree : LoopTree} {s : Nat},
       tree.measuresOkB = true → ExecSteps tree s → s ≤ tree.stepBudget
-  | .leaf n, s, _, hex => by
-    cases hex with
-    | leaf hle => exact hle
-  | .seq a b, _, hm, hex => by
+  | .leaf _, _, _, .leaf hle => hle
+  | .seq _ _, _, hm, .seq ha hb => by
     simp only [LoopTree.measuresOkB, Bool.and_eq_true] at hm
-    cases hex with
-    | seq ha hb =>
-      have h1 := execSteps_le_budget hm.1 ha
-      have h2 := execSteps_le_budget hm.2 hb
-      simp only [LoopTree.stepBudget]
-      omega
-  | .branch a b, _, hm, hex => by
+    have := execSteps_le_budget hm.1 ha; have := execSteps_le_budget hm.2 hb
+    simp only [LoopTree.stepBudget]; omega
+  | .branch _ _, _, hm, .branchL ha =>
+    Nat.le_trans (execSteps_le_budget (Bool.and_eq_true _ _ |>.mp hm).1 ha) (Nat.le_max_left _ _)
+  | .branch _ _, _, hm, .branchR hb =>
+    Nat.le_trans (execSteps_le_budget (Bool.and_eq_true _ _ |>.mp hm).2 hb) (Nat.le_max_right _ _)
+  | .loop cert _ body, _, hm, .loop trace k bodySteps hinit hsteps hnotExit _ hbody => by
     simp only [LoopTree.measuresOkB, Bool.and_eq_true] at hm
-    cases hex with
-    | branchL ha =>
-      have h1 := execSteps_le_budget hm.1 ha
-      simp only [LoopTree.stepBudget]
-      exact Nat.le_trans h1 (Nat.le_max_left _ _)
-    | branchR hb =>
-      have h2 := execSteps_le_budget hm.2 hb
-      simp only [LoopTree.stepBudget]
-      exact Nat.le_trans h2 (Nat.le_max_right _ _)
-  | .loop cert slice body, _, hm, hex => by
-    simp only [LoopTree.measuresOkB, Bool.and_eq_true] at hm
-    cases hex with
-    | loop trace k bodySteps hinit hsteps hnotExit _ hbody =>
-      obtain ⟨k0, hk0Le, hk0Exit⟩ := checkLoopTerminatesB_sound cert hm.1 trace hinit hsteps
-      have hkLe : k ≤ cert.maxSteps := by
-        by_cases hlt : k0 < k
-        · exact absurd hk0Exit (hnotExit k0 hlt)
-        · omega
-      have hbodyBound : ∀ j < k, bodySteps j ≤ body.stepBudget :=
-        fun j hj => execSteps_le_budget hm.2 (hbody j hj)
-      have hsum := sumIterSteps_le bodySteps body.stepBudget k hbodyBound
-      have hmul : k * (1 + body.stepBudget) ≤ cert.maxSteps * (1 + body.stepBudget) :=
-        Nat.mul_le_mul_right (1 + body.stepBudget) hkLe
-      simp only [LoopTree.stepBudget]
-      omega
+    obtain ⟨k0, hk0Le, hk0Exit⟩ := checkLoopTerminatesB_sound cert hm.1 trace hinit hsteps
+    have hkLe : k ≤ cert.maxSteps := by by_cases hlt : k0 < k; exact absurd hk0Exit (hnotExit k0 hlt); omega
+    have hsum := sumIterSteps_le bodySteps body.stepBudget k (fun j hj => execSteps_le_budget hm.2 (hbody j hj))
+    have hmul := Nat.mul_le_mul_right (1 + body.stepBudget) hkLe
+    simp only [LoopTree.stepBudget]; omega
 
 /-- **Headline Theorem 2 (`execBudget_step_bound_sound`)**: if `checkExecBudgetB tree maxBudget = true`,
 then EVERY valid execution of `tree` completes in at most `tree.stepBudget` steps AND at most

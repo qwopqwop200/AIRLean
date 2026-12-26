@@ -20,11 +20,6 @@ namespace AIRLean.Hazard.RenderFeedback
 
 /-! ## Metal `MTLStages` bitmasks -/
 
-def stageVertex : Nat := 1 <<< 0
-def stageFragment : Nat := 1 <<< 1
-def stageTile : Nat := 1 <<< 2
-def stageObject : Nat := 1 <<< 3
-def stageMesh : Nat := 1 <<< 4
 def stageDispatch : Nat := 1 <<< 27
 def stageBlit : Nat := 1 <<< 28
 

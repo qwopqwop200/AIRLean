@@ -26,6 +26,7 @@ open AIRLean.IR (FKind FCmp)
 open AIRLean.Sem.Float
 open AIRLean.Sem.FloatSpec (fmt)
 open AIRLean.Sem.FloatProof
+open AIRLean.Sem.ProofUtil (u64_shl_toNat u64_shr_toNat u64_mask_toNat u64_eq_zero_iff)
 
 /-! ## Order -/
 
@@ -192,21 +193,15 @@ variable {k : FKind} (hk : Fits k) (b : UInt64) (hb : b.toNat < 2 ^ k.bits)
 include hk hb
 
 theorem unpack_flush : FloatSpec.unpack k (flush k b) = flushU (fmt k) (FloatSpec.unpack k b) := by
-  obtain ⟨hF, hI, -, -⟩ := fields hk b
+  obtain ⟨hF, -, -, -⟩ := fields hk b
   have hx : b.toNat < 2 ^ (fmt k).numBits := by rw [← hk.bits]; exact hb
   have hB := Nat.two_pow_pos (fmt k).mantissaBitsWithoutImplicit
   have pSub : isSub k b = decide (fE (fmt k) b.toNat = 0 ∧ fM (fmt k) b.toNat ≠ 0) := by
-    have z1 : (b &&& infBits k == 0) = decide (fE (fmt k) b.toNat = 0) := by
-      rw [Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_iff, ← UInt64.toNat_inj, hI]
-      simp only [UInt64.toNat_zero, Nat.mul_eq_zero]; omega
     have z2 : (b &&& fracMask k != 0) = decide (fM (fmt k) b.toNat ≠ 0) := by
-      rw [Bool.eq_iff_iff, bne_iff_ne, ne_eq, decide_eq_true_iff, ← UInt64.toNat_inj, hF]; simp
-    simp only [isSub, z1, z2, Bool.decide_and]
+      simp [bne, u64_eq_zero_iff, hF]
+    simp only [isSub, pInfz hk b, z2, Bool.decide_and]
   have h4 := two_le_pow_eb (fmt k)
-  unfold flush
-  rw [pSub]
-  simp only [FloatSpec.unpack]
-  rw [unpack_decode _ _ hx]
+  unfold flush; rw [pSub]; simp only [FloatSpec.unpack]; rw [unpack_decode _ _ hx]
   by_cases hs : fE (fmt k) b.toNat = 0 ∧ fM (fmt k) b.toNat ≠ 0
   · simp only [decide_eq_true hs, ite_true]
     have hsb := uand_mask b (signBit k) _ _ hk.sign
@@ -219,30 +214,22 @@ theorem unpack_flush : FloatSpec.unpack k (flush k b) = flushU (fmt k) (FloatSpe
     have hP : 2 ^ n = 2 ^ (fmt k).mantissaBitsWithoutImplicit * 2 ^ (fmt k).exponentBits := by
       rw [← hn, Nat.pow_add]
     have e1 : fM (fmt k) (c <<< n) = 0 := by
-      simp only [fM, Nat.shiftLeft_eq, hP, ← Nat.mul_assoc]
-      rw [Nat.mul_right_comm]; exact Nat.mul_mod_left _ _
+      simp only [fM, Nat.shiftLeft_eq, hP, ← Nat.mul_assoc]; rw [Nat.mul_right_comm]; exact Nat.mul_mod_left _ _
     have e2 : fE (fmt k) (c <<< n) = 0 := by
       simp only [fE, Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow, hP]
-      rw [← Nat.mul_assoc, Nat.mul_right_comm, Nat.mul_div_cancel _ hB]
-      exact Nat.mul_mod_left _ _
+      rw [← Nat.mul_assoc, Nat.mul_right_comm, Nat.mul_div_cancel _ hB]; exact Nat.mul_mod_left _ _
     have e3 : fS (fmt k) (c <<< n) = fS (fmt k) b.toNat := by
-      simp only [fS, hn, Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow,
-        Nat.mul_div_cancel _ (Nat.two_pow_pos n)]
+      simp only [fS, hn, Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow, Nat.mul_div_cancel _ (Nat.two_pow_pos n)]
       rw [Nat.mod_eq_of_lt hc, ← hcd, Nat.shiftRight_eq_div_pow]
-    have h0 : ¬ (0 = 2 ^ (fmt k).exponentBits - 1) := by omega
-    simp only [decode, e1, e2, e3, h0, hs.1, hs.2, ite_false, dite_true, dite_false, flushU,
-      ite_true, Nat.mod_lt _ hB]
+    simp only [decode, e1, e2, e3, show ¬ (0 = 2 ^ (fmt k).exponentBits - 1) by omega, hs.1, hs.2,
+      ite_false, dite_true, dite_false, flushU, ite_true, Nat.mod_lt _ hB]
   · simp only [decide_eq_false hs, Bool.false_eq_true, ite_false]
-    rw [unpack_decode _ _ hx]
-    simp only [decode]
+    rw [unpack_decode _ _ hx]; simp only [decode]
     split
     · split <;> rfl
     · split
-      · rename_i h2
-        have : fM (fmt k) b.toNat = 0 := by omega
-        simp [this, flushU]
-      · simp only [flushU]
-        exact (ite_eq_right_iff.2 (fun h => absurd h (by omega))).symm
+      · simp [show fM (fmt k) b.toNat = 0 by omega, flushU]
+      · simp only [flushU]; exact (ite_eq_right_iff.2 fun h => by omega).symm
 
 end flush
 
@@ -283,6 +270,20 @@ def minmaxSpec (isMax tieFirst : Bool) (k : FKind) (ftz : Bool) (a b : UInt64) :
   | some .gt => if isMax then a else b
   | _ => if isMax then b else a
 
+private theorem cmp_toNat_eq (x y : UInt64) :
+    compare x.toNat y.toNat = if x < y then .lt else if x = y then .eq else .gt := by
+  rcases Nat.lt_trichotomy x.toNat y.toNat with h | h | h
+  · simp [Nat.compare_eq_lt.2 h, UInt64.lt_iff_toNat_lt, h]
+  · simp [UInt64.lt_iff_toNat_lt, h, ← UInt64.toNat_inj]
+  · simp [Nat.compare_eq_gt.2 h, UInt64.lt_iff_toNat_lt, ← UInt64.toNat_inj, Nat.not_lt_of_gt h, Nat.ne_of_gt h]
+
+private theorem unpack_eq_nan_of_isNaN {k : FKind} (hk : Fits k) (ftz : Bool) (a : UInt64)
+    (ha : a.toNat < 2 ^ k.bits) (na : isNaN k a = true) :
+    FloatSpec.unpack k (fz32 k ftz a) = .notANumber := by
+  have h := isNaN_eq hk _ (fz32_lt ftz a ha)
+  rw [isNaN_fz32 hk ftz a ha, na] at h
+  revert h; cases FloatSpec.unpack k (fz32 k ftz a) <;> simp [isNaNU]
+
 theorem minmax_eq (isMax tieFirst : Bool) {k : FKind} (hk : Fits k) (ftz : Bool) (a b : UInt64)
     (ha : a.toNat < 2 ^ k.bits) (hb : b.toNat < 2 ^ k.bits) :
     minmax isMax tieFirst k ftz a b = minmaxSpec isMax tieFirst k ftz a b := by
@@ -291,15 +292,17 @@ theorem minmax_eq (isMax tieFirst : Bool) {k : FKind} (hk : Fits k) (ftz : Bool)
   cases na : isNaN k a
   · cases nb : isNaN k b
     · simp only [Bool.false_eq_true, ite_false]
-      rw [cmpF_key hk ftz a b ha hb na nb]
-      generalize key k (fz32 k ftz a) = x
-      generalize key k (fz32 k ftz b) = y
-      rcases Nat.lt_trichotomy x.toNat y.toNat with h | h | h
-      · simp [Nat.compare_eq_lt.2 h, UInt64.lt_iff_toNat_lt, h, ← UInt64.toNat_inj,
-          Nat.ne_of_lt h, Nat.not_lt_of_gt h]
-      · simp [UInt64.lt_iff_toNat_lt, h, ← UInt64.toNat_inj]
-      · simp [Nat.compare_eq_gt.2 h, UInt64.lt_iff_toNat_lt, h, ← UInt64.toNat_inj,
-          Nat.ne_of_gt h, Nat.not_lt_of_gt h]
+      rw [cmpF_key hk ftz a b ha hb na nb, cmp_toNat_eq]
+      generalize key k (fz32 k ftz a) = x; generalize key k (fz32 k ftz b) = y
+      by_cases h1 : x < y
+      · simp [h1, show ¬ x = y from fun e => by subst e; exact Nat.lt_irrefl _ (UInt64.lt_iff_toNat_lt.1 h1),
+          show ¬ y < x from fun h2 => Nat.lt_asymm (UInt64.lt_iff_toNat_lt.1 h1) (UInt64.lt_iff_toNat_lt.1 h2)]
+      · by_cases h2 : x = y
+        · subst h2; simp [h1]
+        · have h3 : y < x := UInt64.lt_iff_toNat_lt.2 (by
+            have : ¬ x.toNat < y.toNat := fun h => h1 (UInt64.lt_iff_toNat_lt.2 h)
+            have : x.toNat ≠ y.toNat := fun h => h2 (UInt64.toNat_inj.1 h); omega)
+          simp [h1, h2, h3]
     · simp
   · simp
 
@@ -402,17 +405,9 @@ theorem fcmp_eq (p : FCmp) {k : FKind} (hk : Fits k) (ftz : Bool) (a b : UInt64)
       · cases p <;> simp [Nat.compare_eq_lt.2 h, Nat.compare_eq_gt.2 h, UInt64.lt_iff_toNat_lt,
           UInt64.le_iff_toNat_le, h, ← UInt64.toNat_inj, Nat.ne_of_gt h, Nat.not_lt_of_gt h,
           Nat.le_of_lt h, Nat.not_le_of_gt h]
-    · have : FloatSpec.unpack k (fz32 k ftz b) = .notANumber := by
-        have h := isNaN_eq hk _ hb'
-        rw [isNaN_fz32 hk ftz b hb, nb] at h
-        revert h; cases FloatSpec.unpack k (fz32 k ftz b) <;> simp [isNaNU]
-      rw [this]
+    · rw [unpack_eq_nan_of_isNaN hk ftz b hb nb]
       cases p <;> simp [compare_nan_left, compare_nan_right]
-  · have : FloatSpec.unpack k (fz32 k ftz a) = .notANumber := by
-      have h := isNaN_eq hk _ ha'
-      rw [isNaN_fz32 hk ftz a ha, na] at h
-      revert h; cases FloatSpec.unpack k (fz32 k ftz a) <;> simp [isNaNU]
-    rw [this]
+  · rw [unpack_eq_nan_of_isNaN hk ftz a ha na]
     cases p <;> simp [compare_nan_left, compare_nan_right]
 
 /-- `saturate`: NaN and every value `≤ 0` give `+0`, values above one give one, others are
@@ -446,13 +441,9 @@ theorem saturate_eq {k : FKind} (hk : Fits k) (ftz : Bool) (x : UInt64)
     have hlt : (key k (one k) < key k (fz32 k ftz x)) =
         (FloatSpec.unpack k (one k)).lt (FloatSpec.unpack k (fz32 k ftz x)) := by
       unfold UnpackedFloat.lt
-      rw [key_compare hk _ _ (one_ok k).1 hz (one_ok k).2 nz]
-      generalize key k (one k) = p
-      generalize key k (fz32 k ftz x) = q
-      rcases Nat.lt_trichotomy p.toNat q.toNat with h | h | h
-      · simp [Nat.compare_eq_lt.2 h, UInt64.lt_iff_toNat_lt, h]
-      · simp [UInt64.lt_iff_toNat_lt, h]
-      · simp [Nat.compare_eq_gt.2 h, UInt64.lt_iff_toNat_lt, Nat.not_lt_of_gt h]
+      rw [key_compare hk _ _ (one_ok k).1 hz (one_ok k).2 nz, cmp_toNat_eq]
+      by_cases h1 : key k (one k) < key k (fz32 k ftz x) <;> simp [h1]
+      split <;> decide
     simp only [hle, hlt]
   · simp
 
@@ -652,10 +643,7 @@ theorem zeroOf_eq {k : FKind} (hk : Fits k) (s : Sign) :
 theorem emin_neg (k : FKind) : emin k < 0 := by cases k <;> decide
 
 theorem pow_toNat (j : Nat) (hj : j < 64) : ((1 : UInt64) <<< j.toUInt64).toNat = 2 ^ j := by
-  simp only [UInt64.toNat_shiftLeft, Nat.toUInt64_eq, UInt64.toNat_ofNat', Nat.shiftLeft_eq,
-    UInt64.toNat_one]
-  rw [Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega), Nat.mod_eq_of_lt hj, Nat.one_mul,
-    Nat.mod_eq_of_lt (Nat.pow_lt_pow_right (by decide) hj)]
+  simpa using u64_shl_toNat 1 j hj (by simpa using Nat.pow_lt_pow_right (by decide) hj)
 
 /-- The integer part, dropped part and half unit the executable computes, as numbers. -/
 theorem int_parts (M : UInt64) (n : Nat) (hm : M.toNat < 2 ^ 53) :
@@ -664,17 +652,9 @@ theorem int_parts (M : UInt64) (n : Nat) (hm : M.toNat < 2 ^ 53) :
   by_cases h64 : n ≥ 64
   · have h1 : M.toNat < 2 ^ n :=
       Nat.lt_of_lt_of_le hm (Nat.pow_le_pow_right (by decide) (by omega))
-    simp only [h64, ite_true, Nat.div_eq_of_lt h1, Nat.mod_eq_of_lt h1, UInt64.toNat_zero]
-    exact ⟨trivial, trivial⟩
+    simp [h64, Nat.div_eq_of_lt h1, Nat.mod_eq_of_lt h1]
   · simp only [h64, ite_false]
-    have hp1 : (1 : UInt64) ≤ (1 : UInt64) <<< n.toUInt64 := by
-      rw [UInt64.le_iff_toNat_le, pow_toNat n (by omega)]; exact Nat.one_le_two_pow
-    refine ⟨?_, ?_⟩
-    · simp only [UInt64.toNat_shiftRight, Nat.toUInt64_eq, UInt64.toNat_ofNat',
-        Nat.shiftRight_eq_div_pow]
-      rw [Nat.mod_eq_of_lt (show n < 2 ^ 64 by omega), Nat.mod_eq_of_lt (show n < 64 by omega)]
-    · rw [UInt64.toNat_and, UInt64.toNat_sub_of_le _ _ hp1, pow_toNat n (by omega)]
-      simp [Nat.and_two_pow_sub_one_eq_mod]
+    exact ⟨u64_shr_toNat M n (by omega), u64_mask_toNat M n (by omega)⟩
 
 /-- The bit pattern of a zero. -/
 theorem zero_self {k : FKind} (hk : Fits k) (a : UInt64) (ha : a.toNat < 2 ^ k.bits)
@@ -716,101 +696,90 @@ theorem roundInt_tail {k : FKind} (s : Sign) (c up : Bool) (Iu : UInt64) (I : Na
     rw [h, hR]
     cases s <;> rfl
 
+private theorem upS_bits (mode : RMode) (ng : Bool) (s : Sign) (hng : ng = decide (s = .negative))
+    (M : UInt64) (n : Nat) (hm : M.toNat < 2 ^ 53) (hn : 0 < n) :
+    let Iu := if n ≥ 64 then 0 else M >>> n.toUInt64
+    let Ru := if n ≥ 64 then M else M &&& ((1 <<< n.toUInt64) - 1)
+    let Hu : UInt64 := if n ≥ 64 then 0xFFFFFFFFFFFFFFFF else 1 <<< (n - 1).toUInt64
+    (match mode with
+      | .trunc => false
+      | .floor => ng && Ru != 0
+      | .ceil => !ng && Ru != 0
+      | .rint => Ru > Hu || (Ru == Hu && Iu &&& 1 == 1)
+      | .away => Ru ≥ Hu) = upS mode s (M.toNat / 2 ^ n) (M.toNat % 2 ^ n) (2 ^ (n - 1)) := by
+  dsimp only
+  obtain ⟨hI, hR⟩ := int_parts M n hm
+  generalize (if n ≥ 64 then 0 else M >>> n.toUInt64) = Iu at hI ⊢
+  generalize (if n ≥ 64 then M else M &&& ((1 <<< n.toUInt64) - 1)) = Ru at hR ⊢
+  have hH : (if n ≥ 64 then (0xFFFFFFFFFFFFFFFF : UInt64) else 1 <<< (n - 1).toUInt64).toNat =
+      if n ≥ 64 then 2 ^ 64 - 1 else 2 ^ (n - 1) := by
+    split
+    · rfl
+    · exact pow_toNat _ (by omega)
+  generalize (if n ≥ 64 then (0xFFFFFFFFFFFFFFFF : UInt64) else 1 <<< (n - 1).toUInt64) = Hu at hH ⊢
+  have hcmp : (Ru.toNat < Hu.toNat ↔ M.toNat % 2 ^ n < 2 ^ (n - 1)) ∧
+      (Ru.toNat = Hu.toNat ↔ M.toNat % 2 ^ n = 2 ^ (n - 1)) := by
+    rw [hR, hH]; split
+    · have : 2 ^ 63 ≤ 2 ^ (n - 1) := Nat.pow_le_pow_right (by decide) (by omega)
+      have := Nat.mod_le M.toNat (2 ^ n); omega
+    · exact ⟨Iff.rfl, Iff.rfl⟩
+  have b1 : (Ru != 0) = decide (M.toNat % 2 ^ n ≠ 0) := by simp [bne, u64_eq_zero_iff, hR]
+  have b2 : decide (Ru > Hu) = decide (M.toNat % 2 ^ n > 2 ^ (n - 1)) := by
+    apply Bool.eq_iff_iff.2; simp only [decide_eq_true_eq, GT.gt, UInt64.lt_iff_toNat_lt]; omega
+  have b3 : (Ru == Hu) = decide (M.toNat % 2 ^ n = 2 ^ (n - 1)) := by
+    apply Bool.eq_iff_iff.2; simp only [beq_iff_eq, decide_eq_true_eq, ← UInt64.toNat_inj]; exact hcmp.2
+  have b4 : decide (Ru ≥ Hu) = decide (M.toNat % 2 ^ n ≥ 2 ^ (n - 1)) := by
+    apply Bool.eq_iff_iff.2; simp only [decide_eq_true_eq, GE.ge, UInt64.le_iff_toNat_le]; omega
+  have b5 : (Iu &&& 1 == 1) = decide (M.toNat / 2 ^ n % 2 = 1) := by
+    apply Bool.eq_iff_iff.2
+    simp only [beq_iff_eq, decide_eq_true_eq, ← UInt64.toNat_inj, UInt64.toNat_and,
+      UInt64.toNat_one, Nat.and_one_is_mod, hI]
+  cases mode <;> simp only [upS, hng, b1, b2, b3, b4, b5]
+
 theorem roundInt_eq (mode : RMode) {k : FKind} (hk : Fits k) (a : UInt64)
     (ha : a.toNat < 2 ^ k.bits) (hn : isNaN k a = false) (hi : isInf k a = false) :
     roundInt mode k a = roundIntS mode k a := by
   have hp := (bounds hk).2.2.1
   unfold roundInt roundIntS
-  rw [neg_eq hk a]
   rcases classify hk a ha with ⟨-, hn', -⟩ | ⟨-, -, hi', -⟩ | ⟨hu, -, -, hz, hm⟩ |
     ⟨m, e, h, hu, -, -, -, hm, he, hc, -⟩
   · rw [hn] at hn'; cases hn'
   · rw [hi] at hi'; cases hi'
-  · -- a zero: the integer part and the dropped part are zero
+  · -- a zero
     have ha0 := zero_self hk a ha hz
     have he : expo k a = emin k := by
       obtain ⟨-, hI, hA, -⟩ := fields hk a
       simp only [isZero, beq_iff_eq, ← UInt64.toNat_inj, hA, UInt64.toNat_zero] at hz
-      have hB := Nat.two_pow_pos (fmt k).mantissaBitsWithoutImplicit
       have : ((a &&& infBits k) >>> (prec k - 1).toUInt64).toNat = 0 := by
-        rw [UInt64.toNat_shiftRight, hI]
-        have : fE (fmt k) a.toNat * 2 ^ (fmt k).mantissaBitsWithoutImplicit = 0 := by omega
-        simp [this]
+        rw [UInt64.toNat_shiftRight, hI, show fE (fmt k) a.toNat * 2 ^ (fmt k).mantissaBitsWithoutImplicit = 0 by omega]
+        simp
       simp [expo, this]
-    rw [hu, he]
-    dsimp only
-    rw [← ha0, show mant k a = 0 from UInt64.toNat_inj.1 hm]
-    have := emin_neg k
+    rw [hu, he]; dsimp only
+    rw [show mant k a = 0 from UInt64.toNat_inj.1 hm]
+    have hneg := emin_neg k
     simp only [show (emin k ≥ 0) = False by simp; omega, ite_false]
-    generalize (-emin k).toNat = n
-    have hz := int_parts 0 n (by simp)
-    simp only [UInt64.toNat_zero, Nat.zero_div, Nat.zero_mod] at hz
-    generalize (if n ≥ 64 then 0 else (0 : UInt64) >>> n.toUInt64) = Iu at hz ⊢
-    generalize (if n ≥ 64 then 0 else (0 : UInt64) &&& (((1 : UInt64) <<< n.toUInt64) - 1)) = Ru
-      at hz ⊢
-    have hI : Iu = 0 := UInt64.toNat_inj.1 hz.1
-    have hR : Ru = 0 := UInt64.toNat_inj.1 hz.2
-    subst hI hR
-    have hH : (0 : UInt64) <
-        (if n ≥ 64 then (0xFFFFFFFFFFFFFFFF : UInt64) else 1 <<< (n - 1).toUInt64) := by
-      split
-      · decide
-      · rw [UInt64.lt_iff_toNat_lt, pow_toNat _ (by omega)]; exact Nat.two_pow_pos _
-    generalize (if n ≥ 64 then 0xFFFFFFFFFFFFFFFF else (1 : UInt64) <<< (n - 1).toUInt64) = Hu
-      at hH ⊢
-    have h2 : ¬ (0 : UInt64) ≥ Hu := fun h => by
-      rw [GE.ge, UInt64.le_iff_toNat_le] at h; rw [UInt64.lt_iff_toNat_lt] at hH; simp at h; omega
-    have h3 : ¬ Hu < 0 := fun h => by rw [UInt64.lt_iff_toNat_lt] at h; simp at h
-    cases mode <;> simp [h2, h3, GT.gt]
+    have hup := upS_bits mode (neg k a) (fS (fmt k) a.toNat) (neg_eq hk a) 0 (-emin k).toNat (by simp) (by omega)
+    dsimp only at hup
+    have hI0 : (if (-emin k).toNat ≥ 64 then (0 : UInt64) else 0 >>> (-emin k).toNat.toUInt64) = 0 :=
+      UInt64.toNat_inj.1 (by simp)
+    have hup0 : upS mode (fS (fmt k) a.toNat) 0 0 (2 ^ ((-emin k).toNat - 1)) = false := by
+      have := Nat.two_pow_pos ((-emin k).toNat - 1); cases mode <;> simp [upS] <;> try omega
+    rw [show (0 : UInt64).toNat = 0 from rfl, Nat.zero_div, Nat.zero_mod, hup0] at hup
+    cases mode <;> (dsimp only at hup ⊢; (try rw [hup]); rw [hI0, neg_eq hk a, ← ha0]; simp)
   · -- a finite value `m * 2 ^ e`
     have hm53 : m < 2 ^ 53 := canon_lt hp hc
-    rw [hu]
-    dsimp only
-    rw [he]
+    rw [hu]; dsimp only; rw [he]
     by_cases h0 : 0 ≤ e
     · simp only [show (e ≥ 0) = True by simp; omega, ite_true]
     simp only [show (e ≥ 0) = False by simp; omega, ite_false]
-    generalize (-e).toNat = n
-    obtain ⟨hI, hR⟩ := int_parts (mant k a) n (by omega)
-    rw [hm] at hI hR
-    generalize (if n ≥ 64 then 0 else mant k a >>> n.toUInt64) = Iu at hI ⊢
-    generalize (if n ≥ 64 then mant k a else mant k a &&& ((1 <<< n.toUInt64) - 1)) = Ru at hR ⊢
-    have hH : (if n ≥ 64 then 0xFFFFFFFFFFFFFFFF else (1 : UInt64) <<< (n - 1).toUInt64).toNat =
-        if n ≥ 64 then 2 ^ 64 - 1 else 2 ^ (n - 1) := by
-      split
-      · rfl
-      · exact pow_toNat _ (by omega)
-    have hbig : n ≥ 64 → m % 2 ^ n < 2 ^ (n - 1) := fun h => by
-      have : 2 ^ 63 ≤ 2 ^ (n - 1) := Nat.pow_le_pow_right (by decide) (by omega)
-      have := Nat.mod_le m (2 ^ n); omega
-    have hlt : Ru.toNat < (if n ≥ 64 then 2 ^ 64 - 1 else 2 ^ (n - 1)) ↔
-        m % 2 ^ n < 2 ^ (n - 1) := by
-      rw [hR]; split
-      · have := hbig (by assumption); have := Nat.mod_le m (2 ^ n); omega
-      · exact Iff.rfl
-    have heq : Ru.toNat = (if n ≥ 64 then 2 ^ 64 - 1 else 2 ^ (n - 1)) ↔
-        m % 2 ^ n = 2 ^ (n - 1) := by
-      rw [hR]; split
-      · have := hbig (by assumption); have := Nat.mod_le m (2 ^ n); omega
-      · exact Iff.rfl
-    generalize (if n ≥ 64 then 0xFFFFFFFFFFFFFFFF else (1 : UInt64) <<< (n - 1).toUInt64) = Hu
-      at hH ⊢
-    rw [← hH] at hlt heq
-    have b1 : (Ru != 0) = decide (m % 2 ^ n ≠ 0) := by
-      rw [Bool.eq_iff_iff, bne_iff_ne, ne_eq, decide_eq_true_iff, ← UInt64.toNat_inj, hR]; simp
-    have b2 : decide (Ru > Hu) = decide (m % 2 ^ n > 2 ^ (n - 1)) := by
-      rw [Bool.eq_iff_iff, decide_eq_true_iff, decide_eq_true_iff, GT.gt, UInt64.lt_iff_toNat_lt]
-      omega
-    have b3 : (Ru == Hu) = decide (m % 2 ^ n = 2 ^ (n - 1)) := by
-      rw [Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_iff, ← UInt64.toNat_inj]; exact heq
-    have b4 : decide (Ru ≥ Hu) = decide (m % 2 ^ n ≥ 2 ^ (n - 1)) := by
-      rw [Bool.eq_iff_iff, decide_eq_true_iff, decide_eq_true_iff, GE.ge, UInt64.le_iff_toNat_le]
-      omega
-    have b5 : (Iu &&& 1 == 1) = decide (m / 2 ^ n % 2 = 1) := by
-      rw [Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_iff, ← UInt64.toNat_inj, UInt64.toNat_and,
-        UInt64.toNat_one, Nat.and_one_is_mod, hI]
-    have hI53 : m / 2 ^ n < 2 ^ 53 := Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hm53
-    cases mode <;> simp only [upS, b1, b2, b3, b4, b5] <;> exact roundInt_tail _ _ _ Iu _ hI hI53
+    have hup := upS_bits mode (neg k a) (fS (fmt k) a.toNat) (neg_eq hk a) (mant k a) (-e).toNat (by omega) (by omega)
+    dsimp only at hup; rw [hm] at hup
+    cases mode <;> (
+      dsimp only [upS] at hup ⊢
+      try rw [hup]
+      rw [neg_eq hk a]
+      exact roundInt_tail _ _ _ _ _ (by rw [← hm]; exact (int_parts (mant k a) (-e).toNat (by omega)).1)
+        (Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hm53))
 
 /-- The value is an infinity. -/
 def isInfU : UnpackedFloat → Bool

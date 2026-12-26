@@ -250,9 +250,6 @@ def bump (xs : Array (String × Nat)) (k : String) (n : Nat) : Array (String × 
 
 def stat (k : String) (n : Nat := 1) : EM Unit := modify fun e => { e with stats := bump e.stats k n }
 
-def statGet (k : String) : EM Nat := do
-  return (((← get).stats.find? (·.1 == k)).map (·.2)).getD 0
-
 def newStamp : EM Nat := modifyGet fun e => (e.stamps, { e with stamps := e.stamps + 1 })
 
 def mark (why : String) : EM Unit := modify fun e => { e with incomplete := bump e.incomplete why 1 }
@@ -554,10 +551,6 @@ def leafKind : Ty → String × Nat
   | _ => ("p", 64)
 
 /-! ## The control-flow graph (`engine.FnInfo`) -/
-
-def isTermOp : IR.Op → Bool
-  | .br _ | .condbr .. | .switch .. | .ret _ | .unreachable => true
-  | _ => false
 
 def buildFn (f : Function) : FnInfo := Id.run do
   let mut defs : Std.HashMap String Instr := {}

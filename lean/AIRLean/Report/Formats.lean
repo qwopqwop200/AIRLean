@@ -1,4 +1,5 @@
 import AIRLean.JsonUtil
+import AIRLean.Rec.Sha256
 
 /-!
 # Pure Lean 4 Report Formatters (`AIRLean.Report.Formats`)
@@ -176,109 +177,11 @@ def oneLine (s : String) : String :=
 
 /-! ## Pure Lean 4 SHA-256 (for canonical 16-hex finding fingerprints) -/
 
-private def sha256K : Array UInt32 := #[
-  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
-]
-
-private def rotr32 (x : UInt32) (n : UInt32) : UInt32 :=
-  (x >>> n) ||| (x <<< (32 - n))
-
-private def sha256Compress (h : Array UInt32) (block : ByteArray) (off : Nat) : Array UInt32 := Id.run do
-  let mut w : Array UInt32 := Array.replicate 64 0
-  for i in [0:16] do
-    let b0 := (block.get! (off + i * 4)).toUInt32
-    let b1 := (block.get! (off + i * 4 + 1)).toUInt32
-    let b2 := (block.get! (off + i * 4 + 2)).toUInt32
-    let b3 := (block.get! (off + i * 4 + 3)).toUInt32
-    w := w.set! i ((b0 <<< 24) ||| (b1 <<< 16) ||| (b2 <<< 8) ||| b3)
-  for i in [16:64] do
-    let w15 := w[i - 15]!
-    let w2 := w[i - 2]!
-    let s0 := (rotr32 w15 7) ^^^ (rotr32 w15 18) ^^^ (w15 >>> 3)
-    let s1 := (rotr32 w2 17) ^^^ (rotr32 w2 19) ^^^ (w2 >>> 10)
-    w := w.set! i (w[i - 16]! + s0 + w[i - 7]! + s1)
-  let mut a := h[0]!
-  let mut b := h[1]!
-  let mut c := h[2]!
-  let mut d := h[3]!
-  let mut e := h[4]!
-  let mut f := h[5]!
-  let mut g := h[6]!
-  let mut hh := h[7]!
-  for i in [0:64] do
-    let s1 := (rotr32 e 6) ^^^ (rotr32 e 11) ^^^ (rotr32 e 25)
-    let ch := (e &&& f) ^^^ ((~~~e) &&& g)
-    let temp1 := hh + s1 + ch + sha256K[i]! + w[i]!
-    let s0 := (rotr32 a 2) ^^^ (rotr32 a 13) ^^^ (rotr32 a 22)
-    let maj := (a &&& b) ^^^ (a &&& c) ^^^ (b &&& c)
-    let temp2 := s0 + maj
-    hh := g
-    g := f
-    f := e
-    e := d + temp1
-    d := c
-    c := b
-    b := a
-    a := temp1 + temp2
-  return #[
-    h[0]! + a, h[1]! + b, h[2]! + c, h[3]! + d,
-    h[4]! + e, h[5]! + f, h[6]! + g, h[7]! + hh
-  ]
-
-private def hexDigitLower (n : Nat) : Char :=
-  match n % 16 with
-  | 0 => '0' | 1 => '1' | 2 => '2' | 3 => '3'
-  | 4 => '4' | 5 => '5' | 6 => '6' | 7 => '7'
-  | 8 => '8' | 9 => '9' | 10 => 'a' | 11 => 'b'
-  | 12 => 'c' | 13 => 'd' | 14 => 'e' | _ => 'f'
-
-private def u32ToHex (x : UInt32) : String :=
-  String.ofList [
-    hexDigitLower ((x >>> 28) &&& 0xF).toNat,
-    hexDigitLower ((x >>> 24) &&& 0xF).toNat,
-    hexDigitLower ((x >>> 20) &&& 0xF).toNat,
-    hexDigitLower ((x >>> 16) &&& 0xF).toNat,
-    hexDigitLower ((x >>> 12) &&& 0xF).toNat,
-    hexDigitLower ((x >>> 8) &&& 0xF).toNat,
-    hexDigitLower ((x >>> 4) &&& 0xF).toNat,
-    hexDigitLower (x &&& 0xF).toNat
-  ]
-
 /-- Pure Lean 4 SHA-256 hex digest of a UTF-8 string (64 lowercase hex chars). -/
-def sha256Hex (s : String) : String := Id.run do
-  let raw := s.toUTF8
-  let bitLen : UInt64 := (raw.size.toUInt64) * 8
-  let mut buf := raw.push 0x80
-  let rem := buf.size % 64
-  let padZeros := if rem ≤ 56 then 56 - rem else 120 - rem
-  for _ in [0:padZeros] do
-    buf := buf.push 0
-  for shift in [0:8] do
-    let sh := ((7 - shift) * 8).toUInt64
-    buf := buf.push ((bitLen >>> sh) &&& 0xFF).toUInt8
-  let mut h : Array UInt32 := #[
-    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
-  ]
-  let nBlocks := buf.size / 64
-  for bIdx in [0:nBlocks] do
-    h := sha256Compress h buf (bIdx * 64)
-  let mut out := ""
-  for i in [0:8] do
-    out := out ++ u32ToHex h[i]!
-  return out
+def sha256Hex (s : String) : String :=
+  AIRLean.Rec.Sha256.hex (AIRLean.Rec.Sha256.hash s.toUTF8)
 
 /-! ## List & string helpers -/
-
-private def sortStrings (xs : List String) : List String :=
-  xs.mergeSort (fun a b => a ≤ b)
 
 private def dedupSortedStrings : List String → List String
   | [] => []
@@ -287,15 +190,11 @@ private def dedupSortedStrings : List String → List String
     if x == y then dedupSortedStrings (y :: rest)
     else x :: dedupSortedStrings (y :: rest)
 
-private def uniqueSorted (xs : List String) : List String :=
-  dedupSortedStrings (sortStrings xs)
-
-private def indexOfAux (target : String) (idx : Nat) : List String → Nat
-  | [] => 0
-  | x :: xs => if x == target then idx else indexOfAux target (idx + 1) xs
+def uniqueSorted (xs : List String) : List String :=
+  dedupSortedStrings (xs.mergeSort (fun a b => a ≤ b))
 
 private def indexOf (xs : List String) (target : String) : Nat :=
-  indexOfAux target 0 xs
+  (xs.idxOf? target).getD 0
 
 private def hasSubstrChars (hay needle : List Char) : Bool :=
   match needle with
@@ -1015,61 +914,23 @@ def renderHtml (doc : Json) : String :=
 
 /-! ## Headline Theorems -/
 
-private theorem xmlEscapeChar_no_lt (c : Char) : '<' ∉ xmlEscapeChar c := by
-  unfold xmlEscapeChar
-  split
-  · decide
-  · split
-    · decide
-    · split
-      · decide
-      · split
-        · decide
-        · split
-          · decide
-          · split
-            · decide
-            · split
-              · decide
-              · split
-                · decide
-                · split
-                  · decide
-                  · intro hMem
-                    simp only [List.mem_singleton] at hMem
-                    subst hMem
-                    contradiction
+private theorem flatMap_escape_not_mem (f : Char → List Char) (bad : Char)
+    (hf : ∀ c, bad ∉ f c) (s : String) : bad ∉ (String.ofList (s.toList.flatMap f)).toList := by
+  rw [String.toList_ofList, List.mem_flatMap]
+  rintro ⟨c, _, hc⟩
+  exact hf c hc
 
 /-- XML escaping never leaves a raw `<` character in its output. -/
-theorem xmlEscape_no_raw_lt (s : String) : '<' ∉ (xmlEscape s).toList := by
-  unfold xmlEscape
-  rw [String.toList_ofList, List.mem_flatMap]
-  rintro ⟨c, _, hc⟩
-  exact xmlEscapeChar_no_lt c hc
-
-private theorem htmlEscapeChar_no_lt (c : Char) : '<' ∉ htmlEscapeChar c := by
-  unfold htmlEscapeChar
-  split
-  · decide
-  · split
-    · decide
-    · split
-      · decide
-      · split
-        · decide
-        · split
-          · decide
-          · intro hMem
-            simp only [List.mem_singleton] at hMem
-            subst hMem
-            contradiction
+theorem xmlEscape_no_raw_lt (s : String) : '<' ∉ (xmlEscape s).toList :=
+  flatMap_escape_not_mem xmlEscapeChar '<' (fun c => by
+    unfold xmlEscapeChar
+    (repeat' split) <;> first | decide | (intro h; simp only [List.mem_singleton] at h; subst h; contradiction)) s
 
 /-- HTML escaping never leaves a raw `<` character in its output. -/
-theorem htmlEscape_no_raw_lt (s : String) : '<' ∉ (htmlEscape s).toList := by
-  unfold htmlEscape
-  rw [String.toList_ofList, List.mem_flatMap]
-  rintro ⟨c, _, hc⟩
-  exact htmlEscapeChar_no_lt c hc
+theorem htmlEscape_no_raw_lt (s : String) : '<' ∉ (htmlEscape s).toList :=
+  flatMap_escape_not_mem htmlEscapeChar '<' (fun c => by
+    unfold htmlEscapeChar
+    (repeat' split) <;> first | decide | (intro h; simp only [List.mem_singleton] at h; subst h; contradiction)) s
 
 /-- `DEFINITE` findings always map to SARIF level `"error"`. -/
 theorem sarifLevel_definite_is_error :
@@ -1083,33 +944,13 @@ theorem sarifLevel_confirmed_is_error :
 
 /-- Every rendered SARIF document declares SARIF schema version `"2.1.0"`. -/
 theorem sarif_version_210 (doc : Json) :
-    (renderSarif doc).getObjVal? "version" = .ok (.str "2.1.0") := by
-  unfold renderSarif
-  rfl
-
-private theorem githubEscapeChar_no_nl (prop : Bool) (c : Char) : '\n' ∉ githubEscapeChar prop c := by
-  unfold githubEscapeChar
-  split
-  · decide
-  · split
-    · decide
-    · split
-      · decide
-      · split
-        · decide
-        · split
-          · decide
-          · intro hMem
-            simp only [List.mem_singleton] at hMem
-            subst hMem
-            contradiction
+    (renderSarif doc).getObjVal? "version" = .ok (.str "2.1.0") := rfl
 
 /-- GitHub Actions workflow escaping never leaves a raw newline `\n` in its output. -/
 theorem githubEscape_no_newline (s : String) (prop : Bool) :
-    '\n' ∉ (githubEscape s prop).toList := by
-  unfold githubEscape
-  rw [String.toList_ofList, List.mem_flatMap]
-  rintro ⟨c, _, hc⟩
-  exact githubEscapeChar_no_nl prop c hc
+    '\n' ∉ (githubEscape s prop).toList :=
+  flatMap_escape_not_mem (githubEscapeChar prop) '\n' (fun c => by
+    unfold githubEscapeChar
+    (repeat' split) <;> first | decide | (intro h; simp only [List.mem_singleton] at h; subst h; contradiction)) s
 
 end AIRLean.Report.Formats

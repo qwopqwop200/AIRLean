@@ -2,6 +2,7 @@ import AIRLean.Taint.TaintNIFull
 import AIRLean.Sem.MonitorSound
 import AIRLean.Sem.Concrete
 import AIRLean.Sem.Mem
+import AIRLean.Sem.ProofUtil
 import AIRLean.IR.CFG
 
 /-!
@@ -32,7 +33,7 @@ from `Eval.step` / `Eval.run` into `TaintNIFull.step` / `TaintNIFull.Reach` (`ev
 -/
 
 namespace AIRLean.Sem.EvalModel
-open AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval AIRLean.Sem.Shadow
+open AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval AIRLean.Sem.Shadow AIRLean.Sem.ProofUtil
 
 /-! ## Byte encoding and decoding through `Layout` -/
 
@@ -64,24 +65,11 @@ def unpackBytePair : Val → UInt8 × UInt8
 private theorem unpackBytePair_pack (p : UInt8 × UInt8) :
     unpackBytePair (packBytePair p) = p := by
   rcases p with ⟨d, s⟩
-  unfold unpackBytePair packBytePair
-  dsimp only
-  have hd : d.toNat < 256 := d.toNat_lt
-  have hs : s.toNat < 256 := s.toNat_lt
-  have hsum : (d.toUInt64 + s.toUInt64 * 256).toNat = d.toNat + s.toNat * 256 := by
-    simp only [UInt64.toNat_add, UInt64.toNat_mul, UInt8.toNat_toUInt64]
-    change (d.toNat + s.toNat * 256 % 2 ^ 64) % 2 ^ 64 = d.toNat + s.toNat * 256
-    omega
-  change ((d.toUInt64 + s.toUInt64 * 256).toUInt8, ((d.toUInt64 + s.toUInt64 * 256) / 256).toUInt8) = (d, s)
-  apply Prod.ext
-  · apply UInt8.toNat_inj.mp
-    rw [UInt64.toNat_toUInt8, hsum]
-    change (d.toNat + s.toNat * 256) % 256 = d.toNat
-    omega
-  · apply UInt8.toNat_inj.mp
-    rw [UInt64.toNat_toUInt8, UInt64.toNat_div, hsum]
-    change (d.toNat + s.toNat * 256) / 256 % 256 = s.toNat
-    omega
+  have hd : d.toNat < 256 := d.toNat_lt; have hs : s.toNat < 256 := s.toNat_lt
+  have h256 : (256 : UInt64).toNat = 256 := rfl
+  simp only [unpackBytePair, packBytePair, Prod.mk.injEq]
+  constructor <;> (apply UInt8.toNat_inj.mp; simp only [UInt64.toNat_toUInt8, UInt64.toNat_div,
+    UInt64.toNat_add, UInt64.toNat_mul, UInt8.toNat_toUInt64, h256]; omega)
 
 /-- Encode `v` as `n` `(data, state)` byte pairs.
 An `n`-element packed byte-pair aggregate unpacks losslessly element-by-element;
@@ -182,40 +170,6 @@ def FitsRead (L : Layout) : Nat → Ty → Nat → Prop
     | t'@(.int _) | t'@(.float _) | t'@(.ptr _ _) => leafSize t' ≤ n
     | _ => True
 
-private theorem list_mapM_congr {α β : Type} {f g : α → R β} :
-    ∀ (l : List α), (∀ x ∈ l, f x = g x) → l.mapM f = l.mapM g
-  | [], _ => rfl
-  | x :: l, h => by
-    simp only [List.mapM_cons, h x (by simp)]
-    rw [list_mapM_congr l (fun y hy => h y (List.mem_cons_of_mem _ hy))]
-
-private theorem array_mapM_congr {α β : Type} {f g : α → R β} (xs : Array α)
-    (h : ∀ x ∈ xs.toList, f x = g x) : xs.mapM f = xs.mapM g := by
-  have hl := list_mapM_congr xs.toList h
-  simpa [Array.mapM_eq_mapM_toList] using congrArg (Functor.map List.toArray) hl
-
-private theorem anyEq_congr_iff (s₁ s₂ : ByteArray) (o₁ o₂ : Nat) (c : UInt8) :
-    ∀ (m : Nat), (∀ j < m, (s₁.get! (o₁ + j) == c) = (s₂.get! (o₂ + j) == c)) →
-      anyEq s₁ o₁ c m = anyEq s₂ o₂ c m
-  | 0, _ => rfl
-  | m + 1, h => by
-    simp only [anyEq]
-    have h0 := h 0 (by omega); simp only [Nat.add_zero] at h0
-    rw [h0, anyEq_congr_iff s₁ s₂ (o₁ + 1) (o₂ + 1) c m (fun j hj => by
-      have := h (j + 1) (by omega)
-      rwa [show o₁ + (j + 1) = o₁ + 1 + j by omega, show o₂ + (j + 1) = o₂ + 1 + j by omega] at this)]
-
-private theorem anyEq_false_get (s : ByteArray) (o : Nat) (c : UInt8) :
-    ∀ (m : Nat), anyEq s o c m = false → ∀ j < m, s.get! (o + j) ≠ c
-  | 0, _, _, hj => by omega
-  | m + 1, h, j, hj => by
-    simp only [anyEq, Bool.or_eq_false_iff, beq_eq_false_iff_ne] at h
-    cases j with
-    | zero => simpa using h.1
-    | succ j =>
-      have := anyEq_false_get s (o + 1) c m h.2 j (by omega)
-      rwa [show o + 1 + j = o + (j + 1) by omega] at this
-
 private theorem anyPtrFrag_congr (s s' : ByteArray) (o o' n : Nat)
     (h : ∀ j, j < n → s.get! (o + j) = s'.get! (o' + j)) :
     anyPtrFrag s o n = anyPtrFrag s' o' n := by
@@ -226,8 +180,7 @@ private theorem anyPtrFrag_congr (s s' : ByteArray) (o o' n : Nat)
     have h0 := h 0 (by omega); simp at h0
     rw [h0, ih (o + 1) (o' + 1) fun j hj => by
       have := h (j + 1) (by omega)
-      rwa [show o + (j + 1) = o + 1 + j by omega,
-        show o' + (j + 1) = o' + 1 + j by omega] at this]
+      rwa [show o + (j + 1) = o + 1 + j by omega, show o' + (j + 1) = o' + 1 + j by omega] at this]
 
 private theorem readF_congr (L : Layout) (d₁ s₁ d₂ s₂ : ByteArray) :
     ∀ (fuel : Nat) (t : Ty) (o₁ o₂ n : Nat),
@@ -238,8 +191,23 @@ private theorem readF_congr (L : Layout) (d₁ s₁ d₂ s₂ : ByteArray) :
       L.readF fuel t d₁ s₁ o₁ = L.readF fuel t d₂ s₂ o₂
   | 0, _, _, _, _, _, _ => rfl
   | fuel + 1, t, o₁, o₂, n, hbyte, hfit => by
-    unfold Layout.readF
-    unfold FitsRead at hfit
+    unfold Layout.readF; unfold FitsRead at hfit
+    have hshift : ∀ off k, off + k ≤ n → ∀ j < k,
+        d₁.get! (o₁ + off + j) = d₂.get! (o₂ + off + j) ∧ s₁.get! (o₁ + off + j) = s₂.get! (o₂ + off + j) :=
+      fun off _ hle j hj => by have := hbyte (off + j) (by omega); rwa [← Nat.add_assoc, ← Nat.add_assoc] at this
+    have hrange : ∀ (ctor : Array Val → Val) (k : Nat) (e : Ty) (stride : Info → Nat),
+        (∀ info, L.info e = .ok info → ∀ i < k, i * stride info ≤ n ∧ FitsRead L fuel e (n - i * stride info)) →
+        (do let info ← L.info e; let es ← (Array.range k).mapM fun i => L.readF fuel e d₁ s₁ (o₁ + i * stride info); pure (ctor es)) =
+        (do let info ← L.info e; let es ← (Array.range k).mapM fun i => L.readF fuel e d₂ s₂ (o₂ + i * stride info); pure (ctor es)) := by
+      intro ctor k e stride hf
+      cases hi : L.info e with
+      | error _ => rfl
+      | ok info =>
+        simp only [bind, Except.bind]
+        congr 1
+        exact array_mapM_congr _ _ (Array.range k) fun i hmem => by
+          obtain ⟨hle, hfe⟩ := hf info hi i (by simpa using hmem)
+          exact readF_congr L d₁ s₁ d₂ s₂ fuel e _ _ (n - i * stride info) (hshift _ _ (by omega)) hfe
     cases hrt : L.resolve t with
     | vec k e =>
       rw [hrt] at hfit; dsimp only at hfit ⊢
@@ -247,133 +215,61 @@ private theorem readF_congr (L : Layout) (d₁ s₁ d₂ s₂ : ByteArray) :
       | int w =>
         rw [hre] at hfit
         cases w with
-        | zero =>
-          cases hi : L.info e with
-          | error _ => rfl
-          | ok info =>
-            simp only [bind, Except.bind]
-            congr 1
-            refine array_mapM_congr (Array.range k) fun i hmem => ?_
-            have hik : i < k := by simpa using hmem
-            obtain ⟨hle, hfe⟩ := hfit info hi i hik
-            exact readF_congr L d₁ s₁ d₂ s₂ fuel e (o₁ + i * info.size) (o₂ + i * info.size)
-              (n - i * info.size) (fun j hj => by
-                have := hbyte (i * info.size + j) (by omega)
-                rwa [← Nat.add_assoc, ← Nat.add_assoc] at this) hfe
+        | zero => exact hrange Val.vec k e Info.size hfit
         | succ w =>
           cases w with
           | zero =>
-            have h1 : (0 : Nat) + 1 = 1 := rfl
-            simp only [h1] at hfit ⊢
+            simp only [Nat.zero_add] at hfit ⊢
             congr 1; congr 1
-            apply Array.ext
-            · simp
-            · intro i h1 h2
-              simp only [Array.getElem_map, Array.getElem_range]
-              have hij : i / 8 < n := by
-                have hk : i < k := by simpa using h1
-                omega
-              obtain ⟨hd, hs⟩ := hbyte (i / 8) hij
-              rw [hd, hs]
-          | succ w =>
-            cases hi : L.info e with
-            | error _ => rfl
-            | ok info =>
-              simp only [bind, Except.bind]
-              congr 1
-              refine array_mapM_congr (Array.range k) fun i hmem => ?_
-              have hik : i < k := by simpa using hmem
-              obtain ⟨hle, hfe⟩ := hfit info hi i hik
-              exact readF_congr L d₁ s₁ d₂ s₂ fuel e (o₁ + i * info.size) (o₂ + i * info.size)
-                (n - i * info.size) (fun j hj => by
-                  have := hbyte (i * info.size + j) (by omega)
-                  rwa [← Nat.add_assoc, ← Nat.add_assoc] at this) hfe
-      | _ =>
-        rw [hre] at hfit; dsimp only at hfit ⊢
-        cases hi : L.info e with
-        | error _ => rfl
-        | ok info =>
-          simp only [bind, Except.bind]
-          congr 1
-          refine array_mapM_congr (Array.range k) fun i hmem => ?_
-          have hik : i < k := by simpa using hmem
-          obtain ⟨hle, hfe⟩ := hfit info hi i hik
-          exact readF_congr L d₁ s₁ d₂ s₂ fuel e (o₁ + i * info.size) (o₂ + i * info.size)
-            (n - i * info.size) (fun j hj => by
-              have := hbyte (i * info.size + j) (by omega)
-              rwa [← Nat.add_assoc, ← Nat.add_assoc] at this) hfe
+            refine Array.ext (by simp) fun i h1 _ => ?_
+            simp only [Array.getElem_map, Array.getElem_range]
+            have hk : i < k := by simpa using h1
+            obtain ⟨hd, hs⟩ := hbyte (i / 8) (by omega); rw [hd, hs]
+          | succ _ => exact hrange Val.vec k e Info.size hfit
+      | _ => rw [hre] at hfit; exact hrange Val.vec k e Info.size hfit
     | arr k e =>
-      rw [hrt] at hfit; dsimp only at hfit ⊢
-      cases hi : L.info e with
-      | error _ => rfl
-      | ok info =>
-        simp only [bind, Except.bind]
-        congr 1
-        refine array_mapM_congr (Array.range k) fun i hmem => ?_
-        have hik : i < k := by simpa using hmem
-        obtain ⟨hle, hfe⟩ := hfit info hi i hik
-        exact readF_congr L d₁ s₁ d₂ s₂ fuel e (o₁ + i * info.alloc) (o₂ + i * info.alloc)
-          (n - i * info.alloc) (fun j hj => by
-            have := hbyte (i * info.alloc + j) (by omega)
-            rwa [← Nat.add_assoc, ← Nat.add_assoc] at this) hfe
+      rw [hrt] at hfit; dsimp only at hfit ⊢; exact hrange Val.agg k e Info.alloc hfit
     | struct fs packed =>
       rw [hrt] at hfit; dsimp only at hfit ⊢
       cases ho : L.fieldOffsets fs packed with
       | error _ => rfl
       | ok offs =>
-        simp only [bind, Except.bind]
-        congr 1
-        refine list_mapM_congr (fs.zip offs) fun p hp => ?_
-        obtain ⟨hle, hfp⟩ := hfit offs ho p hp
-        exact readF_congr L d₁ s₁ d₂ s₂ fuel p.1 (o₁ + p.2) (o₂ + p.2) (n - p.2) (fun j hj => by
-          have := hbyte (p.2 + j) (by omega)
-          rwa [← Nat.add_assoc, ← Nat.add_assoc] at this) hfp
+        simp only [bind, Except.bind]; congr 1
+        exact list_mapM_congr _ _ (fs.zip offs) fun p hp =>
+          let ⟨hle, hfp⟩ := hfit offs ho p hp
+          readF_congr L d₁ s₁ d₂ s₂ fuel p.1 _ _ (n - p.2) (hshift _ _ (by omega)) hfp
     | int w =>
       rw [hrt] at hfit; dsimp only at hfit ⊢
       have hp := anyEq_congr s₁ s₂ o₁ o₂ stPoison (leafSize (.int w)) (fun j hj => (hbyte j (by omega)).2)
       have hu := anyEq_congr s₁ s₂ o₁ o₂ stUndef (leafSize (.int w)) (fun j hj => (hbyte j (by omega)).2)
       rw [hp, hu]
-      cases anyEq s₂ o₂ stPoison (leafSize (.int w))
-      · cases anyEq s₂ o₂ stUndef (leafSize (.int w))
-        · simp only [Bool.false_eq_true, ite_false, readLeaf]
-          have hbyte_data : ∀ j < (w + 7) / 8, d₁.get! (o₁ + j) = d₂.get! (o₂ + j) := fun j hj =>
-            (hbyte j (by simp [leafSize] at hfit; omega)).1
-          by_cases hw64 : w ≤ 64
-          · simp only [hw64, ite_true]
-            rw [getLE_congr d₁ d₂ o₁ o₂ ((w + 7) / 8) hbyte_data]
-          · simp only [hw64, ite_false]
-            by_cases hw128 : w ≤ 128
-            · simp only [hw128, ite_true]
-              have hlo : getLE d₁ o₁ 8 = getLE d₂ o₂ 8 :=
-                getLE_congr d₁ d₂ o₁ o₂ 8 fun j hj => hbyte_data j (by omega)
-              have hhi : getLE d₁ (o₁ + 8) ((w + 7) / 8 - 8) = getLE d₂ (o₂ + 8) ((w + 7) / 8 - 8) :=
-                getLE_congr d₁ d₂ (o₁ + 8) (o₂ + 8) ((w + 7) / 8 - 8) fun j hj => by
-                  have := hbyte_data (8 + j) (by omega)
-                  rwa [← Nat.add_assoc, ← Nat.add_assoc] at this
-              rw [hlo, hhi]
-            · simp only [hw128, ite_false]
-        · simp only [ite_true]
+      cases anyEq s₂ o₂ stPoison (leafSize (.int w)) <;> cases anyEq s₂ o₂ stUndef (leafSize (.int w))
+      · simp only [Bool.false_eq_true, ite_false, readLeaf]
+        have hd : ∀ j < (w + 7) / 8, d₁.get! (o₁ + j) = d₂.get! (o₂ + j) := fun j hj =>
+          (hbyte j (by simp [leafSize] at hfit; omega)).1
+        by_cases hw64 : w ≤ 64
+        · simp only [hw64, ite_true]; rw [getLE_congr d₁ d₂ o₁ o₂ _ hd]
+        · by_cases hw128 : w ≤ 128
+          · have hlo := getLE_congr d₁ d₂ o₁ o₂ 8 fun j hj => hd j (by omega)
+            have hhi := getLE_congr d₁ d₂ (o₁ + 8) (o₂ + 8) ((w + 7) / 8 - 8) fun j hj =>
+              (hshift 8 ((w + 7) / 8 - 8) (by simp [leafSize] at hfit; omega) j hj).1
+            simp only [hw64, hw128, ite_false, ite_true, hlo, hhi]
+          · simp only [hw64, hw128, ite_false]
+      · simp only [ite_true]
+      · simp only [ite_true]
       · simp only [ite_true]
     | float k =>
       rw [hrt] at hfit; dsimp only at hfit ⊢
       have hp := anyEq_congr s₁ s₂ o₁ o₂ stPoison (leafSize (.float k)) (fun j hj => (hbyte j (by omega)).2)
       have hu := anyEq_congr s₁ s₂ o₁ o₂ stUndef (leafSize (.float k)) (fun j hj => (hbyte j (by omega)).2)
-      rw [hp, hu]
-      cases anyEq s₂ o₂ stPoison (leafSize (.float k))
-      · cases anyEq s₂ o₂ stUndef (leafSize (.float k))
-        · simp only [Bool.false_eq_true, ite_false, readLeaf]
-          have hd : getLE d₁ o₁ (k.bits / 8) = getLE d₂ o₂ (k.bits / 8) :=
-            getLE_congr d₁ d₂ o₁ o₂ (k.bits / 8) fun j hj => (hbyte j (by simp [leafSize] at hfit; omega)).1
-          rw [hd]
-        · rfl
-      · rfl
+      have hd := getLE_congr d₁ d₂ o₁ o₂ (k.bits / 8) fun j hj => (hbyte j (by simp [leafSize] at hfit; omega)).1
+      simp only [hp, hu, readLeaf, hd]
     | ptr pt sp =>
       rw [hrt] at hfit; dsimp only at hfit ⊢
       have hfit8 : 8 ≤ n := by simpa [leafSize] using hfit
       have hp := anyEq_congr s₁ s₂ o₁ o₂ stPoison (leafSize (.ptr pt sp)) (fun j hj => (hbyte j (by omega)).2)
       have hu := anyEq_congr s₁ s₂ o₁ o₂ stUndef (leafSize (.ptr pt sp)) (fun j hj => (hbyte j (by omega)).2)
-      have hd : getLE d₁ o₁ 8 = getLE d₂ o₂ 8 :=
-        getLE_congr d₁ d₂ o₁ o₂ 8 fun j hj => (hbyte j (by omega)).1
+      have hd := getLE_congr d₁ d₂ o₁ o₂ 8 fun j hj => (hbyte j (by omega)).1
       have hpf : ptrFragOk d₁ s₁ o₁ = ptrFragOk d₂ s₂ o₂ := by
         unfold ptrFragOk
         rw [anyPtrFrag_congr s₁ s₂ o₁ o₂ 8 (fun j hj => (hbyte j (by omega)).2), hd,
@@ -676,6 +572,16 @@ private theorem gep_allocOf {L : Layout} {src : Ty} {b : Val} {idx : Array Val} 
         subst h
         exact .inl rfl
 
+private theorem pcast_addrspacecast_ok {dst : Ty} {x v : Val}
+    (h : Concrete.pcast .addrspacecast (Eval.laneOf dst) x = .ok v) :
+    ∃ as p as', x = .ptr as p ∧ v = .ptr as' p := by
+  cases x with
+  | ptr as p =>
+    cases hld : Eval.laneOf dst with
+    | ptr _ _ => simp only [Concrete.pcast, hld, pure, Except.pure, Except.ok.injEq] at h; exact ⟨as, p, _, rfl, h.symm⟩
+    | _ => simp [Concrete.pcast, Concrete.unsup, hld] at h
+  | _ => cases hld : Eval.laneOf dst <;> simp [Concrete.pcast, Concrete.unsup, hld] at h
+
 private theorem addrspacecast_allocOf {dst : Ty} {x v : Val}
     (h : Eval.lift1 (fun u => match u with
       | .poison _ => pure (.poison (Eval.laneOf dst))
@@ -684,47 +590,26 @@ private theorem addrspacecast_allocOf {dst : Ty} {x v : Val}
   cases x with
   | vec es =>
     simp only [Eval.lift1, Functor.map, Except.map] at h
-    split at h
-    · cases h
-    · cases h; left; rfl
-  | poison _ =>
-    simp only [Eval.lift1, pure, Except.pure, Except.ok.injEq] at h
-    subst h; left; rfl
+    split at h; · cases h
+    cases h; exact .inl rfl
+  | poison _ => simp only [Eval.lift1, pure, Except.pure, Except.ok.injEq] at h; cases h; exact .inl rfl
   | undef t =>
     simp only [Eval.lift1, Eval.choose] at h
+    obtain ⟨_, _, _, h1, rfl⟩ := pcast_addrspacecast_ok h
     cases t with
-    | ptr pt as =>
-      simp only [Eval.zeroLeaf, Option.getD_some, Concrete.pcast] at h
-      cases hld : Eval.laneOf dst with
-      | ptr _ as' =>
-        rw [hld] at h
-        simp only [pure, Except.pure, Except.ok.injEq] at h
-        subst h; left; simp [evalAddr, Ptr.null]
-      | _ => rw [hld] at h; simp [Concrete.unsup] at h
-    | int w =>
-      simp only [Eval.zeroLeaf] at h
-      split at h <;> try split at h
-      all_goals
-        simp only [Option.getD_some, Option.getD_none, Concrete.pcast] at h
-        cases hld : Eval.laneOf dst <;> rw [hld] at h <;> simp [Concrete.unsup] at h
-    | _ =>
-      simp only [Eval.zeroLeaf, Option.getD_some, Option.getD_none, Concrete.pcast] at h
-      cases hld : Eval.laneOf dst <;> rw [hld] at h <;> simp [Concrete.unsup] at h
-  | ptr as p =>
-    simp only [Eval.lift1, Eval.choose, Concrete.pcast] at h
-    cases hld : Eval.laneOf dst with
-    | ptr _ as' =>
-      rw [hld] at h
-      simp only [pure, Except.pure, Except.ok.injEq] at h
-      subst h; right; simp [evalAddr]
-    | _ => rw [hld] at h; simp [Concrete.unsup] at h
+    | ptr _ _ => simp only [Eval.zeroLeaf, Option.getD_some, Val.ptr.injEq] at h1; rcases h1 with ⟨_, rfl⟩; exact .inl (by simp [evalAddr, Ptr.null])
+    | int _ => simp only [Eval.zeroLeaf] at h1; split at h1 <;> (try split at h1) <;> simp at h1
+    | _ => simp [Eval.zeroLeaf] at h1
+  | ptr _ _ =>
+    simp only [Eval.lift1, Eval.choose] at h
+    obtain ⟨_, _, _, h1, rfl⟩ := pcast_addrspacecast_ok h
+    cases h1; exact .inr (by simp [evalAddr])
   | agg es =>
-    obtain ⟨es', heq⟩ := Eval.choose_agg es
-    simp only [Eval.lift1, heq, Concrete.pcast] at h
-    cases hld : Eval.laneOf dst <;> rw [hld] at h <;> simp [Concrete.unsup] at h
+    obtain ⟨_, heq⟩ := Eval.choose_agg es; simp only [Eval.lift1, heq] at h
+    obtain ⟨_, _, _, h1, _⟩ := pcast_addrspacecast_ok h; cases h1
   | _ =>
-    simp only [Eval.lift1, Eval.choose, Concrete.pcast] at h
-    cases hld : Eval.laneOf dst <;> rw [hld] at h <;> simp [Concrete.unsup] at h
+    simp only [Eval.lift1, Eval.choose] at h
+    obtain ⟨_, _, _, h1, _⟩ := pcast_addrspacecast_ok h; cases h1
 
 /-- `evalSem` satisfies `TaintNIFull.SemOK`: encoded byte length is always `n`, and GEP,
 ptr-to-ptr `bitcast`, `addrspacecast` and `select` preserve pointer provenance. -/
@@ -733,173 +618,105 @@ theorem evalSem_ok (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (sizes : Nat → 
   enc_len := encBytes_length L
   prov_sound := by
     intro k is vs r hp hs
+    simp only [evalSem] at hp hs
+    have hdet_of : ∀ (hu : isUndet k vs = false),
+        ∃ v, evalOpDet L ftz ctx k vs = .ok v ∧ r = some v := fun hu => by
+      cases hdet : evalOpDet L ftz ctx k vs with
+      | error _ => rw [hdet] at hs; cases hs
+      | ok v => rw [hdet, hu] at hs; simp only [Bool.false_eq_true, ite_false, Except.ok.injEq] at hs; exact ⟨v, rfl, hs.symm⟩
     cases k with
     | gep srcTy fl pz ap =>
-      simp only [evalSem, evalProv] at hp hs
-      split at hp
+      simp only [evalProv] at hp; split at hp
       · next hc =>
         simp only [Option.some.injEq] at hp; subst hp
         simp only [Bool.and_eq_true, Bool.not_eq_true', Option.isNone_iff_eq_none] at hc
         obtain ⟨rfl, hpz⟩ := hc
-        cases hdet : evalOpDet L ftz ctx (.gep srcTy fl pz false) vs with
-        | error _ => rw [hdet] at hs; cases hs
-        | ok v =>
-          rw [hdet] at hs
-          simp only [isUndet, Bool.false_eq_true, ite_false, Except.ok.injEq] at hs
-          subst hs
-          refine ⟨v, rfl, ?_⟩
-          cases vs with
-          | nil => simp [evalOpDet] at hdet
-          | cons b rest =>
-            simp only [evalOpDet] at hdet
-            split at hdet
-            · cases hdet
-            · split at hdet
-              · simp only [pure, Except.pure, Except.ok.injEq] at hdet
-                subst hdet
-                left; simp [TaintNIFull.Sem.allocOf, evalSem, hpz]
-              · cases b with
-                | undef _ =>
-                  dsimp only at hdet
-                  split at hdet
-                  · rcases gep_allocOf hdet with hnone | heq
-                    · left; simp [TaintNIFull.Sem.allocOf, evalSem, hnone]
-                    · right; exact ⟨0, by simp, _, rfl, heq⟩
-                  · simp only [pure, Except.pure, Except.ok.injEq] at hdet
-                    subst hdet
-                    left; simp [TaintNIFull.Sem.allocOf, evalSem, evalAddr_undefOf_none hpz]
-                | _ =>
-                  dsimp only at hdet
-                  rcases gep_allocOf hdet with hnone | heq
-                  · left; simp [TaintNIFull.Sem.allocOf, evalSem, hnone]
-                  · right; exact ⟨0, by simp, _, rfl, heq⟩
+        obtain ⟨v, hdet, rfl⟩ := hdet_of rfl
+        refine ⟨v, rfl, ?_⟩
+        cases vs with
+        | nil => simp [evalOpDet] at hdet
+        | cons b rest =>
+          simp only [evalOpDet] at hdet
+          split at hdet; · cases hdet
+          split at hdet
+          · simp only [pure, Except.pure, Except.ok.injEq] at hdet; subst hdet
+            exact .inl (by simp [TaintNIFull.Sem.allocOf, evalSem, hpz])
+          · cases b with
+            | undef _ =>
+              dsimp only at hdet; split at hdet
+              · exact (gep_allocOf hdet).imp (by simp [TaintNIFull.Sem.allocOf, evalSem]) (fun h => ⟨0, by simp, _, rfl, h⟩)
+              · simp only [pure, Except.pure, Except.ok.injEq] at hdet; subst hdet
+                exact .inl (by simp [TaintNIFull.Sem.allocOf, evalSem, evalAddr_undefOf_none hpz])
+            | _ =>
+              dsimp only at hdet
+              exact (gep_allocOf hdet).imp (by simp [TaintNIFull.Sem.allocOf, evalSem]) (fun h => ⟨0, by simp, _, rfl, h⟩)
       · cases hp
     | cast op fl src dst pz ap =>
-      simp only [evalSem, evalProv] at hp hs
-      split at hp
+      simp only [evalProv] at hp; split at hp
       · next hc =>
         simp only [Option.some.injEq] at hp; subst hp
         simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
         obtain ⟨rfl, hpc⟩ := hc
-        cases hdet : evalOpDet L ftz ctx (.cast op fl src dst pz false) vs with
-        | error _ => rw [hdet] at hs; cases hs
-        | ok v =>
-          rw [hdet] at hs
-          simp only [isUndet, hpc, Bool.not_true, Bool.false_and, Bool.or_false,
-            Bool.false_eq_true, ite_false, Except.ok.injEq] at hs
-          subst hs
-          refine ⟨v, rfl, ?_⟩
-          cases vs with
-          | nil => simp [evalOpDet] at hdet
-          | cons x rest =>
-            cases rest with
-            | cons _ _ => simp [evalOpDet] at hdet
-            | nil =>
-              simp only [evalOpDet] at hdet
-              split at hdet
-              · cases hdet
-              · cases op with
-                | bitcast =>
-                  have hpc' : Eval.isPtrTy src = true ∧ Eval.isPtrTy dst = true := by
-                    simpa [isPtrCast] using hpc
-                  simp only [Eval.castVal, hpc'.1, hpc'.2, Bool.and_true, ite_true, pure,
-                    Except.pure, Except.ok.injEq] at hdet
-                  subst hdet
-                  right; exact ⟨0, by simp, x, rfl, rfl⟩
-                | addrspacecast =>
-                  simp only [Eval.castVal, Concrete.ops] at hdet
-                  rcases addrspacecast_allocOf hdet with h0 | h1
-                  · exact .inl h0
-                  · exact .inr ⟨0, by simp, x, rfl, h1⟩
-                | _ => simp [isPtrCast] at hpc
+        obtain ⟨v, hdet, rfl⟩ := hdet_of (by simp [isUndet, hpc])
+        refine ⟨v, rfl, ?_⟩
+        match vs with
+        | [x] =>
+          simp only [evalOpDet] at hdet; split at hdet; · cases hdet
+          cases op with
+          | bitcast =>
+            have hpc' : Eval.isPtrTy src = true ∧ Eval.isPtrTy dst = true := by simpa [isPtrCast] using hpc
+            simp only [Eval.castVal, hpc'.1, hpc'.2, Bool.and_true, ite_true, pure, Except.pure, Except.ok.injEq] at hdet
+            subst hdet; exact .inr ⟨0, by simp, x, rfl, rfl⟩
+          | addrspacecast =>
+            simp only [Eval.castVal, Concrete.ops] at hdet
+            exact (addrspacecast_allocOf hdet).imp id (fun h => ⟨0, by simp, x, rfl, h⟩)
+          | _ => simp [isPtrCast] at hpc
+        | [] | _ :: _ :: _ => simp [evalOpDet] at hdet
       · cases hp
     | select pz ap =>
-      simp only [evalSem, evalProv] at hp hs
-      split at hp
+      simp only [evalProv] at hp; split at hp
       · next hc =>
         simp only [Option.some.injEq] at hp; subst hp
         simp only [Bool.and_eq_true, Bool.not_eq_true', Option.isNone_iff_eq_none] at hc
         obtain ⟨rfl, hpz⟩ := hc
-        cases hdet : evalOpDet L ftz ctx (.select pz false) vs with
-        | error _ => rw [hdet] at hs; cases hs
-        | ok v =>
-          rw [hdet] at hs
-          simp only [isUndet, Bool.false_eq_true, ite_false, Except.ok.injEq] at hs
-          subst hs
-          refine ⟨v, rfl, ?_⟩
-          match vs with
-          | [c, t, f] =>
-            simp only [evalOpDet] at hdet
-            split at hdet
-            · cases hdet
-            · unfold Eval.selectVal at hdet
-              cases c with
-              | int _ b =>
-                simp only [pure, Except.pure, Except.ok.injEq] at hdet
-                subst hdet
-                split
-                · exact .inr ⟨1, by simp, t, rfl, rfl⟩
-                · exact .inr ⟨2, by simp, f, rfl, rfl⟩
-              | poison _ =>
-                simp only [pure, Except.pure, Except.ok.injEq] at hdet
-                subst hdet
-                exact .inl (by simp [TaintNIFull.Sem.allocOf, evalSem, hpz])
-              | undef _ =>
-                simp only [pure, Except.pure, Except.ok.injEq] at hdet
-                subst hdet
-                exact .inr ⟨2, by simp, f, rfl, rfl⟩
-              | vec cs =>
-                cases t <;> cases f <;> simp only at hdet
-                all_goals first
-                  | cases hdet
-                  | (split at hdet
-                     · simp only [Functor.map, Except.map] at hdet
-                       split at hdet
-                       · cases hdet
-                       · cases hdet; exact .inl rfl
-                     · cases hdet)
-              | _ => cases hdet
-          | [] | [_] | [_, _] | _ :: _ :: _ :: _ :: _ => simp [evalOpDet] at hdet
+        obtain ⟨v, hdet, rfl⟩ := hdet_of rfl
+        refine ⟨v, rfl, ?_⟩
+        match vs with
+        | [c, t, f] =>
+          simp only [evalOpDet] at hdet; split at hdet; · cases hdet
+          unfold Eval.selectVal at hdet
+          cases c with
+          | int _ b =>
+            simp only [pure, Except.pure, Except.ok.injEq] at hdet; subst hdet
+            split
+            · exact .inr ⟨1, by simp, t, rfl, rfl⟩
+            · exact .inr ⟨2, by simp, f, rfl, rfl⟩
+          | poison _ =>
+            simp only [pure, Except.pure, Except.ok.injEq] at hdet; subst hdet
+            exact .inl (by simp [TaintNIFull.Sem.allocOf, evalSem, hpz])
+          | undef _ =>
+            simp only [pure, Except.pure, Except.ok.injEq] at hdet; subst hdet
+            exact .inr ⟨2, by simp, f, rfl, rfl⟩
+          | vec _ =>
+            cases t <;> cases f <;> simp only at hdet
+            all_goals first
+              | cases hdet
+              | (split at hdet
+                 · simp only [Functor.map, Except.map] at hdet; split at hdet; · cases hdet
+                   cases hdet; exact .inl rfl
+                 · cases hdet)
+          | _ => cases hdet
+        | [] | [_] | [_, _] | _ :: _ :: _ :: _ :: _ => simp [evalOpDet] at hdet
       · cases hp
-    | _ => simp [evalSem, evalProv] at hp
+    | _ => simp [evalProv] at hp
 
 /-! ## `evalDeps`: fault operand dependencies -/
 
 private theorem binS_divByZero_zero {op : BinOp} {fl : IntSpec.IntFlags} {w : Nat} {a b : UInt64}
     (h : Int.V.binS op fl w a b = .error .divByZero) : b = 0 := by
-  cases op with
-  | udiv =>
-    simp only [Int.V.binS] at h; unfold Int.udiv at h
-    split at h
-    · assumption
-    · split at h <;> cases h
-  | urem =>
-    simp only [Int.V.binS] at h; unfold Int.urem at h
-    split at h
-    · assumption
-    · cases h
-  | sdiv =>
-    simp only [Int.V.binS] at h; unfold Int.sdiv at h
-    split at h
-    · assumption
-    · split at h
-      · cases h
-      · split at h <;> cases h
-  | srem =>
-    simp only [Int.V.binS] at h; unfold Int.srem at h
-    split at h
-    · assumption
-    · split at h <;> cases h
-  | add => simp only [Int.V.binS] at h; unfold Int.add at h; dsimp only at h; split at h <;> cases h
-  | sub => simp only [Int.V.binS] at h; unfold Int.sub at h; dsimp only at h; split at h <;> cases h
-  | mul => simp only [Int.V.binS] at h; unfold Int.mul at h; dsimp only at h; split at h <;> (split at h <;> cases h)
-  | shl => simp only [Int.V.binS] at h; unfold Int.shl at h; dsimp only at h; split at h <;> (try split at h) <;> cases h
-  | lshr => simp only [Int.V.binS] at h; unfold Int.lshr at h; dsimp only at h; split at h <;> (try split at h) <;> cases h
-  | ashr => simp only [Int.V.binS] at h; unfold Int.ashr at h; split at h <;> (try split at h) <;> cases h
-  | and => simp only [Int.V.binS] at h; unfold Int.and at h; cases h
-  | or => simp only [Int.V.binS] at h; unfold Int.or at h; cases h
-  | xor => simp only [Int.V.binS] at h; unfold Int.xor at h; cases h
-  | fadd | fsub | fmul | fdiv | frem => simp only [Int.V.binS] at h; cases h
+  cases op <;> simp only [Int.V.binS, Int.udiv, Int.urem, Int.sdiv, Int.srem, Int.add, Int.sub,
+    Int.mul, Int.shl, Int.lshr, Int.ashr, Int.and, Int.or, Int.xor] at h <;>
+    repeat' (first | assumption | cases h | split at h)
 
 private theorem concrete_ibin_divByZero {op : BinOp} {fl : Flags} {x : Val} {w : Nat} {b : UInt64}
     (h : Concrete.ibin op fl x (.int w b) = .error .divByZero) : isZeroInt (.int w b) = true := by
@@ -1101,14 +918,11 @@ theorem rootsOKB_iff {V B K F : Type} (S : TaintNIFull.Sem V B K F) (P : TaintNI
   · rintro ⟨⟨⟨hbase, hop⟩, hload⟩, hphi⟩
     refine ⟨?_, ?_, ?_, ?_⟩
     · intro r Rs hrt x hx
-      simp only [tabsOf] at hrt
-      split at hrt
+      simp only [tabsOf] at hrt; split at hrt
       · next hmem =>
-        have hdef : r ∈ P.defs := by simpa [List.contains_eq_mem] using hmem
-        have hb := hbase r hdef
-        rw [hrt] at hb
-        have hx' := (List.all_eq_true.1 hb) x hx
-        simpa [List.contains_eq_mem] using hx'
+        have hb := hbase r (by simpa [List.contains_eq_mem] using hmem)
+        simp only [hrt, List.all_eq_true, Bool.not_eq_true', List.contains_eq_mem, decide_eq_false_iff_not] at hb
+        exact hb x hx
       · cases hrt
     · intro b bk i d k args Rs hB hI hRs
       have h1 := hop bk (List.mem_of_getElem? hB) (.op d k args) (List.mem_of_getElem? hI)
@@ -1116,46 +930,37 @@ theorem rootsOKB_iff {V B K F : Type} (S : TaintNIFull.Sem V B K F) (P : TaintNI
       cases hp : S.prov k with
       | none => simp [hp] at h1
       | some is =>
-        rw [hp] at h1
+        simp only [hp, List.all_eq_true] at h1
         refine ⟨is, rfl, fun j hj => ?_⟩
-        have h2 := (List.all_eq_true.1 h1) j hj
+        have hj' := h1 j hj
         cases ha : args[j]? with
-        | none => simp [ha] at h2
+        | none => simp [ha] at hj'
         | some a =>
-          rw [ha] at h2; dsimp only at h2
+          simp only [ha] at hj'
           cases hRa : TaintNIFull.rootsOf P (tabsOf P rt) a with
-          | none => simp [hRa] at h2
+          | none => simp [hRa] at hj'
           | some Ra =>
-            rw [hRa] at h2; dsimp only at h2
-            refine ⟨a, Ra, rfl, hRa, fun x hx => ?_⟩
-            have := (List.all_eq_true.1 h2) x hx
-            simpa [List.contains_eq_mem] using this
+            simp only [hRa, List.all_eq_true, List.contains_eq_mem, decide_eq_true_eq] at hj'
+            exact ⟨a, Ra, rfl, hRa, hj'⟩
     · intro b bk i d a n hB hI
-      have h1 := hload bk (List.mem_of_getElem? hB) (.load d a n) (List.mem_of_getElem? hI)
-      simpa [Option.isNone_iff_eq_none] using h1
+      simpa [Option.isNone_iff_eq_none] using hload bk (List.mem_of_getElem? hB) (.load d a n) (List.mem_of_getElem? hI)
     · intro b bk d inc Rs hB hp hRs e he
       have h1 := hphi bk (List.mem_of_getElem? hB) (d, inc) hp
-      simp only [hRs] at h1
-      have h2 := (List.all_eq_true.1 h1) e he
+      simp only [hRs, List.all_eq_true] at h1
+      have h2 := h1 e he
       cases hRa : TaintNIFull.rootsOf P (tabsOf P rt) e.2 with
       | none => simp [hRa] at h2
       | some Ra =>
-        rw [hRa] at h2
-        refine ⟨Ra, rfl, fun x hx => ?_⟩
-        have := (List.all_eq_true.1 h2) x hx
-        simpa [List.contains_eq_mem] using this
+        simp only [hRa, List.all_eq_true, List.contains_eq_mem, decide_eq_true_eq] at h2
+        exact ⟨Ra, rfl, h2⟩
   · intro hR
     refine ⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩
     · intro r hr
       cases hrt : rt r with
       | none => rfl
       | some Rs =>
-        rw [List.all_eq_true]
-        intro x hx
-        have htr : (tabsOf P rt).rt r = some Rs := by
-          simp [tabsOf, List.contains_eq_mem, hr, hrt]
-        have := hR.base r Rs htr x hx
-        simpa [List.contains_eq_mem] using this
+        simp only [List.all_eq_true, Bool.not_eq_true', List.contains_eq_mem, decide_eq_false_iff_not]
+        exact hR.base r Rs (by simp [tabsOf, List.contains_eq_mem, hr, hrt])
     · intro bk hbk ins hins
       cases ins with
       | op d k args =>
@@ -1163,39 +968,29 @@ theorem rootsOKB_iff {V B K F : Type} (S : TaintNIFull.Sem V B K F) (P : TaintNI
         cases hRs : TaintNIFull.rootsOf P (tabsOf P rt) d with
         | none => rfl
         | some Rs =>
-          dsimp only
           obtain ⟨b, hb, rfl⟩ := List.getElem_of_mem hbk
           obtain ⟨i, hi, heq⟩ := List.getElem_of_mem hins
           obtain ⟨is, hp, hargs⟩ := hR.op b P[b] i d k args Rs (List.getElem?_eq_getElem hb)
             (by rw [List.getElem?_eq_getElem hi, heq]) hRs
-          rw [hp]; dsimp only; rw [List.all_eq_true]
-          intro j hj
-          obtain ⟨a, Ra, ha, hRa, hsub⟩ := hargs j hj
-          rw [ha]; dsimp only; rw [hRa]; dsimp only; rw [List.all_eq_true]
-          intro x hx
-          simpa [List.contains_eq_mem] using hsub x hx
+          simp only [hp, List.all_eq_true]
+          intro j hj; obtain ⟨a, Ra, ha, hRa, hsub⟩ := hargs j hj
+          simp only [ha, hRa, List.all_eq_true, List.contains_eq_mem, decide_eq_true_eq]; exact hsub
       | _ => rfl
     · intro bk hbk ins hins
       cases ins with
       | load d a n =>
         obtain ⟨b, hb, rfl⟩ := List.getElem_of_mem hbk
         obtain ⟨i, hi, heq⟩ := List.getElem_of_mem hins
-        have := hR.load b P[b] i d a n (List.getElem?_eq_getElem hb)
-          (by rw [List.getElem?_eq_getElem hi, heq])
-        simp [this]
+        simp [hR.load b P[b] i d a n (List.getElem?_eq_getElem hb) (by rw [List.getElem?_eq_getElem hi, heq])]
       | _ => rfl
-    · intro bk hbk phi hphi
-      obtain ⟨d, inc⟩ := phi
+    · intro bk hbk ⟨d, inc⟩ hphi; dsimp only
       cases hRs : TaintNIFull.rootsOf P (tabsOf P rt) d with
       | none => rfl
       | some Rs =>
-        obtain ⟨b, hb, rfl⟩ := List.getElem_of_mem hbk
-        rw [List.all_eq_true]
-        intro e he
+        simp only [List.all_eq_true]
+        intro e he; obtain ⟨b, hb, rfl⟩ := List.getElem_of_mem hbk
         obtain ⟨Ra, hRa, hsub⟩ := hR.phi b P[b] d inc Rs (List.getElem?_eq_getElem hb) hphi hRs e he
-        rw [hRa, List.all_eq_true]
-        intro x hx
-        simpa [List.contains_eq_mem] using hsub x hx
+        simp only [hRa, List.all_eq_true, List.contains_eq_mem, decide_eq_true_eq]; exact hsub
 
 /-! ## Concrete evaluator simulation (`eval_step_sim` and `eval_run_reach`) -/
 
@@ -1519,6 +1314,37 @@ private theorem memShape_privSizes {pm0 pm : Concrete.Priv} (h : MemShape pm0 pm
     rw [h1, h2, hk.1, hk.2]
   · simp only [hc, ite_false]
 
+private theorem priv_loc_ok {pm : Concrete.Priv} {p q : Ptr} {a : Alloc}
+    (hloc : pm.loc p = .ok q) (hget : pm.mem.get? q.alloc = some a) :
+    ∃ (hk : q.alloc - firstId < pm.mem.allocs.size),
+      p.alloc = pm.base + (q.alloc - firstId) ∧ p.off = q.off ∧
+      pm.mem.allocs[q.alloc - firstId]? = some a ∧
+      pm.mem.allocs[q.alloc - firstId]! = a ∧
+      pm.mem.allocs[q.alloc - firstId] = a := by
+  unfold Concrete.Priv.loc at hloc
+  split at hloc
+  · simp only [pure, Except.pure, Except.ok.injEq] at hloc; subst hloc
+    have := (get?_some hget).1; omega
+  · split at hloc
+    · next hrange =>
+      simp only [pure, Except.pure, Except.ok.injEq] at hloc; subst hloc
+      have hk : p.alloc - pm.base + firstId - firstId < pm.mem.allocs.size := by rw [Nat.add_sub_cancel]; omega
+      have hga : pm.mem.allocs[p.alloc - pm.base + firstId - firstId]? = some a := by
+        have := (get?_some hget).2; simpa [Nat.add_sub_cancel] using this
+      have hge : pm.mem.allocs[p.alloc - pm.base + firstId - firstId] = a := by
+        rw [Array.getElem?_eq_getElem hk] at hga; exact Option.some.inj hga
+      have hsub : p.alloc - pm.base + firstId - firstId = p.alloc - pm.base := Nat.add_sub_cancel _ _
+      exact ⟨hk, by dsimp only; omega, rfl, hga, getElem!_of_getElem? hga, hge⟩
+    · simp [Concrete.unsup] at hloc
+
+private theorem address_ok {v u : Val} (h : Eval.address v = .ok u) :
+    ∃ as p, v = .ptr as p ∧ u = .ptr as p := by
+  cases v with
+  | ptr as p => simp only [Eval.address, pure, Except.pure, Except.ok.injEq] at h; exact ⟨as, p, rfl, h.symm⟩
+  | poison _ => simp [Eval.address, Eval.isUnset, throw, throwThe, MonadExceptOf.throw] at h
+  | undef t => cases hu : Eval.isUnset (.undef t) <;> simp [Eval.address, hu, throw, throwThe, MonadExceptOf.throw] at h
+  | _ => simp [Eval.address] at h
+
 private theorem priv_access_iff {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {pm0 pm : Concrete.Priv}
     (hsh : MemShape pm0 pm) (v : Val) (n : Nat) (w : Bool) :
     (∃ as p q k o, Eval.address v = .ok (.ptr as p) ∧ pm.loc p = .ok q ∧
@@ -1529,35 +1355,14 @@ private theorem priv_access_iff {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {pm0
   have hfirst' : firstId ≤ pm.base := hbase ▸ hfirst
   constructor
   · rintro ⟨as, p, q, k, o, haddr, hloc, hacc⟩
-    cases v with
-    | ptr as' p' =>
-      simp only [Eval.address, pure, Except.pure, Except.ok.injEq, Val.ptr.injEq] at haddr
-      obtain ⟨rfl, rfl⟩ := haddr
-      obtain ⟨a, ha, hlive, hoff0, hoffn, hk, ho⟩ := access_ok hacc
-      unfold Concrete.Priv.loc at hloc
-      split at hloc
-      · next hlt =>
-        simp only [pure, Except.pure, Except.ok.injEq] at hloc; subst hloc
-        have := (get?_some ha).1; omega
-      · split at hloc
-        · next hrange =>
-          simp only [pure, Except.pure, Except.ok.injEq] at hloc; subst hloc
-          have hp0 : p'.alloc ≠ 0 := by simp [firstId] at hfirst'; omega
-          have hidx : p'.alloc - pm.base < pm.mem.allocs.size := by omega
-          have hga : pm.mem.allocs[p'.alloc - pm.base]? = some a := by
-            have := (get?_some ha).2
-            simpa [Nat.add_sub_cancel] using this
-          have hget : pm.mem.allocs[p'.alloc - pm.base]! = a :=
-            getElem!_of_getElem? hga
-          simp only [TaintNIFull.Sem.access, evalSem, evalAddr, hp0, ite_false, privSizes,
-            hrange, ite_true, hget, hlive, hoff0, hoffn, and_self, Option.isSome_some]
-        · simp [Concrete.unsup] at hloc
-    | poison t =>
-      simp [Eval.address, Eval.isUnset, throw, throwThe, MonadExceptOf.throw] at haddr
-    | undef t =>
-      cases hu : Eval.isUnset (.undef t) <;>
-        simp [Eval.address, hu, throw, throwThe, MonadExceptOf.throw] at haddr
-    | _ => simp [Eval.address] at haddr
+    obtain ⟨_, _, rfl, heq⟩ := address_ok haddr; cases heq
+    obtain ⟨a, ha, hlive, hoff0, hoffn, _, _⟩ := access_ok hacc
+    obtain ⟨hk, hpal, hpoff, _, hbang, _⟩ := priv_loc_ok hloc ha
+    have hp0 : p.alloc ≠ 0 := by simp [firstId] at hfirst'; omega
+    have hrange : pm.base ≤ p.alloc ∧ p.alloc < pm.base + pm.mem.allocs.size := by omega
+    have hsub : p.alloc - pm.base = q.alloc - firstId := by omega
+    simp only [TaintNIFull.Sem.access, evalSem, evalAddr, hp0, ite_false, privSizes,
+      hrange, ite_true, hsub, hbang, hlive, hpoff, hoff0, hoffn, and_self, Option.isSome_some]
   · intro hacc
     cases v with
     | ptr as p =>
@@ -1566,35 +1371,50 @@ private theorem priv_access_iff {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {pm0
       · simp [hp0] at hacc
       · simp only [hp0, ite_false] at hacc
         by_cases hbounds : 0 ≤ p.off ∧ p.off + n ≤ privSizes pm p.alloc
-        · obtain ⟨ho0, hon⟩ := hbounds
-          unfold privSizes at hon
+        · obtain ⟨ho0, hon⟩ := hbounds; unfold privSizes at hon
           by_cases hrange : pm.base ≤ p.alloc ∧ p.alloc < pm.base + pm.mem.allocs.size
           · rw [ite_eq_left hrange] at hon
             have hidx : p.alloc - pm.base < pm.mem.allocs.size := by omega
-            have hget : pm.mem.allocs[p.alloc - pm.base]! = pm.mem.allocs[p.alloc - pm.base]'hidx := by
-              simp [hidx]
-            dsimp only at hon
-            rw [hget] at hon
+            have hget : pm.mem.allocs[p.alloc - pm.base]! = pm.mem.allocs[p.alloc - pm.base]'hidx := by simp [hidx]
+            dsimp only at hon; rw [hget] at hon
             cases hlive : (pm.mem.allocs[p.alloc - pm.base]'hidx).live with
             | false => rw [hlive] at hon; simp at hon; omega
             | true =>
               simp only [hlive, ite_true] at hon
-              have hnotlt : ¬ (p.alloc < firstId) := by omega
               have hloc : pm.loc p = .ok ⟨p.alloc - pm.base + firstId, p.off⟩ := by
-                simp [Concrete.Priv.loc, hnotlt, hrange, pure, Except.pure]
+                simp [Concrete.Priv.loc, show ¬ (p.alloc < firstId) by omega, hrange, pure, Except.pure]
               have hgetm : pm.mem.get? (p.alloc - pm.base + firstId) = some (pm.mem.allocs[p.alloc - pm.base]'hidx) := by
-                unfold Mem.get?
-                rw [ite_eq_right (by omega), Nat.add_sub_cancel, Array.getElem?_eq_getElem hidx]
-              have hlt' : 0 ≤ p.off ∧ p.off + n ≤ (pm.mem.allocs[p.alloc - pm.base]'hidx).size := ⟨ho0, hon⟩
+                unfold Mem.get?; rw [ite_eq_right (by omega), Nat.add_sub_cancel, Array.getElem?_eq_getElem hidx]
               have hmacc : pm.mem.access ⟨p.alloc - pm.base + firstId, p.off⟩ n w =
                   .ok (p.alloc - pm.base, p.off.toNat) := by
-                rw [access_live pm.mem ⟨p.alloc - pm.base + firstId, p.off⟩ n w
-                  (pm.mem.allocs[p.alloc - pm.base]'hidx) hgetm hlive]
-                simp only [hlt', and_self, ite_true, Nat.add_sub_cancel]
+                rw [access_live pm.mem ⟨p.alloc - pm.base + firstId, p.off⟩ n w _ hgetm hlive]
+                simp only [show 0 ≤ p.off ∧ p.off + n ≤ (pm.mem.allocs[p.alloc - pm.base]'hidx).size from ⟨ho0, hon⟩,
+                  and_self, ite_true, Nat.add_sub_cancel]
               exact ⟨as, p, _, p.alloc - pm.base, p.off.toNat, rfl, hloc, hmacc⟩
           · rw [ite_eq_right hrange] at hon; omega
         · simp [hbounds] at hacc
     | _ => simp [TaintNIFull.Sem.access, evalSem, evalAddr] at hacc
+
+private theorem priv_access_eq_some {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {pm0 pm : Concrete.Priv}
+    (hsh : MemShape pm0 pm) {v : Val} {as : Nat} {p q : Ptr} {n k o : Nat} {w : Bool}
+    (haddr : Eval.address v = .ok (.ptr as p)) (hloc : pm.loc p = .ok q)
+    (hacc : pm.mem.access q n w = .ok (k, o)) :
+    (evalSem L ftz ctx (privSizes pm0)).access v n = some (p.alloc, p.off) := by
+  have hs := (priv_access_iff (L := L) (ftz := ftz) (ctx := ctx) hsh v n w).1 ⟨as, p, q, k, o, haddr, hloc, hacc⟩
+  obtain ⟨_, _, rfl, heq⟩ := address_ok haddr; cases heq
+  unfold TaintNIFull.Sem.access at hs ⊢; simp only [evalSem, evalAddr] at hs ⊢
+  by_cases hp0 : p.alloc = 0
+  · simp [hp0] at hs
+  · simp only [hp0, ite_false] at hs ⊢
+    by_cases hb : 0 ≤ p.off ∧ p.off + n ≤ privSizes pm0 p.alloc <;> simp [hb] at hs ⊢
+
+private theorem priv_access_eq_none {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {pm0 pm : Concrete.Priv}
+    (hsh : MemShape pm0 pm) {v : Val} {n : Nat} {w : Bool}
+    (hno : ¬ ∃ as p q k o, Eval.address v = .ok (.ptr as p) ∧ pm.loc p = .ok q ∧ pm.mem.access q n w = .ok (k, o)) :
+    (evalSem L ftz ctx (privSizes pm0)).access v n = none := by
+  cases ha : (evalSem L ftz ctx (privSizes pm0)).access v n with
+  | none => rfl
+  | some _ => exact absurd ((priv_access_iff (L := L) (ftz := ftz) (ctx := ctx) hsh v n w).2 (by simp [ha])) hno
 
 private theorem rd_length {V B : Type} (s : TaintNIFull.St V B) (α : Nat) (o : Int) (n : Nat) :
     (s.rd α o n).length = n := by
@@ -1609,8 +1429,7 @@ private theorem rd_getElem {V B : Type} (s : TaintNIFull.St V B) (α : Nat) (o :
   | n + 1, 0, _ => by simp [TaintNIFull.St.rd]
   | n + 1, j + 1, hj => by
     simp only [TaintNIFull.St.rd, List.getElem_cons_succ]
-    rw [rd_getElem s α (o + 1) n j (by simpa [TaintNIFull.St.rd] using hj)]
-    congr 1; omega
+    rw [rd_getElem s α (o + 1) n j (by simpa [TaintNIFull.St.rd] using hj)]; congr 1; omega
 
 private theorem wr_get {V B : Type} (s : TaintNIFull.St V B) (α : Nat) (β : Nat) (p : Int) :
     ∀ (bs : List B) (o : Int),
@@ -1619,25 +1438,15 @@ private theorem wr_get {V B : Type} (s : TaintNIFull.St V B) (α : Nat) (β : Na
         else s.mem β p
   | [], o => by simp [TaintNIFull.St.wr]; omega
   | x :: bs, o => by
-    simp only [TaintNIFull.St.wr, wr_get _ α β p bs (o + 1), List.length_cons]
+    simp only [TaintNIFull.St.wr, wr_get _ α β p bs (o + 1), List.length_cons, TaintNIFull.St.setMem]
     split
-    · next htail =>
-      split
-      · have hidx : (p - o).toNat = (p - (o + 1)).toNat + 1 := by omega
-        simp [hidx]
-      · omega
-    · next htail =>
-      simp only [TaintNIFull.St.setMem]
-      split
-      · next hhead =>
-        split
-        · have hidx : (p - o).toNat = 0 := by omega
-          simp [hidx]
-        · omega
-      · next hhead =>
-        split
-        · omega
-        · rfl
+    · split; · simp [show (p - o).toNat = (p - (o + 1)).toNat + 1 by omega]
+      omega
+    · split
+      · split; · simp [show (p - o).toNat = 0 by omega]
+        omega
+      · split; · omega
+        rfl
 
 private theorem switch_edgeMatch {P : TaintNIFull.Prog EvalOp} {loc : Nat → Nat × Nat}
     {nregs : Nat} {consts : Nat → Option Val} {bb : Nat} {dflt : Eval.Edge} {td : Nat}
@@ -1647,7 +1456,7 @@ private theorem switch_edgeMatch {P : TaintNIFull.Prog EvalOp} {loc : Nat → Na
       (∀ k (hk : k < cases.length), EdgeMatch P loc nregs consts bb (cases[k]'hk).2 (ts[k]'(hlen ▸ hk))) →
       ∃ t, (td :: ts)[(findValIdx b (cases.map Prod.fst)).elim 0 (· + 1)]? = some t ∧
         EdgeMatch P loc nregs consts bb ((cases.find? (·.1 == b)).elim dflt (·.2)) t
-  | [], [], b, _, _ => ⟨td, rfl, hd⟩
+  | [], [], _, _, _ => ⟨td, rfl, hd⟩
   | (k0, e0) :: rest, t0 :: ts', b, hlen, hmatch => by
     simp only [List.map_cons, findValIdx, List.find?_cons]
     by_cases hkb : k0 == b
@@ -1657,19 +1466,26 @@ private theorem switch_edgeMatch {P : TaintNIFull.Prog EvalOp} {loc : Nat → Na
       obtain ⟨t, ht, hem⟩ := switch_edgeMatch hd rest ts' b (by simpa using hlen)
         (fun j hj => hmatch (j + 1) (by simpa using hj))
       refine ⟨t, ?_, hem⟩
-      cases hf : findValIdx b (rest.map Prod.fst) with
-      | none =>
-        simp only [hf, Option.elim_none, List.getElem?_cons_zero] at ht
-        simp only [Option.map_none, Option.elim_none, List.getElem?_cons_zero]
-        exact ht
-      | some j =>
-        simp only [hf, Option.elim_some, List.getElem?_cons_succ] at ht
-        simp only [Option.map_some, Option.elim_some, List.getElem?_cons_succ]
-        exact ht
+      cases hf : findValIdx b (rest.map Prod.fst) <;> simp_all [Option.map]
   | [], _ :: _, _, hlen, _ | _ :: _, [], _, hlen, _ => by simp at hlen
 
 private theorem array_find?_eq_list {α : Type} (xs : Array α) (p : α → Bool) :
     xs.find? p = xs.toList.find? p := Array.find?_toList.symm
+
+private def StepSimRes {α : Type} (L : Layout) (ftz : Bool) (pm0 : Concrete.Priv)
+    (fi nregs tmp : Nat) (loc : Nat → Nat × Nat) (consts : Nat → Option Val)
+    (P : TaintNIFull.Prog EvalOp) (ctx : ThreadCtx) (c : TaintNIFull.Cf Val (UInt8 × UInt8))
+    (out : Eval.Out Concrete.Priv α) : Prop :=
+  match out with
+  | .next t' pm' _ =>
+    t'.ctx = ctx ∧ ∃ c',
+      Step12 (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c c' ∧
+      SimCfg pm0 fi nregs tmp loc consts t' pm' c'
+  | .stop (.done _) _ _ _ =>
+    TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c = .done
+  | .stop (.fault _ _) _ _ _ =>
+    Fault12 (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c
+  | .stop _ _ _ _ => False
 
 private theorem sim_op_step {L : Layout} {ftz : Bool} {pm0 pm : Concrete.Priv} {fi : Nat}
     {f : Eval.PFn} {P : TaintNIFull.Prog EvalOp} {loc : Nat → Nat × Nat} {tmp : Nat}
@@ -1687,22 +1503,14 @@ private theorem sim_op_step {L : Layout} {ftz : Bool} {pm0 pm : Concrete.Priv} {
       TaintNIFull.step (evalSem L ftz t.ctx (privSizes pm0)) P (evalOrc L ftz t.ctx P) c =
         .fault c.b c.i (.prim flt) := by
   cases hdet : evalOpDet L ftz t.ctx k (args.map c.s.reg) with
-  | error flt =>
-    simp [TaintNIFull.step, evalSem, hB, hI, hdet]
+  | error flt => simp [TaintNIFull.step, evalSem, hB, hI, hdet]
   | ok v =>
-    refine ⟨⟨c.b, c.i + 1, c.s.setReg d v⟩, ?_, fun _ => ?_⟩
-    · have horc : evalOrc L ftz t.ctx P c.b c.i (args.map c.s.reg) = v := by
-        unfold evalOrc
-        simp only [hB, bind, Option.bind, hI, hdet, Except.toOption, Option.getD_some]
-      simp only [TaintNIFull.step, evalSem, hB, hI, hdet]
-      cases isUndet k (args.map c.s.reg) <;> simp [horc]
-    · exact {
-        fn_eq := hcfg.fn_eq
-        stack_nil := hcfg.stack_nil
-        allocs_nil := hcfg.allocs_nil
-        loc_eq := hnext
-        state := simState_setReg hcfg.state hd v
-      }
+    refine ⟨⟨c.b, c.i + 1, c.s.setReg d v⟩, ?_, fun _ =>
+      ⟨hcfg.fn_eq, hcfg.stack_nil, hcfg.allocs_nil, hnext, simState_setReg hcfg.state hd v⟩⟩
+    have horc : evalOrc L ftz t.ctx P c.b c.i (args.map c.s.reg) = v := by
+      unfold evalOrc; simp only [hB, bind, Option.bind, hI, hdet, Except.toOption, Option.getD_some]
+    simp only [TaintNIFull.step, evalSem, hB, hI, hdet]
+    cases isUndet k (args.map c.s.reg) <;> simp [horc]
 
 private theorem sim_jump_step {pm0 pm : Concrete.Priv} {fi : Nat}
     {f : Eval.PFn} {P : TaintNIFull.Prog EvalOp} {loc : Nat → Nat × Nat} {tmp : Nat}
@@ -1714,15 +1522,36 @@ private theorem sim_jump_step {pm0 pm : Concrete.Priv} {fi : Nat}
       SimCfg pm0 fi f.nregs tmp loc consts
         { t with pc := e.pc, regs := Eval.applyMoves t.regs e.moves, steps := t.steps + 1 } pm c' := by
   obtain ⟨hloc, X, ms, hX, hms, hmm⟩ := he
-  refine ⟨⟨tgt, 0, c.s.setRegs (ms.map fun m => (m.1, c.s.reg m.2))⟩, ?_, ?_⟩
-  · simp [TaintNIFull.jump, hX, hms]
-  · exact {
-      fn_eq := hcfg.fn_eq
-      stack_nil := hcfg.stack_nil
-      allocs_nil := hcfg.allocs_nil
-      loc_eq := hloc
-      state := simState_applyMoves hcfg.state hmm
-    }
+  exact ⟨⟨tgt, 0, c.s.setRegs (ms.map fun m => (m.1, c.s.reg m.2))⟩,
+    by simp [TaintNIFull.jump, hX, hms],
+    ⟨hcfg.fn_eq, hcfg.stack_nil, hcfg.allocs_nil, hloc, simState_applyMoves hcfg.state hmm⟩⟩
+
+private theorem sim_op_ok {α : Type} {L : Layout} {ftz : Bool} {pm0 pm : Concrete.Priv} {fi : Nat}
+    {f : Eval.PFn} {P : TaintNIFull.Prog EvalOp} {loc : Nat → Nat × Nat} {tmp : Nat}
+    {consts : Nat → Option Val} {ctx : ThreadCtx} {pc rdst depth steps pend : Nat} {notes notes' : UInt8}
+    {regs : Array Val} {c : TaintNIFull.Cf Val (UInt8 × UInt8)}
+    {bk : TaintNIFull.Blk EvalOp} {d : Nat} {k : EvalOp} {args : List Nat} {acc' : α} {v : Val}
+    (hcfg : SimCfg pm0 fi f.nregs tmp loc consts
+      ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps, notes, pend⟩ pm c)
+    (hB : P[c.b]? = some bk) (hI : bk.body[c.i]? = some (.op d k args))
+    (hd : d < f.nregs) (hnext : loc (pc + 1) = (c.b, c.i + 1))
+    (heq : evalOpDet L ftz ctx k (args.map c.s.reg) = .ok v) :
+    StepSimRes L ftz pm0 fi f.nregs tmp loc consts P ctx c
+      (Eval.Out.next ⟨ctx, fi, pc + 1, regs.setIfInBounds d v, [], rdst, [], depth, steps + 1, notes', pend⟩ pm acc') := by
+  have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
+  rw [heq] at hsim; obtain ⟨c', hst, hcf⟩ := hsim; exact ⟨rfl, c', .inl hst, hcf notes'⟩
+
+private theorem sim_op_err {α : Type} {L : Layout} {ftz : Bool} {pm0 pm : Concrete.Priv} {fi : Nat}
+    {f : Eval.PFn} {P : TaintNIFull.Prog EvalOp} {loc : Nat → Nat × Nat} {tmp : Nat}
+    {consts : Nat → Option Val} {t t' : Eval.Thread} {c : TaintNIFull.Cf Val (UInt8 × UInt8)}
+    {bk : TaintNIFull.Blk EvalOp} {d line : Nat} {k : EvalOp} {args : List Nat} {acc : α} {flt flt' : Fault}
+    (hcfg : SimCfg pm0 fi f.nregs tmp loc consts t pm c)
+    (hB : P[c.b]? = some bk) (hI : bk.body[c.i]? = some (.op d k args))
+    (hd : d < f.nregs) (hnext : loc (t.pc + 1) = (c.b, c.i + 1))
+    (heq : evalOpDet L ftz t.ctx k (args.map c.s.reg) = .error flt) :
+    StepSimRes L ftz pm0 fi f.nregs tmp loc consts P t.ctx c (Eval.Out.stop (.fault flt' line) t' pm acc) := by
+  have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
+  rw [heq] at hsim; exact .inl ⟨_, _, _, hsim⟩
 
 private theorem sim_put_r {α : Type} {L : Layout} {ftz : Bool} {pm0 pm : Concrete.Priv} {fi : Nat}
     {f : Eval.PFn} {P : TaintNIFull.Prog EvalOp} {loc : Nat → Nat × Nat} {tmp : Nat}
@@ -1735,55 +1564,63 @@ private theorem sim_put_r {α : Type} {L : Layout} {ftz : Bool} {pm0 pm : Concre
     (hB : P[c.b]? = some bk) (hI : bk.body[c.i]? = some (.op d k args))
     (hd : d < f.nregs) (hnext : loc (pc + 1) = (c.b, c.i + 1))
     (heq : evalOpDet L ftz ctx k (args.map c.s.reg) = r) :
-    match (match r with
-      | .ok v =>
-        let n' := n ||| insNote
-        Eval.Out.next ⟨ctx, fi, pc + 1, regs.setIfInBounds d v, [], rdst, [], depth,
-          steps + 1, notes ||| n', pend⟩ pm (hook acc line v n')
-      | .error flt =>
-        Eval.Out.stop (.fault flt line)
-          ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps + 1, notes, pend⟩ pm acc) with
-    | .next t' pm' _ =>
-      t'.ctx = ctx ∧ ∃ c',
-        Step12 (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c c' ∧
-        SimCfg pm0 fi f.nregs tmp loc consts t' pm' c'
-    | .stop (.done _) _ _ _ =>
-      TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c = .done
-    | .stop (.fault _ _) _ _ _ =>
-      Fault12 (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c
-    | .stop _ _ _ _ => False := by
+    StepSimRes L ftz pm0 fi f.nregs tmp loc consts P ctx c
+      (match r with
+        | .ok v =>
+          let n' := n ||| insNote
+          Eval.Out.next ⟨ctx, fi, pc + 1, regs.setIfInBounds d v, [], rdst, [], depth,
+            steps + 1, notes ||| n', pend⟩ pm (hook acc line v n')
+        | .error flt =>
+          Eval.Out.stop (.fault flt line)
+            ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps + 1, notes, pend⟩ pm acc) := by
   have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
   rw [heq] at hsim
   cases r with
   | error flt => exact .inl ⟨_, _, _, hsim⟩
-  | ok v =>
-    obtain ⟨c', hst, hcf⟩ := hsim
-    exact ⟨rfl, c', .inl hst, hcf _⟩
+  | ok v => obtain ⟨c', hst, hcf⟩ := hsim; exact ⟨rfl, c', .inl hst, hcf _⟩
+
+private theorem sim_gput_r {α : Type} {L : Layout} {ftz : Bool} {pm0 pm : Concrete.Priv} {fi : Nat}
+    {f : Eval.PFn} {P : TaintNIFull.Prog EvalOp} {loc : Nat → Nat × Nat} {tmp : Nat}
+    {consts : Nat → Option Val} {ctx : ThreadCtx} {pc rdst depth steps pend : Nat} {notes : UInt8}
+    {regs : Array Val} {c : TaintNIFull.Cf Val (UInt8 × UInt8)}
+    {bk : TaintNIFull.Blk EvalOp} {d line : Nat} {insNote n : UInt8} {k : EvalOp} {args : List Nat}
+    {hook : Eval.Hook α} {acc : α} {cond : Bool} {flt0 : Fault} {r : R Val}
+    (hcfg : SimCfg pm0 fi f.nregs tmp loc consts
+      ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps, notes, pend⟩ pm c)
+    (hB : P[c.b]? = some bk) (hI : bk.body[c.i]? = some (.op d k args))
+    (hd : d < f.nregs) (hnext : loc (pc + 1) = (c.b, c.i + 1)) :
+    (evalOpDet L ftz ctx k (args.map c.s.reg) = if cond then .error flt0 else r) →
+    StepSimRes L ftz pm0 fi f.nregs tmp loc consts P ctx c
+      (if cond then
+        Eval.Out.stop (.fault flt0 line)
+          ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps + 1, notes, pend⟩ pm acc
+       else match r with
+        | .ok v =>
+          let n' := n ||| insNote
+          Eval.Out.next ⟨ctx, fi, pc + 1, regs.setIfInBounds d v, [], rdst, [], depth,
+            steps + 1, notes ||| n', pend⟩ pm (hook acc line v n')
+        | .error flt =>
+          Eval.Out.stop (.fault flt line)
+            ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps + 1, notes, pend⟩ pm acc) := by
+  intro heq
+  have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
+  cases cond with
+  | true =>
+    rw [ite_eq_left rfl] at heq ⊢; rw [heq] at hsim; exact .inl ⟨_, _, _, hsim⟩
+  | false =>
+    rw [ite_eq_right Bool.false_ne_true] at heq ⊢; rw [heq] at hsim
+    cases r with
+    | error flt => exact .inl ⟨_, _, _, hsim⟩
+    | ok v => obtain ⟨c', hst, hcf⟩ := hsim; exact ⟨rfl, c', .inl hst, hcf _⟩
 
 private theorem ops_ibin (L : Layout) (ftz : Bool) (op : BinOp) (fl : Flags) (l : Ty) (x y : Val) :
     (Concrete.ops L ftz).ibin op fl l x y = Concrete.ibin op fl x y := rfl
-
 private theorem ops_fbin (L : Layout) (ftz : Bool) (op : BinOp) (fl : Flags) (k : FKind) (x y : Val) :
     (Concrete.ops L ftz).fbin op fl k x y = Concrete.fbin ftz op k x y := rfl
-
 private theorem ops_icmp (L : Layout) (ftz : Bool) (p : ICmp) (l : Ty) (x y : Val) :
     (Concrete.ops L ftz).icmp p l x y = Concrete.icmp p x y := rfl
-
 private theorem ops_gep (L : Layout) (ftz : Bool) (src : Ty) (fl : Flags) (b : Val) (idx : Array Val) :
     (Concrete.ops L ftz).gep src fl b idx = Concrete.gep L src b idx := rfl
-
-private theorem address_ok {v u : Val} (h : Eval.address v = .ok u) :
-    ∃ as p, v = .ptr as p ∧ u = .ptr as p := by
-  cases v with
-  | ptr as p =>
-    simp only [Eval.address, pure, Except.pure, Except.ok.injEq] at h
-    exact ⟨as, p, rfl, h.symm⟩
-  | poison t =>
-    simp [Eval.address, Eval.isUnset, throw, throwThe, MonadExceptOf.throw] at h
-  | undef t =>
-    cases hu : Eval.isUnset (.undef t) <;>
-      simp [Eval.address, hu, throw, throwThe, MonadExceptOf.throw] at h
-  | _ => simp [Eval.address] at h
 
 private theorem sim_load_step {α : Type} {L : Layout} {ftz : Bool} {p : Eval.Prog}
     {hook : Eval.Hook α} {pm0 pm : Concrete.Priv} {fi : Nat} {f : Eval.PFn}
@@ -1800,160 +1637,84 @@ private theorem sim_load_step {α : Type} {L : Layout} {ftz : Bool} {p : Eval.Pr
     (hfit : FitsRead L layoutFuel ty info.size)
     (hI1 : bk.body[c.i]? = some (.load tmp ra info.size))
     (hI2 : bk.body[c.i + 1]? = some (.op d (.decode ty info.size) [tmp])) :
-    match (match Eval.address (Eval.fetch regs a) with
-      | .ok ptr =>
-        if p.shared ptr then
-          Eval.Out.stop (.load ty ptr al line)
-            ⟨ctx, fi, pc + 1, regs, [], rdst, [], depth, steps + 1, notes, d⟩ pm acc
-        else
-          match (Concrete.ops L ftz).load pm ty ptr al with
-          | .ok v =>
-            let n' := (0 : UInt8) ||| insNote
-            Eval.Out.next ⟨ctx, fi, pc + 1, regs.setIfInBounds d v, [], rdst, [], depth,
-              steps + 1, notes ||| n', pend⟩ pm (hook acc line v n')
-          | .error flt =>
-            Eval.Out.stop (.fault flt line)
-              ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps + 1, notes, pend⟩ pm acc
-      | .error flt =>
-        Eval.Out.stop (.fault flt line)
-          ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps + 1, notes, pend⟩ pm acc) with
-    | .next t' pm' _ =>
-      t'.ctx = ctx ∧ ∃ c',
-        Step12 (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c c' ∧
-        SimCfg pm0 fi f.nregs tmp loc consts t' pm' c'
-    | .stop (.done _) _ _ _ =>
-      TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c = .done
-    | .stop (.fault _ _) _ _ _ =>
-      Fault12 (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c
-    | .stop _ _ _ _ => False := by
+    StepSimRes L ftz pm0 fi f.nregs tmp loc consts P ctx c
+      (match Eval.address (Eval.fetch regs a) with
+        | .ok ptr =>
+          if p.shared ptr then
+            Eval.Out.stop (.load ty ptr al line)
+              ⟨ctx, fi, pc + 1, regs, [], rdst, [], depth, steps + 1, notes, d⟩ pm acc
+          else
+            match (Concrete.ops L ftz).load pm ty ptr al with
+            | .ok v =>
+              let n' := (0 : UInt8) ||| insNote
+              Eval.Out.next ⟨ctx, fi, pc + 1, regs.setIfInBounds d v, [], rdst, [], depth,
+                steps + 1, notes ||| n', pend⟩ pm (hook acc line v n')
+            | .error flt =>
+              Eval.Out.stop (.fault flt line)
+                ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps + 1, notes, pend⟩ pm acc
+        | .error flt =>
+          Eval.Out.stop (.fault flt line)
+            ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps + 1, notes, pend⟩ pm acc) := by
   have hfa := simState_opnd hcfg.state hra
-  have hacc_iff := priv_access_iff (L := L) (ftz := ftz) (ctx := ctx) hcfg.state.shape
-    (Eval.fetch regs a) info.size false
   cases haddr : Eval.address (Eval.fetch regs a) with
-  | error flt =>
-    have hnone : (evalSem L ftz ctx (privSizes pm0)).access (c.s.reg ra) info.size = none := by
-      rw [hfa]
-      cases ha : (evalSem L ftz ctx (privSizes pm0)).access (Eval.fetch regs a) info.size with
-      | none => rfl
-      | some _ =>
-        obtain ⟨_, _, _, _, _, haddr', _⟩ := hacc_iff.2 (by simp [ha])
-        rw [haddr] at haddr'; cases haddr'
-    refine .inl ⟨c.b, c.i, .mem (c.s.reg ra) info.size false, ?_⟩
-    simp [TaintNIFull.step, hB, hI1, hnone]
+  | error _ =>
+    have hnone := priv_access_eq_none (L := L) (ftz := ftz) (ctx := ctx) (v := Eval.fetch regs a) (n := info.size) (w := false) hcfg.state.shape
+      (fun ⟨_, _, _, _, _, ha', _⟩ => by rw [haddr] at ha'; cases ha')
+    exact .inl ⟨c.b, c.i, .mem (c.s.reg ra) info.size false, by simp [TaintNIFull.step, hB, hI1, hfa, hnone]⟩
   | ok ptr =>
-    obtain ⟨as, ptr', hv, rfl⟩ := address_ok haddr
+    obtain ⟨as, ptr', _, rfl⟩ := address_ok haddr
     simp only [hsh_false, Bool.false_eq_true, ite_false, Concrete.ops]
     cases hloc : pm.loc ptr' with
-    | error flt =>
-      have hnone : (evalSem L ftz ctx (privSizes pm0)).access (c.s.reg ra) info.size = none := by
-        rw [hfa]
-        cases ha : (evalSem L ftz ctx (privSizes pm0)).access (Eval.fetch regs a) info.size with
-        | none => rfl
-        | some _ =>
-          obtain ⟨_, _, _, _, _, haddr', hloc', _⟩ := hacc_iff.2 (by simp [ha])
-          rw [haddr] at haddr'; cases haddr'; rw [hloc] at hloc'; cases hloc'
+    | error _ =>
+      have hnone := priv_access_eq_none (L := L) (ftz := ftz) (ctx := ctx) (v := Eval.fetch regs a) (n := info.size) (w := false) hcfg.state.shape
+        (fun ⟨_, _, _, _, _, ha', hl', _⟩ => by rw [haddr] at ha'; cases ha'; rw [hloc] at hl'; cases hl')
       simp only [bind, Except.bind]
-      refine .inl ⟨c.b, c.i, .mem (c.s.reg ra) info.size false, ?_⟩
-      simp [TaintNIFull.step, hB, hI1, hnone]
+      exact .inl ⟨c.b, c.i, .mem (c.s.reg ra) info.size false, by simp [TaintNIFull.step, hB, hI1, hfa, hnone]⟩
     | ok q =>
       simp only [bind, Except.bind, Mem.load, hinfo]
       cases hmacc : pm.mem.access q info.size false with
-      | error flt =>
-        have hnone : (evalSem L ftz ctx (privSizes pm0)).access (c.s.reg ra) info.size = none := by
-          rw [hfa]
-          cases ha : (evalSem L ftz ctx (privSizes pm0)).access (Eval.fetch regs a) info.size with
-          | none => rfl
-          | some _ =>
-            obtain ⟨_, _, _, _, _, haddr', hloc', hmacc'⟩ := hacc_iff.2 (by simp [ha])
-            rw [haddr] at haddr'; cases haddr'; rw [hloc] at hloc'; cases hloc'
-            rw [hmacc] at hmacc'; cases hmacc'
+      | error _ =>
+        have hnone := priv_access_eq_none (L := L) (ftz := ftz) (ctx := ctx) (v := Eval.fetch regs a) (n := info.size) (w := false) hcfg.state.shape
+          (fun ⟨_, _, _, _, _, ha', hl', hm'⟩ => by
+            rw [haddr] at ha'; cases ha'; rw [hloc] at hl'; cases hl'; rw [hmacc] at hm'; cases hm')
         simp only [Except.mapError]
-        refine .inl ⟨c.b, c.i, .mem (c.s.reg ra) info.size false, ?_⟩
-        simp [TaintNIFull.step, hB, hI1, hnone]
+        exact .inl ⟨c.b, c.i, .mem (c.s.reg ra) info.size false, by simp [TaintNIFull.step, hB, hI1, hfa, hnone]⟩
       | ok ko =>
         obtain ⟨k, o⟩ := ko
-        have hsome : (evalSem L ftz ctx (privSizes pm0)).access (c.s.reg ra) info.size =
-            some (ptr'.alloc, ptr'.off) := by
-          have hs := hacc_iff.1 ⟨as, ptr', q, k, o, haddr, hloc, hmacc⟩
-          rw [hfa]
-          rw [hv] at hs ⊢
-          unfold TaintNIFull.Sem.access at hs ⊢
-          simp only [evalSem, evalAddr] at hs ⊢
-          by_cases hp0 : ptr'.alloc = 0
-          · simp [hp0] at hs
-          · simp only [hp0, ite_false] at hs ⊢
-            by_cases hb : 0 ≤ ptr'.off ∧ ptr'.off + info.size ≤ privSizes pm0 ptr'.alloc
-            · simp [hb]
-            · simp [hb] at hs
-        obtain ⟨alloc, hgeta, hlive, hoff0, hoffn, hk_eq, ho_eq⟩ := access_ok hmacc
-        have hpa : ∃ (hklt : k < pm.mem.allocs.size), ptr'.alloc = pm.base + k ∧
-            pm.mem.allocs[k]! = alloc ∧ pm.mem.allocs[k] = alloc ∧ ptr'.off = q.off := by
-          unfold Concrete.Priv.loc at hloc
-          split at hloc
-          · simp only [pure, Except.pure, Except.ok.injEq] at hloc; subst hloc
-            have := (get?_some hgeta).1; omega
-          · split at hloc
-            · next hrange =>
-              simp only [pure, Except.pure, Except.ok.injEq] at hloc; subst hloc
-              have hlt : ptr'.alloc - pm.base < pm.mem.allocs.size := by omega
-              have hk' : k = ptr'.alloc - pm.base := by simpa [Nat.add_sub_cancel] using hk_eq
-              have hklt : k < pm.mem.allocs.size := by omega
-              have hga : pm.mem.allocs[k]? = some alloc := by
-                have := (get?_some hgeta).2
-                simpa [hk', Nat.add_sub_cancel] using this
-              have hge : pm.mem.allocs[k] = alloc := by
-                rw [Array.getElem?_eq_getElem hklt] at hga; cases hga; rfl
-              exact ⟨hklt, by omega, getElem!_of_getElem? hga, hge, rfl⟩
-            · simp [Concrete.unsup] at hloc
-        obtain ⟨hklt, hpal, hbang, hgetk, hpoff⟩ := hpa
+        have hsome : (evalSem L ftz ctx (privSizes pm0)).access (c.s.reg ra) info.size = some (ptr'.alloc, ptr'.off) :=
+          hfa ▸ priv_access_eq_some hcfg.state.shape haddr hloc hmacc
+        obtain ⟨alloc, hgeta, _, hoff0, hoffn, hk_eq, ho_eq⟩ := access_ok hmacc
+        obtain ⟨hklt, hpal, hpoff, _, hbang, hgetk⟩ := priv_loc_ok hloc hgeta
         let bs := c.s.rd ptr'.alloc ptr'.off info.size
-        let c1 : TaintNIFull.Cf Val (UInt8 × UInt8) :=
-          ⟨c.b, c.i + 1, c.s.setReg tmp (decBytes L info.size bs)⟩
-        have hstep1 : TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P
-            (evalOrc L ftz ctx P) c = .next c1 := by
-          unfold TaintNIFull.step
-          rw [hB]; dsimp only
-          rw [hI1]; dsimp only
-          rw [hsome]; rfl
+        let c1 : TaintNIFull.Cf Val (UInt8 × UInt8) := ⟨c.b, c.i + 1, c.s.setReg tmp (decBytes L info.size bs)⟩
+        have hstep1 : TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c = .next c1 := by
+          unfold TaintNIFull.step; rw [hB]; dsimp only; rw [hI1]; dsimp only; rw [hsome]; rfl
         obtain ⟨d', s', hunp, hbytes⟩ := unpackBytes_decBytes L info.size bs (rd_length _ _ _ _)
         have hdec_eq : L.decode ty d' s' 0 = L.decode ty alloc.data alloc.state o := by
           refine decode_congr L ty d' s' alloc.data alloc.state 0 o info.size (fun j hj => ?_) hfit
           simp only [Nat.zero_add]
           have hb := hbytes j hj
-          have hrd : bs[j]'(by rw [rd_length]; exact hj) =
+          have h1 := rd_getElem c.s ptr'.alloc ptr'.off info.size j (by rw [rd_length]; exact hj)
+          have h2 : ptr'.off + (j : Int) = ((o + j : Nat) : Int) := by omega
+          have h3 : o + j < alloc.size := by simp [Alloc.size] at hoffn ⊢; omega
+          have hmem_k := hcfg.state.mem_eq (q.alloc - firstId) hklt (o + j) (hgetk.symm ▸ h3)
+          have h4 : (c.s.rd ptr'.alloc ptr'.off info.size)[j]'(by rw [rd_length]; exact hj) =
               (alloc.data.get! (o + j), alloc.state.get! (o + j)) := by
-            have h1 := rd_getElem c.s ptr'.alloc ptr'.off info.size j (by rw [rd_length]; exact hj)
-            have h2 : ptr'.off + (j : Int) = ((o + j : Nat) : Int) := by omega
-            have h3 : o + j < pm.mem.allocs[k].size := by rw [hgetk]; simp [Alloc.size] at hoffn ⊢; omega
-            rw [show bs[j]'(by rw [rd_length]; exact hj) = c.s.mem ptr'.alloc (ptr'.off + j) from h1,
-              hpal, h2, hcfg.state.mem_eq k hklt (o + j) h3, hgetk]
-          rw [hrd] at hb
-          exact hb
-        have hdet2 : evalOpDet L ftz ctx (.decode ty info.size) [c1.s.reg tmp] =
-            L.decode ty alloc.data alloc.state o := by
+            rw [h1, hpal, h2]; exact hmem_k.trans (by rw [hgetk])
+          exact ⟨hb.1.trans (congrArg Prod.fst h4), hb.2.trans (congrArg Prod.snd h4)⟩
+        have hdet2 : evalOpDet L ftz ctx (.decode ty info.size) [c1.s.reg tmp] = L.decode ty alloc.data alloc.state o := by
           simp [c1, TaintNIFull.St.setReg, evalOpDet, hunp, hdec_eq]
-        dsimp only
-        rw [hbang]
+        dsimp only; rw [hk_eq, hbang]
         cases hdec : L.decode ty alloc.data alloc.state o with
         | error flt =>
-          rw [hdec] at hdet2
-          simp only [Except.mapError]
-          refine .inr ⟨c1, c.b, c.i + 1, .prim flt, hstep1, ?_⟩
-          simp [TaintNIFull.step, evalSem, hB, hI2, hdet2, c1]
+          rw [hdec] at hdet2; simp only [Except.mapError]
+          exact .inr ⟨c1, c.b, c.i + 1, .prim flt, hstep1, by simp [TaintNIFull.step, evalSem, hB, hI2, hdet2, c1]⟩
         | ok v =>
-          rw [hdec] at hdet2
-          dsimp only [pure, Except.pure, Except.mapError]
-          have hstep2 : TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P
-              (evalOrc L ftz ctx P) c1 = .next ⟨c.b, c.i + 2, c1.s.setReg d v⟩ := by
-            simp [TaintNIFull.step, evalSem, hB, hI2, hdet2, isUndet, c1]
-          refine ⟨rfl, ⟨c.b, c.i + 2, c1.s.setReg d v⟩, .inr ⟨c1, hstep1, hstep2⟩, ?_⟩
-          exact {
-            fn_eq := rfl
-            stack_nil := rfl
-            allocs_nil := rfl
-            loc_eq := hnext
-            state := simState_setReg (simState_setTmp hcfg.state _) hd v
-          }
+          rw [hdec] at hdet2; dsimp only [pure, Except.pure, Except.mapError]
+          have hstep2 : TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c1 =
+              .next ⟨c.b, c.i + 2, c1.s.setReg d v⟩ := by simp [TaintNIFull.step, evalSem, hB, hI2, hdet2, isUndet, c1]
+          exact ⟨rfl, ⟨c.b, c.i + 2, c1.s.setReg d v⟩, .inr ⟨c1, hstep1, hstep2⟩,
+            ⟨rfl, rfl, rfl, hnext, simState_setReg (simState_setTmp hcfg.state _) hd v⟩⟩
 
 private theorem sim_store_step {α : Type} {L : Layout} {ftz : Bool} {p : Eval.Prog}
     {hook : Eval.Hook α} {pm0 pm : Concrete.Priv} {fi : Nat} {f : Eval.PFn}
@@ -1973,25 +1734,15 @@ private theorem sim_store_step {α : Type} {L : Layout} {ftz : Bool} {p : Eval.P
     (hinfo : L.info ty = .ok info)
     (hI1 : bk.body[c.i]? = some (.op tmp (.encode ty info.size) [rv]))
     (hI2 : bk.body[c.i + 1]? = some (.store ra tmp info.size)) :
-    match Eval.step (Concrete.ops L ftz) p hook
-      ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps, notes, pend⟩ pm acc with
-    | .next t' pm' _ =>
-      t'.ctx = ctx ∧ ∃ c',
-        Step12 (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c c' ∧
-        SimCfg pm0 fi f.nregs tmp loc consts t' pm' c'
-    | .stop (.done _) _ _ _ =>
-      TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c = .done
-    | .stop (.fault _ _) _ _ _ =>
-      Fault12 (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c
-    | .stop _ _ _ _ => False := by
-  unfold Eval.step
-  simp only [hfn_get, hins_eq, hop]
+    StepSimRes L ftz pm0 fi f.nregs tmp loc consts P ctx c
+      (Eval.step (Concrete.ops L ftz) p hook
+        ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps, notes, pend⟩ pm acc) := by
+  unfold Eval.step; simp only [hfn_get, hins_eq, hop]
   have hfv := simState_opnd hcfg.state hrv
-  have hfa := simState_opnd hcfg.state hra
   by_cases hunset : Eval.isUnset (Eval.fetch regs v) = true
   · rw [ite_eq_left hunset]
-    refine .inl ⟨c.b, c.i, .prim (.unsupported "use of a local before its definition"), ?_⟩
-    simp [TaintNIFull.step, evalSem, hB, hI1, hfv, evalOpDet, hunset]
+    exact .inl ⟨c.b, c.i, .prim (.unsupported "use of a local before its definition"),
+      by simp [TaintNIFull.step, evalSem, hB, hI1, hfv, evalOpDet, hunset]⟩
   · rw [ite_eq_right hunset]
     cases henc : L.encode ty (Eval.fetch regs v) info.size with
     | error eflt =>
@@ -2001,135 +1752,71 @@ private theorem sim_store_step {α : Type} {L : Layout} {ftz : Bool} {p : Eval.P
       cases haddr : Eval.address (Eval.fetch regs a) with
       | error _ => exact .inl ⟨_, _, _, hstep1⟩
       | ok ptr =>
-        obtain ⟨as, ptr', _, rfl⟩ := address_ok haddr
+        obtain ⟨_, ptr', _, rfl⟩ := address_ok haddr
         simp only [hsh_false, Bool.false_eq_true, ite_false, Concrete.ops, bind, Except.bind]
-        cases hloc : pm.loc ptr' with
+        cases pm.loc ptr' with
         | error _ => exact .inl ⟨_, _, _, hstep1⟩
-        | ok q =>
-          simp only [Mem.store, hinfo, bind, Except.bind]
-          cases hmacc : pm.mem.access q info.size true with
-          | error _ => simp only [Except.mapError]; exact .inl ⟨_, _, _, hstep1⟩
-          | ok ko => simp only [henc, Except.mapError]; exact .inl ⟨_, _, _, hstep1⟩
+        | ok q => simp only [Mem.store, hinfo, bind, Except.bind]; cases pm.mem.access q info.size true <;>
+            simp only [henc, Except.mapError] <;> exact .inl ⟨_, _, _, hstep1⟩
     | ok dcs =>
       obtain ⟨dc, sc⟩ := dcs
       let bs := (List.range info.size).map fun j => (dc.get! j, sc.get! j)
       let packed := decBytes L info.size bs
       let c1 : TaintNIFull.Cf Val (UInt8 × UInt8) := ⟨c.b, c.i + 1, c.s.setReg tmp packed⟩
-      have hstep1 : TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c =
-          .next c1 := by
+      have hstep1 : TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c = .next c1 := by
         simp [TaintNIFull.step, evalSem, hB, hI1, hfv, evalOpDet, hunset, henc, isUndet,
           pure, Except.pure, c1, packed, bs]
       have hs1 := simState_setTmp hcfg.state packed
       have hfa1 : c1.s.reg ra = Eval.fetch regs a := simState_opnd hs1 hra
-      have hacc_iff := priv_access_iff (L := L) (ftz := ftz) (ctx := ctx) hcfg.state.shape
-        (Eval.fetch regs a) info.size true
+      have hfa1' : (c.s.setReg tmp packed).reg ra = Eval.fetch regs a := hfa1
       cases haddr : Eval.address (Eval.fetch regs a) with
-      | error flt =>
-        have hnone : (evalSem L ftz ctx (privSizes pm0)).access (c1.s.reg ra) info.size = none := by
-          rw [hfa1]
-          cases ha : (evalSem L ftz ctx (privSizes pm0)).access (Eval.fetch regs a) info.size with
-          | none => rfl
-          | some _ =>
-            obtain ⟨_, _, _, _, _, haddr', _⟩ := hacc_iff.2 (by simp [ha])
-            rw [haddr] at haddr'; cases haddr'
+      | error _ =>
+        have hnone := priv_access_eq_none (L := L) (ftz := ftz) (ctx := ctx) (v := Eval.fetch regs a) (n := info.size) (w := true) hcfg.state.shape
+          (fun ⟨_, _, _, _, _, ha', _⟩ => by rw [haddr] at ha'; cases ha')
         exact .inr ⟨c1, c.b, c.i + 1, .mem (c1.s.reg ra) info.size true, hstep1,
-          by simp [TaintNIFull.step, hB, hI2, hnone, c1]⟩
+          by simp [TaintNIFull.step, hB, hI2, hfa1', hnone, c1]⟩
       | ok ptr =>
-        obtain ⟨as, ptr', hv, rfl⟩ := address_ok haddr
+        obtain ⟨as, ptr', _, rfl⟩ := address_ok haddr
         simp only [hsh_false, Bool.false_eq_true, ite_false, Concrete.ops, bind, Except.bind]
         cases hloc : pm.loc ptr' with
-        | error flt =>
-          have hnone : (evalSem L ftz ctx (privSizes pm0)).access (c1.s.reg ra) info.size = none := by
-            rw [hfa1]
-            cases ha : (evalSem L ftz ctx (privSizes pm0)).access (Eval.fetch regs a) info.size with
-            | none => rfl
-            | some _ =>
-              obtain ⟨_, _, _, _, _, haddr', hloc', _⟩ := hacc_iff.2 (by simp [ha])
-              rw [haddr] at haddr'; cases haddr'; rw [hloc] at hloc'; cases hloc'
+        | error _ =>
+          have hnone := priv_access_eq_none (L := L) (ftz := ftz) (ctx := ctx) (v := Eval.fetch regs a) (n := info.size) (w := true) hcfg.state.shape
+            (fun ⟨_, _, _, _, _, ha', hl', _⟩ => by rw [haddr] at ha'; cases ha'; rw [hloc] at hl'; cases hl')
           exact .inr ⟨c1, c.b, c.i + 1, .mem (c1.s.reg ra) info.size true, hstep1,
-            by simp [TaintNIFull.step, hB, hI2, hnone, c1]⟩
+            by simp [TaintNIFull.step, hB, hI2, hfa1', hnone, c1]⟩
         | ok q =>
           cases hmstore : Mem.store L pm.mem ty (Eval.fetch regs v) q with
-          | error flt =>
-            have hmacc_err : ∀ ko, pm.mem.access q info.size true ≠ .ok ko := by
-              intro ko hko
-              simp [Mem.store, hinfo, hko, henc, bind, Except.bind, pure, Except.pure] at hmstore
-            have hnone : (evalSem L ftz ctx (privSizes pm0)).access (c1.s.reg ra) info.size = none := by
-              rw [hfa1]
-              cases ha : (evalSem L ftz ctx (privSizes pm0)).access (Eval.fetch regs a) info.size with
-              | none => rfl
-              | some _ =>
-                obtain ⟨_, _, _, _, _, haddr', hloc', hmacc'⟩ := hacc_iff.2 (by simp [ha])
-                rw [haddr] at haddr'; cases haddr'; rw [hloc] at hloc'; cases hloc'
-                exact absurd hmacc' (hmacc_err _)
+          | error _ =>
+            have hnone := priv_access_eq_none (L := L) (ftz := ftz) (ctx := ctx) (v := Eval.fetch regs a) (n := info.size) (w := true) hcfg.state.shape
+              (fun ⟨_, _, _, _, _, ha', hl', hm'⟩ => by
+                rw [haddr] at ha'; cases ha'; rw [hloc] at hl'; cases hl'
+                simp [Mem.store, hinfo, hm', henc, bind, Except.bind, pure, Except.pure] at hmstore)
             simp only [hmstore, Except.mapError]
             exact .inr ⟨c1, c.b, c.i + 1, .mem (c1.s.reg ra) info.size true, hstep1,
-              by simp [TaintNIFull.step, hB, hI2, hnone, c1]⟩
+              by simp [TaintNIFull.step, hB, hI2, hfa1', hnone, c1]⟩
           | ok m' =>
             simp only [hmstore, Except.mapError, pure, Except.pure]
-            obtain ⟨i', dc', sc', alloc, hi', henc', hgeta, hlive, hoff0, hoffn, hm'⟩ :=
-              store_ok hmstore
-            rw [hinfo] at hi'; cases hi'
-            rw [henc] at henc'; cases henc'
-            have hpa : q.alloc - firstId < pm.mem.allocs.size ∧
-                ptr'.alloc = pm.base + (q.alloc - firstId) ∧ ptr'.off = q.off ∧
-                pm.mem.allocs[q.alloc - firstId]? = some alloc := by
-              unfold Concrete.Priv.loc at hloc
-              split at hloc
-              · simp only [pure, Except.pure, Except.ok.injEq] at hloc; subst hloc
-                have := (get?_some hgeta).1; omega
-              · split at hloc
-                · next hrange =>
-                  simp only [pure, Except.pure, Except.ok.injEq] at hloc; subst hloc
-                  have hlt : ptr'.alloc - pm.base < pm.mem.allocs.size := by omega
-                  have hklt : ptr'.alloc - pm.base + firstId - firstId < pm.mem.allocs.size := by
-                    rw [Nat.add_sub_cancel]; exact hlt
-                  have hga : pm.mem.allocs[ptr'.alloc - pm.base + firstId - firstId]? = some alloc := by
-                    have := (get?_some hgeta).2; simpa [Nat.add_sub_cancel] using this
-                  have hbase_eq : ptr'.alloc = pm.base + (ptr'.alloc - pm.base + firstId - firstId) := by omega
-                  exact ⟨hklt, hbase_eq, rfl, hga⟩
-                · simp [Concrete.unsup] at hloc
-            obtain ⟨hklt, hpal, hpoff, hgetk?⟩ := hpa
-            have hlt' : 0 ≤ q.off ∧ q.off + info.size ≤ alloc.size := ⟨hoff0, hoffn⟩
+            obtain ⟨i', dc', sc', alloc, hi', henc', hgeta, hlive, hoff0, hoffn, hm'⟩ := store_ok hmstore
+            rw [hinfo] at hi'; cases hi'; rw [henc] at henc'; cases henc'
+            obtain ⟨hklt, hpal, hpoff, hgetk?, _, hgetk⟩ := priv_loc_ok hloc hgeta
             have hmacc_ok : pm.mem.access q info.size true = .ok (q.alloc - firstId, q.off.toNat) := by
               rw [access_live pm.mem q info.size true alloc hgeta hlive]
-              simp only [hlt', and_self, ite_true]
-            have hsome : (evalSem L ftz ctx (privSizes pm0)).access (c1.s.reg ra) info.size =
-                some (ptr'.alloc, ptr'.off) := by
-              have hs := hacc_iff.1 ⟨as, ptr', q, q.alloc - firstId, q.off.toNat, haddr, hloc, hmacc_ok⟩
-              rw [hfa1]
-              rw [hv] at hs ⊢
-              unfold TaintNIFull.Sem.access at hs ⊢
-              simp only [evalSem, evalAddr] at hs ⊢
-              by_cases hp0 : ptr'.alloc = 0
-              · simp [hp0] at hs
-              · simp only [hp0, ite_false] at hs ⊢
-                by_cases hb : 0 ≤ ptr'.off ∧ ptr'.off + info.size ≤ privSizes pm0 ptr'.alloc
-                · simp [hb]
-                · simp [hb] at hs
+              simp only [show 0 ≤ q.off ∧ q.off + info.size ≤ alloc.size from ⟨hoff0, hoffn⟩, and_self, ite_true]
+            have hsome : (evalSem L ftz ctx (privSizes pm0)).access (c1.s.reg ra) info.size = some (ptr'.alloc, ptr'.off) :=
+              hfa1 ▸ priv_access_eq_some hcfg.state.shape haddr hloc hmacc_ok
             have hrt : encBytes L info.size (c1.s.reg tmp) = bs := by
-              simp only [c1, TaintNIFull.St.setReg, ite_true, packed, bs]
-              exact encBytes_decBytes_inv L info.size dc sc
-            let c2 : TaintNIFull.Cf Val (UInt8 × UInt8) :=
-              ⟨c.b, c.i + 2, c1.s.wr ptr'.alloc ptr'.off bs⟩
-            have hstep2 : TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P
-                (evalOrc L ftz ctx P) c1 = .next c2 := by
-              unfold TaintNIFull.step
-              rw [hB]; dsimp only
-              rw [hI2]; dsimp only
-              rw [hsome]
-              simp [evalSem, hrt, c1, c2]
+              simp only [c1, TaintNIFull.St.setReg, ite_true, packed, bs]; exact encBytes_decBytes_inv L info.size dc sc
+            let c2 : TaintNIFull.Cf Val (UInt8 × UInt8) := ⟨c.b, c.i + 2, c1.s.wr ptr'.alloc ptr'.off bs⟩
+            have hstep2 : TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c1 = .next c2 := by
+              unfold TaintNIFull.step; rw [hB]; dsimp only; rw [hI2]; dsimp only; rw [hsome]; simp [evalSem, hrt, c1, c2]
             have hm'_size : m'.allocs.size = pm.mem.allocs.size := by
               unfold Mem.store at hmstore
-              simp only [hinfo, hmacc_ok, henc, bind, Except.bind, pure, Except.pure,
-                Except.ok.injEq] at hmstore
+              simp only [hinfo, hmacc_ok, henc, bind, Except.bind, pure, Except.pure, Except.ok.injEq] at hmstore
               subst hmstore; simp
             have hm'_get : ∀ j, m'.allocs[j]? =
-                if j = q.alloc - firstId then some (alloc.put q.off.toNat dc sc info.size)
-                else pm.mem.allocs[j]? := fun j => by
+                if j = q.alloc - firstId then some (alloc.put q.off.toNat dc sc info.size) else pm.mem.allocs[j]? := fun j => by
               have h := hm' (firstId + j)
-              simp only [Mem.get?, show ¬ (firstId + j < firstId) by omega, ite_false,
-                Nat.add_sub_cancel_left] at h
+              simp only [Mem.get?, show ¬ (firstId + j < firstId) by omega, ite_false, Nat.add_sub_cancel_left] at h
               have hfq := (get?_some hgeta).1
               by_cases hj : j = q.alloc - firstId
               · rw [ite_eq_left hj]; rw [ite_eq_left (by omega)] at h; exact h
@@ -2137,74 +1824,41 @@ private theorem sim_store_step {α : Type} {L : Layout} {ftz : Bool} {p : Eval.P
             have hshape' : MemShape pm0 { pm with mem := m' } := by
               obtain ⟨hfirst, hbase, hsz, hall⟩ := hcfg.state.shape
               refine ⟨hfirst, hbase, by simp [hm'_size, hsz], fun j => ?_⟩
-              rw [← hall j, hm'_get j]
-              split
-              · next hj =>
-                rw [hj, hgetk?]
-                simp [Alloc.put, Alloc.size, size_copyIn]
+              rw [← hall j, hm'_get j]; split
+              · next hj => rw [hj, hgetk?]; simp [Alloc.put, Alloc.size, size_copyIn]
               · rfl
             have hmem' : ∀ k (hk : k < m'.allocs.size) (o : Nat), o < m'.allocs[k].size →
                 (c1.s.wr ptr'.alloc ptr'.off bs).mem (pm.base + k) o =
-                  (m'.allocs[k].data.get! o, m'.allocs[k].state.get! o) := by
-              intro k hk o ho
+                  (m'.allocs[k].data.get! o, m'.allocs[k].state.get! o) := fun k hk o ho => by
               have hk' : k < pm.mem.allocs.size := hm'_size ▸ hk
-              rw [wr_get]
-              have hmk := hm'_get k
+              rw [wr_get]; have hmk := hm'_get k; have hblen : bs.length = info.size := by simp [bs]
               by_cases hkq : k = q.alloc - firstId
               · have hmk' : m'.allocs[k] = alloc.put q.off.toNat dc sc info.size := by
-                  rw [ite_eq_left hkq, Array.getElem?_eq_getElem hk] at hmk
-                  exact Option.some.inj hmk
-                rw [hmk'] at ho ⊢
-                simp only [Alloc.put, Alloc.size, size_copyIn, get!_copyIn] at ho ⊢
-                have hblen : bs.length = info.size := by simp [bs]
-                have hpk : pm.base + k = ptr'.alloc := by omega
+                  rw [ite_eq_left hkq, Array.getElem?_eq_getElem hk] at hmk; exact Option.some.inj hmk
+                rw [hmk'] at ho ⊢; simp only [Alloc.put, Alloc.size, size_copyIn, get!_copyIn] at ho ⊢
+                have hst : o < alloc.state.size := alloc.wf ▸ ho
                 by_cases hwin : ptr'.off ≤ (o : Int) ∧ (o : Int) < ptr'.off + bs.length
-                · have hdcond : pm.base + k = ptr'.alloc ∧ ptr'.off ≤ (o : Int) ∧ (o : Int) < ptr'.off + bs.length :=
-                    ⟨hpk, hwin⟩
-                  simp only [hdcond]
-                  have hci : q.off.toNat + 0 ≤ o ∧ o < q.off.toNat + 0 + info.size := by omega
-                  have hdata : o < alloc.data.size := ho
-                  have hst : o < alloc.state.size := by rw [alloc.wf]; exact ho
-                  rw [ite_eq_left ⟨hci.1, hci.2, hdata⟩, ite_eq_left ⟨hci.1, hci.2, hst⟩]
-                  have hidx : ((o : Int) - ptr'.off).toNat = o - q.off.toNat := by omega
-                  simp [bs, hidx]
-                · have hndcond : ¬ (pm.base + k = ptr'.alloc ∧ ptr'.off ≤ (o : Int) ∧ (o : Int) < ptr'.off + bs.length) :=
-                    by omega
-                  simp only [hndcond, dite_false]
-                  have hci : ¬ (q.off.toNat + 0 ≤ o ∧ o < q.off.toNat + 0 + info.size ∧ o < alloc.data.size) := by omega
-                  have hci' : ¬ (q.off.toNat + 0 ≤ o ∧ o < q.off.toNat + 0 + info.size ∧ o < alloc.state.size) := by omega
-                  rw [ite_eq_right hci, ite_eq_right hci']
+                · simp only [show pm.base + k = ptr'.alloc ∧ ptr'.off ≤ (o : Int) ∧ (o : Int) < ptr'.off + bs.length by omega,
+                    dite_true, and_self, Nat.add_zero,
+                    ite_eq_left (show q.off.toNat ≤ o ∧ o < q.off.toNat + info.size ∧ o < alloc.data.size by omega),
+                    ite_eq_left (show q.off.toNat ≤ o ∧ o < q.off.toNat + info.size ∧ o < alloc.state.size by omega),
+                    show ((o : Int) - ptr'.off).toNat = o - q.off.toNat by omega, bs, List.getElem_map, List.getElem_range]
+                · simp only [show ¬ (pm.base + k = ptr'.alloc ∧ ptr'.off ≤ (o : Int) ∧ (o : Int) < ptr'.off + bs.length) by omega,
+                    dite_false,
+                    ite_eq_right (show ¬ (q.off.toNat + 0 ≤ o ∧ o < q.off.toNat + 0 + info.size ∧ o < alloc.data.size) by omega),
+                    ite_eq_right (show ¬ (q.off.toNat + 0 ≤ o ∧ o < q.off.toNat + 0 + info.size ∧ o < alloc.state.size) by omega)]
                   have hgetk' : pm.mem.allocs[k] = alloc := by
-                    have hq := hgetk?
-                    rw [← hkq, Array.getElem?_eq_getElem hk'] at hq
-                    exact Option.some.inj hq
-                  have hprev := hs1.mem_eq k hk' o (by rw [hgetk']; exact ho)
-                  simpa [hgetk'] using hprev
+                    have hq := hgetk?; rw [← hkq, Array.getElem?_eq_getElem hk'] at hq; exact Option.some.inj hq
+                  simpa [hgetk'] using hs1.mem_eq k hk' o (hgetk'.symm ▸ ho)
               · have hmk' : m'.allocs[k] = pm.mem.allocs[k] := by
-                  rw [ite_eq_right hkq, Array.getElem?_eq_getElem hk, Array.getElem?_eq_getElem hk'] at hmk
-                  exact Option.some.inj hmk
+                  rw [ite_eq_right hkq, Array.getElem?_eq_getElem hk, Array.getElem?_eq_getElem hk'] at hmk; exact Option.some.inj hmk
                 rw [hmk'] at ho ⊢
-                have hne : pm.base + k ≠ ptr'.alloc := by omega
-                have hnd : ¬ (pm.base + k = ptr'.alloc ∧ ptr'.off ≤ (o : Int) ∧ (o : Int) < ptr'.off + bs.length) :=
-                  fun hc => hne hc.1
-                simp only [hnd, dite_false]
+                simp only [show ¬ (pm.base + k = ptr'.alloc ∧ ptr'.off ≤ (o : Int) ∧ (o : Int) < ptr'.off + bs.length) by omega, dite_false]
                 exact hs1.mem_eq k hk' o ho
-            refine ⟨trivial, c2, .inr ⟨c1, hstep1, hstep2⟩, ?_⟩
-            exact {
-              fn_eq := rfl
-              stack_nil := rfl
-              allocs_nil := rfl
-              loc_eq := hnext
-              state := {
-                regs_size := hs1.regs_size
-                tmp_ge := hs1.tmp_ge
-                consts_disj := hs1.consts_disj
-                reg_eq := fun r hr => by rw [TaintNIFull.wr_reg]; exact hs1.reg_eq r hr
-                const_eq := fun r cv hcv => by rw [TaintNIFull.wr_reg]; exact hs1.const_eq r cv hcv
-                shape := hshape'
-                mem_eq := hmem'
-              }
-            }
+            exact ⟨rfl, c2, .inr ⟨c1, hstep1, hstep2⟩, ⟨rfl, rfl, rfl, hnext,
+              ⟨hs1.regs_size, hs1.tmp_ge, hs1.consts_disj,
+                fun r hr => by rw [TaintNIFull.wr_reg]; exact hs1.reg_eq r hr,
+                fun r cv hcv => by rw [TaintNIFull.wr_reg]; exact hs1.const_eq r cv hcv, hshape', hmem'⟩⟩⟩
 
 private theorem sim_ibin_step {α : Type} {L : Layout} {ftz : Bool} {p : Eval.Prog}
     {hook : Eval.Hook α} {pm0 pm : Concrete.Priv} {fi : Nat} {f : Eval.PFn}
@@ -2220,247 +1874,46 @@ private theorem sim_ibin_step {α : Type} {L : Layout} {ftz : Bool} {p : Eval.Pr
     (hB : P[c.b]? = some bk) (hd : ins.dst < f.nregs) (hnext : loc (pc + 1) = (c.b, c.i + 1))
     (hrx : OpndReg f.nregs consts x rx) (hry : OpndReg f.nregs consts y ry)
     (hI : bk.body[c.i]? = some (.op ins.dst (.ibin op fl lane (ins.note &&& noteApprox != 0)) [rx, ry])) :
-    match Eval.step (Concrete.ops L ftz) p hook
-      ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps, notes, pend⟩ pm acc with
-    | .next t' pm' _ =>
-      t'.ctx = ctx ∧ ∃ c',
-        Step12 (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c c' ∧
-        SimCfg pm0 fi f.nregs tmp loc consts t' pm' c'
-    | .stop (.done _) _ _ _ =>
-      TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c = .done
-    | .stop (.fault _ _) _ _ _ =>
-      Fault12 (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c
-    | .stop _ _ _ _ => False := by
-  have hfx := simState_opnd hcfg.state hrx
-  have hfy := simState_opnd hcfg.state hry
-  have hdet : evalOpDet L ftz ctx (.ibin op fl lane (ins.note &&& noteApprox != 0))
-      ([rx, ry].map c.s.reg) =
+    StepSimRes L ftz pm0 fi f.nregs tmp loc consts P ctx c
+      (Eval.step (Concrete.ops L ftz) p hook
+        ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps, notes, pend⟩ pm acc) := by
+  have hfx := simState_opnd hcfg.state hrx; have hfy := simState_opnd hcfg.state hry
+  have hdet : evalOpDet L ftz ctx (.ibin op fl lane (ins.note &&& noteApprox != 0)) ([rx, ry].map c.s.reg) =
       match Eval.fetch regs x, Eval.fetch regs y with
       | .int .., .int .. => Concrete.ibin op fl (Eval.fetch regs x) (Eval.fetch regs y)
       | _, _ =>
         if Eval.isUnset (Eval.fetch regs x) || Eval.isUnset (Eval.fetch regs y) then
           .error (.unsupported "use of a local before its definition")
-        else Eval.lift2 (Eval.ibinLane (Concrete.ops L ftz) op fl lane)
-          (Eval.fetch regs x) (Eval.fetch regs y) := by
+        else Eval.lift2 (Eval.ibinLane (Concrete.ops L ftz) op fl lane) (Eval.fetch regs x) (Eval.fetch regs y) := by
     simp only [List.map_cons, List.map_nil, hfx, hfy, evalOpDet]
     by_cases hdz : (Eval.isDiv op && isZeroInt (Eval.fetch regs y)) = true
-    · rw [ite_eq_left hdz]
-      simp only [Bool.and_eq_true] at hdz
-      obtain ⟨hdivop, hzy⟩ := hdz
+    · rw [ite_eq_left hdz]; obtain ⟨hdivop, hzy⟩ := Bool.and_eq_true (Eval.isDiv op) _ ▸ hdz
       cases hy : Eval.fetch regs y with
       | int w b =>
-        rw [hy] at hzy
-        simp only [isZeroInt, Bool.and_eq_true, beq_iff_eq] at hzy
-        obtain ⟨hokw, rfl⟩ := hzy
+        rw [hy] at hzy; simp only [isZeroInt, Bool.and_eq_true, beq_iff_eq] at hzy; obtain ⟨hokw, rfl⟩ := hzy
         rcases hdiv hdivop w hy hokw with ⟨xv, hx⟩ | hx
-        · rw [hx]
-          simp only [Concrete.ibin, beq_self_eq_true, hokw, Bool.and_true, ite_true]
-          cases op <;> simp [Eval.isDiv] at hdivop <;>
-            simp [Int.V.binS, Int.udiv, Int.urem, Int.sdiv, Int.srem]
-        · rw [hx]
-          have hw64 : w ≤ 64 := by simp [Concrete.okW] at hokw; exact hokw.2
-          simp only [Eval.isUnset, Bool.or_false, Bool.false_eq_true, ite_false,
-            Eval.lift2, Eval.ibinLane, Eval.choose, Eval.zeroLeaf, hw64, Option.getD_some,
-            Concrete.ops, Concrete.ibin, beq_self_eq_true, hokw, Bool.and_true, ite_true]
-          cases op <;> simp [Eval.isDiv] at hdivop <;>
-            simp [Int.V.binS, Int.udiv, Int.urem, Int.sdiv, Int.srem]
+        · rw [hx]; simp only [Concrete.ibin, beq_self_eq_true, hokw, Bool.and_true, ite_true]
+          cases op <;> simp [Eval.isDiv] at hdivop <;> simp [Int.V.binS, Int.udiv, Int.urem, Int.sdiv, Int.srem]
+        · rw [hx]; have hw64 : w ≤ 64 := (by simp [Concrete.okW] at hokw; exact hokw.2)
+          simp only [Eval.isUnset, Bool.or_false, Bool.false_eq_true, ite_false, Eval.lift2, Eval.ibinLane,
+            Eval.choose, Eval.zeroLeaf, hw64, Option.getD_some, Concrete.ops, Concrete.ibin, beq_self_eq_true, hokw, Bool.and_true, ite_true]
+          cases op <;> simp [Eval.isDiv] at hdivop <;> simp [Int.V.binS, Int.udiv, Int.urem, Int.sdiv, Int.srem]
       | _ => rw [hy] at hzy; simp [isZeroInt] at hzy
-    · rw [ite_eq_right hdz]
-      cases hx : Eval.fetch regs x <;> cases hy : Eval.fetch regs y <;> simp [Eval.isUnset]
-  unfold Eval.step
-  simp only [hfn_get, hins_eq, hop]
-  cases hx : Eval.fetch regs x <;> cases hy : Eval.fetch regs y
-  case int.int =>
-    simp only [hx, hy] at hdet
-    rw [ops_ibin]
+    · rw [ite_eq_right hdz]; cases hx : Eval.fetch regs x <;> cases hy : Eval.fetch regs y <;> simp [Eval.isUnset]
+  unfold Eval.step; simp only [hfn_get, hins_eq, hop]
+  split
+  · next w1 b1 w2 b2 h1 h2 =>
+    rw [h1, h2] at hdet ⊢; dsimp only at hdet; rw [ops_ibin]
     exact sim_put_r hcfg hB hI hd hnext hdet
-  all_goals
-    by_cases hu : (Eval.isUnset (Eval.fetch regs x) || Eval.isUnset (Eval.fetch regs y)) = true
-    · simp only [hx, hy] at hu hdet
-      rw [ite_eq_left hu] at hdet ⊢
-      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      rw [hdet] at hsim; exact .inl ⟨_, _, _, hsim⟩
-    · simp only [hx, hy] at hu hdet
-      rw [ite_eq_right hu] at hdet ⊢
-      dsimp only
-      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      rw [hdet] at hsim
-      cases hr : Eval.lift2 (Eval.ibinLane (Concrete.ops L ftz) op fl lane)
-          (Eval.fetch regs x) (Eval.fetch regs y) with
-      | error flt =>
-        rw [hx, hy] at hr; rw [hr] at hsim ⊢; exact .inl ⟨_, _, _, hsim⟩
-      | ok v =>
-        rw [hx, hy] at hr; rw [hr] at hsim ⊢
-        obtain ⟨c', hst, hcf⟩ := hsim; exact ⟨rfl, c', .inl hst, hcf _⟩
-
-private theorem sim_fbin_step {α : Type} {L : Layout} {ftz : Bool} {p : Eval.Prog}
-    {hook : Eval.Hook α} {pm0 pm : Concrete.Priv} {fi : Nat} {f : Eval.PFn}
-    {P : TaintNIFull.Prog EvalOp} {loc : Nat → Nat × Nat} {tmp : Nat}
-    {consts : Nat → Option Val} {ctx : ThreadCtx} {pc rdst depth steps pend : Nat} {notes : UInt8}
-    {regs : Array Val} {acc : α} {c : TaintNIFull.Cf Val (UInt8 × UInt8)}
-    {bk : TaintNIFull.Blk EvalOp} {ins : Eval.PI} {op : BinOp} {fl : Flags} {fk : FKind}
-    {x y : Eval.Opnd} {rx ry : Nat}
-    (hcfg : SimCfg pm0 fi f.nregs tmp loc consts
-      ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps, notes, pend⟩ pm c)
-    (hfn_get : p.fns.getD fi default = f) (hins_eq : f.code.getD pc default = ins)
-    (hop : ins.op = .fbin op fl fk x y)
-    (hB : P[c.b]? = some bk) (hd : ins.dst < f.nregs) (hnext : loc (pc + 1) = (c.b, c.i + 1))
-    (hrx : OpndReg f.nregs consts x rx) (hry : OpndReg f.nregs consts y ry)
-    (hI : bk.body[c.i]? = some (.op ins.dst (.fbin op fl fk (ins.note &&& noteApprox != 0)) [rx, ry])) :
-    match Eval.step (Concrete.ops L ftz) p hook
-      ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps, notes, pend⟩ pm acc with
-    | .next t' pm' _ =>
-      t'.ctx = ctx ∧ ∃ c',
-        Step12 (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c c' ∧
-        SimCfg pm0 fi f.nregs tmp loc consts t' pm' c'
-    | .stop (.done _) _ _ _ =>
-      TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c = .done
-    | .stop (.fault _ _) _ _ _ =>
-      Fault12 (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c
-    | .stop _ _ _ _ => False := by
-  have hfx := simState_opnd hcfg.state hrx
-  have hfy := simState_opnd hcfg.state hry
-  unfold Eval.step
-  simp only [hfn_get, hins_eq, hop]
-  cases hx : Eval.fetch regs x <;> cases hy : Eval.fetch regs y
-  case flt.flt =>
-    rw [ops_fbin]
-    exact sim_put_r hcfg hB hI hd hnext (by simp [hfx, hfy, evalOpDet, hx, hy, Eval.isUnset])
-  all_goals
-    by_cases hu : (Eval.isUnset (Eval.fetch regs x) || Eval.isUnset (Eval.fetch regs y)) = true
-    · simp only [hx, hy] at hu
-      rw [ite_eq_left hu]
-      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      simp only [List.map_cons, List.map_nil, hfx, hfy, evalOpDet, hx, hy, hu, ite_true] at hsim
-      exact .inl ⟨_, _, _, hsim⟩
-    · simp only [hx, hy] at hu
-      rw [ite_eq_right hu]
-      dsimp only
-      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      have hdet : evalOpDet L ftz ctx (.fbin op fl fk (ins.note &&& noteApprox != 0))
-          ([rx, ry].map c.s.reg) =
-          Eval.lift2 (Eval.fbinLane (Concrete.ops L ftz) op fl fk)
-            (Eval.fetch regs x) (Eval.fetch regs y) := by
-        simp [hfx, hfy, evalOpDet, hx, hy, hu]
-      rw [hx, hy] at hdet; rw [hdet] at hsim
-      cases hr : Eval.lift2 (Eval.fbinLane (Concrete.ops L ftz) op fl fk)
-          (Eval.fetch regs x) (Eval.fetch regs y) with
-      | error flt =>
-        rw [hx, hy] at hr; rw [hr] at hsim ⊢; exact .inl ⟨_, _, _, hsim⟩
-      | ok v =>
-        rw [hx, hy] at hr; rw [hr] at hsim ⊢
-        obtain ⟨c', hst, hcf⟩ := hsim; exact ⟨rfl, c', .inl hst, hcf _⟩
-
-private theorem sim_icmp_step {α : Type} {L : Layout} {ftz : Bool} {p : Eval.Prog}
-    {hook : Eval.Hook α} {pm0 pm : Concrete.Priv} {fi : Nat} {f : Eval.PFn}
-    {P : TaintNIFull.Prog EvalOp} {loc : Nat → Nat × Nat} {tmp : Nat}
-    {consts : Nat → Option Val} {ctx : ThreadCtx} {pc rdst depth steps pend : Nat} {notes : UInt8}
-    {regs : Array Val} {acc : α} {c : TaintNIFull.Cf Val (UInt8 × UInt8)}
-    {bk : TaintNIFull.Blk EvalOp} {ins : Eval.PI} {pr : ICmp} {lane : Ty}
-    {x y : Eval.Opnd} {rx ry : Nat}
-    (hcfg : SimCfg pm0 fi f.nregs tmp loc consts
-      ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps, notes, pend⟩ pm c)
-    (hfn_get : p.fns.getD fi default = f) (hins_eq : f.code.getD pc default = ins)
-    (hop : ins.op = .icmp pr lane x y)
-    (hB : P[c.b]? = some bk) (hd : ins.dst < f.nregs) (hnext : loc (pc + 1) = (c.b, c.i + 1))
-    (hrx : OpndReg f.nregs consts x rx) (hry : OpndReg f.nregs consts y ry)
-    (hI : bk.body[c.i]? = some (.op ins.dst (.icmp pr lane (ins.note &&& noteApprox != 0)) [rx, ry])) :
-    match Eval.step (Concrete.ops L ftz) p hook
-      ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps, notes, pend⟩ pm acc with
-    | .next t' pm' _ =>
-      t'.ctx = ctx ∧ ∃ c',
-        Step12 (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c c' ∧
-        SimCfg pm0 fi f.nregs tmp loc consts t' pm' c'
-    | .stop (.done _) _ _ _ =>
-      TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c = .done
-    | .stop (.fault _ _) _ _ _ =>
-      Fault12 (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c
-    | .stop _ _ _ _ => False := by
-  have hfx := simState_opnd hcfg.state hrx
-  have hfy := simState_opnd hcfg.state hry
-  unfold Eval.step
-  simp only [hfn_get, hins_eq, hop]
-  cases hx : Eval.fetch regs x <;> cases hy : Eval.fetch regs y
-  case int.int =>
-    rw [ops_icmp]
-    exact sim_put_r hcfg hB hI hd hnext (by simp [hfx, hfy, evalOpDet, hx, hy, Eval.isUnset])
-  all_goals
-    by_cases hu : (Eval.isUnset (Eval.fetch regs x) || Eval.isUnset (Eval.fetch regs y)) = true
-    · simp only [hx, hy] at hu
-      rw [ite_eq_left hu]
-      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      simp only [List.map_cons, List.map_nil, hfx, hfy, evalOpDet, hx, hy, hu, ite_true] at hsim
-      exact .inl ⟨_, _, _, hsim⟩
-    · simp only [hx, hy] at hu
-      rw [ite_eq_right hu]
-      dsimp only
-      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      have hdet : evalOpDet L ftz ctx (.icmp pr lane (ins.note &&& noteApprox != 0))
-          ([rx, ry].map c.s.reg) =
-          Eval.lift2 (Eval.icmpLane (Concrete.ops L ftz) pr lane)
-            (Eval.fetch regs x) (Eval.fetch regs y) := by
-        simp [hfx, hfy, evalOpDet, hx, hy, hu]
-      rw [hx, hy] at hdet; rw [hdet] at hsim
-      cases hr : Eval.lift2 (Eval.icmpLane (Concrete.ops L ftz) pr lane)
-          (Eval.fetch regs x) (Eval.fetch regs y) with
-      | error flt =>
-        rw [hx, hy] at hr; rw [hr] at hsim ⊢; exact .inl ⟨_, _, _, hsim⟩
-      | ok v =>
-        rw [hx, hy] at hr; rw [hr] at hsim ⊢
-        obtain ⟨c', hst, hcf⟩ := hsim; exact ⟨rfl, c', .inl hst, hcf _⟩
-
-private theorem sim_shuffle_step {α : Type} {L : Layout} {ftz : Bool} {p : Eval.Prog}
-    {hook : Eval.Hook α} {pm0 pm : Concrete.Priv} {fi : Nat} {f : Eval.PFn}
-    {P : TaintNIFull.Prog EvalOp} {loc : Nat → Nat × Nat} {tmp : Nat}
-    {consts : Nat → Option Val} {ctx : ThreadCtx} {pc rdst depth steps pend : Nat} {notes : UInt8}
-    {regs : Array Val} {acc : α} {c : TaintNIFull.Cf Val (UInt8 × UInt8)}
-    {bk : TaintNIFull.Blk EvalOp} {ins : Eval.PI} {x y : Eval.Opnd} {mask : Shuf} {ud : Val}
-    {rx ry : Nat}
-    (hcfg : SimCfg pm0 fi f.nregs tmp loc consts
-      ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps, notes, pend⟩ pm c)
-    (hfn_get : p.fns.getD fi default = f) (hins_eq : f.code.getD pc default = ins)
-    (hop : ins.op = .shufflevector x y mask ud)
-    (hB : P[c.b]? = some bk) (hd : ins.dst < f.nregs) (hnext : loc (pc + 1) = (c.b, c.i + 1))
-    (hrx : OpndReg f.nregs consts x rx) (hry : OpndReg f.nregs consts y ry)
-    (hI : bk.body[c.i]? = some (.op ins.dst (.shufflevector mask ud (ins.note &&& noteApprox != 0)) [rx, ry])) :
-    match Eval.step (Concrete.ops L ftz) p hook
-      ⟨ctx, fi, pc, regs, [], rdst, [], depth, steps, notes, pend⟩ pm acc with
-    | .next t' pm' _ =>
-      t'.ctx = ctx ∧ ∃ c',
-        Step12 (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c c' ∧
-        SimCfg pm0 fi f.nregs tmp loc consts t' pm' c'
-    | .stop (.done _) _ _ _ =>
-      TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c = .done
-    | .stop (.fault _ _) _ _ _ =>
-      Fault12 (evalSem L ftz ctx (privSizes pm0)) P (evalOrc L ftz ctx P) c
-    | .stop _ _ _ _ => False := by
-  have hfx := simState_opnd hcfg.state hrx
-  have hfy := simState_opnd hcfg.state hry
-  unfold Eval.step
-  simp only [hfn_get, hins_eq, hop]
-  cases hx : Eval.fetch regs x <;> cases hy : Eval.fetch regs y
-  case vec.vec as bs =>
-    dsimp only
-    cases hs : Eval.shuffleVal as bs mask ud with
-    | some v =>
-      dsimp only
-      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      have hdet : evalOpDet L ftz ctx (.shufflevector mask ud (ins.note &&& noteApprox != 0))
-          ([rx, ry].map c.s.reg) = .ok v := by
-        simp only [List.map_cons, List.map_nil, hfx, hfy, evalOpDet, hx, hy, hs]; rfl
-      rw [hdet] at hsim
-      obtain ⟨c', hst, hcf⟩ := hsim
-      exact ⟨rfl, c', .inl hst, hcf _⟩
-    | none =>
-      dsimp only
-      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      simp only [List.map_cons, List.map_nil, hfx, hfy, evalOpDet, hx, hy, hs] at hsim
-      exact .inl ⟨_, _, _, hsim⟩
-  all_goals
-    dsimp only
-    have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-    simp only [List.map_cons, List.map_nil, hfx, hfy, evalOpDet, hx, hy] at hsim
-    exact .inl ⟨_, _, _, hsim⟩
+  · next v1 v2 hnot =>
+    have hdet' : evalOpDet L ftz ctx (.ibin op fl lane (ins.note &&& noteApprox != 0)) ([rx, ry].map c.s.reg) =
+        if Eval.isUnset (Eval.fetch regs x) || Eval.isUnset (Eval.fetch regs y) then
+          .error (.unsupported "use of a local before its definition")
+        else Eval.lift2 (Eval.ibinLane (Concrete.ops L ftz) op fl lane) (Eval.fetch regs x) (Eval.fetch regs y) := by
+      rw [hdet]; split
+      · next w1 b1 w2 b2 h1 h2 => exact (hnot w1 b1 w2 b2 (by rw [h1]) (by rw [h2])).elim
+      · rfl
+    exact sim_gput_r hcfg hB hI hd hnext hdet'
 
 /-- **Single-step concrete evaluator simulation.** Every step of `Eval.step (Concrete.ops L ftz)`
 on a single-function, no-call/no-alloca/no-sync program (`ProgSim`, `yieldShared = false`)
@@ -2483,411 +1936,255 @@ theorem eval_step_sim {α : Type} (L : Layout) (ftz : Bool) (p : Eval.Prog) (hoo
     | .stop (.fault _ _) _ _ _ =>
       Fault12 (evalSem L ftz t.ctx (privSizes pm0)) P (evalOrc L ftz t.ctx P) c
     | .stop _ _ _ _ => False := by
-  have hfn_get : p.fns.getD t.fn default = f := by
-    rw [hcfg.fn_eq, Array.getD_eq_getD_getElem?, hps.fn_eq]; rfl
-  have his := hps.instrs t.pc
-  unfold InstrSim at his
-  rw [hcfg.loc_eq] at his
+  have hfn_get : p.fns.getD t.fn default = f := by rw [hcfg.fn_eq, Array.getD_eq_getD_getElem?, hps.fn_eq]; rfl
+  have his := hps.instrs t.pc; unfold InstrSim at his; rw [hcfg.loc_eq] at his
   obtain ⟨bk, hB, his⟩ := his
-  have hsh_false : ∀ v, p.shared v = false := fun v => by
-    cases v <;> simp [Eval.Prog.shared, hps.yieldShared_false]
+  have hsh_false : ∀ v, p.shared v = false := fun v => by cases v <;> simp [Eval.Prog.shared, hps.yieldShared_false]
   obtain ⟨ctx, tfn, pc, regs, allocs, rdst, stack, depth, steps, notes, pend⟩ := t
-  have hfn_eq : tfn = fi := hcfg.fn_eq
-  have hstack : stack = [] := hcfg.stack_nil
-  have hallocs : allocs = [] := hcfg.allocs_nil
+  have hfn_eq : tfn = fi := hcfg.fn_eq; have hstack : stack = [] := hcfg.stack_nil; have hallocs : allocs = [] := hcfg.allocs_nil
   subst hfn_eq hstack hallocs
-  simp only [StepOK, hfn_get] at hok
-  obtain ⟨hdiv, hret⟩ := hok
+  simp only [StepOK, hfn_get] at hok; obtain ⟨hdiv, hret⟩ := hok
   generalize hins_eq : f.code.getD pc default = ins at his hdiv hret
-  unfold Eval.step
-  simp only [hfn_get, hins_eq]
-  cases hop : ins.op with
+  rcases ins with ⟨iop, idst, iline, inote⟩
+  change StepSimRes L ftz pm0 tfn f.nregs tmp loc consts P ctx c _
+  unfold Eval.step; simp only [hfn_get, hins_eq]
+  cases iop with
   | ibin op fl lane x y =>
-    rw [hop] at his hdiv
     obtain ⟨hd, hnext, rx, ry, hrx, hry, hI⟩ := his
-    have h := sim_ibin_step (L := L) (ftz := ftz) (hook := hook) (acc := acc)
-      hcfg hfn_get hins_eq hop hdiv hB hd hnext hrx hry hI
-    unfold Eval.step at h; simp only [hfn_get, hins_eq, hop] at h; exact h
+    have h := sim_ibin_step (L := L) (ftz := ftz) (hook := hook) (acc := acc) hcfg hfn_get hins_eq rfl hdiv hB hd hnext hrx hry hI
+    unfold Eval.step at h; simp only [hfn_get, hins_eq] at h; exact h
   | fbin op fl fk x y =>
-    rw [hop] at his
-    obtain ⟨hd, hnext, rx, ry, hrx, hry, hI⟩ := his
-    have h := sim_fbin_step (L := L) (ftz := ftz) (hook := hook) (acc := acc)
-      hcfg hfn_get hins_eq hop hB hd hnext hrx hry hI
-    unfold Eval.step at h; simp only [hfn_get, hins_eq, hop] at h; exact h
+    dsimp only; obtain ⟨hd, hnext, rx, ry, hrx, hry, hI⟩ := his
+    have hfx := simState_opnd hcfg.state hrx; have hfy := simState_opnd hcfg.state hry
+    split
+    · next k1 b1 k2 b2 h1 h2 =>
+      rw [h1, h2, ops_fbin]
+      exact sim_put_r hcfg hB hI hd hnext (by simp [hfx, hfy, evalOpDet, h1, h2, Eval.isUnset])
+    · next v1 v2 hnot =>
+      exact sim_gput_r hcfg hB hI hd hnext (by simp only [List.map_cons, List.map_nil, hfx, hfy, evalOpDet])
   | icmp pr lane x y =>
-    rw [hop] at his
-    obtain ⟨hd, hnext, rx, ry, hrx, hry, hI⟩ := his
-    have h := sim_icmp_step (L := L) (ftz := ftz) (hook := hook) (acc := acc)
-      hcfg hfn_get hins_eq hop hB hd hnext hrx hry hI
-    unfold Eval.step at h; simp only [hfn_get, hins_eq, hop] at h; exact h
+    dsimp only; obtain ⟨hd, hnext, rx, ry, hrx, hry, hI⟩ := his
+    have hfx := simState_opnd hcfg.state hrx; have hfy := simState_opnd hcfg.state hry
+    split
+    · next w1 b1 w2 b2 h1 h2 =>
+      rw [h1, h2, ops_icmp]
+      exact sim_put_r hcfg hB hI hd hnext (by simp [hfx, hfy, evalOpDet, h1, h2, Eval.isUnset])
+    · next v1 v2 hnot =>
+      exact sim_gput_r hcfg hB hI hd hnext (by simp only [List.map_cons, List.map_nil, hfx, hfy, evalOpDet])
   | fcmp pr fl fk x y =>
-    rw [hop] at his
-    obtain ⟨hd, hnext, rx, ry, hrx, hry, hI⟩ := his
-    have hfx := simState_opnd hcfg.state hrx
-    have hfy := simState_opnd hcfg.state hry
-    dsimp only
-    by_cases hu : (Eval.isUnset (Eval.fetch regs x) || Eval.isUnset (Eval.fetch regs y)) = true
-    · rw [ite_eq_left hu]
-      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      simp only [List.map_cons, List.map_nil, hfx, hfy, evalOpDet, hu, ite_true] at hsim
-      exact .inl ⟨_, _, _, hsim⟩
-    · rw [ite_eq_right hu]
-      exact sim_put_r hcfg hB hI hd hnext (by simp [hfx, hfy, evalOpDet, hu])
+    dsimp only; obtain ⟨hd, hnext, rx, ry, hrx, hry, hI⟩ := his
+    have hfx := simState_opnd hcfg.state hrx; have hfy := simState_opnd hcfg.state hry
+    exact sim_gput_r hcfg hB hI hd hnext (by simp [hfx, hfy, evalOpDet])
   | fneg fl fk x =>
-    rw [hop] at his
-    obtain ⟨hd, hnext, rx, hrx, hI⟩ := his
-    have hfx := simState_opnd hcfg.state hrx
-    dsimp only
-    by_cases hu : Eval.isUnset (Eval.fetch regs x) = true
-    · rw [ite_eq_left hu]
-      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      simp only [List.map_cons, List.map_nil, hfx, evalOpDet, hu, ite_true] at hsim
-      exact .inl ⟨_, _, _, hsim⟩
-    · rw [ite_eq_right hu]
-      exact sim_put_r hcfg hB hI hd hnext (by simp [hfx, evalOpDet, hu]; rfl)
+    dsimp only; obtain ⟨hd, hnext, rx, hrx, hI⟩ := his; have hfx := simState_opnd hcfg.state hrx
+    exact sim_gput_r hcfg hB hI hd hnext (by simp [hfx, evalOpDet]; rfl)
   | freeze x =>
-    rw [hop] at his
-    obtain ⟨hd, hnext, rx, hrx, hI⟩ := his
-    have hfx := simState_opnd hcfg.state hrx
-    dsimp only
-    by_cases hu : Eval.isUnset (Eval.fetch regs x) = true
-    · rw [ite_eq_left hu]
-      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      simp only [List.map_cons, List.map_nil, hfx, evalOpDet, hu, ite_true] at hsim
-      exact .inl ⟨_, _, _, hsim⟩
-    · rw [ite_eq_right hu]
-      exact sim_put_r hcfg hB hI hd hnext (by simp [hfx, evalOpDet, hu])
+    dsimp only; obtain ⟨hd, hnext, rx, hrx, hI⟩ := his; have hfx := simState_opnd hcfg.state hrx
+    exact sim_gput_r hcfg hB hI hd hnext (by simp [hfx, evalOpDet])
   | select cond tv fv pz =>
-    rw [hop] at his
-    obtain ⟨hd, hnext, rc, rt, re, hrc, hrt, hre, hI⟩ := his
-    have hfc := simState_opnd hcfg.state hrc
-    have hft := simState_opnd hcfg.state hrt
-    have hfe := simState_opnd hcfg.state hre
-    dsimp only
-    by_cases hu : Eval.isUnset (Eval.fetch regs cond) = true
-    · rw [ite_eq_left hu]
-      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      simp only [List.map_cons, List.map_nil, hfc, hft, hfe, evalOpDet, hu, ite_true] at hsim
-      exact .inl ⟨_, _, _, hsim⟩
-    · rw [ite_eq_right hu]
-      exact sim_put_r hcfg hB hI hd hnext (by simp [hfc, hft, hfe, evalOpDet, hu])
+    dsimp only; obtain ⟨hd, hnext, rc, rt, re, hrc, hrt, hre, hI⟩ := his
+    have hfc := simState_opnd hcfg.state hrc; have hft := simState_opnd hcfg.state hrt; have hfe := simState_opnd hcfg.state hre
+    exact sim_gput_r hcfg hB hI hd hnext (by simp [hfc, hft, hfe, evalOpDet])
   | cast op fl src dst x pz =>
-    rw [hop] at his
-    obtain ⟨hd, hnext, rx, hrx, hI⟩ := his
-    have hfx := simState_opnd hcfg.state hrx
-    dsimp only
-    by_cases hu : Eval.isUnset (Eval.fetch regs x) = true
-    · rw [ite_eq_left hu]
-      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      simp only [List.map_cons, List.map_nil, hfx, evalOpDet, hu, ite_true] at hsim
-      exact .inl ⟨_, _, _, hsim⟩
-    · rw [ite_eq_right hu]
-      exact sim_put_r hcfg hB hI hd hnext (by simp [hfx, evalOpDet, hu])
+    dsimp only; obtain ⟨hd, hnext, rx, hrx, hI⟩ := his; have hfx := simState_opnd hcfg.state hrx
+    exact sim_gput_r hcfg hB hI hd hnext (by simp [hfx, evalOpDet])
   | gep srcTy fl base idx pz =>
-    rw [hop] at his
     obtain ⟨hd, hnext, rb, ris, hrb, hlen, hris, hI⟩ := his
     have hfb := simState_opnd hcfg.state hrb
-    have hmap : ris.map c.s.reg = (idx.map (Eval.fetch regs)).toList := by
-      refine List.ext_getElem (by simp [hlen]) fun k hk1 hk2 => ?_
-      have hk : k < idx.size := by simpa [hlen] using hk1
-      simp only [List.getElem_map, Array.getElem_toList, Array.getElem_map]
-      exact simState_opnd hcfg.state (hris k hk)
-    have hany_unset : (idx.map (Eval.fetch regs)).toList.any Eval.isUnset =
-        (idx.map (Eval.fetch regs)).any Eval.isUnset := by
-      simp
-    have hany_pois : (idx.map (Eval.fetch regs)).toList.any Eval.isPoison =
-        (idx.map (Eval.fetch regs)).any Eval.isPoison := by
-      simp
-    have hany_hp : (idx.map (Eval.fetch regs)).toList.any Eval.hasPoison =
-        (idx.map (Eval.fetch regs)).any Eval.hasPoison := by
-      simp
+    have hmap : ris.map c.s.reg = (idx.map (Eval.fetch regs)).toList :=
+      List.ext_getElem (by simp [hlen]) fun k hk1 _ => by
+        simp only [List.getElem_map, Array.getElem_toList, Array.getElem_map]
+        exact simState_opnd hcfg.state (hris k (by simpa [hlen] using hk1))
+    have hu_eq : (idx.map (Eval.fetch regs)).toList.any Eval.isUnset = (idx.map (Eval.fetch regs)).any Eval.isUnset := by simp
+    have hp_eq : (idx.map (Eval.fetch regs)).toList.any Eval.isPoison = (idx.map (Eval.fetch regs)).any Eval.isPoison := by simp
+    have hhp_eq : (idx.map (Eval.fetch regs)).toList.any Eval.hasPoison = (idx.map (Eval.fetch regs)).any Eval.hasPoison := by simp
     dsimp only
     by_cases hu : (Eval.isUnset (Eval.fetch regs base) || (idx.map (Eval.fetch regs)).any Eval.isUnset) = true
     · rw [ite_eq_left hu]
       have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      simp only [List.map_cons, hfb, hmap, evalOpDet, hany_unset, hu, ite_true] at hsim
+      simp only [List.map_cons, hfb, hmap, evalOpDet, hu_eq, hu, ite_true] at hsim
       exact .inl ⟨_, _, _, hsim⟩
     · rw [ite_eq_right hu]
       by_cases hp : (Eval.isPoison (Eval.fetch regs base) || (idx.map (Eval.fetch regs)).any Eval.isPoison) = true
       · rw [ite_eq_left hp]
-        have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-        have hdet : evalOpDet L ftz ctx (.gep srcTy fl pz (ins.note &&& noteApprox != 0))
-            ((rb :: ris).map c.s.reg) = .ok pz := by
-          simp only [List.map_cons, hfb, hmap, evalOpDet, hany_unset, hany_pois, hu, hp,
-            ite_false, ite_true]; rfl
-        rw [hdet] at hsim
-        obtain ⟨c', hst, hcf⟩ := hsim
-        exact ⟨rfl, c', .inl hst, hcf _⟩
+        exact sim_op_ok hcfg hB hI hd hnext (by simp only [List.map_cons, hfb, hmap, evalOpDet, hu_eq, hp_eq, hu, hp, Bool.false_eq_true, ite_false, ite_true]; rfl)
       · rw [ite_eq_right hp]
         cases hb : Eval.fetch regs base
         case undef =>
-          dsimp only
-          rw [hb] at hu hp
+          dsimp only; rw [hb] at hu hp
           by_cases hhp : (idx.map (Eval.fetch regs)).any Eval.hasPoison = true
-          · rw [ite_eq_left hhp]
-            rw [ops_gep]
-            have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-            have hdet : evalOpDet L ftz ctx (.gep srcTy fl pz (ins.note &&& noteApprox != 0))
-                ((rb :: ris).map c.s.reg) =
-                Concrete.gep L srcTy (Eval.fetch regs base) ((idx.map (Eval.fetch regs)).map Eval.choose) := by
-              simp only [List.map_cons, hfb, hmap, evalOpDet, hany_unset, hany_pois, hany_hp,
-                hb, hu, hp, hhp, Array.toArray_toList, Bool.false_eq_true, ite_false, ite_true]
-            rw [hb] at hdet; rw [hdet] at hsim
-            cases hr : Concrete.gep L srcTy (Eval.fetch regs base) ((idx.map (Eval.fetch regs)).map Eval.choose) with
-            | error flt =>
-              rw [hb] at hr; rw [hr] at hsim ⊢; exact .inl ⟨_, _, _, hsim⟩
-            | ok v =>
-              rw [hb] at hr; rw [hr] at hsim ⊢
-              obtain ⟨c', hst, hcf⟩ := hsim; exact ⟨rfl, c', .inl hst, hcf _⟩
+          · rw [ite_eq_left hhp, ops_gep]
+            exact sim_put_r hcfg hB hI hd hnext (by simp only [List.map_cons, hfb, hmap, evalOpDet, hu_eq, hp_eq, hhp_eq, hb, hu, hp, hhp, Array.toArray_toList, Bool.false_eq_true, ite_false, ite_true])
           · rw [ite_eq_right hhp]
-            have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-            have hdet : evalOpDet L ftz ctx (.gep srcTy fl pz (ins.note &&& noteApprox != 0))
-                ((rb :: ris).map c.s.reg) = .ok (Eval.undefOf pz) := by
-              simp only [List.map_cons, hfb, hmap, evalOpDet, hany_unset, hany_pois, hany_hp,
-                hb, hu, hp, hhp, Bool.false_eq_true, ite_false]; rfl
-            rw [hdet] at hsim
-            obtain ⟨c', hst, hcf⟩ := hsim
-            exact ⟨rfl, c', .inl hst, hcf _⟩
+            exact sim_op_ok hcfg hB hI hd hnext (by simp only [List.map_cons, hfb, hmap, evalOpDet, hu_eq, hp_eq, hhp_eq, hb, hu, hp, hhp, Bool.false_eq_true, ite_false]; rfl)
         all_goals
-          dsimp only
-          rw [hb] at hu hp
-          rw [ops_gep]
-          have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-          have hdet : evalOpDet L ftz ctx (.gep srcTy fl pz (ins.note &&& noteApprox != 0))
-              ((rb :: ris).map c.s.reg) =
-              Concrete.gep L srcTy (Eval.fetch regs base) ((idx.map (Eval.fetch regs)).map Eval.choose) := by
-            simp only [List.map_cons, hfb, hmap, evalOpDet, hany_unset, hany_pois, hb, hu, hp,
-              Array.toArray_toList, Bool.false_eq_true, ite_false]
-          rw [hb] at hdet; rw [hdet] at hsim
-          cases hr : Concrete.gep L srcTy (Eval.fetch regs base) ((idx.map (Eval.fetch regs)).map Eval.choose) with
-          | error flt =>
-            rw [hb] at hr; rw [hr] at hsim ⊢; exact .inl ⟨_, _, _, hsim⟩
-          | ok v =>
-            rw [hb] at hr; rw [hr] at hsim ⊢
-            obtain ⟨c', hst, hcf⟩ := hsim; exact ⟨rfl, c', .inl hst, hcf _⟩
+          dsimp only; rw [hb] at hu hp; rw [ops_gep]
+          exact sim_put_r hcfg hB hI hd hnext (by simp only [List.map_cons, hfb, hmap, evalOpDet, hu_eq, hp_eq, hb, hu, hp, Array.toArray_toList, Bool.false_eq_true, ite_false])
   | extractelement v ix pz =>
-    rw [hop] at his
     obtain ⟨hd, hnext, rv, rix, hrv, hrix, hI⟩ := his
-    have hfv := simState_opnd hcfg.state hrv
-    have hfix := simState_opnd hcfg.state hrix
-    dsimp only
+    have hfv := simState_opnd hcfg.state hrv; have hfix := simState_opnd hcfg.state hrix; dsimp only
     cases hv : Eval.fetch regs v
     case vec es =>
       cases hiv : Eval.fetch regs ix
       case poison =>
-        dsimp only
-        have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-        have hdet : evalOpDet L ftz ctx (.extractelement pz (ins.note &&& noteApprox != 0))
-            ([rv, rix].map c.s.reg) = .ok pz := by
+        dsimp only; have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
+        have hdet : evalOpDet L ftz ctx (.extractelement pz (inote &&& noteApprox != 0)) ([rv, rix].map c.s.reg) = .ok pz := by
           simp only [List.map_cons, List.map_nil, hfv, hfix, evalOpDet, hv, hiv]; rfl
-        rw [hdet] at hsim
-        obtain ⟨c', hst, hcf⟩ := hsim
-        exact ⟨rfl, c', .inl hst, hcf _⟩
+        rw [hdet] at hsim; obtain ⟨c', hst, hcf⟩ := hsim; exact ⟨rfl, c', .inl hst, hcf _⟩
       all_goals
-        dsimp only
-        cases hi : Eval.indexOf (Eval.fetch regs ix) with
+        dsimp only; cases hi : Eval.indexOf (Eval.fetch regs ix) with
         | some k =>
           rw [hiv] at hi; rw [hi]; dsimp only
           have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-          have hdet : evalOpDet L ftz ctx (.extractelement pz (ins.note &&& noteApprox != 0))
-              ([rv, rix].map c.s.reg) = .ok (es.getD k pz) := by
+          have hdet : evalOpDet L ftz ctx (.extractelement pz (inote &&& noteApprox != 0)) ([rv, rix].map c.s.reg) = .ok (es.getD k pz) := by
             simp only [List.map_cons, List.map_nil, hfv, hfix, evalOpDet, hv, hiv, hi]; rfl
-          rw [hdet] at hsim
-          obtain ⟨c', hst, hcf⟩ := hsim
-          exact ⟨rfl, c', .inl hst, hcf _⟩
+          rw [hdet] at hsim; obtain ⟨c', hst, hcf⟩ := hsim; exact ⟨rfl, c', .inl hst, hcf _⟩
         | none =>
           rw [hiv] at hi; rw [hi]; dsimp only
           have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
           simp only [List.map_cons, List.map_nil, hfv, hfix, evalOpDet, hv, hiv, hi] at hsim
           exact .inl ⟨_, _, _, hsim⟩
     all_goals
-      dsimp only
-      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
+      dsimp only; have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
       simp only [List.map_cons, List.map_nil, hfv, hfix, evalOpDet, hv] at hsim
       exact .inl ⟨_, _, _, hsim⟩
   | insertelement v e ix pz =>
-    rw [hop] at his
     obtain ⟨hd, hnext, rv, re, rix, hrv, hre, hrix, hI⟩ := his
-    have hfv := simState_opnd hcfg.state hrv
-    have hfe := simState_opnd hcfg.state hre
-    have hfix := simState_opnd hcfg.state hrix
+    have hfv := simState_opnd hcfg.state hrv; have hfe := simState_opnd hcfg.state hre; have hfix := simState_opnd hcfg.state hrix
     dsimp only
-    by_cases hun : (Eval.isUnset (Eval.fetch regs v) || Eval.isUnset (Eval.fetch regs e) || Eval.isUnset (Eval.fetch regs ix)) = true
-    · simp only [hun, ↓reduceIte]
-      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet, hun, ↓reduceIte] at hsim
+    cases hun : (Eval.isUnset (Eval.fetch regs v) || Eval.isUnset (Eval.fetch regs e) || Eval.isUnset (Eval.fetch regs ix)) with
+    | true =>
+      simp only [↓reduceIte]; have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
+      simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet, hun, ite_true] at hsim
       exact .inl ⟨_, _, _, hsim⟩
-    · have hun' : (Eval.isUnset (Eval.fetch regs v) || Eval.isUnset (Eval.fetch regs e) || Eval.isUnset (Eval.fetch regs ix)) = false :=
-        Bool.eq_false_iff.mpr hun
-      simp only [hun', Bool.false_eq_true, ↓reduceIte]
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
       cases hv : Eval.fetch regs v
       case vec es =>
         cases hiv : Eval.fetch regs ix
         case poison =>
-          dsimp only
+          dsimp only; rw [hv, hiv] at hun
           have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-          have hdet : evalOpDet L ftz ctx (.insertelement pz (ins.note &&& noteApprox != 0))
-              ([rv, re, rix].map c.s.reg) = .ok pz := by
-            simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet]
-            rw [hun']; simp only [Bool.false_eq_true, ↓reduceIte, hv, hiv]; rfl
-          rw [hdet] at hsim
-          obtain ⟨c', hst, hcf⟩ := hsim
-          exact ⟨rfl, c', .inl hst, hcf _⟩
+          have hdet : evalOpDet L ftz ctx (.insertelement pz (inote &&& noteApprox != 0)) ([rv, re, rix].map c.s.reg) = .ok pz := by
+            simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet, hv, hiv, hun, Bool.false_eq_true, ite_false]; rfl
+          rw [hdet] at hsim; obtain ⟨c', hst, hcf⟩ := hsim; exact ⟨rfl, c', .inl hst, hcf _⟩
         all_goals
-          dsimp only
+          dsimp only; rw [hv, hiv] at hun
           cases hi : Eval.indexOf (Eval.fetch regs ix) with
           | some k =>
             rw [hiv] at hi; rw [hi]; dsimp only
             have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-            have hdet : evalOpDet L ftz ctx (.insertelement pz (ins.note &&& noteApprox != 0))
-                ([rv, re, rix].map c.s.reg) =
-                .ok (if k < es.size then .vec (es.set! k (Eval.fetch regs e)) else pz) := by
-              simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet]
-              rw [hun']; simp only [Bool.false_eq_true, ↓reduceIte, hv, hiv, hi]; rfl
-            rw [hdet] at hsim
-            obtain ⟨c', hst, hcf⟩ := hsim
-            exact ⟨rfl, c', .inl hst, hcf _⟩
+            have hdet : evalOpDet L ftz ctx (.insertelement pz (inote &&& noteApprox != 0)) ([rv, re, rix].map c.s.reg) =
+                .ok (if k < es.size then .vec (es.setIfInBounds k (Eval.fetch regs e)) else pz) := by
+              simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet, hv, hiv, hun, hi, Bool.false_eq_true, ite_false]; rfl
+            rw [hdet] at hsim; obtain ⟨c', hst, hcf⟩ := hsim; exact ⟨rfl, c', .inl hst, hcf _⟩
           | none =>
             rw [hiv] at hi; rw [hi]; dsimp only
             have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-            simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet] at hsim
-            rw [hun'] at hsim
-            simp only [Bool.false_eq_true, ↓reduceIte, hv, hiv, hi] at hsim
+            simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet, hv, hiv, hun, hi, Bool.false_eq_true, ite_false] at hsim
             exact .inl ⟨_, _, _, hsim⟩
       all_goals
-        dsimp only
+        dsimp only; rw [hv] at hun
         have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-        simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet] at hsim
-        rw [hun'] at hsim
-        simp only [Bool.false_eq_true, ↓reduceIte, hv] at hsim
+        simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet, hv, hun, Bool.false_eq_true, ite_false] at hsim
         exact .inl ⟨_, _, _, hsim⟩
   | shufflevector x y mask ud =>
-    rw [hop] at his
     obtain ⟨hd, hnext, rx, ry, hrx, hry, hI⟩ := his
-    have h := sim_shuffle_step (L := L) (ftz := ftz) (hook := hook) (acc := acc)
-      hcfg hfn_get hins_eq hop hB hd hnext hrx hry hI
-    unfold Eval.step at h; simp only [hfn_get, hins_eq, hop] at h; exact h
-  | extractvalue x idx =>
-    rw [hop] at his
-    obtain ⟨hd, hnext, rx, hrx, hI⟩ := his
-    have hfx := simState_opnd hcfg.state hrx
-    dsimp only
-    exact sim_put_r hcfg hB hI hd hnext (by simp [hfx, evalOpDet])
-  | insertvalue x e idx =>
-    rw [hop] at his
-    obtain ⟨hd, hnext, rx, re, hrx, hre, hI⟩ := his
-    have hfx := simState_opnd hcfg.state hrx
-    have hfe := simState_opnd hcfg.state hre
-    dsimp only
-    by_cases hun : (Eval.isUnset (Eval.fetch regs x) || Eval.isUnset (Eval.fetch regs e)) = true
-    · simp only [hun, ↓reduceIte]
+    have hfx := simState_opnd hcfg.state hrx; have hfy := simState_opnd hcfg.state hry; dsimp only
+    split
+    · next as bs h1 h2 =>
+      cases hs : Eval.shuffleVal as bs mask ud with
+      | some v =>
+        dsimp only; have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
+        have hdet : evalOpDet L ftz ctx (.shufflevector mask ud (inote &&& noteApprox != 0)) ([rx, ry].map c.s.reg) = .ok v := by
+          simp only [List.map_cons, List.map_nil, hfx, hfy, evalOpDet, h1, h2, hs]; rfl
+        rw [hdet] at hsim; obtain ⟨c', hst, hcf⟩ := hsim; exact ⟨rfl, c', .inl hst, hcf _⟩
+      | none =>
+        dsimp only; have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
+        simp only [List.map_cons, List.map_nil, hfx, hfy, evalOpDet, h1, h2, hs] at hsim
+        exact .inl ⟨_, _, _, hsim⟩
+    · next v1 v2 hnot =>
       have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      simp only [List.map_cons, List.map_nil, hfx, hfe, evalOpDet, hun, ↓reduceIte] at hsim
-      exact .inl ⟨_, _, _, hsim⟩
-    · have hun' : (Eval.isUnset (Eval.fetch regs x) || Eval.isUnset (Eval.fetch regs e)) = false :=
-        Bool.eq_false_iff.mpr hun
-      simp only [hun', Bool.false_eq_true, ↓reduceIte]
-      exact sim_put_r hcfg hB hI hd hnext (by simp [hfx, hfe, evalOpDet, hun'])
+      have hdet : evalOpDet L ftz ctx (.shufflevector mask ud (inote &&& noteApprox != 0)) ([rx, ry].map c.s.reg) =
+          .error (.unsupported "shufflevector of non-vectors") := by
+        simp only [List.map_cons, List.map_nil, hfx, hfy, evalOpDet]
+        cases h1 : Eval.fetch regs x <;> cases h2 : Eval.fetch regs y <;> try rfl
+        exact (hnot _ _ h1 h2).elim
+      rw [hdet] at hsim; exact .inl ⟨_, _, _, hsim⟩
+  | extractvalue x idx =>
+    dsimp only; obtain ⟨hd, hnext, rx, hrx, hI⟩ := his
+    exact sim_put_r hcfg hB hI hd hnext (by simp [simState_opnd hcfg.state hrx, evalOpDet])
+  | insertvalue x e idx =>
+    dsimp only; obtain ⟨hd, hnext, rx, re, hrx, hre, hI⟩ := his
+    have hfx := simState_opnd hcfg.state hrx; have hfe := simState_opnd hcfg.state hre
+    exact sim_gput_r hcfg hB hI hd hnext (by simp [hfx, hfe, evalOpDet])
   | load ty a al =>
-    rw [hop] at his
     obtain ⟨hd, hnext, ra, info, hra, hinfo, hfit, hI1, hI2⟩ := his
     exact sim_load_step hcfg hsh_false hB hd hnext hra hinfo hfit hI1 hI2
   | store ty v a al =>
-    rw [hop] at his
     obtain ⟨hnext, rv, ra, info, hrv, hra, hinfo, hI1, hI2⟩ := his
     have h := sim_store_step (L := L) (ftz := ftz) (hook := hook) (acc := acc)
-      hcfg hsh_false hfn_get hins_eq hop hB hnext hrv hra hinfo hI1 hI2
-    unfold Eval.step at h
-    simp only [hfn_get, hins_eq, hop] at h
-    exact h
+      hcfg hsh_false hfn_get hins_eq rfl hB hnext hrv hra hinfo hI1 hI2
+    unfold Eval.step at h; simp only [hfn_get, hins_eq] at h; exact h
   | br e =>
-    dsimp only
-    rw [hop] at his
-    obtain ⟨hnone, tgt, hterm, hedge⟩ := his
+    dsimp only; obtain ⟨hnone, tgt, hterm, hedge⟩ := his
     obtain ⟨c', hj, hcf⟩ := sim_jump_step hcfg hedge
     exact ⟨rfl, c', .inl (by simp [TaintNIFull.step, hB, hnone, hterm, hj]), hcf⟩
   | condbr cond te fe =>
-    dsimp only
-    rw [hop] at his
-    obtain ⟨hnone, rc, tt, tf, hrc, hterm, hte, hfe⟩ := his
+    dsimp only; obtain ⟨hnone, rc, tt, tf, hrc, hterm, hte, hfe⟩ := his
     have hfc := simState_opnd hcfg.state hrc
     cases hc : Eval.fetch regs cond with
-    | int w b =>
-      dsimp only
-      by_cases hb : (b &&& 1 != 0) = true
-      · rw [ite_eq_left hb]
-        obtain ⟨c', hj, hcf⟩ := sim_jump_step hcfg hte
+    | int _ b =>
+      dsimp only; by_cases hb : (b &&& 1 != 0) = true
+      · rw [ite_eq_left hb]; obtain ⟨c', hj, hcf⟩ := sim_jump_step hcfg hte
         exact ⟨rfl, c', .inl (by simp [TaintNIFull.step, hB, hnone, hterm, evalSem, evalTsel, hfc, hc, hb, hj]), hcf⟩
-      · rw [ite_eq_right hb]
-        obtain ⟨c', hj, hcf⟩ := sim_jump_step hcfg hfe
+      · rw [ite_eq_right hb]; obtain ⟨c', hj, hcf⟩ := sim_jump_step hcfg hfe
         exact ⟨rfl, c', .inl (by simp [TaintNIFull.step, hB, hnone, hterm, evalSem, evalTsel, hfc, hc, hb, hj]), hcf⟩
     | _ =>
-      dsimp only
-      by_cases hu : Eval.isUnset (Eval.fetch regs cond) = true
-      · simp only [hc] at hu
-        rw [ite_eq_left hu]
-        refine .inl ⟨c.b, c.i, .prim (.unsupported "use of a local before its definition"), ?_⟩
-        simp [TaintNIFull.step, hB, hnone, hterm, evalSem, evalTsel, hfc, hc, hu]
-      · simp only [hc] at hu
-        rw [ite_eq_right hu]
-        refine .inl ⟨c.b, c.i, .prim (.poisonUse "branch condition"), ?_⟩
-        simp [TaintNIFull.step, hB, hnone, hterm, evalSem, evalTsel, hfc, hc, hu]
+      dsimp only; rw [← hc, ← hfc]
+      cases hu : Eval.isUnset (c.s.reg rc) <;>
+        (simp only [Bool.false_eq_true, ↓reduceIte]; exact .inl ⟨c.b, c.i, .prim _, by
+          rw [hfc, hc] at hu; simp [TaintNIFull.step, hB, hnone, hterm, evalSem, evalTsel, hfc, hc, hu]; rfl⟩)
   | switch cond dflt cases =>
-    dsimp only
-    rw [hop] at his
-    obtain ⟨hnone, rc, td, ts, hrc, hterm, hdflt, hlen, hcases⟩ := his
+    dsimp only; obtain ⟨hnone, rc, td, ts, hrc, hterm, hdflt, hlen, hcases⟩ := his
     have hfc := simState_opnd hcfg.state hrc
-    cases hc : Eval.fetch regs cond with
-    | int w b =>
-      dsimp only
+    have hsw : ∀ (b : UInt64), ∃ tgt c',
+        (td :: ts)[(findValIdx b (cases.toList.map Prod.fst)).elim 0 (· + 1)]? = some tgt ∧
+        TaintNIFull.jump (F := Fault) P c tgt = .next c' ∧
+        SimCfg pm0 tfn f.nregs tmp loc consts
+          ⟨ctx, tfn, ((cases.find? (·.1 == b)).elim dflt (·.2)).pc,
+            Eval.applyMoves regs ((cases.find? (·.1 == b)).elim dflt (·.2)).moves,
+            [], rdst, [], depth, steps + 1, notes, pend⟩ pm c' := fun b => by
       obtain ⟨tgt, htgt, hedge⟩ := switch_edgeMatch hdflt cases.toList ts b (by simpa using hlen)
         (fun k hk => by simpa using hcases k (by simpa using hk))
       obtain ⟨c', hj, hcf⟩ := sim_jump_step hcfg hedge
-      rw [array_find?_eq_list]
+      exact ⟨tgt, c', htgt, hj, by rw [array_find?_eq_list]; exact hcf⟩
+    cases hc : Eval.fetch regs cond with
+    | int _ b =>
+      dsimp only; obtain ⟨_, c', htgt, hj, hcf⟩ := hsw b
       exact ⟨rfl, c', .inl (by simp [TaintNIFull.step, hB, hnone, hterm, evalSem, evalTsel, hfc, hc, htgt, hj]), hcf⟩
-    | wide w lo hi =>
-      dsimp only
-      by_cases hhi : (hi == 0) = true
-      · rw [ite_eq_left hhi]
-        obtain ⟨tgt, htgt, hedge⟩ := switch_edgeMatch hdflt cases.toList ts lo (by simpa using hlen)
-          (fun k hk => by simpa using hcases k (by simpa using hk))
-        obtain ⟨c', hj, hcf⟩ := sim_jump_step hcfg hedge
-        rw [array_find?_eq_list]
+    | wide _ lo hi =>
+      dsimp only; by_cases hhi : (hi == 0) = true
+      · rw [ite_eq_left hhi]; obtain ⟨_, c', htgt, hj, hcf⟩ := hsw lo
         exact ⟨rfl, c', .inl (by simp [TaintNIFull.step, hB, hnone, hterm, evalSem, evalTsel, hfc, hc, hhi, htgt, hj]), hcf⟩
-      · rw [ite_eq_right hhi]
-        obtain ⟨c', hj, hcf⟩ := sim_jump_step hcfg hdflt
+      · rw [ite_eq_right hhi]; obtain ⟨c', hj, hcf⟩ := sim_jump_step hcfg hdflt
         exact ⟨rfl, c', .inl (by simp [TaintNIFull.step, hB, hnone, hterm, evalSem, evalTsel, hfc, hc, hhi, hj]), hcf⟩
     | _ =>
-      dsimp only
-      by_cases hu : Eval.isUnset (Eval.fetch regs cond) = true
-      · simp only [hc] at hu
-        rw [ite_eq_left hu]
-        refine .inl ⟨c.b, c.i, .prim (.unsupported "use of a local before its definition"), ?_⟩
-        simp [TaintNIFull.step, hB, hnone, hterm, evalSem, evalTsel, hfc, hc, hu]
-      · simp only [hc] at hu
-        rw [ite_eq_right hu]
-        refine .inl ⟨c.b, c.i, .prim (.poisonUse "switch condition"), ?_⟩
-        simp [TaintNIFull.step, hB, hnone, hterm, evalSem, evalTsel, hfc, hc, hu]
+      dsimp only; rw [← hc, ← hfc]
+      cases hu : Eval.isUnset (c.s.reg rc) <;>
+        (simp only [Bool.false_eq_true, ↓reduceIte]; exact .inl ⟨c.b, c.i, .prim _, by
+          rw [hfc, hc] at hu; simp [TaintNIFull.step, hB, hnone, hterm, evalSem, evalTsel, hfc, hc, hu]; rfl⟩)
   | ret rv =>
-    dsimp only
-    rw [hop] at his hret
-    obtain ⟨hnone, hterm⟩ := his
+    dsimp only; obtain ⟨hnone, hterm⟩ := his
     cases rv with
-    | none =>
-      simp [TaintNIFull.step, hB, hnone, hterm]
-    | some v =>
-      simp only [RetDefined] at hret
-      simp [Option.any, hret, TaintNIFull.step, hB, hnone, hterm]
+    | none => simp [StepSimRes, TaintNIFull.step, hB, hnone, hterm]
+    | some _ => simp only [RetDefined] at hret; simp [StepSimRes, Option.any, hret, TaintNIFull.step, hB, hnone, hterm]
   | fault flt =>
     dsimp only
-    rw [hop] at his
     rcases his with ⟨rfl, hnone, hterm⟩ | ⟨d, hI⟩
-    · refine .inl ⟨c.b, c.i, .unreachable, ?_⟩
-      simp [TaintNIFull.step, hB, hnone, hterm]
-    · refine .inl ⟨c.b, c.i, .prim flt, ?_⟩
-      simp [TaintNIFull.step, evalSem, hB, hI, evalOpDet]
-  | _ =>
-    rw [hop] at his; exact his.elim
+    · exact .inl ⟨c.b, c.i, .unreachable, by simp [TaintNIFull.step, hB, hnone, hterm]⟩
+    · exact .inl ⟨c.b, c.i, .prim flt, by simp [TaintNIFull.step, evalSem, hB, hI, evalOpDet]⟩
+  | _ => exact his.elim
 
 /-- **Multi-step concrete evaluator simulation.** Any terminating `Eval.run (Concrete.ops L ftz)`
 on the single-function fragment reaches the corresponding terminal result in `TaintNIFull.Reach`

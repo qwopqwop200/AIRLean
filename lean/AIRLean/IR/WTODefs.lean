@@ -67,20 +67,6 @@ where
     | [], _ => none
     | x :: rest, i => if x == b then some i else go rest (i + 1)
 
-/-- Count occurrences of `b` in `xs`. -/
-def countIn (xs : List Nat) (b : Nat) : Nat :=
-  xs.foldl (fun acc x => if x == b then acc + 1 else acc) 0
-
-/-- Position map built in a single pass from the flattened WTO order. -/
-def buildPosMap (n : Nat) (flat : List Nat) : Array Nat := Id.run do
-  let mut pos := Array.replicate n n
-  let mut i : Nat := 0
-  for b in flat do
-    if b < n then
-      pos := pos.set! b i
-    i := i + 1
-  return pos
-
 /-- Predicate: every vertex in `xs` is `< n` and appears without duplicates (`Nodup`). -/
 def allUniqueInBoundsB (n : Nat) (xs : List Nat) : Bool :=
   go xs []

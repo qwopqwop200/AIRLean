@@ -1,4 +1,5 @@
 import AIRLean.JsonUtil
+import AIRLean.Report.Formats
 
 /-!
 # Pure Lean 4 OSV 1.6.0 Exporter & Offline Version-Range Checker (`AIRLean.Report.Osv`)
@@ -21,6 +22,7 @@ Deterministic, kernel-checked Lean 4 OSV 1.6.0 exporter and version-range checke
 
 namespace AIRLean.Report.Osv
 open Lean AIRLean.JsonUtil
+open AIRLean.Report.Formats (isAsciiDigit isAsciiUpper isAsciiLower toUpperChar)
 
 /-! ## Constants & Ecosystem mapping -/
 
@@ -50,13 +52,7 @@ structure Semver where
   patch : Nat
   deriving Repr, BEq, DecidableEq, Inhabited
 
-private def isAsciiDigit (c : Char) : Bool := '0' ≤ c && c ≤ '9'
-private def isAsciiUpper (c : Char) : Bool := 'A' ≤ c && c ≤ 'Z'
-private def isAsciiLower (c : Char) : Bool := 'a' ≤ c && c ≤ 'z'
 private def isAsciiAlnum (c : Char) : Bool := isAsciiUpper c || isAsciiLower c || isAsciiDigit c
-
-private def toUpperChar (c : Char) : Char :=
-  if isAsciiLower c then Char.ofNat (c.toNat - 32) else c
 
 private def parseLeadingNatAux (acc : Nat) (hadDigit : Bool) : List Char → Option (Nat × Bool)
   | [] => if hadDigit then some (acc, false) else none
@@ -323,52 +319,42 @@ private def buildOsvEvents (g : KnownBugRow) : List OsvEvent :=
 private def isRepoChar (c : Char) : Bool :=
   isAsciiAlnum c || c == '_' || c == '.' || c == '-'
 
+private def emitGithubRef (repo pathKind refType : String) (sUrls : List String)
+    (out : List OsvReference) (afterHash : List Char) :
+    Option (List String × List OsvReference × List Char) :=
+  let digits := afterHash.takeWhile isAsciiDigit
+  if digits.isEmpty then none
+  else
+    let url := s!"https://github.com/{repo}/{pathKind}/{String.ofList digits}"
+    let (sUrls', out') :=
+      if sUrls.contains url then (sUrls, out)
+      else (url :: sUrls, { refType, url } :: out)
+    some (sUrls', out', afterHash.drop digits.length)
+
 private def scanGithubRefs (fuel : Nat) (lRepo : Option String) (sUrls : List String)
     (out : List OsvReference) (cs : List Char) : List OsvReference :=
   match fuel, cs with
   | 0, _ | _, [] => out.reverse
   | k + 1, c :: rest =>
     if c == '#' then
-      let digits := rest.takeWhile isAsciiDigit
-      if !digits.isEmpty then
-        match lRepo with
-        | some repo =>
-          let num := String.ofList digits
-          let url := s!"https://github.com/{repo}/pull/{num}"
-          if sUrls.contains url then scanGithubRefs k lRepo sUrls out (rest.drop digits.length)
-          else scanGithubRefs k lRepo (url :: sUrls) ({ refType := "FIX", url } :: out) (rest.drop digits.length)
-        | none => scanGithubRefs k lRepo sUrls out rest
-      else scanGithubRefs k lRepo sUrls out rest
+      match lRepo.bind fun repo => emitGithubRef repo "pull" "FIX" sUrls out rest with
+      | some (sUrls', out', rem) => scanGithubRefs k lRepo sUrls' out' rem
+      | none => scanGithubRefs k lRepo sUrls out rest
     else if isRepoChar c then
       let ownerCs := c :: rest.takeWhile isRepoChar
-      let afterOwner := rest.drop (ownerCs.length - 1)
-      match afterOwner with
+      match rest.drop (ownerCs.length - 1) with
       | '/' :: afterSlash =>
         let repoCs := afterSlash.takeWhile isRepoChar
         let afterRepo := afterSlash.drop repoCs.length
         if !repoCs.isEmpty then
           let fullRepo := String.ofList ownerCs ++ "/" ++ String.ofList repoCs
+          let tryEmit (pk rt : String) (afterHash : List Char) :=
+            match emitGithubRef fullRepo pk rt sUrls out afterHash with
+            | some (sUrls', out', rem) => scanGithubRefs k (some fullRepo) sUrls' out' rem
+            | none => scanGithubRefs k (some fullRepo) sUrls out afterRepo
           match afterRepo with
-          | '#' :: afterHash =>
-            let digits := afterHash.takeWhile isAsciiDigit
-            if !digits.isEmpty then
-              let num := String.ofList digits
-              let url := s!"https://github.com/{fullRepo}/issues/{num}"
-              let (sUrls', out') :=
-                if sUrls.contains url then (sUrls, out)
-                else (url :: sUrls, { refType := "REPORT", url } :: out)
-              scanGithubRefs k (some fullRepo) sUrls' out' (afterHash.drop digits.length)
-            else scanGithubRefs k (some fullRepo) sUrls out afterRepo
-          | ' ' :: 'P' :: 'R' :: ' ' :: '#' :: afterHash =>
-            let digits := afterHash.takeWhile isAsciiDigit
-            if !digits.isEmpty then
-              let num := String.ofList digits
-              let url := s!"https://github.com/{fullRepo}/pull/{num}"
-              let (sUrls', out') :=
-                if sUrls.contains url then (sUrls, out)
-                else (url :: sUrls, { refType := "FIX", url } :: out)
-              scanGithubRefs k (some fullRepo) sUrls' out' (afterHash.drop digits.length)
-            else scanGithubRefs k (some fullRepo) sUrls out afterRepo
+          | '#' :: afterHash => tryEmit "issues" "REPORT" afterHash
+          | ' ' :: 'P' :: 'R' :: ' ' :: '#' :: afterHash => tryEmit "pull" "FIX" afterHash
           | _ => scanGithubRefs k lRepo sUrls out rest
         else scanGithubRefs k lRepo sUrls out rest
       | _ => scanGithubRefs k lRepo sUrls out rest

@@ -69,13 +69,6 @@ def findObeDeadlockWindow? (g : SpinWaitGraph) : Option Nat :=
     (List.range (g.numTgs - g.coResidency + 1)).find? fun i =>
       checkObeWindowB g i
 
-/-- **Decoupled Look-Back Chain Detector**: returns `true` iff `g` contains a forward look-back
-deadlock window (`checkObeDeadlockB g = true`) OR any unbounded wait edge with
-`waiterTg < releaserTg` whose chain fills `coResidency`. Standard backward decoupled look-back
-(`releaserTg < waiterTg` for all edges) always returns `false`. -/
-def checkDecoupledLookbackB (g : SpinWaitGraph) : Bool :=
-  checkObeDeadlockB g
-
 /-- Check that `cyc` is a valid non-empty cycle of unbounded spin-wait edges in `g` where each
 edge `e_r`'s `releaserTg` equals the next edge `e_{(r+1) % len}`'s `waiterTg`. -/
 def checkWaitCycleB (g : SpinWaitGraph) (cyc : List SpinEdge) : Bool :=

@@ -214,23 +214,29 @@ theorem round_out {v s r ρ uo E A : Rat} (hvs : ab (v - s) ≤ E) (hs : ab s �
   have := ab_add (v - s) ρ
   subst hr; grind
 
+private theorem round_out_case {u uo c d v s A r ρ : Rat} (hu : 0 ≤ u) (huo : u ≤ uo)
+    (huo1 : uo ≤ 1) (hc : 0 ≤ c) (hcd : c + 1 ≤ d) (hA : 0 ≤ A) (hs : ab s ≤ A)
+    (e : ab (v - s) ≤ c * u * A) (hr : r = v + ρ) (hρ : ab ρ ≤ uo * ab v)
+    (hcase : ρ = 0 ∨ 2 * u ≤ uo) : ab (r - s) ≤ d * uo * A := by
+  have hro := round_out e hs (by grind) hr hρ
+  have k := mul_le_l huo (nn hc hA)
+  have huoA := nn (show (0 : Rat) ≤ uo by grind) hA
+  rcases hcase with h0 | h2
+  · subst h0; have : r = v := by grind
+    subst this; have := nn (show (0 : Rat) ≤ d - c by grind) huoA; grind
+  · have a1 := mul_le_l h2 (nn (nn hc hA) (show 0 ≤ 1 + uo by grind))
+    have a2 := mul_le_l huo1 (nn (nn hc hA) (show 0 ≤ uo by grind))
+    have := nn (show (0 : Rat) ≤ d - c - 1 by grind) huoA
+    grind
+
 /-- `ops_reduce.sum_bound`: `(n + 2) uo Σ|x|` holds for every `n`, when the accumulator is the
 output type (no final rounding) or has at least one more bit (`2u ≤ uo`). -/
 theorem sum_python {u uo n v p P s A r ρ : Rat} (hu : 0 ≤ u) (huo : u ≤ uo) (huo1 : uo ≤ 1)
     (h : Ev u 0 n v p P s A) (hr : r = v + ρ) (hρ : ab ρ ≤ uo * ab v)
     (hcase : ρ = 0 ∨ 2 * u ≤ uo) : ab (r - s) ≤ (n + 2) * uo * A := by
-  have e := sum_bound hu (by grind) h
-  obtain ⟨hn, hA, hs, -⟩ := leaves (Rat.le_refl) h
-  have := round_out e hs (by grind) hr hρ
-  have k := mul_le_l huo (nn (show 0 ≤ n - 1 by grind) hA)
-  rcases hcase with h0 | h2
-  · subst h0; have : r = v := by grind
-    subst this; have := nn (nn (show (0:Rat) ≤ 3 by grind) (show 0 ≤ uo by grind)) hA; grind
-  · -- (n-1) u A (1 + uo) ≤ (n-1) (uo/2) A (1 + uo) ≤ (n-1) uo A
-    have a1 := mul_le_l h2 (nn (nn (show 0 ≤ n - 1 by grind) hA) (show 0 ≤ 1 + uo by grind))
-    have a2 := mul_le_l huo1 (nn (nn (show 0 ≤ n - 1 by grind) hA) (show 0 ≤ uo by grind))
-    have := nn (show (0:Rat) ≤ uo by grind) hA
-    grind
+  obtain ⟨hn, hA, hs, -⟩ := leaves Rat.le_refl h
+  exact round_out_case (c := n - 1) (d := n + 2) hu huo huo1 (by grind) (by grind) hA hs
+    (sum_bound hu (by grind) h) hr hρ hcase
 
 /-- The mean `m̂ = fl(v / n)`, stated as `n m̂ = v (1 + ρ)`, `n m = s`. -/
 theorem mean_bound {u n v p P s A m mh ρ : Rat} (hu : 0 ≤ u) (hu1 : u ≤ 1)
@@ -252,18 +258,8 @@ theorem dot_python {u uo n v p P s A r ρ : Rat} (hu : 0 ≤ u) (huo : u ≤ uo)
     (hcase : ρ = 0 ∨ 2 * u ≤ uo) : ab (r - s) ≤ (n + 2) * uo * A := by
   have e := dot_bound hu (by grind) h
   obtain ⟨hn, hA, hs, -⟩ := leaves hu h
-  -- (n u + (n-1) u u) A ≤ (n + 1) u A
   have b1 := mul_le_l hK (nn hu hA)
-  have e' : ab (v - s) ≤ (n + 1) * u * A := by grind
-  have := round_out e' hs (by grind) hr hρ
-  have k := mul_le_l huo (nn (show 0 ≤ n + 1 by grind) hA)
-  rcases hcase with h0 | h2
-  · subst h0; have : r = v := by grind
-    subst this; have := nn (show (0:Rat) ≤ uo by grind) hA; grind
-  · have a1 := mul_le_l h2 (nn (nn (show 0 ≤ n + 1 by grind) hA) (show 0 ≤ 1 + uo by grind))
-    have a2 := mul_le_l huo1 (nn (nn (show 0 ≤ n + 1 by grind) hA) (show 0 ≤ uo by grind))
-    have := nn (show (0:Rat) ≤ uo by grind) hA
-    grind
+  exact round_out_case (c := n + 1) (d := n + 2) hu huo huo1 (by grind) (by grind) hA hs (by grind) hr hρ hcase
 
 /-! ## Variance and standard deviation -/
 

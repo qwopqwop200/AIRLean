@@ -66,7 +66,7 @@ theorem foldBVRange_eq_foldBV_range (op : IntRedOp) (w : Nat) :
   | n + 1, f => by
     rw [foldBVRange, List.range_succ, List.map_append, List.map_singleton,
         foldBV_append, foldBVRange_eq_foldBV_range op w n f]
-    simp only [foldBV, op.eval_ident_left]
+    simp only [foldBV, List.foldl, op.eval_ident_left]
 
 /-- **Exact 2D loop-interchange equivalence (`Fold.Nested.fst`)**:
 swapping outer and inner reduction loops produces the bit-for-bit identical `BitVec w` result
@@ -269,42 +269,15 @@ theorem transposePow2_involutive {α : Type} (k : Nat) (M : Fin (2 ^ k) → Fin 
   funext r c
   rw [transposePow2_entry_eq, transposePow2_entry_eq]
 
-/-- Entry-wise correctness of the 2-stage `4 × 4` interleave transpose. -/
-theorem transpose4x4_entry_eq {α : Type} (M : Fin 4 → Fin 4 → α) (r c : Fin 4) :
-    transpose4x4 M r c = M c r :=
-  transposePow2_entry_eq 2 M r c
-
 /-- `transpose4x4` is an involution. -/
 theorem transpose4x4_involutive {α : Type} (M : Fin 4 → Fin 4 → α) :
     transpose4x4 (transpose4x4 M) = M :=
   transposePow2_involutive 2 M
 
-/-- Entry-wise correctness of the 3-stage `8 × 8` interleave transpose. -/
-theorem transpose8x8_entry_eq {α : Type} (M : Fin 8 → Fin 8 → α) (r c : Fin 8) :
-    transpose8x8 M r c = M c r :=
-  transposePow2_entry_eq 3 M r c
-
 /-- `transpose8x8` is an involution. -/
 theorem transpose8x8_involutive {α : Type} (M : Fin 8 → Fin 8 → α) :
     transpose8x8 (transpose8x8 M) = M :=
   transposePow2_involutive 3 M
-
-/-- **Entry-wise correctness of `transposeWxW`**: for every width `w`, `(transposeWxW w M) r c = M c r`. -/
-theorem transpose_entry_eq {α : Type} (w : Nat) (M : Fin w → Fin w → α) (r c : Fin w) :
-    transposeWxW w M r c = M c r := by
-  unfold transposeWxW
-  split
-  · next h =>
-    dsimp only
-    rw [transposePow2_entry_eq]
-    rfl
-  · rfl
-
-/-- **Involution law (`transpose_transpose_id`)**: `transposeWxW w (transposeWxW w M) = M`. -/
-theorem transpose_transpose_id {α : Type} (w : Nat) (M : Fin w → Fin w → α) :
-    transposeWxW w (transposeWxW w M) = M := by
-  funext r c
-  rw [transpose_entry_eq, transpose_entry_eq]
 
 /-- **2D reduction invariance under log-depth interleave transpose**:
 reducing a `2^k × 2^k` `BitVec bw` matrix over rows-then-columns yields the exact same

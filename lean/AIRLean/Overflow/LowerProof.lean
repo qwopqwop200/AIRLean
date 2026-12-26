@@ -205,116 +205,74 @@ theorem toInt_ne_zero {w : Nat} {y : BitVec w} (h : y ≠ 0) : y.toInt ≠ 0 := 
 theorem not_sdiv_ovf {w : Nat} {x y : BitVec w}
     (h : ¬ (x = BitVec.intMin w ∧ y = BitVec.allOnes w)) :
     ¬ (0 < w ∧ x.toInt = -pw (w - 1) ∧ y.toInt = -1) := by
-  rintro ⟨hw, hx, hy⟩
-  apply h
+  rintro ⟨hw, hx, hy⟩; apply h
   obtain ⟨u, rfl⟩ : ∃ u, w = u + 1 := ⟨w - 1, by omega⟩
-  have hp : pw u = ((2 ^ u : Nat) : Int) := pw_nat u
-  have hp1 : pw (u + 1) = ((2 ^ (u + 1) : Nat) : Int) := pw_nat (u + 1)
-  have hs : pw (u + 1) = 2 * pw u := pw_succ u
-  have hpos : 0 < pw u := pw_pos u
-  simp only [Nat.add_sub_cancel] at hx
-  have hx_nat : x.toNat = 2 ^ u := by
-    have h1 := canonU_toInt x
-    rw [hx] at h1
-    unfold canonU at h1
-    have h2 : (-pw u) % pw (u + 1) = pw u := by
-      rw [← Int.add_emod_right, Int.emod_eq_of_lt (by omega) (by omega)]
-      omega
-    rw [h2, hp] at h1
-    omega
-  have hy_nat : y.toNat = 2 ^ (u + 1) - 1 := by
-    have h1 := canonU_toInt y
-    rw [hy] at h1
-    unfold canonU at h1
-    have h2 : (-1 : Int) % pw (u + 1) = pw (u + 1) - 1 := by
-      rw [← Int.add_emod_right, Int.emod_eq_of_lt (by omega) (by omega)]
-      omega
-    rw [h2, hp1] at h1
-    have hpow : 0 < 2 ^ (u + 1) := Nat.two_pow_pos (u + 1)
-    omega
-  exact ⟨BitVec.eq_of_toNat_eq (by rw [hx_nat, BitVec.toNat_intMin_of_pos hw, Nat.add_sub_cancel]),
-         BitVec.eq_of_toNat_eq (by rw [hy_nat, BitVec.toNat_allOnes])⟩
+  have hp := pw_nat u; have hp1 := pw_nat (u + 1); have hs := pw_succ u; have hpos := pw_pos u
+  have neg_emod : ∀ a : Int, 0 < a → a ≤ pw (u + 1) → (-a) % pw (u + 1) = pw (u + 1) - a := fun a h1 h2 => by
+    rw [← Int.add_emod_right, Int.emod_eq_of_lt (by omega) (by omega)]; omega
+  have h1 := canonU_toInt x; rw [hx, Nat.add_sub_cancel, canonU, neg_emod _ hpos (by omega)] at h1
+  have h2 := canonU_toInt y; rw [hy, canonU, neg_emod 1 (by omega) (by omega)] at h2
+  have hpow := Nat.two_pow_pos (u + 1)
+  exact ⟨BitVec.eq_of_toNat_eq (by rw [BitVec.toNat_intMin_of_pos hw, Nat.add_sub_cancel]; omega),
+         BitVec.eq_of_toNat_eq (by rw [BitVec.toNat_allOnes]; omega)⟩
 
 /-- The model's anchored operation computes the IR's result modulo `2^w`, from any
 representatives of the operands and whatever value it gives a poison result. -/
 theorem aop_rep {w : Nat} {op : AOp} {xv yv v : BitVec w} (hr : op.Res xv yv v) {x y : Int}
     (hx : canonU w x = xv.toNat) (hy : canonU w y = yv.toNat) (h : Int) :
     canonU w (op.f w x y h) = v.toNat := by
-  have sx : canonS w x = xv.toInt := by
-    rw [canonS_congr (hx.trans (canonU_nat xv).symm), canonS_nat]
-  have sy : canonS w y = yv.toInt := by
-    rw [canonS_congr (hy.trans (canonU_nat yv).symm), canonS_nat]
+  have sx : canonS w x = xv.toInt := by rw [canonS_congr (hx.trans (canonU_nat xv).symm), canonS_nat]
+  have sy : canonS w y = yv.toInt := by rw [canonS_congr (hy.trans (canonU_nat yv).symm), canonS_nat]
   cases op <;> simp only [AOp.Res] at hr <;> simp only [AOp.f, hx, hy, sx, sy]
-  case udiv =>
+  case udiv | urem =>
     simp only [toNat_ne_zero hr.1, ite_false]
-    rw [hr.2, canonU_canonU, ← Int.natCast_ediv, ← BitVec.toNat_udiv, canonU_nat]
-  case urem =>
-    simp only [toNat_ne_zero hr.1, ite_false]
-    rw [hr.2, canonU_canonU, ← Int.natCast_emod, ← BitVec.toNat_umod, canonU_nat]
-  case sdiv =>
+    first
+    | rw [hr.2, canonU_canonU, ← Int.natCast_ediv, ← BitVec.toNat_udiv, canonU_nat]
+    | rw [hr.2, canonU_canonU, ← Int.natCast_emod, ← BitVec.toNat_umod, canonU_nat]
+  case sdiv | srem =>
     have hcond : ¬ (yv.toInt = 0 ∨ (0 < w ∧ xv.toInt = -pw (w - 1) ∧ yv.toInt = -1)) :=
       not_or.mpr ⟨toInt_ne_zero hr.1, not_sdiv_ovf hr.2.1⟩
     simp only [hcond, ite_false]
-    rw [hr.2.2, canonU_canonS, ← canonU_toInt, BitVec.toInt_sdiv, canonU_bmod]
-  case srem =>
-    have hcond : ¬ (yv.toInt = 0 ∨ (0 < w ∧ xv.toInt = -pw (w - 1) ∧ yv.toInt = -1)) :=
-      not_or.mpr ⟨toInt_ne_zero hr.1, not_sdiv_ovf hr.2.1⟩
-    simp only [hcond, ite_false]
-    rw [hr.2.2, canonU_canonS, ← canonU_toInt, BitVec.toInt_srem]
+    first
+    | rw [hr.2.2, canonU_canonS, ← canonU_toInt, BitVec.toInt_sdiv, canonU_bmod]
+    | rw [hr.2.2, canonU_canonS, ← canonU_toInt, BitVec.toInt_srem]
   case lshr =>
-    have hl : (yv.toNat : Int) < w := by have := hr.1; omega
-    simp only [hl, ite_true, Int.toNat_natCast]
+    simp only [show (yv.toNat : Int) < w by have := hr.1; omega, ite_true, Int.toNat_natCast]
     rw [hr.2, canonU_canonU, BitVec.ushiftRight_eq', BitVec.toNat_ushiftRight,
       Nat.shiftRight_eq_div_pow, Int.natCast_ediv, Int.natCast_pow]
     exact canonU_eq (Int.ediv_nonneg (Int.natCast_nonneg _) (Int.pow_nonneg (by decide)))
       (Int.lt_of_le_of_lt (Int.ediv_le_self _ (Int.natCast_nonneg _))
         (by rw [pw_nat]; exact Int.ofNat_lt.mpr xv.isLt))
   case ashr =>
-    have hl : (yv.toNat : Int) < w := by have := hr.1; omega
-    simp only [hl, ite_true, Int.toNat_natCast]
+    simp only [show (yv.toNat : Int) < w by have := hr.1; omega, ite_true, Int.toNat_natCast]
     rw [hr.2, canonU_canonS, ← canonU_toInt, BitVec.toInt_sshiftRight, Int.shiftRight_eq_div_pow,
-      Int.natCast_pow]
-    rfl
+      Int.natCast_pow]; rfl
   case shl =>
-    have hl : (yv.toNat : Int) < w := by have := hr.1; omega
-    simp only [hl, ite_true, Int.toNat_natCast]
+    simp only [show (yv.toNat : Int) < w by have := hr.1; omega, ite_true, Int.toNat_natCast]
     rw [hr.2, canonU_canonU, BitVec.shiftLeft_eq', BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
     unfold canonU; rw [pw_nat]; push_cast; rfl
-  case and =>
-    rw [hr, Int.toNat_natCast, Int.toNat_natCast, canonU_canonU, Int.ofNat_eq_natCast,
-      ← BitVec.toNat_and, canonU_nat]
-  case or =>
-    rw [hr, Int.toNat_natCast, Int.toNat_natCast, canonU_canonU, Int.ofNat_eq_natCast,
-      ← BitVec.toNat_or, canonU_nat]
-  case xor =>
-    rw [hr, Int.toNat_natCast, Int.toNat_natCast, canonU_canonU, Int.ofNat_eq_natCast,
-      ← BitVec.toNat_xor, canonU_nat]
-  case umin =>
-    rw [hr, canonU_canonU]; unfold IntSpec.umin
-    split
-    · next hc => rw [BitVec.ule_iff_toNat_le] at hc; rw [Int.min_eq_left (by omega), canonU_nat]
-    · next hc =>
-      rw [BitVec.ule_iff_toNat_le] at hc; rw [Int.min_eq_right (by omega), canonU_nat]
-  case umax =>
-    rw [hr, canonU_canonU]; unfold IntSpec.umax
-    split
-    · next hc => rw [BitVec.ule_iff_toNat_le] at hc; rw [Int.max_eq_left (by omega), canonU_nat]
-    · next hc =>
-      rw [BitVec.ule_iff_toNat_le] at hc; rw [Int.max_eq_right (by omega), canonU_nat]
-  case smin =>
-    rw [hr, canonU_canonS]; unfold IntSpec.smin
-    split
-    · next hc =>
-      rw [BitVec.sle_iff_toInt_le] at hc; rw [Int.min_eq_left (by omega), canonU_toInt]
-    · next hc =>
-      rw [BitVec.sle_iff_toInt_le] at hc; rw [Int.min_eq_right (by omega), canonU_toInt]
-  case smax =>
-    rw [hr, canonU_canonS]; unfold IntSpec.smax
-    split
-    · next hc =>
-      rw [BitVec.sle_iff_toInt_le] at hc; rw [Int.max_eq_left (by omega), canonU_toInt]
-    · next hc =>
-      rw [BitVec.sle_iff_toInt_le] at hc; rw [Int.max_eq_right (by omega), canonU_toInt]
+  case and | or | xor =>
+    rw [hr, Int.toNat_natCast, Int.toNat_natCast, canonU_canonU, Int.ofNat_eq_natCast]
+    first
+    | rw [← BitVec.toNat_and, canonU_nat]
+    | rw [← BitVec.toNat_or, canonU_nat]
+    | rw [← BitVec.toNat_xor, canonU_nat]
+  case umin | umax =>
+    rw [hr, canonU_canonU]; simp only [IntSpec.umin, IntSpec.umax]
+    split <;> (rename_i hc; rw [BitVec.ule_iff_toNat_le] at hc)
+    all_goals first
+      | rw [Int.min_eq_left (by omega), canonU_nat]
+      | rw [Int.min_eq_right (by omega), canonU_nat]
+      | rw [Int.max_eq_left (by omega), canonU_nat]
+      | rw [Int.max_eq_right (by omega), canonU_nat]
+  case smin | smax =>
+    rw [hr, canonU_canonS]; simp only [IntSpec.smin, IntSpec.smax]
+    split <;> (rename_i hc; rw [BitVec.sle_iff_toInt_le] at hc)
+    all_goals first
+      | rw [Int.min_eq_left (by omega), canonU_toInt]
+      | rw [Int.min_eq_right (by omega), canonU_toInt]
+      | rw [Int.max_eq_left (by omega), canonU_toInt]
+      | rw [Int.max_eq_right (by omega), canonU_toInt]
 
 /-! ### Lowering steps -/
 
@@ -510,52 +468,44 @@ theorem canonS_bounds (w : Nat) (x : Int) :
 theorem canonU_bounds (w : Nat) (x : Int) : 0 ≤ canonU w x ∧ canonU w x ≤ 2 ^ w - 1 := by
   have := canonU_range w x; unfold pw at this; omega
 
+private theorem extO_spec {f : Int → Int} {lo hi : Int} (mkIns : Nat → Opnd → Ins)
+    {m : LM Opnd} {a : Opnd} {st : LS}
+    (hrun : m = match a with
+      | .k x => pure (.k (f x))
+      | _ => do
+        if ← isData a then freshData lo hi
+        else let d ← newReg; emit (mkIns d a); pure (.r d))
+    (hcur : st.cur < st.blocks.size) (ha : a.Below st.nregs)
+    (hbd : ∀ x, lo ≤ f x ∧ f x ≤ hi)
+    (hstep : ∀ s d r, execIns s 0 (mkIns d (.r r)) = some (s.put d (f ((Opnd.r r).ir s), (Opnd.r r).ex s))) :
+    Spec m st (fun _ => True) fun o s => o.ir s = f (a.ir s) := by
+  subst hrun; intro o st' h
+  cases a with
+  | k x =>
+    simp only [StateT.run, pure, StateT.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h; exact ⟨[], Emits.refl _, fun s _ _ => ⟨s, .nil, Frame.refl _ _, rfl⟩⟩
+  | r r =>
+    simp only [isData] at h; simp_lm at h
+    cases hd : st.data.contains r <;> simp only [hd, Bool.false_eq_true, ↓reduceIte] at h <;>
+      simp_lm at h <;> obtain ⟨rfl, rfl⟩ := h
+    · refine new_one hcur rfl rfl rfl fun s hs _ => ⟨0, _, hstep s st.nregs r, ?_⟩
+      simp only []; rw [ir_new hs, (put_fresh _ ha).1]
+    · refine new_one hcur rfl rfl rfl fun s hs _ => ⟨f ((Opnd.r r).ir s),
+        (f ((Opnd.r r).ir s), f ((Opnd.r r).ir s)), by simp only [execIns, hbd, and_self, ite_true], ?_⟩
+      simp only []; rw [ir_new hs, (put_fresh _ ha).1]
+
 /-- `sextO` sign-extends the low `w` bits of its operand (an opaque operand gives a fresh value,
 which can be that value). -/
 theorem sextO_spec {w : Nat} {a : Opnd} {st : LS} (hcur : st.cur < st.blocks.size)
     (ha : a.Below st.nregs) :
-    Spec (sextO w a) st (fun _ => True) fun o s => o.ir s = canonS w (a.ir s) := by
-  intro o st' h
-  cases a with
-  | k x =>
-    simp only [sextO, StateT.run, pure, StateT.pure, Except.pure, Except.ok.injEq,
-      Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h
-    exact ⟨[], Emits.refl _, fun s _ _ => ⟨s, .nil, Frame.refl _ _, rfl⟩⟩
-  | r r =>
-    unfold sextO at h; simp_lm at h
-    cases hd : st.data.contains r <;> simp only [hd] at h <;> simp_lm at h <;>
-      obtain ⟨rfl, rfl⟩ := h
-    · refine new_one hcur rfl rfl rfl fun s hs _ => ⟨0, _, rfl, ?_⟩
-      simp only []; rw [ir_new hs, (put_fresh _ ha).1]
-    · refine new_one hcur rfl rfl rfl fun s hs _ => ⟨canonS w ((Opnd.r r).ir s),
-        (canonS w ((Opnd.r r).ir s), canonS w ((Opnd.r r).ir s)), ?_, ?_⟩
-      · have := canonS_bounds w ((Opnd.r r).ir s)
-        simp only [execIns, this, and_self, ite_true]
-      · simp only []; rw [ir_new hs, (put_fresh _ ha).1]
+    Spec (sextO w a) st (fun _ => True) fun o s => o.ir s = canonS w (a.ir s) :=
+  extO_spec (fun d a => .sext d w a) rfl hcur ha (canonS_bounds w) (fun _ _ _ => rfl)
 
 /-- `zextO` zero-extends the low `w` bits of its operand. -/
 theorem zextO_spec {w : Nat} {a : Opnd} {st : LS} (hcur : st.cur < st.blocks.size)
     (ha : a.Below st.nregs) :
-    Spec (zextO w a) st (fun _ => True) fun o s => o.ir s = canonU w (a.ir s) := by
-  intro o st' h
-  cases a with
-  | k x =>
-    simp only [zextO, StateT.run, pure, StateT.pure, Except.pure, Except.ok.injEq,
-      Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h
-    exact ⟨[], Emits.refl _, fun s _ _ => ⟨s, .nil, Frame.refl _ _, rfl⟩⟩
-  | r r =>
-    unfold zextO at h; simp_lm at h
-    cases hd : st.data.contains r <;> simp only [hd] at h <;> simp_lm at h <;>
-      obtain ⟨rfl, rfl⟩ := h
-    · refine new_one hcur rfl rfl rfl fun s hs _ => ⟨0, _, rfl, ?_⟩
-      simp only []; rw [ir_new hs, (put_fresh _ ha).1]
-    · refine new_one hcur rfl rfl rfl fun s hs _ => ⟨canonU w ((Opnd.r r).ir s),
-        (canonU w ((Opnd.r r).ir s), canonU w ((Opnd.r r).ir s)), ?_, ?_⟩
-      · have := canonU_bounds w ((Opnd.r r).ir s)
-        simp only [execIns, this, and_self, ite_true]
-      · simp only []; rw [ir_new hs, (put_fresh _ ha).1]
+    Spec (zextO w a) st (fun _ => True) fun o s => o.ir s = canonU w (a.ir s) :=
+  extO_spec (fun d a => .zext d w a) rfl hcur ha (canonU_bounds w) (fun _ _ _ => rfl)
 
 /-! ### Anchored operations -/
 
@@ -707,19 +657,6 @@ theorem shl_toNat {m c : Nat} (x0v : BitVec (m + c)) :
     (x0v <<< c).toNat = x0v.toNat % 2 ^ m * 2 ^ c := by
   rw [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq, Nat.pow_add, Nat.mul_mod_mul_right]
 
-/-- `(x << c) >>> c` is the zero extension of the low `w - c` bits. -/
-theorem shl_lshr_rep {w c : Nat} (hcw : c < w) (x0v : BitVec w) {z : Int}
-    (hz : canonU w z = x0v.toNat) :
-    canonU w (canonU (w - c) z) = ((x0v <<< c) >>> c).toNat := by
-  obtain ⟨m, rfl⟩ : ∃ m, w = m + c := ⟨w - c, by omega⟩
-  rw [show m + c - c = m by omega, low_bits hz, BitVec.toNat_ushiftRight, shl_toNat,
-    Nat.shiftRight_eq_div_pow, Nat.mul_div_cancel _ (Nat.two_pow_pos c)]
-  apply canonU_eq (Int.natCast_nonneg _)
-  rw [pw_nat]
-  apply Int.ofNat_lt.mpr
-  exact Nat.lt_of_lt_of_le (Nat.mod_lt _ (Nat.two_pow_pos m))
-    (Nat.pow_le_pow_right (by decide) (by omega))
-
 /-- `(x << c) >> c` (arithmetic) is the sign extension of the low `w - c` bits. -/
 theorem shl_ashr_rep {w c : Nat} (hcw : c < w) (x0v : BitVec w) {z : Int}
     (hz : canonU w z = x0v.toNat) :
@@ -738,22 +675,18 @@ theorem shl_ashr_rep {w c : Nat} (hcw : c < w) (x0v : BitVec w) {z : Int}
   have e1 : (2 : Nat) ^ (m + 1 + c) = 2 * 2 ^ m * 2 ^ c := by
     rw [Nat.pow_add, Nat.pow_succ, Nat.mul_comm (2 ^ m) 2]
   have e2 : pw (m + 1) = 2 * ((2 ^ m : Nat) : Int) := by rw [pw_succ, pw_nat]
-  have e3 : pw m = ((2 ^ m : Nat) : Int) := pw_nat m
-  rw [e1, e2, e3]
+  have hiff : 2 * (L * 2 ^ c) < 2 * 2 ^ m * 2 ^ c ↔ L < 2 ^ m := by
+    rw [← Nat.mul_assoc, Nat.mul_lt_mul_right hC]; omega
+  have hne : (2 : Int) ^ c ≠ 0 := Int.ne_of_gt (Int.pow_pos (by decide))
+  rw [e1, e2, pw_nat m]
   by_cases hc : L < 2 ^ m
-  · have : 2 * (L * 2 ^ c) < 2 * 2 ^ m * 2 ^ c := by
-      rw [← Nat.mul_assoc]; exact (Nat.mul_lt_mul_right hC).mpr (by omega)
-    simp only [this, ite_true, show (L : Int) < ((2 ^ m : Nat) : Int) by omega]
-    rw [Int.natCast_pow, Int.natCast_mul, Int.natCast_pow, Int.mul_ediv_cancel _ (by
-      exact Int.ne_of_gt (Int.pow_pos (by decide)))]
-  · have : ¬ 2 * (L * 2 ^ c) < 2 * 2 ^ m * 2 ^ c := by
-      rw [← Nat.mul_assoc]; intro h; exact hc (by have := (Nat.mul_lt_mul_right hC).mp h; omega)
-    simp only [this, ite_false, show ¬ (L : Int) < ((2 ^ m : Nat) : Int) by omega]
-    have : ((L * 2 ^ c : Nat) : Int) - ((2 * 2 ^ m * 2 ^ c : Nat) : Int) =
-        ((L : Int) - 2 * ((2 ^ m : Nat) : Int)) * (2 ^ c : Int) := by
-      push_cast; rw [Int.sub_mul]
-    rw [this, show ((2 ^ c : Nat) : Int) = (2 : Int) ^ c by norm_cast,
-      Int.mul_ediv_cancel _ (Int.ne_of_gt (Int.pow_pos (by decide : (0 : Int) < 2)))]
+  · simp only [hiff.mpr hc, ite_true, show (L : Int) < ((2 ^ m : Nat) : Int) by omega]
+    push_cast; rw [Int.mul_ediv_cancel _ hne]
+  · simp only [show ¬ 2 * (L * 2 ^ c) < 2 * 2 ^ m * 2 ^ c from mt hiff.mp hc, ite_false,
+      show ¬ (L : Int) < ((2 ^ m : Nat) : Int) by omega]
+    rw [show ((L * 2 ^ c : Nat) : Int) - ((2 * 2 ^ m * 2 ^ c : Nat) : Int) =
+      ((L : Int) - 2 * ((2 ^ m : Nat) : Int)) * (2 : Int) ^ c by push_cast; rw [Int.sub_mul],
+      show ((2 ^ c : Nat) : Int) = (2 : Int) ^ c by norm_cast, Int.mul_ediv_cancel _ hne]
 
 /-! ### `binInt` -/
 
@@ -914,20 +847,52 @@ theorem shlDef_of {e : Env} {a x0 : Value} {c : Int}
         | none => none
       | _ => none) = some x0) : ShlDef e a x0 c := by
   split at h
-  · next n t =>
-    split at h
-    · next i hi =>
-      split at h
-      · next x1 t' c' hop =>
-        split at h
-        · next hc =>
-          cases h
-          simp only [beq_iff_eq] at hc
-          exact ⟨n, t, i, t', rfl, hi, by rw [hop, hc]⟩
+  · split at h
+    · split at h
+      · split at h
+        · cases h; simp only [beq_iff_eq] at *; subst ‹_ = c›; exact ⟨_, _, _, _, rfl, ‹_›, ‹_›⟩
         · cases h
       · cases h
     · cases h
   · cases h
+
+private theorem shift_pair_spec {e : Env} {val : Value → LM RV} {w : Nat} {a : Value}
+    {x : Opnd} {xv yv v : BitVec w} {c : Int} {st : LS}
+    {restM : LM Opnd} {extM : Opnd → LM Opnd}
+    (hcur : st.cur < st.blocks.size) (hx : x.Below st.nregs)
+    (hpair : ∀ x0 c, ShlDef e a x0 c → 0 < c → c < w →
+      ∃ x0v : BitVec w, xv = x0v <<< c.toNat ∧ ValRep w val x0 x0v)
+    (hrest : ∀ st1, st1.cur < st1.blocks.size → st.nregs ≤ st1.nregs →
+      Spec restM st1 (fun s => Rep w s x xv ∧ Rep w s (.k c) yv) fun o s => Rep w s o v)
+    (hext : 0 < c → c < w → ∀ x0v : BitVec w, xv = x0v <<< c.toNat →
+      ∀ o st1, st1.cur < st1.blocks.size → o.Below st1.nregs →
+        Spec (extM o) st1 (fun s => (Rep w s x xv ∧ Rep w s (.k c) yv) ∧ Rep w s o x0v)
+          fun o' s => Rep w s o' v) :
+    Spec (match (match a with
+        | Value.local n _ =>
+          match e.defs.get? n with
+          | some i =>
+            match i.op with
+            | Op.bin BinOp.shl x0 (Value.int _ c') => if (c' == c) = true then some x0 else none
+            | _ => none
+          | none => none
+        | _ => none) with
+      | some x0 => if 0 < c ∧ c < w then
+          val x0 >>= fun r => match r with | .int _ o => extM o | _ => restM
+        else restM
+      | none => restM) st (fun s => Rep w s x xv ∧ Rep w s (.k c) yv) fun o s => Rep w s o v := by
+  split
+  · next x0 hx0 =>
+    split
+    · next hc =>
+      obtain ⟨x0v, hxv, hval⟩ := hpair x0 c (shlDef_of hx0) hc.1 hc.2
+      refine pair_spec hcur hval (fun s s' hp hf => ⟨frame_rep hf hx hp.1, hp.2⟩)
+        (fun _ o st1 hc1 _ ho => hext hc.1 hc.2 x0v hxv o st1 hc1 ho) fun r st1 hc1 hn hr => ?_
+      cases r
+      case int w' o => exact absurd rfl (hr w' o)
+      all_goals exact hrest st1 hc1 hn
+    · exact hrest st hcur (Nat.le_refl _)
+  · exact hrest st hcur (Nat.le_refl _)
 
 /-- The lowering of an integer binary instruction `op` with operands `a`, `b` (lowered to `x`,
 `y`) is correct: if the IR gives the defined value `v` on the values `xv`, `yv`, the result
@@ -947,68 +912,50 @@ theorem binInt_spec {e : Env} {val : Value → LM RV} {op : BinOp} {f : IntSpec.
   case mul => obtain rfl := rop_ir (op := .mul) (Except.ok.inj hv); exact ring_rep hcur hx hy
   case and | xor =>
     exact anch_spec hcur hx hy (fun _ h => h.1) (fun _ h => h.2) fun _ _ => by cases hv; rfl
-  case udiv =>
-    exact anch_spec hcur hx hy (fun _ h => h.1) (fun _ h => h.2)
-      fun _ _ => (res_div (f := f)).1 hv
-  case urem =>
-    exact anch_spec hcur hx hy (fun _ h => h.1) (fun _ h => h.2)
-      fun _ _ => (res_div (f := f)).2.1 hv
-  case sdiv =>
-    exact anch_spec hcur hx hy (fun _ h => h.1) (fun _ h => h.2)
-      fun _ _ => (res_div (f := f)).2.2.1 hv
-  case srem =>
-    exact anch_spec hcur hx hy (fun _ h => h.1) (fun _ h => h.2)
-      fun _ _ => (res_div (f := f)).2.2.2 hv
+  case udiv | urem | sdiv | srem =>
+    refine anch_spec hcur hx hy (fun _ h => h.1) (fun _ h => h.2) fun _ _ => ?_
+    first
+    | exact (res_div (f := f)).1 hv
+    | exact (res_div (f := f)).2.1 hv
+    | exact (res_div (f := f)).2.2.1 hv
+    | exact (res_div (f := f)).2.2.2 hv
   case shl =>
     have hres := (res_shift (f := f)).1 (Except.ok.inj hv)
     have gen := anch_spec (op := .shl) (P := fun s => Rep w s x xv ∧ Rep w s y yv) hcur hx hy
-      (fun _ h => h.1) (fun _ h => h.2)
-      fun _ _ => hres
+      (fun _ h => h.1) (fun _ h => h.2) fun _ _ => hres
     split
     · next c =>
       split
       · next hc =>
         refine (ring_rep (b := .k (2 ^ c.toNat)) (yv := BitVec.ofNat w (2 ^ c.toNat)) hcur hx
-          trivial).imp
-          (fun s hp => ⟨hp.1, pow_rep (by omega) s⟩) fun o s s' hp _ hq => ?_
-        have hyc := rep_k hp.2 hc.1 hc.2
+          trivial).imp (fun s hp => ⟨hp.1, pow_rep (by omega) s⟩) fun o s s' hp _ hq => ?_
         rw [Rep] at hq ⊢
-        rw [hq, ROp.bv, mul_pow_eq (by omega), hres.2, BitVec.shiftLeft_eq', hyc]; rfl
+        rw [hq, ROp.bv, mul_pow_eq (by omega), hres.2, BitVec.shiftLeft_eq', rep_k hp.2 hc.1 hc.2]; rfl
       · exact gen
     · exact gen
   case or =>
     have hres : v = xv ||| yv := by cases hv; rfl
     have gen := anch_spec (op := .or) (P := fun s => Rep w s x xv ∧ Rep w s y yv) hcur hx hy
-      (fun _ h => h.1) (fun _ h => h.2)
-      fun _ _ => hres
+      (fun _ h => h.1) (fun _ h => h.2) fun _ _ => hres
     split
     · next c =>
       split
       · next hc =>
         refine (ring_rep hcur hx hy).imp (fun _ h => h) fun o s s' hp _ hq => ?_
         have hyc : yv.toNat < 2 ^ trailingZeros e tzDepth a := by
-          have h2 := hp.2
-          simp only [Rep, Opnd.ir, canonU] at h2
+          have h2 := hp.2; simp only [Rep, Opnd.ir, canonU] at h2
           have h3 := Int.emod_add_ediv_mul c (pw w)
-          have h4 := Int.ediv_nonneg hc.1 (Int.le_of_lt (pw_pos w))
-          have h5 := Int.mul_nonneg h4 (Int.le_of_lt (pw_pos w))
-          have h6 : (yv.toNat : Int) < ((2 ^ trailingZeros e tzDepth a : Nat) : Int) := by
-            push_cast; omega
-          exact Int.ofNat_lt.mp h6
-        rw [Rep] at hq ⊢
-        rw [hq, ROp.bv, hres, or_add (htz rfl) hyc]
+          have h4 := Int.mul_nonneg (Int.ediv_nonneg hc.1 (Int.le_of_lt (pw_pos w))) (Int.le_of_lt (pw_pos w))
+          exact Int.ofNat_lt.mp (by push_cast; omega)
+        rw [Rep] at hq ⊢; rw [hq, ROp.bv, hres, or_add (htz rfl) hyc]
       · exact gen
     · exact gen
   case lshr =>
     have hres := (res_shift (f := f)).2.1 (Except.ok.inj hv)
     split
     · next c =>
-      have rest : ∀ st1 : LS, st1.cur < st1.blocks.size → st.nregs ≤ st1.nregs →
-          Spec (if 0 ≤ c ∧ c < ↑w then anch AOp.udiv w x (Opnd.k (2 ^ c.toNat))
-            else anch AOp.lshr w x (Opnd.k c)) st1
-            (fun s => Rep w s x xv ∧ Rep w s (.k c) yv) fun o s => Rep w s o v := by
-        intro st1 hc1 hn
-        split
+      refine shift_pair_spec hcur hx hpair (fun st1 hc1 hn => ?_) (fun h1 h2 x0v hxv o st1 hc1 ho => ?_)
+      · split
         · next hc =>
           refine anch_spec (b := .k (2 ^ c.toNat)) hc1 (hx.mono hn) trivial (fun _ h => h.1)
             (fun s _ => pow_rep (by omega) s) fun s h => ⟨fun h0 => ?_, ?_⟩
@@ -1017,68 +964,36 @@ theorem binInt_spec {e : Env} {val : Value → LM RV} {op : BinOp} {f : IntSpec.
           · apply BitVec.eq_of_toNat_eq
             rw [hres.2, BitVec.toNat_udiv, pow_toNat (by omega), BitVec.ushiftRight_eq',
               BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, rep_k (c := c) h.2 hc.1 hc.2]
-        · exact anch_spec hc1 (hx.mono hn) (hy.mono hn) (fun _ h => h.1) (fun _ h => h.2)
-            fun _ _ => hres
-      split
-      · next x0 hx0 =>
-        split
-        · next hc =>
-          obtain ⟨x0v, hxv, hval⟩ := hpair x0 c (shlDef_of hx0) hc.1 hc.2
-          refine pair_spec hcur hval (fun s s' hp hf => ⟨frame_rep hf hx hp.1, hp.2⟩) ?_ ?_
-          · intro w' o st1 hc1 _ ho
-            have hmask_lt : 2 ^ (w - c.toNat) - 1 < 2 ^ w :=
-              Nat.lt_of_lt_of_le (Nat.sub_lt (Nat.two_pow_pos _) (by decide))
-                (Nat.pow_le_pow_right (by decide) (Nat.sub_le w c.toNat))
-            have hmask_val :
-                (BitVec.ofNat w (2 ^ (w - c.toNat) - 1)).toNat = 2 ^ (w - c.toNat) - 1 := by
-              rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hmask_lt]
-            refine anch_spec (op := .and) (w := w) (b := .k (2 ^ (w - c.toNat) - 1))
-              (xv := x0v) (yv := BitVec.ofNat w (2 ^ (w - c.toNat) - 1)) (v := v)
-              hc1 ho trivial (fun _ hp => hp.2) (fun s _ => ?_) fun s hp => ?_
-            · rw [Rep, Opnd.ir, hmask_val,
-                show (2 : Int) ^ (w - c.toNat) - 1 = ((2 ^ (w - c.toNat) - 1 : Nat) : Int) by
-                  rw [Int.ofNat_sub (Nat.two_pow_pos _)]; norm_cast,
-                canonU_natCast, Nat.mod_eq_of_lt hmask_lt]
-            · simp only [AOp.Res]
-              apply BitVec.eq_of_toNat_eq
-              rw [hres.2, hxv, BitVec.ushiftRight_eq', rep_k (c := c) hp.1.2 (by omega) hc.2,
-                BitVec.toNat_and, hmask_val, Nat.and_two_pow_sub_one_eq_mod]
-              obtain ⟨m, rfl⟩ : ∃ m, w = m + c.toNat := ⟨w - c.toNat, by omega⟩
-              rw [show m + c.toNat - c.toNat = m by omega, BitVec.toNat_ushiftRight, shl_toNat,
-                Nat.shiftRight_eq_div_pow, Nat.mul_div_cancel _ (Nat.two_pow_pos c.toNat)]
-          · intro r st1 hc1 hn hr
-            cases r
-            case int w' o => exact absurd rfl (hr w' o)
-            all_goals exact rest st1 hc1 hn
-        · exact rest st hcur (Nat.le_refl _)
-      · exact rest st hcur (Nat.le_refl _)
+        · exact anch_spec hc1 (hx.mono hn) (hy.mono hn) (fun _ h => h.1) (fun _ h => h.2) fun _ _ => hres
+      · have hmask_lt : 2 ^ (w - c.toNat) - 1 < 2 ^ w :=
+          Nat.lt_of_lt_of_le (Nat.sub_lt (Nat.two_pow_pos _) (by decide))
+            (Nat.pow_le_pow_right (by decide) (Nat.sub_le w c.toNat))
+        have hmask_val : (BitVec.ofNat w (2 ^ (w - c.toNat) - 1)).toNat = 2 ^ (w - c.toNat) - 1 := by
+          rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hmask_lt]
+        refine anch_spec (op := .and) (w := w) (b := .k (2 ^ (w - c.toNat) - 1))
+          (xv := x0v) (yv := BitVec.ofNat w (2 ^ (w - c.toNat) - 1)) (v := v)
+          hc1 ho trivial (fun _ hp => hp.2) (fun s _ => ?_) fun s hp => ?_
+        · rw [Rep, Opnd.ir, hmask_val,
+            show (2 : Int) ^ (w - c.toNat) - 1 = ((2 ^ (w - c.toNat) - 1 : Nat) : Int) by
+              rw [Int.ofNat_sub (Nat.two_pow_pos _)]; norm_cast,
+            canonU_natCast, Nat.mod_eq_of_lt hmask_lt]
+        · simp only [AOp.Res]; apply BitVec.eq_of_toNat_eq
+          rw [hres.2, hxv, BitVec.ushiftRight_eq', rep_k (c := c) hp.1.2 (by omega) h2,
+            BitVec.toNat_and, hmask_val, Nat.and_two_pow_sub_one_eq_mod]
+          obtain ⟨m, rfl⟩ : ∃ m, w = m + c.toNat := ⟨w - c.toNat, by omega⟩
+          rw [show m + c.toNat - c.toNat = m by omega, BitVec.toNat_ushiftRight, shl_toNat,
+            Nat.shiftRight_eq_div_pow, Nat.mul_div_cancel _ (Nat.two_pow_pos c.toNat)]
     · exact anch_spec hcur hx hy (fun _ h => h.1) (fun _ h => h.2) fun _ _ => hres
   case ashr =>
     have hres := (res_shift (f := f)).2.2 (Except.ok.inj hv)
     split
     · next c =>
-      have rest : ∀ st1 : LS, st1.cur < st1.blocks.size → st.nregs ≤ st1.nregs →
-          Spec (anch AOp.ashr w x (Opnd.k c)) st1
-            (fun s => Rep w s x xv ∧ Rep w s (.k c) yv) fun o s => Rep w s o v :=
-        fun st1 hc1 hn => anch_spec hc1 (hx.mono hn) (hy.mono hn) (fun _ h => h.1) (fun _ h => h.2)
-          fun _ _ => hres
-      split
-      · next x0 hx0 =>
-        split
-        · next hc =>
-          obtain ⟨x0v, hxv, hval⟩ := hpair x0 c (shlDef_of hx0) hc.1 hc.2
-          refine pair_spec hcur hval (fun s s' hp hf => ⟨frame_rep hf hx hp.1, hp.2⟩) ?_ ?_
-          · intro w' o st1 hc1 _ ho
-            refine (sextO_spec (w := w - c.toNat) hc1 ho).imp (fun _ _ => trivial)
-              fun o' s s' hp hf hq => ?_
+      refine shift_pair_spec hcur hx hpair
+        (fun st1 hc1 hn => anch_spec hc1 (hx.mono hn) (hy.mono hn) (fun _ h => h.1) (fun _ h => h.2) fun _ _ => hres)
+        (fun h1 h2 x0v hxv o st1 hc1 ho =>
+          (sextO_spec (w := w - c.toNat) hc1 ho).imp (fun _ _ => trivial) fun o' s s' hp hf hq => by
             rw [Rep, hq, hf.ir ho, shl_ashr_rep (by omega) x0v hp.2, hres.2, hxv,
-              rep_k (c := c) hp.1.2 (by omega) hc.2]
-          · intro r st1 hc1 hn hr
-            cases r
-            case int w' o => exact absurd rfl (hr w' o)
-            all_goals exact rest st1 hc1 hn
-        · exact rest st hcur (Nat.le_refl _)
-      · exact rest st hcur (Nat.le_refl _)
+              rep_k (c := c) hp.1.2 (by omega) h2])
     · exact anch_spec hcur hx hy (fun _ h => h.1) (fun _ h => h.2) fun _ _ => hres
   all_goals exact spec_throw _ _ _ _
 end AIRLean.Overflow

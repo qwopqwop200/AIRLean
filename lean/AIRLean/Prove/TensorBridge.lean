@@ -72,24 +72,11 @@ def CoopMode.ofLayoutMode : Tensor.LayoutMode → CoopMode
   | .tile16Nax => .nax_16x16 true
   | .unmeasuredNax => .nax_16x16 false
 
-/-- Tile dimension (height and width of one square cooperative tile) for each mode. -/
-def CoopMode.tileDim : CoopMode → Nat
-  | .apple9_8x8 => 8
-  | .nax_16x16 _ => 16
-
-/-- Elements owned by each SIMD lane in one cooperative tile. -/
-def CoopMode.elemsPerLane : CoopMode → Nat
-  | .apple9_8x8 => 2
-  | .nax_16x16 _ => 8
-
 /-- Logical 2D coordinate `(row, col)` inside a cooperative matrix tile. -/
 structure TileCoord where
   row : Nat
   col : Nat
   deriving BEq, DecidableEq, Repr, Inhabited
-
-def TileCoord.toPair (c : TileCoord) : Nat × Nat := (c.row, c.col)
-def TileCoord.ofPair (p : Nat × Nat) : TileCoord := ⟨p.1, p.2⟩
 
 /-- Resolve `(lane, elem)` inside one cooperative matrix tile to its `(row, col)` coordinate:
 * `.apple9_8x8`: requires `lane < 32`, `elem < 2`; uses `Tensor.frag lane` with pair offset `elem`.
@@ -115,10 +102,6 @@ def resolveCoopCoord (mode : CoopMode) (lane elem : Nat) : Except String (Nat ×
     else
       .error s!"nax 16x16 coordinate out of range: lane={lane}, elem={elem}"
 
-/-- Resolve `(lane, elem)` directly to a `TileCoord`. -/
-def resolveCoopTileCoord (mode : CoopMode) (lane elem : Nat) : Except String TileCoord :=
-  (resolveCoopCoord mode lane elem).map TileCoord.ofPair
-
 /-- **Fail-closed NAX gate**: unverified NAX cooperative layouts always return `.error`. -/
 theorem resolveCoopCoord_nax_unverified_err (lane elem : Nat) :
     resolveCoopCoord (.nax_16x16 false) lane elem =
@@ -131,13 +114,9 @@ theorem resolveCoopCoord_apple9_bounds {lane elem : Nat} {rc : Nat × Nat}
     lane < 32 ∧ elem < 2 ∧ rc.1 < 8 ∧ rc.2 < 8 := by
   simp only [resolveCoopCoord] at h
   split at h
-  · rename_i hc
-    obtain ⟨hl, he⟩ := hc
-    simp only [Except.ok.injEq] at h
-    have hb := TensorProof.frag_bounds ⟨lane, hl⟩
-    dsimp only at hb
-    subst h
-    exact ⟨hl, he, hb.1, by omega⟩
+  · rename_i hc; simp only [Except.ok.injEq] at h; subst h
+    have hb := TensorProof.frag_bounds ⟨lane, hc.1⟩; dsimp only at hb
+    exact ⟨hc.1, hc.2, hb.1, by omega⟩
   · cases h
 
 /-- Every successful verified NAX 16×16 resolution satisfies `lane < 32`, `elem < 8`, and lands in
@@ -147,13 +126,9 @@ theorem resolveCoopCoord_nax_bounds {lane elem : Nat} {rc : Nat × Nat}
     lane < 32 ∧ elem < 8 ∧ rc.1 < 16 ∧ rc.2 < 16 := by
   simp only [resolveCoopCoord, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
   split at h
-  · rename_i hc
-    obtain ⟨hl, he⟩ := hc
-    simp only [Except.ok.injEq] at h
-    have hb := TensorProof.fragNax_bounds ⟨lane, hl⟩
-    dsimp only at hb
-    subst h
-    exact ⟨hl, he, by omega, by omega⟩
+  · rename_i hc; simp only [Except.ok.injEq] at h; subst h
+    have hb := TensorProof.fragNax_bounds ⟨lane, hc.1⟩; dsimp only at hb
+    exact ⟨hc.1, hc.2, by omega, by omega⟩
   · cases h
 
 /-- **Apple9 8×8 cooperative coordinate injectivity**: distinct `(lane, elem)` pairs in
@@ -166,18 +141,11 @@ theorem resolveCoopCoord_apple9_injective
   obtain ⟨hl₁, he₁, _, _⟩ := resolveCoopCoord_apple9_bounds h₁
   obtain ⟨hl₂, he₂, _, _⟩ := resolveCoopCoord_apple9_bounds h₂
   simp only [resolveCoopCoord, hl₁, he₁, hl₂, he₂, and_self, ↓reduceIte, Except.ok.injEq] at h₁ h₂
-  have heq : ((Tensor.frag lane₁).1, (Tensor.frag lane₁).2 + elem₁) =
-             ((Tensor.frag lane₂).1, (Tensor.frag lane₂).2 + elem₂) := h₁.trans h₂.symm
-  obtain ⟨hrow, hcol⟩ := Prod.mk.inj heq
-  have hb₁ := TensorProof.frag_bounds ⟨lane₁, hl₁⟩
-  have hb₂ := TensorProof.frag_bounds ⟨lane₂, hl₂⟩
-  dsimp only at hb₁ hb₂
-  have he : elem₁ = elem₂ := by omega
+  obtain ⟨hrow, hcol⟩ := Prod.mk.inj (h₁.trans h₂.symm)
+  have hb₁ := TensorProof.frag_bounds ⟨lane₁, hl₁⟩; have hb₂ := TensorProof.frag_bounds ⟨lane₂, hl₂⟩
+  simp only at hb₁ hb₂
   have hfc : (Tensor.frag lane₁).2 = (Tensor.frag lane₂).2 := by omega
-  have hfrag : Tensor.frag lane₁ = Tensor.frag lane₂ := Prod.ext hrow hfc
-  have hlane : lane₁ = lane₂ :=
-    congrArg Fin.val (TensorProof.frag_injective ⟨lane₁, hl₁⟩ ⟨lane₂, hl₂⟩ hfrag)
-  exact ⟨hlane, he⟩
+  exact ⟨congrArg Fin.val (TensorProof.frag_injective ⟨lane₁, hl₁⟩ ⟨lane₂, hl₂⟩ (Prod.ext hrow hfc)), by omega⟩
 
 /-- **NAX 16×16 verified cooperative coordinate injectivity**: distinct `(lane, elem)` pairs in
 `[0, 32) × [0, 8)` under `.nax_16x16 true` map to distinct `(row, col)` matrix cells (bridging
@@ -191,22 +159,12 @@ theorem resolveCoopCoord_nax_injective
   obtain ⟨hl₂, he₂, _, _⟩ := resolveCoopCoord_nax_bounds h₂
   simp only [resolveCoopCoord, Bool.not_true, Bool.false_eq_true, hl₁, he₁, hl₂, he₂, and_self,
     ↓reduceIte, Except.ok.injEq] at h₁ h₂
-  have heq : ((Tensor.fragNax lane₁).1 + (elem₁ / 4) * 8, (Tensor.fragNax lane₁).2 + elem₁ % 4) =
-             ((Tensor.fragNax lane₂).1 + (elem₂ / 4) * 8, (Tensor.fragNax lane₂).2 + elem₂ % 4) :=
-    h₁.trans h₂.symm
-  obtain ⟨hrow, hcol⟩ := Prod.mk.inj heq
-  have hb₁ := TensorProof.fragNax_bounds ⟨lane₁, hl₁⟩
-  have hb₂ := TensorProof.fragNax_bounds ⟨lane₂, hl₂⟩
-  dsimp only at hb₁ hb₂
+  obtain ⟨hrow, hcol⟩ := Prod.mk.inj (h₁.trans h₂.symm)
+  have hb₁ := TensorProof.fragNax_bounds ⟨lane₁, hl₁⟩; have hb₂ := TensorProof.fragNax_bounds ⟨lane₂, hl₂⟩
+  simp only at hb₁ hb₂
   have hfr : (Tensor.fragNax lane₁).1 = (Tensor.fragNax lane₂).1 := by omega
-  have hdiv : elem₁ / 4 = elem₂ / 4 := by omega
-  have hmod : elem₁ % 4 = elem₂ % 4 := by omega
   have hfc : (Tensor.fragNax lane₁).2 = (Tensor.fragNax lane₂).2 := by omega
-  have he : elem₁ = elem₂ := by omega
-  have hfrag : Tensor.fragNax lane₁ = Tensor.fragNax lane₂ := Prod.ext hfr hfc
-  have hlane : lane₁ = lane₂ :=
-    congrArg Fin.val (TensorProof.fragNax_injective ⟨lane₁, hl₁⟩ ⟨lane₂, hl₂⟩ hfrag)
-  exact ⟨hlane, he⟩
+  exact ⟨congrArg Fin.val (TensorProof.fragNax_injective ⟨lane₁, hl₁⟩ ⟨lane₂, hl₂⟩ (Prod.ext hfr hfc)), by omega⟩
 
 /-! ## Backing `TensorLayout` slices, symbolic tile loads, and symbolic `matmul2d` tiles -/
 
@@ -396,44 +354,6 @@ def symMatmul2dTileCoopChecked (mode : CoopMode) (d : Dag) (M N K : Nat)
   | .nax_16x16 false => .error "unverified NAX cooperative layout"
   | _ => symMatmul2dTileChecked (nax || mode.isNax) d M N K sliceA sliceB sliceC dstDt ftz useMmaFma
 
-/-- **Fail-closed NAX `half` gate**: on NAX hardware (`nax = true`), `f16 × f16 → f32` and
-`f16 × f16 → f16` tiles always fail closed in `symMatmul2dTileChecked`. -/
-theorem symMatmul2dTileChecked_nax_half_err (d : Dag) (M N K : Nat)
-    (sliceA sliceB : TileSlice) (sliceC : Option TileSlice)
-    (dstDt : Tensor.DT) (ftz useMmaFma : Bool)
-    (hA : sliceA.dt = .f16) (hB : sliceB.dt = .f16)
-    (hD : dstDt = .f32 ∨ dstDt = .f16) :
-    symMatmul2dTileChecked true d M N K sliceA sliceB sliceC dstDt ftz useMmaFma =
-      .error "non-bit-exact matmul2d types for hardware profile" := by
-  unfold symMatmul2dTileChecked
-  rcases hD with rfl | rfl <;> rw [hA, hB] <;> rfl
-
-/-- **Fail-closed NAX `bf16 → f32` gate**: on NAX hardware (`nax = true`), `bf16 × bf16 → f32`
-always fails closed in `symMatmul2dTileChecked`. -/
-theorem symMatmul2dTileChecked_nax_bf16_f32_err (d : Dag) (M N K : Nat)
-    (sliceA sliceB : TileSlice) (sliceC : Option TileSlice)
-    (ftz useMmaFma : Bool)
-    (hA : sliceA.dt = .bf16) (hB : sliceB.dt = .bf16) :
-    symMatmul2dTileChecked true d M N K sliceA sliceB sliceC .f32 ftz useMmaFma =
-      .error "non-bit-exact matmul2d types for hardware profile" := by
-  unfold symMatmul2dTileChecked
-  rw [hA, hB]
-  rfl
-
-/-- **Fail-closed packed FP8/FP4 gate**: packed float left operands (`fp8e4m3`, `fp8e5m2`,
-`fp4e2m1`) always fail closed in `symMatmul2dTileChecked` on every hardware profile (`nax : Bool`). -/
-theorem symMatmul2dTileChecked_packed_err (nax : Bool) (d : Dag) (M N K : Nat)
-    (sliceA sliceB : TileSlice) (sliceC : Option TileSlice)
-    (dstDt : Tensor.DT) (ftz useMmaFma : Bool)
-    (hPacked : sliceA.dt.isPackedFloat = true) :
-    symMatmul2dTileChecked nax d M N K sliceA sliceB sliceC dstDt ftz useMmaFma =
-      .error "non-bit-exact matmul2d types for hardware profile" := by
-  have hFalse : matmulExactOk nax sliceA.dt sliceB.dt dstDt = false := by
-    cases hdt : sliceA.dt <;> rw [hdt] at hPacked
-    all_goals try exact absurd hPacked (by decide)
-    all_goals cases nax <;> rfl
-  simp [symMatmul2dTileChecked, hFalse]
-
 /-- **General fail-closed gate**: any `(lt, rt, dt)` not in `exactTypesFor nax` returns `.error`. -/
 theorem symMatmul2dTileChecked_err_of_not_exact (nax : Bool) (d : Dag) (M N K : Nat)
     (sliceA sliceB : TileSlice) (sliceC : Option TileSlice)
@@ -442,6 +362,42 @@ theorem symMatmul2dTileChecked_err_of_not_exact (nax : Bool) (d : Dag) (M N K : 
     symMatmul2dTileChecked nax d M N K sliceA sliceB sliceC dstDt ftz useMmaFma =
       .error "non-bit-exact matmul2d types for hardware profile" := by
   simp [symMatmul2dTileChecked, hbad]
+
+/-- **Fail-closed NAX `half` gate**: on NAX hardware (`nax = true`), `f16 × f16 → f32` and
+`f16 × f16 → f16` tiles always fail closed in `symMatmul2dTileChecked`. -/
+theorem symMatmul2dTileChecked_nax_half_err (d : Dag) (M N K : Nat)
+    (sliceA sliceB : TileSlice) (sliceC : Option TileSlice)
+    (dstDt : Tensor.DT) (ftz useMmaFma : Bool)
+    (hA : sliceA.dt = .f16) (hB : sliceB.dt = .f16)
+    (hD : dstDt = .f32 ∨ dstDt = .f16) :
+    symMatmul2dTileChecked true d M N K sliceA sliceB sliceC dstDt ftz useMmaFma =
+      .error "non-bit-exact matmul2d types for hardware profile" :=
+  symMatmul2dTileChecked_err_of_not_exact true d M N K sliceA sliceB sliceC dstDt ftz useMmaFma
+    (by rcases hD with rfl | rfl <;> rw [hA, hB] <;> rfl)
+
+/-- **Fail-closed NAX `bf16 → f32` gate**: on NAX hardware (`nax = true`), `bf16 × bf16 → f32`
+always fails closed in `symMatmul2dTileChecked`. -/
+theorem symMatmul2dTileChecked_nax_bf16_f32_err (d : Dag) (M N K : Nat)
+    (sliceA sliceB : TileSlice) (sliceC : Option TileSlice)
+    (ftz useMmaFma : Bool)
+    (hA : sliceA.dt = .bf16) (hB : sliceB.dt = .bf16) :
+    symMatmul2dTileChecked true d M N K sliceA sliceB sliceC .f32 ftz useMmaFma =
+      .error "non-bit-exact matmul2d types for hardware profile" :=
+  symMatmul2dTileChecked_err_of_not_exact true d M N K sliceA sliceB sliceC .f32 ftz useMmaFma
+    (by rw [hA, hB]; rfl)
+
+/-- **Fail-closed packed FP8/FP4 gate**: packed float left operands (`fp8e4m3`, `fp8e5m2`,
+`fp4e2m1`) always fail closed in `symMatmul2dTileChecked` on every hardware profile (`nax : Bool`). -/
+theorem symMatmul2dTileChecked_packed_err (nax : Bool) (d : Dag) (M N K : Nat)
+    (sliceA sliceB : TileSlice) (sliceC : Option TileSlice)
+    (dstDt : Tensor.DT) (ftz useMmaFma : Bool)
+    (hPacked : sliceA.dt.isPackedFloat = true) :
+    symMatmul2dTileChecked nax d M N K sliceA sliceB sliceC dstDt ftz useMmaFma =
+      .error "non-bit-exact matmul2d types for hardware profile" :=
+  symMatmul2dTileChecked_err_of_not_exact nax d M N K sliceA sliceB sliceC dstDt ftz useMmaFma (by
+    cases hdt : sliceA.dt <;> rw [hdt] at hPacked
+    all_goals try exact absurd hPacked (by decide)
+    all_goals cases nax <;> rfl)
 
 /-- **Exact-type pass-through**: whenever `(sliceA.dt, sliceB.dt, dstDt)` is in
 `Sem.Tensor.exactTypesFor nax`, `symMatmul2dTileChecked` returns `.ok (symMatmul2dTile ...)`. -/
@@ -491,57 +447,6 @@ private theorem tileIndex2d_add (r0 c0 r c : Nat) (trans : Bool) :
       tileIndex2d (r0 + r) (c0 + c) trans := by
   cases trans <;> rfl
 
-/-- Cooperative slice bounds safety: if a `TileSlice` covers an in-bounds `tileDim × tileDim` slice
-of a `PositiveStrided` backing layout and `resolveCoopCoord mode lane elem = .ok (r, c)`, then
-that lane's backing element offset lies strictly below `spanFrom 1`. -/
-theorem tileSlice_coop_elemOff_lt_span {mode : CoopMode} {s : TileSlice}
-    {lane elem : Nat} {rc : Nat × Nat}
-    (hstr : TensorProof.PositiveStrided s.layout.ext s.layout.strides)
-    (hslice : TensorProof.SliceInBounds
-      (tileIndex2d s.row0 s.col0 s.trans)
-      (tileIndex2d mode.tileDim mode.tileDim s.trans)
-      s.layout.ext)
-    (hres : resolveCoopCoord mode lane elem = .ok rc) :
-    TensorProof.elemOff (tileIndex2d (s.row0 + rc.1) (s.col0 + rc.2) s.trans) s.layout.strides <
-      TensorProof.spanFrom 1 s.layout.ext s.layout.strides := by
-  have hlocal : TensorProof.InBounds (tileIndex2d rc.1 rc.2 s.trans)
-      (tileIndex2d mode.tileDim mode.tileDim s.trans) := by
-    cases mode with
-    | apple9_8x8 =>
-      obtain ⟨_, _, hr, hc⟩ := resolveCoopCoord_apple9_bounds hres
-      cases s.trans <;> exact ⟨by assumption, by assumption, trivial⟩
-    | nax_16x16 verified =>
-      cases verified
-      · rw [resolveCoopCoord_nax_unverified_err] at hres; cases hres
-      · obtain ⟨_, _, hr, hc⟩ := resolveCoopCoord_nax_bounds hres
-        cases s.trans <;> exact ⟨by assumption, by assumption, trivial⟩
-  have hparent := TensorProof.slice_inBounds_parent hslice hlocal
-  rw [tileIndex2d_add] at hparent
-  exact tileLayout_elemOff_lt_span hstr hparent
-
-/-- When a tile cell is in bounds of a `PositiveStrided` layout whose span fits in 64 bits,
-its symbolic bounds obligation folds directly to `(d, .imm 1)` (which holds under every `V`). -/
-theorem symTileBoundsObl_valid_of_inBounds (d : Dag) {L : TensorProof.TensorLayout}
-    {row col : Nat} {trans : Bool}
-    (hstr : TensorProof.PositiveStrided L.ext L.strides)
-    (hb : TensorProof.InBounds (tileIndex2d row col trans) L.ext)
-    (hspan64 : TensorProof.spanFrom 1 L.ext L.strides < 2 ^ 64) :
-    symTileBoundsObl d
-      (.imm (TensorProof.elemOff (tileIndex2d row col trans) L.strides))
-      (TensorProof.spanFrom 1 L.ext L.strides) = (d, .imm 1) := by
-  have hlt := tileLayout_elemOff_lt_span hstr hb
-  have hoff64 : TensorProof.elemOff (tileIndex2d row col trans) L.strides < 2 ^ 64 :=
-    Nat.lt_trans hlt hspan64
-  unfold symTileBoundsObl Dag.cmp Dag.node
-  simp only [allImm, immOf, Option.isSome_some, Bool.and_self, ↓reduceIte, Node.sem, Arg.val]
-  have hult : (BitVec.ofNat 64 (TensorProof.elemOff (tileIndex2d row col trans) L.strides)).ult
-      (BitVec.ofNat 64 (TensorProof.spanFrom 1 L.ext L.strides)) = true := by
-    simp only [BitVec.ult, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hoff64, Nat.mod_eq_of_lt hspan64,
-      decide_eq_true_eq]
-    exact hlt
-  rw [hult]
-  rfl
-
 /-! ## Block-scaled FP4/FP8 packed-float decoding & scale-replica verification -/
 
 /-- Decode OCP FP8 UE8M0 block scale byte to binary32 bits (via `Sem.PackedFloat.fp8UE8M0ToF32`). -/
@@ -571,11 +476,6 @@ def symDecodeBlockScaled (d : Dag) (fmt : PackedFloat.PackedFmt) (elemRaw scaleR
   let elemBits := decodePackedF32 fmt elemRaw
   let scaleBits := decodeUE8M0 scaleRaw
   d.opaque (.fbin .mul .float ftz) (.imm elemBits.toNat) (.imm scaleBits.toNat)
-
-/-- Every non-NaN UE8M0 block scale byte (`b < 255`) decodes to a non-NaN binary32 value. -/
-theorem decodeUE8M0_nonnan (b : Fin 255) :
-    Sem.Float.isNaN .float (decodeUE8M0 (UInt8.ofNat b.val)) = false :=
-  PackedFloat.fp8UE8M0_nonnan b
 
 /-- Helper fold for `scaleReplicaObls`: conjoins `r0 = r` (at width `w`) for every `r ∈ rs`
 onto accumulator `acc`. -/

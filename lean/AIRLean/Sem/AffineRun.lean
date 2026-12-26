@@ -76,53 +76,25 @@ private def Excl.hits : Excl → Nat → Bool
 
 private theorem affineExcl_hits (active : Bool) (x0 dx target i : Nat) :
     (affineExcl active x0 dx target).hits i = (active && (x0 + i * dx == target)) := by
-  cases active with
-  | false => simp [affineExcl, Excl.hits]
-  | true =>
-    simp only [Bool.true_and]
-    unfold affineExcl
-    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  cases active
+  · simp [affineExcl, Excl.hits]
+  · simp only [Bool.true_and, affineExcl, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     by_cases hdx : dx = 0
-    · subst hdx
-      simp only [beq_self_eq_true, ↓reduceIte, Nat.mul_zero, Nat.add_zero]
-      by_cases h0 : x0 = target
-      · subst h0; simp [Excl.hits]
-      · simp [h0, Excl.hits]
-    · have hdx0 : (dx == 0) = false := beq_false_of_ne hdx
+    · subst hdx; simp only [beq_self_eq_true, ↓reduceIte, Nat.mul_zero, Nat.add_zero]
+      by_cases h0 : x0 = target <;> simp [h0, Excl.hits]
+    · simp only [beq_false_of_ne hdx, Bool.false_eq_true, ↓reduceIte]
       have hdxPos : 0 < dx := Nat.pos_of_ne_zero hdx
-      simp only [hdx0, Bool.false_eq_true, ↓reduceIte]
-      by_cases hcond : x0 ≤ target ∧ (target - x0) % dx = 0
-      · obtain ⟨hle, hmod⟩ := hcond
-        simp only [hle, decide_true, hmod, beq_self_eq_true, Bool.and_self, ↓reduceIte, Excl.hits]
-        cases hEq : (x0 + i * dx == target) with
-        | true =>
-          have heq : x0 + i * dx = target := beq_iff_eq.mp hEq
-          have hi : i = (target - x0) / dx := by
-            have hsub : target - x0 = i * dx := by omega
-            rw [hsub, Nat.mul_div_cancel i hdxPos]
-          exact beq_iff_eq.mpr hi
-        | false =>
-          apply beq_false_of_ne
-          intro hi
-          have hdiv := Nat.div_add_mod (target - x0) dx
-          rw [hmod, Nat.add_zero] at hdiv
-          have hmul : i * dx = target - x0 := by
-            rw [hi, Nat.mul_comm]
-            exact hdiv
-          have heq : x0 + i * dx = target := by omega
-          have htrue : (x0 + i * dx == target) = true := beq_iff_eq.mpr heq
-          rw [htrue] at hEq
-          cases hEq
-      · have hcondF : (decide (x0 ≤ target) && ((target - x0) % dx == 0)) = false := by
-          cases h1 : decide (x0 ≤ target) <;> cases h2 : ((target - x0) % dx == 0) <;> simp_all
-        simp only [hcondF, Bool.false_eq_true, ↓reduceIte, Excl.hits]
-        symm
-        apply beq_false_of_ne
-        intro heq
-        apply hcond
-        refine ⟨by omega, ?_⟩
-        have hsub : target - x0 = i * dx := by omega
-        rw [hsub, Nat.mul_mod_left]
+      split
+      · next hcond =>
+        simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hcond
+        simp only [Excl.hits]; apply Bool.eq_iff_iff.2; simp only [beq_iff_eq]
+        constructor
+        · intro rfl; have := Nat.div_add_mod (target - x0) dx; rw [hcond.2, Nat.add_zero, Nat.mul_comm] at this; omega
+        · intro heq; rw [show target - x0 = i * dx by omega, Nat.mul_div_cancel i hdxPos]
+      · next hcond =>
+        simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, not_and] at hcond
+        simp only [Excl.hits]; symm; apply beq_false_of_ne; intro heq
+        exact hcond (by omega) (by rw [show target - x0 = i * dx by omega, Nat.mul_mod_left])
 
 /-- Decides in O(1) whether there exists an index `i < count` excluded by neither `e1` nor `e2`.
 Since `.none` and `.one k` each exclude at most one index, if any index in `[0, count)` is
@@ -134,73 +106,48 @@ private def existsUnexcluded (count : Nat) (e1 e2 : Excl) : Bool :=
     let ok (i : Nat) : Bool := decide (i < count) && !e1.hits i && !e2.hits i
     ok 0 || ok 1 || ok 2
 
+private theorem exists_unexcl_pigeonhole {n k1 k2 : Nat} (h : ∃ i < n, i ≠ k1 ∧ i ≠ k2) :
+    ∃ i, (i = 0 ∨ i = 1 ∨ i = 2) ∧ i < n ∧ i ≠ k1 ∧ i ≠ k2 := by
+  obtain ⟨i, hi, h1, h2⟩ := h
+  by_cases c0 : 0 < n ∧ 0 ≠ k1 ∧ 0 ≠ k2
+  · exact ⟨0, .inl rfl, c0⟩
+  · by_cases c1 : 1 < n ∧ 1 ≠ k1 ∧ 1 ≠ k2
+    · exact ⟨1, .inr (.inl rfl), c1⟩
+    · exact ⟨2, .inr (.inr rfl), by omega, by omega, by omega⟩
+
 private theorem existsUnexcluded_iff (count : Nat) (e1 e2 : Excl) :
     existsUnexcluded count e1 e2 = true ↔
       ∃ i, i < count ∧ e1.hits i = false ∧ e2.hits i = false := by
+  have h1 : ∀ k, ((0 < count ∧ 0 ≠ k) ∨ (1 < count ∧ 1 ≠ k) ∨ (2 < count ∧ 2 ≠ k)) ↔
+      ∃ i, i < count ∧ i ≠ k := fun k =>
+    ⟨fun h => by rcases h with h | h | h; exact ⟨0, h⟩; exact ⟨1, h⟩; exact ⟨2, h⟩,
+     fun ⟨i, hi, hk⟩ => by
+       obtain ⟨j, hj, hjn, hjk, _⟩ := exists_unexcl_pigeonhole (n := count) (k1 := k) (k2 := count) ⟨i, hi, hk, by omega⟩
+       grind⟩
+  have h2 : ∀ k1 k2, (((0 < count ∧ 0 ≠ k1) ∧ 0 ≠ k2) ∨ ((1 < count ∧ 1 ≠ k1) ∧ 1 ≠ k2) ∨ ((2 < count ∧ 2 ≠ k1) ∧ 2 ≠ k2)) ↔
+      ∃ i, i < count ∧ i ≠ k1 ∧ i ≠ k2 := fun k1 k2 =>
+    ⟨fun h => by rcases h with ⟨⟨h1, h2⟩, h3⟩ | ⟨⟨h1, h2⟩, h3⟩ | ⟨⟨h1, h2⟩, h3⟩
+                 · exact ⟨0, h1, h2, h3⟩
+                 · exact ⟨1, h1, h2, h3⟩
+                 · exact ⟨2, h1, h2, h3⟩,
+     fun h => by obtain ⟨j, hj, hjn, hk1, hk2⟩ := exists_unexcl_pigeonhole h; grind⟩
   cases e1 with
   | all => simp [existsUnexcluded, Excl.hits]
   | none =>
     cases e2 with
     | all => simp [existsUnexcluded, Excl.hits]
     | none =>
-      simp only [existsUnexcluded, Excl.hits, Bool.not_false, Bool.and_true, Bool.or_eq_true,
-        decide_eq_true_eq, and_true]
-      constructor
-      · intro h
-        rcases h with (h0 | h1) | h2
-        · exact ⟨0, h0⟩
-        · exact ⟨1, h1⟩
-        · exact ⟨2, h2⟩
-      · rintro ⟨i, hi⟩
-        exact Or.inl (Or.inl (by omega))
-    | one k2 =>
-      simp only [existsUnexcluded, Excl.hits, Bool.not_false, Bool.and_true, Bool.or_eq_true,
-        Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true', beq_eq_false_iff_ne, true_and]
-      constructor
-      · intro h
-        rcases h with (⟨h0, hn0⟩ | ⟨h1, hn1⟩) | ⟨h2, hn2⟩
-        · exact ⟨0, h0, hn0⟩
-        · exact ⟨1, h1, hn1⟩
-        · exact ⟨2, h2, hn2⟩
-      · rintro ⟨i, hi, hne⟩
-        by_cases h0 : 0 < count ∧ 0 ≠ k2
-        · exact Or.inl (Or.inl h0)
-        · by_cases h1 : 1 < count ∧ 1 ≠ k2
-          · exact Or.inl (Or.inr h1)
-          · exact Or.inr ⟨by omega, by omega⟩
+      simp only [existsUnexcluded, Excl.hits, Bool.not_false, Bool.and_true, Bool.or_eq_true, decide_eq_true_eq, and_true]
+      exact ⟨by rintro ((h | h) | h); exact ⟨0, h⟩; exact ⟨1, h⟩; exact ⟨2, h⟩, fun ⟨i, hi⟩ => Or.inl (Or.inl (by omega))⟩
+    | one k =>
+      simpa [existsUnexcluded, Excl.hits, Bool.or_eq_true, Bool.and_eq_true, or_assoc, ne_eq] using h1 k
   | one k1 =>
     cases e2 with
     | all => simp [existsUnexcluded, Excl.hits]
     | none =>
-      simp only [existsUnexcluded, Excl.hits, Bool.not_false, Bool.and_true, Bool.or_eq_true,
-        Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true', beq_eq_false_iff_ne, and_true]
-      constructor
-      · intro h
-        rcases h with (⟨h0, hn0⟩ | ⟨h1, hn1⟩) | ⟨h2, hn2⟩
-        · exact ⟨0, h0, hn0⟩
-        · exact ⟨1, h1, hn1⟩
-        · exact ⟨2, h2, hn2⟩
-      · rintro ⟨i, hi, hne⟩
-        by_cases h0 : 0 < count ∧ 0 ≠ k1
-        · exact Or.inl (Or.inl h0)
-        · by_cases h1 : 1 < count ∧ 1 ≠ k1
-          · exact Or.inl (Or.inr h1)
-          · exact Or.inr ⟨by omega, by omega⟩
+      simpa [existsUnexcluded, Excl.hits, Bool.or_eq_true, Bool.and_eq_true, or_assoc, ne_eq] using h1 k1
     | one k2 =>
-      simp only [existsUnexcluded, Excl.hits, Bool.or_eq_true, Bool.and_eq_true,
-        decide_eq_true_eq, Bool.not_eq_true', beq_eq_false_iff_ne]
-      constructor
-      · intro h
-        rcases h with (⟨⟨h0, h0a⟩, h0b⟩ | ⟨⟨h1, h1a⟩, h1b⟩) | ⟨⟨h2, h2a⟩, h2b⟩
-        · exact ⟨0, h0, h0a, h0b⟩
-        · exact ⟨1, h1, h1a, h1b⟩
-        · exact ⟨2, h2, h2a, h2b⟩
-      · rintro ⟨i, hi, hne1, hne2⟩
-        by_cases h0 : (0 < count ∧ 0 ≠ k1) ∧ 0 ≠ k2
-        · exact Or.inl (Or.inl h0)
-        · by_cases h1 : (1 < count ∧ 1 ≠ k1) ∧ 1 ≠ k2
-          · exact Or.inl (Or.inr h1)
-          · exact Or.inr ⟨⟨by omega, by omega⟩, by omega⟩
+      simpa [existsUnexcluded, Excl.hits, Bool.or_eq_true, Bool.and_eq_true, or_assoc, ne_eq] using h2 k1 k2
 
 /-! ## Affine word runs (`AffineWordRun`) -/
 
@@ -369,66 +316,34 @@ theorem extend_count (r : AffineWordRun) (rec : RaceDet.Rec) :
 
 theorem expand_extend {r : AffineWordRun} {rec : RaceDet.Rec} (h : r.canExtend rec = true) :
     (r.extend rec).expand = r.expand.push rec := by
-  have hne0 : r.count ≠ 0 := by
-    intro h0; simp [canExtend, h0] at h
+  have hne0 : r.count ≠ 0 := fun h0 => by simp [canExtend, h0] at h
   have hinv0 : r.sameInvariants rec = true := by
-    cases h1 : r.sameInvariants rec with
-    | true => rfl
-    | false => simp [canExtend, hne0, h1] at h
-  have hinv := hinv0
-  simp only [sameInvariants, Bool.and_eq_true, beq_iff_eq, dim3Eq_iff] at hinv
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨htg, htgDim⟩, hep⟩, hmask⟩, hwr⟩, hat⟩, hln⟩, hta⟩, hph⟩, hsn⟩, hmep⟩, hclk⟩, hsz⟩, hsc⟩ := hinv
+    cases h1 : r.sameInvariants rec <;> simp_all [canExtend]
   apply Array.ext
   · simp [expand_size, extend_count]
   · intro i hi1 hi2
-    rw [expand_getElem]
-    rw [Array.getElem_push]
+    rw [expand_getElem, Array.getElem_push]
     by_cases hlt : i < r.expand.size
-    · simp only [hlt, ↓reduceDIte]
-      rw [expand_getElem]
+    · simp only [hlt, ↓reduceDIte, expand_getElem]
       have hilt : i < r.count := by simpa [expand_size] using hlt
-      unfold extend
-      by_cases hc1 : r.count = 1
-      · have hi0 : i = 0 := by omega
-        subst hi0
+      unfold extend; by_cases hc1 : r.count = 1
+      · obtain rfl : i = 0 := by omega
         simp [hc1, AffineWordRun.at, witAt]
-      · have hc1f : (r.count == 1) = false := beq_false_of_ne hc1
-        simp [hc1f, AffineWordRun.at, witAt]
+      · simp [beq_false_of_ne hc1, AffineWordRun.at, witAt]
     · simp only [hlt, ↓reduceDIte]
-      have hieq : i = r.count := by
-        rw [expand_size, extend_count] at hi1
-        rw [expand_size] at hlt
-        omega
+      have hieq : i = r.count := by rw [expand_size, extend_count] at hi1; rw [expand_size] at hlt; omega
       subst hieq
-      cases rec with
-      | mk rtg rth rwit rep rmask rwr rat rln rta rph rsn rmep rclk roff rsz rsc =>
-        cases rwit with
-        | mk rtgDim rlid =>
-          cases rlid with
-          | mk rlx rly rlz =>
-            dsimp only at htg htgDim hep hmask hwr hat hln hta hph hsn hmep hclk hsz hsc
-            subst htg htgDim hep hmask hwr hat hln hta hph hsn hmep hclk hsz hsc
-            unfold extend
-            by_cases hc1 : r.count = 1
-            · simp only [canExtend, hc1, beq_self_eq_true, ↓reduceIte,
-                show (1 == 0) = false from rfl, Bool.false_eq_true,
-                hinv0, Bool.not_true, Bool.and_eq_true, decide_eq_true_eq] at h
-              obtain ⟨⟨⟨⟨hth, hoff⟩, hlx⟩, hly⟩, hlz⟩ := h
-              simp only [hc1, beq_self_eq_true, ↓reduceIte, AffineWordRun.at, witAt, Nat.one_mul]
-              congr 1
-              · omega
-              · congr 1; congr 1 <;> omega
-              · omega
-            · have hc0f : (r.count == 0) = false := beq_false_of_ne hne0
-              have hc1f : (r.count == 1) = false := beq_false_of_ne hc1
-              simp only [canExtend, hc0f, hc1f, Bool.false_eq_true, ↓reduceIte,
-                hinv0, Bool.not_true, Bool.and_eq_true, beq_iff_eq] at h
-              obtain ⟨⟨⟨⟨hth, hoff⟩, hlx⟩, hly⟩, hlz⟩ := h
-              simp only [hc1f, Bool.false_eq_true, ↓reduceIte, AffineWordRun.at, witAt]
-              congr 1
-              · omega
-              · congr 1; congr 1 <;> omega
-              · omega
+      obtain ⟨_, _, ⟨_, ⟨_, _, _⟩⟩, _, _, _, _, _, _, _, _, _, _, _, _, _⟩ := rec
+      have hinv := hinv0; simp only [sameInvariants, Bool.and_eq_true, beq_iff_eq, dim3Eq_iff] at hinv
+      unfold extend; by_cases hc1 : r.count = 1
+      · simp only [canExtend, hc1, beq_self_eq_true, ↓reduceIte, show (1 == 0) = false from rfl,
+          Bool.false_eq_true, hinv0, Bool.not_true, Bool.and_eq_true, decide_eq_true_eq] at h
+        simp only [hc1, beq_self_eq_true, ↓reduceIte, AffineWordRun.at, witAt, Nat.one_mul]
+        grind
+      · simp only [canExtend, beq_false_of_ne hne0, beq_false_of_ne hc1, Bool.false_eq_true,
+          ↓reduceIte, hinv0, Bool.not_true, Bool.and_eq_true, beq_iff_eq] at h
+        simp only [beq_false_of_ne hc1, Bool.false_eq_true, ↓reduceIte, AffineWordRun.at, witAt]
+        grind
 
 /-- O(1) conflict check between an entire `AffineWordRun` and incoming access `(curTg, a, mask)`,
 exact with respect to `recConflicts` (including `RaceDet.atomicExempt`). -/
@@ -447,8 +362,7 @@ def hasConflictWith (r : AffineWordRun) (curTg : Nat) (a : RaceDet.Access) (mask
 private theorem bool_rearrange (p1 p2 p3 p4 p5 p6 p7 p8 : Bool) :
     (!p1 && !p2 && p3 && !(p4 && p5 && (p6 && p7 && p8))) =
       (!p2 && p3 && !p1 && !((p4 && p5 && p7 && p8) && p6)) := by
-  cases p1 <;> cases p2 <;> cases p3 <;> cases p4 <;>
-    cases p5 <;> cases p6 <;> cases p7 <;> cases p8 <;> rfl
+  revert p1 p2 p3 p4 p5 p6 p7 p8; decide
 
 private theorem recConflicts_at (r : AffineWordRun) (curTg : Nat) (a : RaceDet.Access)
     (mask : UInt8) (i : Nat) :
@@ -458,68 +372,124 @@ private theorem recConflicts_at (r : AffineWordRun) (curTg : Nat) (a : RaceDet.A
         !(affineExcl (a.atomic && r.atomic && a.size == r.size &&
             (if r.tg == curTg then decide (1 ≤ a.scope) && decide (1 ≤ r.scope)
              else decide (2 ≤ a.scope) && decide (2 ≤ r.scope))) r.off0 r.dOff a.off).hits i) := by
-  rw [affineExcl_hits, affineExcl_hits]
-  simp only [recConflicts, AffineWordRun.at, RaceDet.atomicExempt]
-  have hcomm : (a.off == r.off0 + i * r.dOff) = (r.off0 + i * r.dOff == a.off) := by
+  rw [affineExcl_hits, affineExcl_hits]; simp only [recConflicts, AffineWordRun.at, RaceDet.atomicExempt]
+  rw [show (a.off == r.off0 + i * r.dOff) = (r.off0 + i * r.dOff == a.off) from by
     by_cases h : a.off = r.off0 + i * r.dOff
     · simp [h]
-    · have h' : r.off0 + i * r.dOff ≠ a.off := fun e => h e.symm
-      rw [beq_false_of_ne h, beq_false_of_ne h']
-  rw [hcomm]
+    · rw [beq_false_of_ne h, beq_false_of_ne (Ne.symm h)]]
   exact bool_rearrange _ _ _ _ _ _ _ _
 
 /-- **Exact per-run conflict equivalence.** Checking `r.hasConflictWith` in O(1) agrees
 biconditionally with scanning every expanded record of `r` with `recConflicts`. -/
 theorem hasConflictWith_iff (r : AffineWordRun) (curTg : Nat) (a : RaceDet.Access) (mask : UInt8) :
     r.hasConflictWith curTg a mask = true ↔ r.expand.any (recConflicts curTg a mask) = true := by
-  rw [array_any_iff]
-  unfold hasConflictWith
-  by_cases hbase : (r.mask &&& mask == 0 || !(a.write || r.write)) = true
-  · simp only [hbase, ↓reduceIte, Bool.false_eq_true, false_iff, not_exists]
-    intro i hi
-    rw [expand_getElem, recConflicts_at]
-    cases hm : (r.mask &&& mask == 0) <;> cases hw : (a.write || r.write) <;> simp_all
-  · have hbaseF : (r.mask &&& mask == 0 || !(a.write || r.write)) = false := by
-      cases h : (r.mask &&& mask == 0 || !(a.write || r.write)) <;> simp_all
-    have hmF : (r.mask &&& mask == 0) = false := by
-      cases hm : (r.mask &&& mask == 0) <;> simp_all
-    have hwT : (a.write || r.write) = true := by
-      cases hw : (a.write || r.write) <;> simp_all
-    simp only [hbaseF, Bool.false_eq_true, ↓reduceIte]
-    rw [existsUnexcluded_iff]
-    constructor
+  rw [array_any_iff]; unfold hasConflictWith
+  cases hm : (r.mask &&& mask == 0) <;> cases hw : (a.write || r.write) <;> simp only [Bool.true_or,
+    Bool.false_or, Bool.not_true, Bool.not_false, ↓reduceIte, Bool.false_eq_true, false_iff, not_exists]
+  · intro i hi hconf; rw [expand_getElem, recConflicts_at, hm, hw] at hconf; simp at hconf
+  · rw [existsUnexcluded_iff]; constructor
     · rintro ⟨i, hi, he1, he2⟩
-      refine ⟨i, by simpa [expand_size] using hi, ?_⟩
-      rw [expand_getElem, recConflicts_at]
-      simp only [hmF, hwT, he1, he2, Bool.not_false, Bool.and_self]
-    · rintro ⟨i, hi, hconf⟩
-      rw [expand_getElem, recConflicts_at] at hconf
-      simp only [hmF, Bool.not_false, hwT, Bool.true_and, Bool.and_eq_true, Bool.not_eq_true'] at hconf
+      exact ⟨i, by simpa [expand_size] using hi,
+        by rw [expand_getElem, recConflicts_at]; simp only [hm, hw, he1, he2, Bool.not_false, Bool.and_self]⟩
+    · rintro ⟨i, hi, hconf⟩; rw [expand_getElem, recConflicts_at] at hconf
+      simp only [hm, hw, Bool.not_false, Bool.true_and, Bool.and_eq_true, Bool.not_eq_true'] at hconf
       exact ⟨i, by simpa [expand_size] using hi, hconf.1, hconf.2⟩
+  · intro i hi hconf; rw [expand_getElem, recConflicts_at, hm, hw] at hconf; simp at hconf
+  · intro i hi hconf; rw [expand_getElem, recConflicts_at, hm, hw] at hconf; simp at hconf
 
 end AffineWordRun
+
+/-! ## Generic run-array combinators -/
+
+private structure RunScheme (α ρ : Type) where
+  singleton : α → ρ
+  canExtend : ρ → α → Bool
+  extend : ρ → α → ρ
+  expand : ρ → Array α
+  expand_singleton : ∀ x, expand (singleton x) = #[x]
+  expand_extend : ∀ {r x}, canExtend r x = true → expand (extend r x) = (expand r).push x
+
+private def pushRun {α ρ : Type} (S : RunScheme α ρ) (rs : Array ρ) (x : α) : Array ρ :=
+  if h : 0 < rs.size then
+    let last := rs[rs.size - 1]
+    if S.canExtend last x then rs.pop.push (S.extend last x)
+    else rs.push (S.singleton x)
+  else rs.push (S.singleton x)
+
+private def expandRuns {α ρ : Type} (S : RunScheme α ρ) (rs : Array ρ) : Array α :=
+  rs.foldl (fun acc r => acc ++ S.expand r) #[]
+
+private theorem array_pop_push_back {α : Type} (xs : Array α) (h : 0 < xs.size) :
+    xs.pop.push xs[xs.size - 1] = xs := by
+  apply Array.ext
+  · simp; omega
+  · intro i hi1 _; rw [Array.getElem_push]
+    by_cases hlt : i < xs.pop.size
+    · simp only [hlt, ↓reduceDIte, Array.getElem_pop]
+    · simp only [hlt, ↓reduceDIte]; simp [show i = xs.size - 1 by simp at hlt; omega]
+
+private theorem expandRuns_push {α ρ : Type} (S : RunScheme α ρ) (rs : Array ρ) (r : ρ) :
+    expandRuns S (rs.push r) = expandRuns S rs ++ S.expand r := by simp [expandRuns]
+
+private theorem expandRuns_pushRun {α ρ : Type} (S : RunScheme α ρ) (rs : Array ρ) (x : α) :
+    expandRuns S (pushRun S rs x) = (expandRuns S rs).push x := by
+  unfold pushRun; split
+  · next hpos =>
+    dsimp only; split
+    · next hext =>
+      rw [expandRuns_push, S.expand_extend hext]
+      have h1 := expandRuns_push S rs.pop rs[rs.size - 1]
+      rw [array_pop_push_back rs hpos] at h1; rw [h1, Array.append_push]
+    · rw [expandRuns_push, S.expand_singleton]; exact Array.append_singleton
+  · rw [expandRuns_push, S.expand_singleton]; exact Array.append_singleton
+
+private theorem expandRuns_foldl_pushRun {α ρ : Type} (S : RunScheme α ρ) (xs : Array α) :
+    expandRuns S (xs.foldl (pushRun S) #[]) = xs := by
+  have hgen : ∀ (l : List α) (rs : Array ρ),
+      expandRuns S (l.foldl (pushRun S) rs) = expandRuns S rs ++ l.toArray := by
+    intro l; induction l with
+    | nil => intro rs; simp
+    | cons x rest ih =>
+      intro rs; simp only [List.foldl_cons]
+      rw [ih, expandRuns_pushRun, Array.push_eq_append, Array.append_assoc]; simp
+  have h0 := hgen xs.toList #[]
+  rw [Array.foldl_toList] at h0; simpa [expandRuns] using h0
+
+private theorem expandRuns_any_iff {α ρ : Type} (S : RunScheme α ρ) (rs : Array ρ) (p : α → Bool) :
+    (expandRuns S rs).any p = true ↔ rs.any (fun r => (S.expand r).any p) = true := by
+  have hlist : ∀ (l : List ρ) (acc : Array α),
+      (l.foldl (fun a r => a ++ S.expand r) acc).any p = true ↔
+        acc.any p = true ∨ l.any (fun r => (S.expand r).any p) = true := by
+    intro l; induction l with
+    | nil => intro acc; simp
+    | cons r rs ih =>
+      intro acc; simp only [List.foldl_cons, List.any_cons, Bool.or_eq_true]
+      rw [ih, Array.any_append, Bool.or_eq_true, or_assoc]
+  have h0 := hlist rs.toList #[]
+  rw [show (#[] : Array α).any p = false by simp] at h0
+  simp only [expandRuns, ← Array.foldl_toList, ← Array.any_toList, Bool.false_eq_true, false_or] at h0 ⊢
+  exact h0
 
 /-! ## Compressed word slots (`CompressedWordSlot`) -/
 
 /-- A per-word record table compressed as an array of affine runs. -/
 abbrev CompressedWordSlot := Array AffineWordRun
 
+private def wordRunScheme : RunScheme RaceDet.Rec AffineWordRun :=
+  { singleton := AffineWordRun.singleton, canExtend := AffineWordRun.canExtend
+    extend := AffineWordRun.extend, expand := AffineWordRun.expand
+    expand_singleton := AffineWordRun.expand_singleton
+    expand_extend := AffineWordRun.expand_extend }
+
 namespace CompressedWordSlot
 
 /-- Append `rec` to `slot`, extending the trailing affine run when possible. -/
 def pushRec (slot : CompressedWordSlot) (rec : RaceDet.Rec) : CompressedWordSlot :=
-  if h : 0 < slot.size then
-    let last := slot[slot.size - 1]
-    if last.canExtend rec then
-      slot.pop.push (last.extend rec)
-    else
-      slot.push (AffineWordRun.singleton rec)
-  else
-    slot.push (AffineWordRun.singleton rec)
+  pushRun wordRunScheme slot rec
 
 /-- Expand every run in `slot` into a flat array of `RaceDet.Rec` records. -/
 def expandSlot (slot : CompressedWordSlot) : Array RaceDet.Rec :=
-  slot.foldl (fun acc r => acc ++ r.expand) #[]
+  expandRuns wordRunScheme slot
 
 /-- Total logical record count represented by `slot`. -/
 def totalRecords (slot : CompressedWordSlot) : Nat :=
@@ -530,78 +500,11 @@ def hasConflictWith (slot : CompressedWordSlot) (curTg : Nat) (a : RaceDet.Acces
     (mask : UInt8) : Bool :=
   slot.any (·.hasConflictWith curTg a mask)
 
-private theorem array_pop_push_back {α : Type} (xs : Array α) (h : 0 < xs.size) :
-    xs.pop.push xs[xs.size - 1] = xs := by
-  apply Array.ext
-  · simp; omega
-  · intro i hi1 hi2
-    rw [Array.getElem_push]
-    by_cases hlt : i < xs.pop.size
-    · simp only [hlt, ↓reduceDIte, Array.getElem_pop]
-    · simp only [hlt, ↓reduceDIte]
-      have hieq : i = xs.size - 1 := by simp at hlt; omega
-      simp [hieq]
-
-theorem expandSlot_push (slot : CompressedWordSlot) (r : AffineWordRun) :
-    expandSlot (slot.push r) = slot.expandSlot ++ r.expand := by
-  simp [expandSlot]
-
-theorem expandSlot_size (slot : CompressedWordSlot) :
-    slot.expandSlot.size = slot.totalRecords := by
-  have hgen : ∀ (l : List AffineWordRun) (acc : Array RaceDet.Rec) (n : Nat),
-      acc.size = n →
-      (l.foldl (fun a r => a ++ r.expand) acc).size = l.foldl (fun s r => s + r.count) n := by
-    intro l
-    induction l with
-    | nil => intro acc n hn; simpa using hn
-    | cons r rs ih =>
-      intro acc n hn
-      simp only [List.foldl_cons]
-      exact ih _ _ (by simp [hn, AffineWordRun.expand_size])
-  have h0 := hgen slot.toList #[] 0 rfl
-  rwa [Array.foldl_toList, Array.foldl_toList] at h0
-
 /-- **Lossless affine slot compression.** Pushing any `RaceDet.Rec` into a `CompressedWordSlot`
 and expanding yields the exact same array as expanding first and pushing `rec`. -/
 theorem expand_pushRec (slot : CompressedWordSlot) (rec : RaceDet.Rec) :
-    (pushRec slot rec).expandSlot = slot.expandSlot.push rec := by
-  unfold pushRec
-  split
-  · rename_i hpos
-    dsimp only
-    split
-    · rename_i hext
-      rw [expandSlot_push, AffineWordRun.expand_extend hext]
-      have hback := array_pop_push_back slot hpos
-      have h1 : expandSlot (slot.pop.push slot[slot.size - 1]) =
-          expandSlot slot.pop ++ slot[slot.size - 1].expand := expandSlot_push _ _
-      rw [hback] at h1
-      rw [h1, Array.append_push]
-    · rw [expandSlot_push, AffineWordRun.expand_singleton]
-      exact Array.append_singleton
-  · rw [expandSlot_push, AffineWordRun.expand_singleton]
-    exact Array.append_singleton
-
-private theorem expandSlot_any_iff (slot : CompressedWordSlot) (p : RaceDet.Rec → Bool) :
-    slot.expandSlot.any p = true ↔ slot.any (fun r => r.expand.any p) = true := by
-  have hlist : ∀ (l : List AffineWordRun) (acc : Array RaceDet.Rec),
-      (l.foldl (fun a r => a ++ r.expand) acc).any p = true ↔
-        acc.any p = true ∨ l.any (fun r => r.expand.any p) = true := by
-    intro l
-    induction l with
-    | nil => intro acc; simp
-    | cons r rs ih =>
-      intro acc
-      simp only [List.foldl_cons, List.any_cons, Bool.or_eq_true]
-      rw [ih (acc ++ r.expand), Array.any_append, Bool.or_eq_true]
-      exact ⟨fun h => by rcases h with (h1 | h2) | h3; exact Or.inl h1; exact Or.inr (Or.inl h2); exact Or.inr (Or.inr h3),
-             fun h => by rcases h with h1 | (h2 | h3); exact Or.inl (Or.inl h1); exact Or.inl (Or.inr h2); exact Or.inr h3⟩
-  have h0 := hlist slot.toList #[]
-  have hemp : (#[] : Array RaceDet.Rec).any p = false := by simp
-  rw [hemp] at h0
-  simp only [Bool.false_eq_true, false_or] at h0
-  rw [Array.foldl_toList, Array.any_toList] at h0
-  exact h0
+    (pushRec slot rec).expandSlot = slot.expandSlot.push rec :=
+  expandRuns_pushRun wordRunScheme slot rec
 
 /-- **Exact O(runs) conflict equivalence.** Testing `slot.hasConflictWith` over compressed runs
 agrees biconditionally with testing every expanded record via `recConflicts`, even when
@@ -610,12 +513,9 @@ theorem hasConflictWith_iff (slot : CompressedWordSlot) (curTg : Nat) (a : RaceD
     (mask : UInt8) :
     slot.hasConflictWith curTg a mask = true ↔
       slot.expandSlot.any (recConflicts curTg a mask) = true := by
-  rw [expandSlot_any_iff, hasConflictWith, array_any_iff, array_any_iff]
-  constructor
-  · rintro ⟨i, hi, h⟩
-    exact ⟨i, hi, (AffineWordRun.hasConflictWith_iff slot[i] curTg a mask).mp h⟩
-  · rintro ⟨i, hi, h⟩
-    exact ⟨i, hi, (AffineWordRun.hasConflictWith_iff slot[i] curTg a mask).mpr h⟩
+  rw [expandSlot, expandRuns_any_iff, hasConflictWith, array_any_iff, array_any_iff]
+  exact ⟨fun ⟨i, hi, h⟩ => ⟨i, hi, (AffineWordRun.hasConflictWith_iff slot[i] curTg a mask).mp h⟩,
+    fun ⟨i, hi, h⟩ => ⟨i, hi, (AffineWordRun.hasConflictWith_iff slot[i] curTg a mask).mpr h⟩⟩
 
 end CompressedWordSlot
 
@@ -742,19 +642,8 @@ theorem extend_count (r : AffineTraceRun) (ev : Group.Event) :
 
 theorem expand_extend {r : AffineTraceRun} {ev : Group.Event} (h : r.canExtend ev = true) :
     (r.extend ev).expand = r.expand.push ev := by
-  have hne0 : r.count ≠ 0 := by
-    intro h0; simp [canExtend, h0] at h
-  have hinv0 : r.sameInvariants ev = true := by
-    cases h1 : r.sameInvariants ev with
-    | true => rfl
-    | false => simp [canExtend, hne0, h1] at h
-  have hinv := hinv0
-  simp only [sameInvariants, Bool.and_eq_true, beq_iff_eq] at hinv
-  obtain ⟨⟨⟨⟨⟨⟨⟨htg, hkind⟩, hsp⟩, hal⟩, hrd⟩, hwr⟩, hln⟩, hfl⟩ := hinv
-  have hrd' : r.read = ev.read := by
-    cases h1 : r.read; cases h2 : ev.read; rw [h1, h2] at hrd; exact congrArg ByteArray.mk hrd
-  have hwr' : r.wrote = ev.wrote := by
-    cases h1 : r.wrote; cases h2 : ev.wrote; rw [h1, h2] at hwr; exact congrArg ByteArray.mk hwr
+  have hne0 : r.count ≠ 0 := fun h0 => by simp [canExtend, h0] at h
+  have hinv0 : r.sameInvariants ev = true := by cases h1 : r.sameInvariants ev <;> simp_all [canExtend]
   apply Array.ext
   · simp [expand_size, extend_count]
   · intro i hi1 hi2
@@ -762,88 +651,38 @@ theorem expand_extend {r : AffineTraceRun} {ev : Group.Event} (h : r.canExtend e
     by_cases hlt : i < r.expand.size
     · simp only [hlt, ↓reduceDIte, expand_getElem]
       have hilt : i < r.count := by simpa [expand_size] using hlt
-      unfold extend
-      by_cases hc1 : r.count = 1
-      · have hi0 : i = 0 := by omega
-        subst hi0
+      unfold extend; by_cases hc1 : r.count = 1
+      · obtain rfl : i = 0 := by omega
         cases hth : r.thread0 <;> simp [hc1, AffineTraceRun.at, hth]
-      · have hc1f : (r.count == 1) = false := beq_false_of_ne hc1
-        simp [hc1f, AffineTraceRun.at]
+      · simp [beq_false_of_ne hc1, AffineTraceRun.at]
     · simp only [hlt, ↓reduceDIte]
-      have hieq : i = r.count := by
-        rw [expand_size, extend_count] at hi1
-        rw [expand_size] at hlt
-        omega
+      have hieq : i = r.count := by rw [expand_size, extend_count] at hi1; rw [expand_size] at hlt; omega
       subst hieq
-      cases ev with
-      | mk etg eth ekind eloc erd ewr eln efl =>
-        cases eloc with
-        | mk esp eal eoff =>
-          dsimp only at htg hkind hsp hal hrd' hwr' hln hfl
-          subst htg hkind hsp hal hrd' hwr' hln hfl
-          unfold extend
-          by_cases hc1 : r.count = 1
-          · simp only [canExtend, hc1, beq_self_eq_true, ↓reduceIte,
-              show (1 == 0) = false from rfl, Bool.false_eq_true,
-              hinv0, Bool.not_true, Bool.and_eq_true, decide_eq_true_eq] at h
-            obtain ⟨hoff, hth⟩ := h
-            cases ht0 : r.thread0 with
-            | none =>
-              cases eth with
-              | none =>
-                simp only [hc1, beq_self_eq_true, ↓reduceIte, AffineTraceRun.at,
-                  Option.map_none, Nat.one_mul]
-                congr 1; congr 1; omega
-              | some _ => simp [ht0] at hth
-            | some t0 =>
-              cases eth with
-              | none => simp [ht0] at hth
-              | some t1 =>
-                simp only [ht0, decide_eq_true_eq] at hth
-                simp only [hc1, beq_self_eq_true, ↓reduceIte, AffineTraceRun.at,
-                  Option.map_some, Nat.one_mul]
-                congr 1
-                · congr 1; omega
-                · congr 1; omega
-          · have hc0f : (r.count == 0) = false := beq_false_of_ne hne0
-            have hc1f : (r.count == 1) = false := beq_false_of_ne hc1
-            simp only [canExtend, hc0f, hc1f, Bool.false_eq_true, ↓reduceIte,
-              hinv0, Bool.not_true, Bool.and_eq_true, beq_iff_eq] at h
-            obtain ⟨hoff, hth⟩ := h
-            cases ht0 : r.thread0 with
-            | none =>
-              cases eth with
-              | none =>
-                simp only [hc1f, Bool.false_eq_true, ↓reduceIte, AffineTraceRun.at,
-                  Option.map_none]
-                congr 1; congr 1; omega
-              | some _ => simp [ht0] at hth
-            | some t0 =>
-              cases eth with
-              | none => simp [ht0] at hth
-              | some t1 =>
-                simp only [ht0, beq_iff_eq] at hth
-                simp only [hc1f, Bool.false_eq_true, ↓reduceIte, AffineTraceRun.at,
-                  Option.map_some]
-                congr 1
-                · congr 1; omega
-                · congr 1; omega
+      obtain ⟨_, eth, _, ⟨_, _, _⟩, ⟨_⟩, ⟨_⟩, _, _⟩ := ev
+      obtain ⟨_, rth0, _, _, _, _, _, _, ⟨_⟩, ⟨_⟩, _, _, rcnt⟩ := r
+      have hinv := hinv0; simp only [sameInvariants, Bool.and_eq_true, beq_iff_eq] at hinv
+      unfold extend; by_cases hc1 : rcnt = 1
+      · simp only [canExtend, hc1, beq_self_eq_true, ↓reduceIte, show (1 == 0) = false from rfl,
+          Bool.false_eq_true] at h
+        cases rth0 <;> cases eth <;> simp_all [AffineTraceRun.at] <;> grind
+      · simp only [canExtend, beq_false_of_ne hne0, beq_false_of_ne hc1, Bool.false_eq_true,
+          ↓reduceIte, hinv0, Bool.not_true, Bool.and_eq_true, beq_iff_eq] at h
+        cases rth0 <;> cases eth <;> simp_all [AffineTraceRun.at] <;> grind
 
 end AffineTraceRun
 
 /-- A trace of `Group.Event` entries compressed as an array of affine runs. -/
 abbrev CompressedTrace := Array AffineTraceRun
 
+private def traceRunScheme : RunScheme Group.Event AffineTraceRun :=
+  { singleton := AffineTraceRun.singleton, canExtend := AffineTraceRun.canExtend
+    extend := AffineTraceRun.extend, expand := AffineTraceRun.expand
+    expand_singleton := AffineTraceRun.expand_singleton
+    expand_extend := AffineTraceRun.expand_extend }
+
 /-- Append `ev` to a compressed trace, extending the trailing run when possible. -/
 def pushEvent (tr : CompressedTrace) (ev : Group.Event) : CompressedTrace :=
-  if h : 0 < tr.size then
-    let last := tr[tr.size - 1]
-    if last.canExtend ev then
-      tr.pop.push (last.extend ev)
-    else
-      tr.push (AffineTraceRun.singleton ev)
-  else
-    tr.push (AffineTraceRun.singleton ev)
+  pushRun traceRunScheme tr ev
 
 /-- Compress an array of `Group.Event` trace entries into affine runs. -/
 def compressTrace (evs : Array Group.Event) : CompressedTrace :=
@@ -851,71 +690,16 @@ def compressTrace (evs : Array Group.Event) : CompressedTrace :=
 
 /-- Expand a compressed trace back into an explicit array of `Group.Event` entries. -/
 def expandTrace (tr : CompressedTrace) : Array Group.Event :=
-  tr.foldl (fun acc r => acc ++ r.expand) #[]
-
-theorem expandTrace_push (tr : CompressedTrace) (r : AffineTraceRun) :
-    expandTrace (tr.push r) = expandTrace tr ++ r.expand := by
-  simp [expandTrace]
+  expandRuns traceRunScheme tr
 
 /-- **Lossless affine trace compression (step).** -/
 theorem expandTrace_pushEvent (tr : CompressedTrace) (ev : Group.Event) :
-    expandTrace (pushEvent tr ev) = (expandTrace tr).push ev := by
-  unfold pushEvent
-  split
-  · rename_i hpos
-    dsimp only
-    split
-    · rename_i hext
-      rw [expandTrace_push, AffineTraceRun.expand_extend hext]
-      have hback : tr.pop.push tr[tr.size - 1] = tr := by
-        apply Array.ext
-        · simp; omega
-        · intro i hi1 hi2
-          rw [Array.getElem_push]
-          by_cases hlt : i < tr.pop.size
-          · simp only [hlt, ↓reduceDIte, Array.getElem_pop]
-          · simp only [hlt, ↓reduceDIte]
-            have hieq : i = tr.size - 1 := by simp at hlt; omega
-            simp [hieq]
-      have h1 : expandTrace (tr.pop.push tr[tr.size - 1]) =
-          expandTrace tr.pop ++ tr[tr.size - 1].expand := expandTrace_push _ _
-      rw [hback] at h1
-      rw [h1, Array.append_push]
-    · rw [expandTrace_push, AffineTraceRun.expand_singleton]
-      exact Array.append_singleton
-  · rw [expandTrace_push, AffineTraceRun.expand_singleton]
-    exact Array.append_singleton
+    expandTrace (pushEvent tr ev) = (expandTrace tr).push ev :=
+  expandRuns_pushRun traceRunScheme tr ev
 
 /-- **Lossless affine trace compression (full array).** -/
 theorem expandTrace_compressTrace (evs : Array Group.Event) :
-    expandTrace (compressTrace evs) = evs := by
-  have hgen : ∀ (l : List Group.Event) (tr : CompressedTrace),
-      expandTrace (l.foldl pushEvent tr) = expandTrace tr ++ l.toArray := by
-    intro l
-    induction l with
-    | nil => intro tr; simp
-    | cons ev rest ih =>
-      intro tr
-      simp only [List.foldl_cons]
-      rw [ih (pushEvent tr ev), expandTrace_pushEvent]
-      apply Array.ext
-      · simp
-      · intro i hi1 hi2
-        by_cases hlt : i < (expandTrace tr).size
-        · rw [Array.getElem_append_left (by simp; omega), Array.getElem_push_lt hlt,
-              Array.getElem_append_left hlt]
-        · by_cases heq : i = (expandTrace tr).size
-          · subst heq
-            rw [Array.getElem_append_left (by simp), Array.getElem_push_eq,
-                Array.getElem_append_right (Nat.le_refl _)]
-            simp
-          · have hgt : (expandTrace tr).size < i := by omega
-            rw [Array.getElem_append_right (by simp; omega),
-                Array.getElem_append_right (by omega)]
-            have idx : i - (expandTrace tr).size = (i - ((expandTrace tr).size + 1)) + 1 := by omega
-            simp [idx]
-  have h0 := hgen evs.toList #[]
-  rw [Array.foldl_toList] at h0
-  simpa [compressTrace, expandTrace] using h0
+    expandTrace (compressTrace evs) = evs :=
+  expandRuns_foldl_pushRun traceRunScheme evs
 
 end AIRLean.Sem.AffineRun

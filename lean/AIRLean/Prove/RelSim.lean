@@ -662,18 +662,12 @@ theorem pairedLoop {left right : σ → σ → Prop} {inLeft inRight : σ → Pr
         Reach right inRight (· = r') r ∧ inv n l' r') :
     ∀ n l r, inv n l r →
       ∃ l' r', Reach left inLeft (· = l') l ∧
-        Reach right inRight (· = r') r ∧ inv 0 l' r' := by
-  intro n
-  induction n with
-  | zero =>
-    intro l r h
-    exact ⟨l, r, .done rfl, .done rfl, h⟩
-  | succ n ih =>
-    intro l r h
+        Reach right inRight (· = r') r ∧ inv 0 l' r'
+  | 0, l, r, h => ⟨l, r, .done rfl, .done rfl, h⟩
+  | n + 1, l, r, h => by
     obtain ⟨lm, rm, hl, hr, hm⟩ := iteration n l r h
-    obtain ⟨lf, rf, hlf, hrf, hf⟩ := ih lm rm hm
-    exact ⟨lf, rf, hl.trans (fun _ eq => eq.symm ▸ hlf),
-      hr.trans (fun _ eq => eq.symm ▸ hrf), hf⟩
+    obtain ⟨lf, rf, hlf, hrf, hf⟩ := pairedLoop inv iteration n lm rm hm
+    exact ⟨lf, rf, hl.trans (fun _ e => e.symm ▸ hlf), hr.trans (fun _ e => e.symm ▸ hrf), hf⟩
 
 /-- **Asymmetric `1 : k` unrolled loop combinator**: when 1 iteration of the unrolled candidate
 (`right`) matches `k` iterations of the baseline (`left`), `q` unrolled candidate iterations match
@@ -690,28 +684,18 @@ theorem pairedLoop_unroll {left right : σ → σ → Prop} {inLeft inRight : σ
         ReachIter right inRight q r r' ∧
         Reach left inLeft (· = l') l ∧
         Reach right inRight (· = r') r ∧
-        inv 0 l' r' := by
-  intro q
-  induction q with
-  | zero =>
-    intro l r h
+        inv 0 l' r'
+  | 0, l, r, h => by
     simp only [Nat.zero_mul] at h ⊢
     exact ⟨l, r, rfl, rfl, .done rfl, .done rfl, h⟩
-  | succ q ih =>
-    intro l r h
-    have hmul : (q + 1) * k = q * k + k := Nat.succ_mul q k
-    rw [hmul] at h
+  | q + 1, l, r, h => by
+    rw [Nat.succ_mul] at h
     obtain ⟨lm, rm, hlk, hr1, hm⟩ := unrollStep (q * k) l r h
-    obtain ⟨lf, rf, hli, hri, _, _, hf⟩ := ih lm rm hm
+    obtain ⟨lf, rf, hli, hri, _, _, hf⟩ := pairedLoop_unroll k inv unrollStep q lm rm hm
     have hliFull : ReachIter left inLeft ((q + 1) * k) l lf := by
-      have hcomm : k + q * k = (q + 1) * k := by rw [Nat.succ_mul, Nat.add_comm]
-      rw [← hcomm]
-      exact hlk.trans hli
+      rw [show (q + 1) * k = k + q * k by rw [Nat.succ_mul, Nat.add_comm]]; exact hlk.trans hli
     have hriFull : ReachIter right inRight (q + 1) r rf := by
-      have h1 : ReachIter right inRight 1 r rm := ⟨rm, hr1, rfl⟩
-      have hcomm : 1 + q = q + 1 := Nat.add_comm 1 q
-      rw [← hcomm]
-      exact h1.trans hri
+      rw [Nat.add_comm]; exact ReachIter.trans (⟨rm, hr1, rfl⟩ : ReachIter right inRight 1 r rm) hri
     exact ⟨lf, rf, hliFull, hriFull, hliFull.toReach, hriFull.toReach, hf⟩
 
 /-- **Asymmetric `1 : k` unrolled loop with scalar remainder tail**: for ANY trip count `n : Nat`
@@ -730,49 +714,18 @@ theorem pairedLoop_unroll_with_tail {left right : σ → σ → Prop} {inLeft in
         Reach right inRight (· = r') r ∧ inv 0 l' r' := by
   intro n l r h
   let rem := n % k
-  let q := n / k
-  have hdiv : n = q * k + rem := by
-    have := Nat.div_add_mod n k
-    rw [Nat.mul_comm] at this
-    exact this.symm
+  have hdiv : n = (n / k) * k + rem := by have := Nat.div_add_mod n k; rw [Nat.mul_comm] at this; exact this.symm
   have hremLt : rem < k := Nat.mod_lt n hk
-  have hchunks :
-      ∀ j a b, inv (j * k + rem) a b →
-        ∃ a' b', Reach left inLeft (· = a') a ∧ Reach right inRight (· = b') b ∧ inv rem a' b' := by
-    intro j
-    induction j with
-    | zero =>
-      intro a b hab
-      simp only [Nat.zero_mul, Nat.zero_add] at hab
-      exact ⟨a, b, .done rfl, .done rfl, hab⟩
-    | succ j ihj =>
-      intro a b hab
-      have heq : (j + 1) * k + rem = (j * k + rem) + k := by
-        rw [Nat.succ_mul]
-        omega
-      rw [heq] at hab
-      obtain ⟨am, bm, hlk, hr1, hm⟩ := unrollStep (j * k + rem) a b hab
-      obtain ⟨af, bf, hlf, hrf, hf⟩ := ihj am bm hm
-      exact ⟨af, bf, hlk.toReach.trans (fun _ e => e.symm ▸ hlf),
-        hr1.trans (fun _ e => e.symm ▸ hrf), hf⟩
-  rw [hdiv] at h
-  obtain ⟨am, bm, hl1, hr1, hm⟩ := hchunks q l r h
-  have htail :
-      ∀ m, m ≤ rem → ∀ a b, inv m a b →
-        ∃ a' b', Reach left inLeft (· = a') a ∧ Reach right inRight (· = b') b ∧ inv 0 a' b' := by
-    intro m
-    induction m with
-    | zero =>
-      intro _ a b hab
-      exact ⟨a, b, .done rfl, .done rfl, hab⟩
-    | succ m ihm =>
-      intro hle a b hab
-      obtain ⟨a1, b1, hla, hra, h1⟩ := tailStep m a b (by omega) hab
-      obtain ⟨af, bf, hlf, hrf, hf⟩ := ihm (by omega) a1 b1 h1
-      exact ⟨af, bf, hla.trans (fun _ e => e.symm ▸ hlf),
-        hra.trans (fun _ e => e.symm ▸ hrf), hf⟩
-  obtain ⟨af, bf, hl2, hr2, hf⟩ := htail rem (Nat.le_refl rem) am bm hm
-  exact ⟨af, bf, hl1.trans (fun _ e => e.symm ▸ hl2), hr1.trans (fun _ e => e.symm ▸ hr2), hf⟩
+  obtain ⟨am, bm, _, _, hl1, hr1, hm⟩ := pairedLoop_unroll k (fun m a b => inv (m + rem) a b)
+    (fun m a b hab => by rw [show m + k + rem = (m + rem) + k by omega] at hab; exact unrollStep (m + rem) a b hab)
+    (n / k) l r (hdiv ▸ h)
+  simp only [Nat.zero_add] at hm
+  obtain ⟨af, bf, hl2, hr2, hf⟩ := pairedLoop (fun m a b => m ≤ rem ∧ inv m a b)
+    (fun m a b ⟨hle, hab⟩ => by
+      obtain ⟨a', b', hla, hra, h'⟩ := tailStep m a b (by omega) hab
+      exact ⟨a', b', hla, hra, by omega, h'⟩)
+    rem am bm ⟨Nat.le_refl _, hm⟩
+  exact ⟨af, bf, hl1.trans (fun _ e => e.symm ▸ hl2), hr1.trans (fun _ e => e.symm ▸ hr2), hf.2⟩
 
 end PairedLoops
 
@@ -804,17 +757,14 @@ theorem rebaseMem_append {A B : Type} [DecidableEq A]
   simp only [rebaseMem, MapFrame.append, List.foldl_append]
 
 private theorem foldl_writeMem_not_in {A B : Type} [DecidableEq A] {Z : A → Prop} :
-    ∀ (ws : List (A × B)) (m : A → B) (x : A),
-      (∀ p ∈ ws, Z p.1) → ¬ Z x →
+    ∀ (ws : List (A × B)) (m : A → B) (x : A), (∀ p ∈ ws, Z p.1) → ¬ Z x →
       ws.foldl (fun acc kv => writeMem acc kv.1 kv.2) m x = m x
   | [], _, _, _, _ => rfl
   | (a, v) :: rest, m, x, hZ, hnx => by
     simp only [List.foldl_cons]
-    rw [foldl_writeMem_not_in rest (writeMem m a v) x
-      (fun p hp => hZ p (List.mem_cons_of_mem _ hp)) hnx]
-    unfold writeMem
-    have hne : x ≠ a := fun h => hnx (h ▸ hZ (a, v) List.mem_cons_self)
-    simp [hne]
+    rw [foldl_writeMem_not_in rest _ x (fun p hp => hZ p (.tail _ hp)) hnx]
+    have hne : x ≠ a := fun h => hnx (h ▸ hZ (a, v) (.head _))
+    simp [writeMem, hne]
 
 /-- **Disjoint-read frame invariance**: rebasing a store frame whose writes stay within zone `Z`
 leaves every read outside `Z` (and therefore every address in any read set `R` disjoint from `Z`)
@@ -827,16 +777,13 @@ theorem rebaseMem_disjoint_reads {A B : Type} [DecidableEq A]
   fun x hx => foldl_writeMem_not_in frame.writes base x hzone (hdisj x hx)
 
 private theorem foldl_writeMem_congr_point {A B : Type} [DecidableEq A] :
-    ∀ (ws : List (A × B)) (m1 m2 : A → B) (x : A),
-      m1 x = m2 x →
+    ∀ (ws : List (A × B)) (m1 m2 : A → B) (x : A), m1 x = m2 x →
       ws.foldl (fun acc kv => writeMem acc kv.1 kv.2) m1 x =
         ws.foldl (fun acc kv => writeMem acc kv.1 kv.2) m2 x
   | [], _, _, _, h => h
-  | (a, v) :: rest, m1, m2, x, h => by
+  | (_, _) :: rest, _, _, _, h => by
     simp only [List.foldl_cons]
-    apply foldl_writeMem_congr_point rest
-    unfold writeMem
-    split
+    apply foldl_writeMem_congr_point rest; unfold writeMem; split
     · rfl
     · exact h
 
@@ -853,21 +800,17 @@ theorem rebaseMem_commutes_disjoint {A B : Type} [DecidableEq A]
     (h1 : f1.InZone Z1) (h2 : f2.InZone Z2)
     (hdisj : ∀ x, Z1 x → ¬ Z2 x) (base : A → B) :
     rebaseMem f2 (rebaseMem f1 base) = rebaseMem f1 (rebaseMem f2 base) := by
+  have hside : ∀ (fa fb : MapFrame A B) (Zb : A → Prop) (x : A),
+      fb.InZone Zb → ¬ Zb x →
+      rebaseMem fb (rebaseMem fa base) x = rebaseMem fa (rebaseMem fb base) x :=
+    fun fa fb Zb x hb hnb => by
+      change fb.writes.foldl (fun acc kv => writeMem acc kv.1 kv.2) (rebaseMem fa base) x = _
+      rw [foldl_writeMem_not_in _ _ _ hb hnb]
+      exact (rebaseMem_congr_point fa (rebaseMem fb base) base x (foldl_writeMem_not_in _ _ _ hb hnb)).symm
   funext x
   by_cases hx1 : Z1 x
-  · have hnx2 : ¬ Z2 x := hdisj x hx1
-    have hL : rebaseMem f2 (rebaseMem f1 base) x = rebaseMem f1 base x :=
-      foldl_writeMem_not_in f2.writes (rebaseMem f1 base) x h2 hnx2
-    have hbase : rebaseMem f2 base x = base x :=
-      foldl_writeMem_not_in f2.writes base x h2 hnx2
-    rw [hL]
-    exact (rebaseMem_congr_point f1 (rebaseMem f2 base) base x hbase).symm
-  · have hR : rebaseMem f1 (rebaseMem f2 base) x = rebaseMem f2 base x :=
-      foldl_writeMem_not_in f1.writes (rebaseMem f2 base) x h1 hx1
-    have hbase : rebaseMem f1 base x = base x :=
-      foldl_writeMem_not_in f1.writes base x h1 hx1
-    rw [hR]
-    exact rebaseMem_congr_point f2 (rebaseMem f1 base) base x hbase
+  · exact hside f1 f2 Z2 x h2 (hdisj x hx1)
+  · exact (hside f2 f1 Z1 x h1 hx1).symm
 
 /-- Byte-address zone `(alloc, byteOffset)` covered by a `SweepDisjoint.SpanItem`. -/
 def spanZone (s : SpanItem) (p : Nat × Nat) : Prop :=
@@ -1037,70 +980,27 @@ private theorem finRange_map_mem_iff {n : Nat} (π : IterBijection n) (k : Fin n
   · intro _
     exact List.mem_finRange k
 
-private theorem foldl_comm_shift {κ M : Type} (f : κ → M → M)
-    (hcomm : ∀ a b, a ≠ b → ∀ m, f b (f a m) = f a (f b m)) :
-    ∀ (zs : List κ) (x : κ), x ∉ zs → ∀ m,
-      zs.foldl (fun acc k => f k acc) (f x m) = f x (zs.foldl (fun acc k => f k acc) m)
-  | [], _, _, _ => rfl
-  | z :: zs, x, hnx, m => by
-    have hxz : x ≠ z := fun h => hnx (h ▸ List.mem_cons_self)
-    have hnzs : x ∉ zs := fun h => hnx (List.mem_cons_of_mem _ h)
-    simp only [List.foldl_cons]
-    rw [hcomm x z hxz m]
-    exact foldl_comm_shift f hcomm zs x hnzs (f z m)
+private theorem foldl_comm_perm_equiv {κ M : Type} (f : κ → M → M)
+    (hcomm : ∀ a b, a ≠ b → ∀ m, f b (f a m) = f a (f b m))
+    {xs ys : List κ} (hp : xs.Perm ys) :
+    xs.Nodup → ∀ m, xs.foldl (fun acc k => f k acc) m = ys.foldl (fun acc k => f k acc) m := by
+  induction hp with
+  | nil => intro _ _; rfl
+  | cons _ _ ih => intro hnd m; exact ih (List.nodup_cons.mp hnd).2 (f _ m)
+  | swap x y _ =>
+    intro hnd m
+    have hne : x ≠ y := fun h => (List.nodup_cons.mp hnd).1 (h ▸ .head _)
+    simp only [List.foldl_cons, hcomm x y hne]
+  | trans hp1 _ ih1 ih2 =>
+    intro hnd m; exact (ih1 hnd m).trans (ih2 (hp1.nodup_iff.mp hnd) m)
 
 /-- Folding any pairwise-commuting family of endomorphisms `f : κ → M → M` over two duplicate-free
 lists with identical elements yields the exact same final state. -/
 theorem foldl_comm_nodup_equiv {κ M : Type} (f : κ → M → M)
-    (hcomm : ∀ a b, a ≠ b → ∀ m, f b (f a m) = f a (f b m)) :
-    ∀ (xs ys : List κ), xs.Nodup → ys.Nodup → (∀ k, k ∈ xs ↔ k ∈ ys) →
-      ∀ m, xs.foldl (fun acc k => f k acc) m = ys.foldl (fun acc k => f k acc) m
-  | [], ys, _, _, hmem, m => by
-    cases ys with
-    | nil => rfl
-    | cons y _ =>
-      have : y ∈ ([] : List κ) := (hmem y).mpr List.mem_cons_self
-      cases this
-  | x :: xs, ys, hndX, hndY, hmem, m => by
-    obtain ⟨hxNotXs, hndXs⟩ := List.nodup_cons.mp hndX
-    have hxYs : x ∈ ys := (hmem x).mp List.mem_cons_self
-    obtain ⟨ys1, ys2, rfl⟩ := List.append_of_mem hxYs
-    have hndApp : (ys1 ++ ys2).Nodup ∧ x ∉ ys1 ∧ x ∉ ys2 := by
-      rw [List.nodup_append] at hndY
-      obtain ⟨hnd1, hndCons, hdisj⟩ := hndY
-      obtain ⟨hxNot2, hnd2⟩ := List.nodup_cons.mp hndCons
-      have hxNot1 : x ∉ ys1 := fun h1 => hdisj x h1 x List.mem_cons_self rfl
-      have hnd12 : (ys1 ++ ys2).Nodup :=
-        List.nodup_append.mpr ⟨hnd1, hnd2, fun a ha b hb => hdisj a ha b (List.mem_cons_of_mem _ hb)⟩
-      exact ⟨hnd12, hxNot1, hxNot2⟩
-    obtain ⟨hnd12, hxNot1, hxNot2⟩ := hndApp
-    have hmem' : ∀ k, k ∈ xs ↔ k ∈ ys1 ++ ys2 := by
-      intro k
-      constructor
-      · intro hk
-        have hkne : k ≠ x := fun h => hxNotXs (h ▸ hk)
-        have hkin := (hmem k).mp (List.mem_cons_of_mem _ hk)
-        rcases List.mem_append.mp hkin with h1 | h2
-        · exact List.mem_append.mpr (Or.inl h1)
-        · rcases List.mem_cons.mp h2 with rfl | h2'
-          · exact absurd rfl hkne
-          · exact List.mem_append.mpr (Or.inr h2')
-      · intro hk
-        have hkne : k ≠ x := by
-          intro h; subst h
-          rcases List.mem_append.mp hk with h1 | h2
-          · exact hxNot1 h1
-          · exact hxNot2 h2
-        have hkin : k ∈ ys1 ++ x :: ys2 := by
-          rcases List.mem_append.mp hk with h1 | h2
-          · exact List.mem_append.mpr (Or.inl h1)
-          · exact List.mem_append.mpr (Or.inr (List.mem_cons_of_mem _ h2))
-        rcases List.mem_cons.mp ((hmem k).mpr hkin) with rfl | hxs
-        · exact absurd rfl hkne
-        · exact hxs
-    simp only [List.foldl_cons, List.foldl_append]
-    rw [← foldl_comm_shift f hcomm ys1 x hxNot1 m, ← List.foldl_append]
-    exact foldl_comm_nodup_equiv f hcomm xs (ys1 ++ ys2) hndXs hnd12 hmem' (f x m)
+    (hcomm : ∀ a b, a ≠ b → ∀ m, f b (f a m) = f a (f b m))
+    (xs ys : List κ) (hndX : xs.Nodup) (hndY : ys.Nodup) (hmem : ∀ k, k ∈ xs ↔ k ∈ ys)
+    (m : M) : xs.foldl (fun acc k => f k acc) m = ys.foldl (fun acc k => f k acc) m :=
+  foldl_comm_perm_equiv f hcomm ((List.perm_ext_iff_of_nodup hndX hndY).mpr hmem) hndX m
 
 /-- **Permutation invariance of disjoint map-writes (`rank` / `count` / `cells`)**:
 executing `n` pairwise-disjoint cell updates in any bijective iteration order `π : IterBijection n`
@@ -1114,24 +1014,17 @@ theorem iterBijection_map_equiv {A B : Type} {n : Nat}
     (π : IterBijection n) (m : A → B) :
     ∀ x, ¬ Z x →
       runFin eff m x = runFin (fun i => eff (π.rank i)) m x := by
-  have hmap : runFin (fun i => eff (π.rank i)) m =
-      runUnits eff m ((List.finRange n).map π.rank) := by
-    simp only [runFin, runUnits, List.foldl_map]
-  rw [hmap]
   intro x hz
+  rw [show runFin (fun i => eff (π.rank i)) m = runUnits eff m ((List.finRange n).map π.rank) by
+    simp only [runFin, runUnits, List.foldl_map]]
   by_cases hc : ∃ k : Fin n, cells k x
   · obtain ⟨k, hk⟩ := hc
-    have hL := runUnits_cell hw hr hd hout hzc (List.finRange n) m
-      (List.nodup_finRange n) k (List.mem_finRange k) x hk
-    have hkR : k ∈ (List.finRange n).map π.rank :=
-      List.mem_map.mpr ⟨π.inv k, List.mem_finRange _, π.right_inv k⟩
-    have hR := runUnits_cell hw hr hd hout hzc ((List.finRange n).map π.rank) m
-      (finRange_map_nodup π) k hkR x hk
-    exact hL.trans hR.symm
+    exact (runUnits_cell hw hr hd hout hzc _ m (List.nodup_finRange n) k (List.mem_finRange k) x hk).trans
+      (runUnits_cell hw hr hd hout hzc _ m (finRange_map_nodup π) k
+        ((finRange_map_mem_iff π k).mp (List.mem_finRange k)) x hk).symm
   · have hno : ∀ k : Fin n, ¬ cells k x := fun k hk => hc ⟨k, hk⟩
-    have hL := runUnits_other hw (List.finRange n) m x (fun k _ => hno k) hz
-    have hR := runUnits_other hw ((List.finRange n).map π.rank) m x (fun k _ => hno k) hz
-    exact hL.trans hR.symm
+    exact (runUnits_other hw _ m x (fun k _ => hno k) hz).trans
+      (runUnits_other hw _ m x (fun k _ => hno k) hz).symm
 
 /-- **Permutation invariance of disjoint `MapFrame`s**: rebasing `n` disjoint pending store frames
 in any bijective iteration order `π : IterBijection n` produces identical final memory at every
@@ -1306,23 +1199,11 @@ def tiledAffineStepR {α : Type} (ops : SemiringOps α) :
 
 theorem tiledAffineStepL_det {α : Type} (ops : SemiringOps α) :
     Det (tiledAffineStepL ops) tiledAffineIn := by
-  intro s a b _ ha hb
-  cases s with
-  | flat steps x =>
-    cases steps with
-    | nil => cases ha
-    | cons st rest => exact ha.trans hb.symm
-  | tiled _ _ => cases ha
+  rintro (⟨_ | _, _⟩ | ⟨_, _⟩) _ _ _ ha hb <;> first | exact ha.trans hb.symm | cases ha
 
 theorem tiledAffineStepR_det {α : Type} (ops : SemiringOps α) :
     Det (tiledAffineStepR ops) tiledAffineIn := by
-  intro s a b _ ha hb
-  cases s with
-  | flat _ _ => cases ha
-  | tiled chunks x =>
-    cases chunks with
-    | nil => cases ha
-    | cons ch rest => exact ha.trans hb.symm
+  rintro (⟨_, _⟩ | ⟨_ | _, _⟩) _ _ _ ha hb <;> first | exact ha.trans hb.symm | cases ha
 
 theorem tiledAffine_runL {α : Type} (ops : SemiringOps α) :
     ∀ (steps : List (α × α)) (x : α),
@@ -1401,33 +1282,15 @@ def ppPipeUnrolled2Step {T Acc : Type} (loadTile : Nat → T) (consume : Acc →
 
 theorem ppSeqStep_det {T Acc : Type} (loadTile : Nat → T) (consume : Acc → T → Acc) :
     Det (ppSeqStep loadTile consume) ppMachineIn := by
-  intro s a b _ ha hb
-  cases s with
-  | seq done n acc =>
-    cases done with
-    | false => exact ha.trans hb.symm
-    | true => cases ha
-  | pp _ _ _ => cases ha
+  rintro (⟨_ | _, _, _⟩ | ⟨_, _, _⟩) _ _ _ ha hb <;> first | exact ha.trans hb.symm | cases ha
 
 theorem ppPipeStep_det {T Acc : Type} (loadTile : Nat → T) (consume : Acc → T → Acc) :
     Det (ppPipeStep loadTile consume) ppMachineIn := by
-  intro s a b _ ha hb
-  cases s with
-  | seq _ _ _ => cases ha
-  | pp done n st =>
-    cases done with
-    | false => exact ha.trans hb.symm
-    | true => cases ha
+  rintro (⟨_, _, _⟩ | ⟨_ | _, _, _⟩) _ _ _ ha hb <;> first | exact ha.trans hb.symm | cases ha
 
 theorem ppPipeUnrolled2Step_det {T Acc : Type} (loadTile : Nat → T) (consume : Acc → T → Acc) :
     Det (ppPipeUnrolled2Step loadTile consume) ppMachineIn := by
-  intro s a b _ ha hb
-  cases s with
-  | seq _ _ _ => cases ha
-  | pp done n st =>
-    cases done with
-    | false => exact ha.trans hb.symm
-    | true => cases ha
+  rintro (⟨_, _, _⟩ | ⟨_ | _, _, _⟩) _ _ _ ha hb <;> first | exact ha.trans hb.symm | cases ha
 
 /-- **Direct bridge (`LoopSummary.pingPong_parity_equiv` → `RelSim`)**:
 the single-buffer sequential tile loop is simulated by the 2-slot double-buffered ping-pong
@@ -1483,20 +1346,13 @@ theorem pingPongUnrolled2_regionRefines {T Acc : Type} (loadTile : Nat → T)
       ppMachineIn ppMachineIn
       { Rin := fun l r => ∃ n init st,
           l = .seq false n init ∧ r = .pp false n st ∧ st.acc = init
-        Rout := fun _ _ l r => ppMachineAcc l = ppMachineAcc r } := by
-  rintro s t ⟨n, init, st, rfl, rfl, hacc⟩
-  have hrunL : Run (ppSeqStep loadTile consume) ppMachineIn
-      (.seq false n init) (.seq true n (runSequential loadTile consume init n)) :=
-    .step rfl rfl (.done (by simp [ppMachineIn]))
-  have hrunR : Run (ppPipeUnrolled2Step loadTile consume) ppMachineIn
-      (.pp false n st) (.pp true n (runPingPongUnrolled2 loadTile consume st.acc n)) :=
-    .step rfl rfl (.done (by simp [ppMachineIn]))
-  refine ⟨?_, fun _ => hrunR.exec (ppPipeUnrolled2Step_det loadTile consume) trivial⟩
-  intro _ l r _ hl hr
-  rw [Run.det (ppSeqStep_det loadTile consume) hl hrunL,
-      Run.det (ppPipeUnrolled2Step_det loadTile consume) hr hrunR]
-  dsimp only [ppMachineAcc]
-  rw [hacc, pingPongUnrolled2_parity_equiv loadTile consume init n]
+        Rout := fun _ _ l r => ppMachineAcc l = ppMachineAcc r } :=
+  regionRefines_of_func (ppSeqStep_det loadTile consume) (ppPipeUnrolled2Step_det loadTile consume)
+    (evalL := fun s => match s with | .seq false n init => .seq true n (runSequential loadTile consume init n) | _ => s)
+    (evalR := fun t => match t with | .pp false n st => .pp true n (runPingPongUnrolled2 loadTile consume st.acc n) | _ => t)
+    (by rintro _ _ ⟨n, init, _, rfl, _, _⟩; exact .step rfl rfl (.done (by simp [ppMachineIn])))
+    (by rintro _ _ ⟨n, _, st, _, rfl, _⟩; exact .step rfl rfl (.done (by simp [ppMachineIn])))
+    (by rintro _ _ ⟨n, init, st, rfl, rfl, hacc⟩; dsimp only [ppMachineAcc]; rw [hacc, pingPongUnrolled2_parity_equiv])
 
 end LoopSummaryBridge
 

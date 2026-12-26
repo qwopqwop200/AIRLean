@@ -686,25 +686,6 @@ where
     else .ok b (.vec acc)
   termination_by xs.size - i
 
-/-- Apply a ternary lane operation element-wise to three vectors of equal length. -/
-def sVecTer (f : B → SV → SV → SV → LaneOut) (b : B) (cs xs ys : Array SV) : LaneOut :=
-  if cs.size != xs.size || xs.size != ys.size then .stop "vector operands of different lengths"
-  else go 0 b #[]
-where
-  go (i : Nat) (b : B) (acc : Array SV) : LaneOut :=
-    if h1 : i < cs.size then
-      if h2 : i < xs.size then
-        if h3 : i < ys.size then
-          match f b cs[i] xs[i] ys[i] with
-          | .ok b' v => go (i + 1) b' (acc.push v)
-          | .fault b' flt => .fault b' flt
-          | .hit b' c => .hit b' c
-          | .stop why => .stop why
-        else .stop "vector operands of different lengths"
-      else .stop "vector operands of different lengths"
-    else .ok b (.vec acc)
-  termination_by cs.size - i
-
 /-- An integer instruction on `w`-bit formula operands (handling `nsw`, `nuw`, `exact`). -/
 def sibinWLane (line : Nat) (b : B) (op : BinOp) (fl : Flags) (w : Nat) (xa ya : Arg) : LaneOut :=
   let f := Concrete.intFlags fl
@@ -1440,11 +1421,6 @@ def scount (regs : Array SV) : Option Opnd → R Nat
   | some c => match sfetch regs c with
     | .conc x => countOf x
     | _ => throw (.unsupported "unknown alloca count")
-
-/-- Drop symbolic private-memory slots belonging to a freed allocation. -/
-def dropAllocSlots (sm : List SSlot) : Val → List SSlot
-  | .ptr _ q => sm.filter (·.alloc != q.alloc)
-  | _ => sm
 
 /-- External intrinsics that never read or modify private memory. -/
 def isNoopExt (name : String) : Bool :=

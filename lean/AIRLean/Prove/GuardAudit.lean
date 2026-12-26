@@ -166,17 +166,9 @@ theorem guardAudit_zeroLen_underflow_caught (s : GuardAuditSpec)
     (0#32 - 1#32 : BitVec 32) = 0xFFFFFFFF#32 ∧
     evalGuardPass s.guard 1#32 0#32 = true ∧
     (evalGuardedIdx s.guard 1#32 0#32).toNat ≥ (0#32 : BitVec 32).toNat + 1 := by
-  rcases hg with h1 | h2
-  · refine ⟨?_, ?_, by decide, ?_, ?_⟩
-    · simp [auditGuard, hbar, h1, hzero]
-    · simp [checkGuardCompleteB, auditGuard, hbar, h1, hzero]
-    · simp [evalGuardPass, h1]
-    · simp only [evalGuardedIdx, h1]; decide
-  · refine ⟨?_, ?_, by decide, ?_, ?_⟩
-    · simp [auditGuard, hbar, h2, hzero]
-    · simp [checkGuardCompleteB, auditGuard, hbar, h2, hzero]
-    · simp [evalGuardPass, h2]
-    · simp only [evalGuardedIdx, h2]; decide
+  rcases hg with h | h <;>
+    exact ⟨by simp [auditGuard, hbar, h, hzero], by simp [checkGuardCompleteB, auditGuard, hbar, h, hzero],
+      by decide, by simp [evalGuardPass, h], by simp only [evalGuardedIdx, h]; decide⟩
 
 /-- **Signed/Unsigned Bypass Caught (`guardAudit_signedBypass_caught`)**:
 for `if ((int)idx <s (int)len)`, `idx = 0xFFFFFFFF#32` (`-1`) passes the guard at `len = 1#32`
@@ -195,20 +187,36 @@ theorem guardAudit_signedBypass_caught (s : GuardAuditSpec)
 private theorem clamp_sub1_lt_of_pos (idx len : BitVec 32) (hpos : 0 < len.toNat) :
     (if idx.ult (len - 1#32) then idx else (len - 1#32)).toNat < len.toNat := by
   have hsub : (len - 1#32).toNat = len.toNat - 1 := by
-    rw [BitVec.toNat_sub]
     have hlt := len.isLt
-    have h1 : (1#32 : BitVec 32).toNat = 1 := rfl
-    rw [h1]
-    have hmod : (2 ^ 32 - 1 + len.toNat) % 2 ^ 32 = len.toNat - 1 := by
-      have : 2 ^ 32 - 1 + len.toNat = (len.toNat - 1) + 2 ^ 32 := by omega
-      rw [this, Nat.add_mod_right]
-      exact Nat.mod_eq_of_lt (by omega)
-    exact hmod
+    rw [BitVec.toNat_sub, show (1#32 : BitVec 32).toNat = 1 from rfl,
+      show 2 ^ 32 - 1 + len.toNat = (len.toNat - 1) + 2 ^ 32 by omega, Nat.add_mod_right,
+      Nat.mod_eq_of_lt (by omega)]
   split
-  · rename_i hult
-    simp only [BitVec.ult, decide_eq_true_eq] at hult
-    omega
+  · rename_i hult; simp only [BitVec.ult, decide_eq_true_eq] at hult; omega
   · omega
+
+private theorem auditGuard_eq_none_bounds {s : GuardAuditSpec} (hnone : auditGuard s = none) :
+    s.hasSideEffectBarrier = true ∧
+    ¬ (s.maxLen.toNat > 0 ∧ maxNeededBytes s ≥ 2 ^ 32) ∧
+    ¬ (maxNeededBytes s > s.bufBytes) ∧
+    s.guard ≠ .none ∧ s.guard ≠ .ifSltLen ∧
+    ((s.guard = .minLenMinusOne ∨ s.guard = .clampZeroLenMinusOne) → s.allowZeroLen = false) := by
+  have hbar : s.hasSideEffectBarrier = true := by
+    cases hb : s.hasSideEffectBarrier <;> simp_all [auditGuard]
+  simp only [auditGuard, hbar, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hnone
+  cases hg : s.guard <;> rw [hg] at hnone <;> dsimp only at hnone
+  all_goals try cases hnone
+  all_goals try (
+    cases haz : s.allowZeroLen <;> rw [haz] at hnone <;>
+      simp only [Bool.false_eq_true, ↓reduceIte] at hnone
+    all_goals try cases hnone)
+  all_goals (
+    split at hnone; · cases hnone
+    rename_i hnw
+    split at hnone; · cases hnone
+    rename_i hbf
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hnw hbf
+    exact ⟨hbar, hnw, hbf, by simp, by simp, fun h => by rcases h with h | h <;> first | rfl | cases h⟩)
 
 /-- **Headline Theorem 2 (`guardAudit_complete_implies_inBounds`)**:
 if `checkGuardCompleteB s = true`, then:
@@ -234,114 +242,26 @@ theorem guardAudit_complete_implies_inBounds (s : GuardAuditSpec)
       gIdx.toNat * s.stride.toNat + s.elemBytes.toNat ≤ s.bufBytes ∧
       (byteEnd32 gIdx s.stride.toBitVec s.elemBytes.toBitVec).toNat =
         gIdx.toNat * s.stride.toNat + s.elemBytes.toNat := by
-  unfold checkGuardCompleteB at h
-  have hnone : auditGuard s = none := Option.isNone_iff_eq_none.mp h
-  have hbar : s.hasSideEffectBarrier = true := by
-    cases hb : s.hasSideEffectBarrier
-    · simp [auditGuard, hb] at hnone
-    · rfl
-  refine ⟨hbar, ?_⟩
-  intro idx len hlenLe hnz hpass
-  -- Helper: given gIdx.toNat < len.toNat, derive no-wrap + bufBytes from needed bounds
-  have hfinish : ∀ (gIdx : BitVec 32),
-      gIdx.toNat < len.toNat →
-      ¬ (s.maxLen.toNat > 0 ∧ maxNeededBytes s ≥ 2 ^ 32) →
-      ¬ (maxNeededBytes s > s.bufBytes) →
-      gIdx.toNat < len.toNat ∧
-      gIdx.toNat * s.stride.toNat + s.elemBytes.toNat < 2 ^ 32 ∧
-      gIdx.toNat * s.stride.toNat + s.elemBytes.toNat ≤ s.bufBytes ∧
-      (byteEnd32 gIdx s.stride.toBitVec s.elemBytes.toBitVec).toNat =
-        gIdx.toNat * s.stride.toNat + s.elemBytes.toNat := by
-    intro gIdx hlt hnowrap hbuf
-    have hmaxPos : 0 < s.maxLen.toNat := by omega
-    have hneedEq : maxNeededBytes s = (s.maxLen.toNat - 1) * s.stride.toNat + s.elemBytes.toNat := by
-      unfold maxNeededBytes
-      have hne0 : (s.maxLen.toNat == 0) = false := by simp [Nat.ne_of_gt hmaxPos]
-      simp [hne0]
-    have hmul : gIdx.toNat * s.stride.toNat ≤ (s.maxLen.toNat - 1) * s.stride.toNat :=
-      Nat.mul_le_mul_right s.stride.toNat (by omega)
-    have hlt32 : gIdx.toNat * s.stride.toNat + s.elemBytes.toNat < 2 ^ 32 := by omega
-    have hleBuf : gIdx.toNat * s.stride.toNat + s.elemBytes.toNat ≤ s.bufBytes := by omega
-    have hexact : (byteEnd32 gIdx s.stride.toBitVec s.elemBytes.toBitVec).toNat =
-        gIdx.toNat * s.stride.toNat + s.elemBytes.toNat := by
-      unfold byteEnd32
-      rw [BitVec.toNat_add, BitVec.toNat_mul]
-      have hs : s.stride.toBitVec.toNat = s.stride.toNat := rfl
-      have he : s.elemBytes.toBitVec.toNat = s.elemBytes.toNat := rfl
-      rw [hs, he]
-      have hmulLt : gIdx.toNat * s.stride.toNat < 2 ^ 32 := by omega
-      rw [Nat.mod_eq_of_lt hmulLt, Nat.mod_eq_of_lt hlt32]
-    exact ⟨hlt, hlt32, hleBuf, hexact⟩
-  unfold auditGuard at hnone
-  simp only [hbar, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hnone
-  cases hg : s.guard with
-  | none => rw [hg] at hnone; cases hnone
-  | ifSltLen => rw [hg] at hnone; cases hnone
-  | minLenMinusOne =>
-    rw [hg] at hnone hpass
-    dsimp only at hnone
-    cases haz : s.allowZeroLen with
-    | true => rw [haz] at hnone; simp at hnone
-    | false =>
-      rw [haz] at hnone
-      simp only [Bool.false_eq_true, ↓reduceIte] at hnone
-      split at hnone
-      · cases hnone
-      · rename_i hnw
-        split at hnone
-        · cases hnone
-        · rename_i hbf
-          simp only [evalGuardedIdx, hg]
-          have hlt := clamp_sub1_lt_of_pos idx len (hnz haz)
-          exact hfinish _ hlt (by simpa [Bool.and_eq_true, decide_eq_true_eq] using hnw)
-            (by simpa [decide_eq_true_eq] using hbf)
-  | clampZeroLenMinusOne =>
-    rw [hg] at hnone hpass
-    dsimp only at hnone
-    cases haz : s.allowZeroLen with
-    | true => rw [haz] at hnone; simp at hnone
-    | false =>
-      rw [haz] at hnone
-      simp only [Bool.false_eq_true, ↓reduceIte] at hnone
-      split at hnone
-      · cases hnone
-      · rename_i hnw
-        split at hnone
-        · cases hnone
-        · rename_i hbf
-          simp only [evalGuardedIdx, hg]
-          have hlt := clamp_sub1_lt_of_pos idx len (hnz haz)
-          exact hfinish _ hlt (by simpa [Bool.and_eq_true, decide_eq_true_eq] using hnw)
-            (by simpa [decide_eq_true_eq] using hbf)
-  | ifUltLen =>
-    rw [hg] at hnone hpass
-    dsimp only at hnone
-    split at hnone
-    · cases hnone
-    · rename_i hnw
-      split at hnone
-      · cases hnone
-      · rename_i hbf
-        simp only [evalGuardPass] at hpass
-        simp only [BitVec.ult, decide_eq_true_eq] at hpass
-        simp only [evalGuardedIdx, hg]
-        exact hfinish idx hpass (by simpa [Bool.and_eq_true, decide_eq_true_eq] using hnw)
-          (by simpa [decide_eq_true_eq] using hbf)
-  | ifLenPosThenMin =>
-    rw [hg] at hnone hpass
-    dsimp only at hnone
-    split at hnone
-    · cases hnone
-    · rename_i hnw
-      split at hnone
-      · cases hnone
-      · rename_i hbf
-        simp only [evalGuardPass, BitVec.ult, decide_eq_true_eq] at hpass
-        have hpos : 0 < len.toNat := by simpa using hpass
-        simp only [evalGuardedIdx, hg]
-        have hlt := clamp_sub1_lt_of_pos idx len hpos
-        exact hfinish _ hlt (by simpa [Bool.and_eq_true, decide_eq_true_eq] using hnw)
-          (by simpa [decide_eq_true_eq] using hbf)
+  obtain ⟨hbar, hnw, hbf, hneNone, hneSlt, hnoZero⟩ :=
+    auditGuard_eq_none_bounds (Option.isNone_iff_eq_none.mp h)
+  refine ⟨hbar, fun idx len hlenLe hnz hpass => ?_⟩
+  have hlt : (evalGuardedIdx s.guard idx len).toNat < len.toNat := by
+    cases hg : s.guard <;> simp only [hg, evalGuardPass, evalGuardedIdx] at hpass ⊢
+    · exact clamp_sub1_lt_of_pos idx len (hnz (hnoZero (Or.inl hg)))
+    · exact clamp_sub1_lt_of_pos idx len (hnz (hnoZero (Or.inr hg)))
+    · simpa [BitVec.ult] using hpass
+    · exact absurd hg hneSlt
+    · exact clamp_sub1_lt_of_pos idx len (by simpa [BitVec.ult] using hpass)
+    · exact absurd hg hneNone
+  have hneedEq : maxNeededBytes s = (s.maxLen.toNat - 1) * s.stride.toNat + s.elemBytes.toNat := by
+    simp [maxNeededBytes, show s.maxLen.toNat ≠ 0 by omega]
+  have hmul := Nat.mul_le_mul_right s.stride.toNat (show (evalGuardedIdx s.guard idx len).toNat ≤ s.maxLen.toNat - 1 by omega)
+  have hlt32 : (evalGuardedIdx s.guard idx len).toNat * s.stride.toNat + s.elemBytes.toNat < 2 ^ 32 := by omega
+  refine ⟨hlt, hlt32, by omega, ?_⟩
+  rw [byteEnd32, BitVec.toNat_add, BitVec.toNat_mul]
+  change ((evalGuardedIdx s.guard idx len).toNat * s.stride.toNat % 2 ^ 32 + s.elemBytes.toNat) % 2 ^ 32 = _
+  have hmulLt : (evalGuardedIdx s.guard idx len).toNat * s.stride.toNat < 2 ^ 32 := by omega
+  rw [Nat.mod_eq_of_lt hmulLt, Nat.mod_eq_of_lt hlt32]
 
 /-! ## JSON Serialization -/
 

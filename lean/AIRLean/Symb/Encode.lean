@@ -1,4 +1,5 @@
 import AIRLean.Symb.EncodeDefs
+import AIRLean.Symb.ProofUtil
 
 /-!
 # From a formula to a checked UNSAT proof
@@ -150,20 +151,12 @@ theorem lin_get (f : Nat → PBV) (m : Nat) :
     · rw [← Lean.RArray.get_eq_getImpl]; exact ih (k + 1) i (by omega) (by omega)
 
 theorem run_size (env : Nat → Nat) (ns : List Node) (acc : Array PBV) :
-    (run env ns acc).size = acc.size + ns.length := by
-  induction ns generalizing acc with
-  | nil => simp [run]
-  | cons n ns ih => simp [run, ih]; omega
+    (run env ns acc).size = acc.size + ns.length :=
+  ProofUtil.run_size env ns acc
 
 theorem run_prefix (env : Nat → Nat) (ns : List Node) (acc : Array PBV) (i : Nat)
-    (h : i < acc.size) : getA (run env ns acc) i = getA acc i := by
-  induction ns generalizing acc with
-  | nil => rfl
-  | cons n ns ih =>
-    simp only [run]
-    rw [ih _ (by simp; omega)]
-    simp [getA, Array.getD, Array.getElem_push, h]
-    intro; omega
+    (h : i < acc.size) : getA (run env ns acc) i = getA acc i :=
+  ProofUtil.run_prefix env ns acc h
 
 /-- Node `k` of the run was computed from an array that agrees with the final one below `k`. -/
 theorem run_step (env : Nat → Nat) (ns : List Node) (acc : Array PBV) (k : Nat)
@@ -177,81 +170,69 @@ theorem run_step (env : Nat → Nat) (ns : List Node) (acc : Array PBV) (k : Nat
     | zero =>
       refine ⟨acc, by simp, fun i hi => (run_prefix env (n :: ns) acc i hi).symm, ?_⟩
       simp only [run, List.getElem_cons_zero, Nat.add_zero]
-      rw [run_prefix _ _ _ _ (by simp)]
-      simp [getA, Array.getD]
+      rw [run_prefix _ _ _ _ (by simp), ProofUtil.getA_push_self]
     | succ k =>
-      obtain ⟨pre, h1, h2, h3⟩ := ih (acc.push ⟨n.sem acc.size env (getA acc)⟩) k
-        (by simp at hk; omega)
+      obtain ⟨pre, h1, h2, h3⟩ := ih (acc.push ⟨n.sem acc.size env (getA acc)⟩) k (by simp at hk; omega)
       refine ⟨pre, by simp at h1; omega, fun i hi => by simp only [run]; exact h2 i hi, ?_⟩
-      simp only [run, List.getElem_cons_succ]
-      simp only [Array.size_push] at h3
-      rw [show acc.size + (k + 1) = acc.size + 1 + k by omega]
-      exact h3
+      simp only [run, List.getElem_cons_succ, Array.size_push] at h3 ⊢
+      rwa [show acc.size + (k + 1) = acc.size + 1 + k by omega]
+
+/-- Shared bridge from LRAT check acceptance to `BVLogicalExpr.Unsat`. -/
+theorem unsat_of_lrat_check (e : L) (proof : Array LRAT.IntAction)
+    (h : LRAT.check proof (AIG.toCNF e.bitblast.relabelNat) = true) : e.Unsat := by
+  apply BVLogicalExpr.unsat_of_bitblast
+  rw [← AIG.Entrypoint.relabelNat_unsat_iff, ← AIG.toCNF_equisat]
+  exact LRAT.check_sound _ _ h
+
+/-- Shared linear-assignment soundness bridge for `Prog.encode` and `Prog.encodeS`. -/
+theorem holds_of_lin_unsat (p : Prog) (env : Nat → Nat) (f : Nat → L) (g : Arg)
+    (h : BVLogicalExpr.Unsat (.gate .and (.not (.literal (.getLsbD (g.expr 1) 0)))
+      (conj f 0 p.nodes.size)))
+    (hcons : ∀ k, k < p.nodes.size → (f k).eval (lin (getA (p.vals env)) 0 p.nodes.size) = true)
+    (hgoal : (g.expr 1).eval (lin (getA (p.vals env)) 0 p.nodes.size) =
+      p.goal.val (getA (p.vals env)) 1) : p.holds env := by
+  have := h (lin (getA (p.vals env)) 0 p.nodes.size)
+  simp only [BVLogicalExpr.eval_gate, BVLogicalExpr.eval_not, BVLogicalExpr.eval_literal,
+    BVPred.eval_getLsbD, hgoal, eval_conj _ _ 0 p.nodes.size (fun k _ hk => hcons k (by omega)),
+    Gate.eval, Bool.and_true, Bool.not_eq_false'] at this
+  exact this
 
 /-- If the encoding is unsatisfiable, the goal holds for every environment. -/
 theorem holds_of_unsat (p : Prog) (hwf : p.wf = true) (h : p.encode.Unsat) :
-    ∀ env, p.holds env := by
-  intro env
-  have hall := hwf
-  simp only [Prog.wf, Bool.and_eq_true, List.all_eq_true, List.mem_range] at hall
-  obtain ⟨hnodes, hgoal⟩ := hall
+    ∀ env, p.holds env := fun env => by
   let V := p.vals env
-  have hsize : V.size = p.nodes.size := by simp [V, Prog.vals, run_size]
   let ρ : BVExpr.Assignment := lin (getA V) 0 p.nodes.size
   have hρ : ∀ i, i ≤ p.nodes.size → ρ.get i = getA V i := fun i hi =>
     lin_get (getA V) _ 0 i (Nat.zero_le _) (by omega)
-  -- operands of node k are nodes below k
   have harg : ∀ (a : Arg) k (pre : Array PBV), k ≤ p.nodes.size → pre.size = k →
       (∀ i, i < k → getA pre i = getA V i) → a.before k = true →
-      ∀ j, a = .node j → ρ.get j = getA pre j := by
-    intro a k pre hk hpre hagree hb j hj
-    subst hj
-    simp only [Arg.before, decide_eq_true_eq] at hb
-    rw [hρ j (by omega), hagree j hb]
-  have hcons : ∀ k, 0 ≤ k → k < 0 + p.nodes.size →
-      (Node.constraint (p.nodes[k]!) k).eval ρ = true := by
-    intro k _ hk
-    simp only [Nat.zero_add] at hk
-    obtain ⟨pre, hpre, hagree, hval⟩ := run_step env p.nodes.toList #[] k (by simpa using hk)
-    simp only [Array.size_empty, Nat.zero_add] at hpre hval
-    have hn := hnodes k hk
-    obtain ⟨⟨⟨ha, hb⟩, hc⟩, hs⟩ := hn
-    have hagree' : ∀ i, i < k → getA pre i = getA V i := fun i hi => hagree i (by omega)
-    have hnode : p.nodes[k]! = p.nodes.toList[k]'(by simpa using hk) := by
-      simp [hk]
-    rw [hnode] at ha hb hc hs ⊢
-    apply Node.constraint_ok _ k env (getA pre) ρ _ (harg _ k pre (by omega) hpre hagree' ha)
-      (harg _ k pre (by omega) hpre hagree' hb) (harg _ k pre (by omega) hpre hagree' hc) hs
-    rw [hρ k (by omega)]
-    exact hval
-  have hgoalv : (p.goal.expr 1).eval ρ = p.goal.val (getA V) 1 :=
-    Arg.eval_expr _ _ _ _ (fun j hj => by
-      rw [hj] at hgoal; simp only [Arg.before, decide_eq_true_eq] at hgoal; exact hρ j (by omega))
-  have := h ρ
-  simp only [Prog.encode, BVLogicalExpr.eval_gate, BVLogicalExpr.eval_not, BVLogicalExpr.eval_literal,
-    BVPred.eval_getLsbD, hgoalv, eval_conj ρ _ 0 _ hcons, Gate.eval, Bool.and_true,
-    Bool.not_eq_false'] at this
-  exact this
+      ∀ j, a = .node j → ρ.get j = getA pre j := fun a k pre hk hpre hagree hb j hj => by
+    subst hj; rw [hρ j (by have := ProofUtil.arg_before_node_iff.mp hb; omega),
+      hagree j (ProofUtil.arg_before_node_iff.mp hb)]
+  refine holds_of_lin_unsat p env _ p.goal h (fun k hk => ?_) (Arg.eval_expr _ _ _ _ fun j hj =>
+    hρ j (by have := ProofUtil.prog_wf_goal hwf; rw [hj] at this; have := ProofUtil.arg_before_node_iff.mp this; omega))
+  obtain ⟨pre, hpre, hagree, hval⟩ := run_step env p.nodes.toList #[] k (by simpa using hk)
+  simp only [Array.size_empty, Nat.zero_add] at hpre hval
+  obtain ⟨ha, hb, hc, hs⟩ := ProofUtil.prog_wf_node hwf hk
+  have hagree' : ∀ i, i < k → getA pre i = getA V i := fun i hi => hagree i (by omega)
+  rw [getElem!_pos p.nodes k hk]
+  exact Node.constraint_ok _ k env (getA pre) ρ (by rw [hρ k (by omega)]; simpa [V, Prog.vals] using hval)
+    (harg _ k pre (by omega) hpre hagree' ha) (harg _ k pre (by omega) hpre hagree' hb)
+    (harg _ k pre (by omega) hpre hagree' hc) hs
 
 /-- Lean's LRAT checker accepted a list of proof steps for the CNF of the encoding (any list:
 `symbcheck --plain` checks CaDiCaL's proof after trimming it). -/
 theorem holds_of_check (p : Prog) (hwf : p.wf = true) (proof : Array LRAT.IntAction)
-    (h : LRAT.check proof p.cnf = true) : ∀ env, p.holds env := by
-  apply holds_of_unsat p hwf
-  apply BVLogicalExpr.unsat_of_bitblast
-  rw [← AIG.Entrypoint.relabelNat_unsat_iff, ← AIG.toCNF_equisat]
-  exact LRAT.check_sound _ _ h
+    (h : LRAT.check proof p.cnf = true) : ∀ env, p.holds env :=
+  holds_of_unsat p hwf (unsat_of_lrat_check p.encode proof h)
 
 /-- Lean's LRAT checker accepted a proof for the CNF of the encoding, so the goal holds for
 every environment. -/
 theorem holds_of_verify (p : Prog) (hwf : p.wf = true) (proof : ByteArray)
     (h : verifyCnf p.cnf proof = true) : ∀ env, p.holds env := by
-  apply holds_of_unsat p hwf
-  apply BVLogicalExpr.unsat_of_bitblast
-  rw [← AIG.Entrypoint.relabelNat_unsat_iff, ← AIG.toCNF_equisat]
   unfold verifyCnf at h
   split at h
-  · exact LRAT.check_sound _ _ h
+  · exact holds_of_check p hwf _ h
   · contradiction
 
 /-! ## Post-lowering IR flavor gate soundness -/
@@ -264,15 +245,7 @@ theorem checkNodeFlavor_shapeOK {nodes : Array Node} {k : Nat} {n : Node}
   simp only [Bool.and_eq_true, decide_eq_true_eq] at h
   obtain ⟨⟨⟨⟨_, ha⟩, hb⟩, hc⟩, hop⟩ := h
   refine ⟨ha, hb, hc, ?_⟩
-  cases h_op : n.op <;> simp [h_op, Node.shapeOK] at hop ⊢
-  · exact hop.1.2
-  · exact hop.1.2
-  · exact Nat.le_of_lt hop.1.1.2
-  · exact hop.1.1.1
-  · exact hop.1.1.1
-  · exact hop.1.1.1
-  · exact hop.1.1.1
-  · exact hop.1.1.1
+  cases h_op : n.op <;> simp_all [Node.shapeOK] <;> omega
 
 /-- Any `Prog` passing the post-lowering flavor gate `checkProgFlavor` is well-formed (`Prog.wf`). -/
 theorem checkProgFlavor_wf {p : Prog} (h : checkProgFlavor p = true) : p.wf = true := by
@@ -289,27 +262,13 @@ theorem checkProgFlavor_sound (p : Prog) (hfl : checkProgFlavor p = true) (hunsa
     ∀ env, p.holds env :=
   holds_of_unsat p (checkProgFlavor_wf hfl) hunsat
 
-/-- **End-to-end flavor-gated LRAT soundness** (`holds_of_check_flavor`): if `checkProgFlavor p`
-accepts the program and Lean's verified LRAT checker accepts `proof` for `p.cnf`, then `p.holds`
-for every environment. -/
-theorem holds_of_check_flavor (p : Prog) (hfl : checkProgFlavor p = true)
-    (proof : Array LRAT.IntAction) (h : LRAT.check proof p.cnf = true) : ∀ env, p.holds env :=
-  holds_of_check p (checkProgFlavor_wf hfl) proof h
-
-/-- End-to-end flavor-gated `verifyCnf` soundness. -/
-theorem holds_of_verify_flavor (p : Prog) (hfl : checkProgFlavor p = true)
-    (proof : ByteArray) (h : verifyCnf p.cnf proof = true) : ∀ env, p.holds env :=
-  holds_of_verify p (checkProgFlavor_wf hfl) proof h
-
 /-- Soundness of the fail-closed `Prog.encodeChecked` gate: if encoding succeeds and the resulting
 `BVLogicalExpr` is unsatisfiable, then `p.holds` for every environment. -/
 theorem encodeChecked_some_holds (p : Prog) (e : L) (hck : p.encodeChecked = some e)
     (hunsat : e.Unsat) : ∀ env, p.holds env := by
   unfold Prog.encodeChecked at hck
   split at hck
-  · next hfl =>
-    cases hck
-    exact checkProgFlavor_sound p hfl hunsat
+  · cases hck; exact checkProgFlavor_sound p ‹_› hunsat
   · cases hck
 
 end AIRLean.Symb

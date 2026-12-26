@@ -257,12 +257,6 @@ theorem mulR_gen {k : FKind} (hk : Fits k) (h24 : (fmt k).mantissaBits ≤ 24) {
     | (rw [mb, Nat.mul_zero, hz])
     | (rw [ma, mb, ea, eb])
 
-theorem mulR_eq_spec {k : FKind} (hk : Fits k) (h24 : (fmt k).mantissaBits ≤ 24) (a b : UInt64)
-    (ha : a.toNat < 2 ^ k.bits) (hb : b.toNat < 2 ^ k.bits) :
-    mulR k (roundE k) a b = FloatSpec.mul k a b := by
-  rw [mulR_gen hk h24 (rounds_roundE hk h24) (rneU_zero k) a b ha hb, FloatSpec.mul,
-    mul_spec hk _ _ (canonU_unpack hk a ha) (canonU_unpack hk b hb)]
-
 /-- The exact product of values given with `j` more bits, rounded, is unchanged. -/
 theorem fin_mulX_widen (k : FKind) {R : Bool → Nat → Int → UInt64}
     (hs : ∀ ng N E (j : Nat), R ng (N * 2 ^ j) (E - j) = R ng N E) (j : Nat)

@@ -55,31 +55,40 @@ theorem before_labels {P : Prog} {i j : Nat} (h : Before P i j) :
     i ∈ P.labels ∧ j ∈ P.labels := by
   induction h with
   | seq hi hj => exact ⟨List.mem_append_left _ hi, List.mem_append_right _ hj⟩
-  | seqL _ ih => exact ⟨List.mem_append_left _ ih.1, List.mem_append_left _ ih.2⟩
-  | seqR _ ih => exact ⟨List.mem_append_right _ ih.1, List.mem_append_right _ ih.2⟩
-  | iteL _ ih => exact ⟨List.mem_append_left _ ih.1, List.mem_append_left _ ih.2⟩
-  | iteR _ ih => exact ⟨List.mem_append_right _ ih.1, List.mem_append_right _ ih.2⟩
+  | seqL _ ih | iteL _ ih => exact ⟨List.mem_append_left _ ih.1, List.mem_append_left _ ih.2⟩
+  | seqR _ ih | iteR _ ih => exact ⟨List.mem_append_right _ ih.1, List.mem_append_right _ ih.2⟩
 
 /-- A two-element sublist of `t1 ++ t2` lies in `t1`, straddles, or lies in `t2`. -/
 theorem pair_sublist_append {β : Type} {a b : β} {t1 t2 : List β} (h : [a, b] <+ t1 ++ t2) :
     [a, b] <+ t1 ∨ (a ∈ t1 ∧ b ∈ t2) ∨ [a, b] <+ t2 := by
   obtain ⟨r1, r2, he, h1, h2⟩ := List.sublist_append_iff.mp h
   match r1, r2, he with
-  | [], _, rfl => exact Or.inr (Or.inr h2)
-  | [x], [y], he =>
-    simp at he; obtain ⟨rfl, rfl⟩ := he
-    exact Or.inr (Or.inl ⟨h1.subset (by simp), h2.subset (by simp)⟩)
-  | [x, y], [], he =>
-    simp at he; obtain ⟨rfl, rfl⟩ := he
-    exact Or.inl h1
-  | [_], [], he => simp at he
-  | [_], _ :: _ :: _, he => simp at he
-  | _ :: _ :: _ :: _, _, he => simp at he
-  | [_, _], _ :: _, he => simp at he
+  | [], _, rfl => exact .inr (.inr h2)
+  | [x], [y], he => simp at he; obtain ⟨rfl, rfl⟩ := he; exact .inr (.inl ⟨h1.subset (by simp), h2.subset (by simp)⟩)
+  | [x, y], [], he => simp at he; obtain ⟨rfl, rfl⟩ := he; exact .inl h1
+  | [_], [], he | [_], _ :: _ :: _, he | _ :: _ :: _ :: _, _, he | [_, _], _ :: _, he => simp at he
 
-theorem not_mem_trace {P : Prog} {M : Mask} {t : List (Nat × Mask)} (h : Exec P M t)
-    {e : Nat × Mask} (he : e ∈ t) {i : Nat} (hi : i ∉ P.labels) : e.1 ≠ i :=
-  fun h' => hi (h' ▸ labels_of_exec h e he)
+private theorem before_ordered_append {p q : Prog} {M1 M2 : Mask} {t1 t2 : List (Nat × Mask)}
+    (x1 : Exec p M1 t1) (x2 : Exec q M2 t2)
+    (hdis : ∀ x ∈ p.labels, x ∉ q.labels) {e1 e2 : Nat × Mask}
+    (hs : [e2, e1] <+ t1 ++ t2)
+    (hL : (e1.1 ∈ p.labels ∧ e2.1 ∈ q.labels) ∨ (e1.1 ∈ p.labels ∧ e2.1 ∈ p.labels ∧ ¬ [e2, e1] <+ t1) ∨
+      (e1.1 ∈ q.labels ∧ e2.1 ∈ q.labels ∧ ¬ [e2, e1] <+ t2)) : False := by
+  have h2 := fun (h : e2 ∈ t1) => labels_of_exec x1 e2 h
+  have h1' := fun (h : e1 ∈ t2) => labels_of_exec x2 e1 h
+  rcases pair_sublist_append hs with h | ⟨m2, m1⟩ | h
+  · rcases hL with ⟨_, hq⟩ | ⟨_, _, hn⟩ | ⟨_, hq, _⟩
+    · exact hdis _ (h2 (h.subset (by simp))) hq
+    · exact hn h
+    · exact hdis _ (h2 (h.subset (by simp))) hq
+  · rcases hL with ⟨_, hq⟩ | ⟨hp, _, _⟩ | ⟨_, hq, _⟩
+    · exact hdis _ (h2 m2) hq
+    · exact hdis _ hp (h1' m1)
+    · exact hdis _ (h2 m2) hq
+  · rcases hL with ⟨hp, _⟩ | ⟨hp, _, _⟩ | ⟨_, _, hn⟩
+    · exact hdis _ hp (h1' (h.subset (by simp)))
+    · exact hdis _ hp (h1' (h.subset (by simp)))
+    · exact hn h
 
 /-- **Order across a reconvergence point, anywhere outside loops.** If `i` is before `j`, no
 lock-step execution issues `j` and later `i`. -/
@@ -87,63 +96,29 @@ theorem before_ordered {P : Prog} {M : Mask} {t : List (Nat × Mask)} (h : Exec 
     P.labels.Nodup → ∀ {i j : Nat}, Before P i j → ∀ {e1 e2 : Nat × Mask}, e1.1 = i →
       e2.1 = j → ¬ [e2, e1] <+ t := by
   induction h with
-  | ins => intro _ i j hb; cases hb
+  | ins | loopEnd | loopIter => intro _ _ _ hb; cases hb
   | @seq p q M t1 t2 x1 x2 ih1 ih2 =>
     intro hnd i j hb e1 e2 h1 h2 hs
     have hnd' := List.nodup_append.mp hnd
-    have hdis : ∀ x ∈ p.labels, x ∉ q.labels := fun x hx hq => hnd'.2.2 x hx x hq rfl
-    rcases pair_sublist_append hs with hs | ⟨m2, m1⟩ | hs
-    · cases hb with
-      | seq _ hj =>
-        exact hdis _ (labels_of_exec x1 e2 (hs.subset (by simp))) (h2 ▸ hj)
-      | seqL hb => exact ih1 hnd'.1 hb h1 h2 hs
-      | seqR hb =>
-        exact hdis _ (labels_of_exec x1 e2 (hs.subset (by simp))) (h2 ▸ (before_labels hb).2)
-    · cases hb with
-      | seq _ hj => exact hdis _ (labels_of_exec x1 e2 m2) (h2 ▸ hj)
-      | seqL hb => exact hdis _ (h1 ▸ (before_labels hb).1) (labels_of_exec x2 e1 m1)
-      | seqR hb =>
-        exact hdis _ (labels_of_exec x1 e2 m2) (h2 ▸ (before_labels hb).2)
-    · cases hb with
-      | seq hi _ =>
-        exact hdis _ (h1 ▸ hi) (labels_of_exec x2 e1 (hs.subset (by simp)))
-      | seqL hb =>
-        exact hdis _ (h1 ▸ (before_labels hb).1) (labels_of_exec x2 e1 (hs.subset (by simp)))
-      | seqR hb => exact ih2 hnd'.2.1 hb h1 h2 hs
+    refine before_ordered_append x1 x2 (fun x hx hq => hnd'.2.2 x hx x hq rfl) hs ?_
+    cases hb with
+    | seq hi hj => exact .inl ⟨h1 ▸ hi, h2 ▸ hj⟩
+    | seqL hb => exact .inr (.inl ⟨h1 ▸ (before_labels hb).1, h2 ▸ (before_labels hb).2, ih1 hnd'.1 hb h1 h2⟩)
+    | seqR hb => exact .inr (.inr ⟨h1 ▸ (before_labels hb).1, h2 ▸ (before_labels hb).2, ih2 hnd'.2.1 hb h1 h2⟩)
   | @iteL p q M M1 M2 t1 t2 _ x1 x2 ih1 ih2 =>
     intro hnd i j hb e1 e2 h1 h2 hs
     have hnd' := List.nodup_append.mp hnd
-    have hdis : ∀ x ∈ p.labels, x ∉ q.labels := fun x hx hq => hnd'.2.2 x hx x hq rfl
-    rcases pair_sublist_append hs with hs | ⟨m2, m1⟩ | hs
-    · cases hb with
-      | iteL hb => exact ih1 hnd'.1 hb h1 h2 hs
-      | iteR hb =>
-        exact hdis _ (labels_of_exec x1 e2 (hs.subset (by simp))) (h2 ▸ (before_labels hb).2)
-    · cases hb with
-      | iteL hb => exact hdis _ (h1 ▸ (before_labels hb).1) (labels_of_exec x2 e1 m1)
-      | iteR hb => exact hdis _ (labels_of_exec x1 e2 m2) (h2 ▸ (before_labels hb).2)
-    · cases hb with
-      | iteL hb =>
-        exact hdis _ (h1 ▸ (before_labels hb).1) (labels_of_exec x2 e1 (hs.subset (by simp)))
-      | iteR hb => exact ih2 hnd'.2.1 hb h1 h2 hs
+    refine before_ordered_append x1 x2 (fun x hx hq => hnd'.2.2 x hx x hq rfl) hs ?_
+    cases hb with
+    | iteL hb => exact .inr (.inl ⟨h1 ▸ (before_labels hb).1, h2 ▸ (before_labels hb).2, ih1 hnd'.1 hb h1 h2⟩)
+    | iteR hb => exact .inr (.inr ⟨h1 ▸ (before_labels hb).1, h2 ▸ (before_labels hb).2, ih2 hnd'.2.1 hb h1 h2⟩)
   | @iteR p q M M1 M2 t1 t2 _ x1 x2 ih1 ih2 =>
     intro hnd i j hb e1 e2 h1 h2 hs
     have hnd' := List.nodup_append.mp hnd
-    have hdis : ∀ x ∈ p.labels, x ∉ q.labels := fun x hx hq => hnd'.2.2 x hx x hq rfl
-    rcases pair_sublist_append hs with hs | ⟨m2, m1⟩ | hs
-    · cases hb with
-      | iteL hb =>
-        exact hdis _ (h2 ▸ (before_labels hb).2) (labels_of_exec x2 e2 (hs.subset (by simp)))
-      | iteR hb => exact ih2 hnd'.2.1 hb h1 h2 hs
-    · cases hb with
-      | iteL hb => exact hdis _ (h2 ▸ (before_labels hb).2) (labels_of_exec x2 e2 m2)
-      | iteR hb => exact hdis _ (labels_of_exec x1 e1 m1) (h1 ▸ (before_labels hb).1)
-    · cases hb with
-      | iteL hb => exact ih1 hnd'.1 hb h1 h2 hs
-      | iteR hb =>
-        exact hdis _ (labels_of_exec x1 e1 (hs.subset (by simp))) (h1 ▸ (before_labels hb).1)
-  | loopEnd => intro _ i j hb; cases hb
-  | loopIter => intro _ i j hb; cases hb
+    refine before_ordered_append x2 x1 (fun x hx hp => hnd'.2.2 x hp x hx rfl) hs ?_
+    cases hb with
+    | iteL hb => exact .inr (.inr ⟨h1 ▸ (before_labels hb).1, h2 ▸ (before_labels hb).2, ih1 hnd'.1 hb h1 h2⟩)
+    | iteR hb => exact .inr (.inl ⟨h1 ▸ (before_labels hb).1, h2 ▸ (before_labels hb).2, ih2 hnd'.2.1 hb h1 h2⟩)
 
 /-- Every program has a lock-step execution for any mask. -/
 theorem exec_exists : ∀ (P : Prog) (M : Mask), ∃ t, Exec P M t
@@ -182,6 +157,16 @@ theorem exec_mem : ∀ (P : Prog) (M : Mask) {i : Nat}, i ∈ P.labels → ∃ t
     obtain ⟨t1, h1, m1⟩ := exec_mem p M hi
     exact ⟨_, .loopIter (fun _ h => h) h1 .loopEnd, List.mem_append_left _ m1⟩
 
+private theorem lift_orders {P1 P2 : Prog} {M : Mask} {i j l1 l2 : Nat}
+    (f : List (Nat × Mask) → List (Nat × Mask))
+    (hf : ∀ t, Exec P1 M t → Exec P2 M (f t) ∧ t <+ f t)
+    (h : ∃ t t' M1 M2, Exec P1 M t ∧ Exec P1 M t' ∧ M1 l1 = true ∧ M2 l2 = true ∧
+      [(i, M1), (j, M2)] <+ t ∧ [(j, M2), (i, M1)] <+ t') :
+    ∃ t t' M1 M2, Exec P2 M t ∧ Exec P2 M t' ∧ M1 l1 = true ∧ M2 l2 = true ∧
+      [(i, M1), (j, M2)] <+ t ∧ [(j, M2), (i, M1)] <+ t' :=
+  let ⟨t, t', M1, M2, x, x', k1, k2, s, s'⟩ := h
+  ⟨f t, f t', M1, M2, (hf t x).1, (hf t' x').1, k1, k2, s.trans (hf t x).2, s'.trans (hf t' x').2⟩
+
 /-- **The two arms of a branch are unordered, anywhere outside loops.** For two distinct
 active lanes `l1`, `l2`, some lock-step execution issues `i` for `l1` before `j` for `l2`,
 and another issues them the other way round. -/
@@ -194,43 +179,27 @@ theorem arms_both_orders {P : Prog} {i j : Nat} (ha : Arms P i j) :
     intro M l1 l2 h1 h2 hne
     let M1 : Mask := fun l => l == l1
     let M2 : Mask := fun l => M l && l != l1
-    have hs : Split M M1 M2 := by
-      intro l
+    have hs : Split M M1 M2 := fun l => by
       by_cases hl : l = l1
       · subst hl; simp [M1, M2, h1]
-      · have e : (l == l1) = false := beq_false_of_ne hl
-        simp [M1, M2, e, bne]
+      · simp [M1, M2, beq_false_of_ne hl, bne]
     obtain ⟨t1, x1, m1⟩ := exec_mem p M1 hi
     obtain ⟨t2, x2, m2⟩ := exec_mem q M2 hj
-    refine ⟨t1 ++ t2, t2 ++ t1, M1, M2, .iteL hs x1 x2, .iteR hs x1 x2, by simp [M1],
-      by simp [M2, h2, Ne.symm hne], ?_, ?_⟩
-    · exact List.Sublist.append (List.singleton_sublist.mpr m1) (List.singleton_sublist.mpr m2)
-    · exact List.Sublist.append (List.singleton_sublist.mpr m2) (List.singleton_sublist.mpr m1)
-  | @seqL p q i j _ ih =>
-    intro M l1 l2 h1 h2 hne
-    obtain ⟨t, t', M1, M2, x, x', k1, k2, s, s'⟩ := ih h1 h2 hne
-    obtain ⟨tq, xq⟩ := exec_exists q M
-    exact ⟨t ++ tq, t' ++ tq, M1, M2, .seq x xq, .seq x' xq, k1, k2,
-      s.trans (List.sublist_append_left _ _), s'.trans (List.sublist_append_left _ _)⟩
-  | @seqR p q i j _ ih =>
-    intro M l1 l2 h1 h2 hne
-    obtain ⟨t, t', M1, M2, x, x', k1, k2, s, s'⟩ := ih h1 h2 hne
-    obtain ⟨tp, xp⟩ := exec_exists p M
-    exact ⟨tp ++ t, tp ++ t', M1, M2, .seq xp x, .seq xp x', k1, k2,
-      s.trans (List.sublist_append_right _ _), s'.trans (List.sublist_append_right _ _)⟩
-  | @iteL p q i j _ ih =>
-    intro M l1 l2 h1 h2 hne
-    obtain ⟨t, t', M1, M2, x, x', k1, k2, s, s'⟩ := ih h1 h2 hne
-    obtain ⟨tq, xq⟩ := exec_exists q (fun _ => false)
-    exact ⟨t ++ tq, t' ++ tq, M1, M2, .iteL (fun l => by simp) x xq,
-      .iteL (fun l => by simp) x' xq, k1, k2,
-      s.trans (List.sublist_append_left _ _), s'.trans (List.sublist_append_left _ _)⟩
-  | @iteR p q i j _ ih =>
-    intro M l1 l2 h1 h2 hne
-    obtain ⟨t, t', M1, M2, x, x', k1, k2, s, s'⟩ := ih h1 h2 hne
-    obtain ⟨tp, xp⟩ := exec_exists p (fun _ => false)
-    exact ⟨t ++ tp, t' ++ tp, M1, M2, .iteR (fun l => by simp) xp x,
-      .iteR (fun l => by simp) xp x', k1, k2,
-      s.trans (List.sublist_append_left _ _), s'.trans (List.sublist_append_left _ _)⟩
+    exact ⟨t1 ++ t2, t2 ++ t1, M1, M2, .iteL hs x1 x2, .iteR hs x1 x2, by simp [M1],
+      by simp [M2, h2, Ne.symm hne],
+      List.Sublist.append (List.singleton_sublist.mpr m1) (List.singleton_sublist.mpr m2),
+      List.Sublist.append (List.singleton_sublist.mpr m2) (List.singleton_sublist.mpr m1)⟩
+  | @seqL p q _ _ _ ih =>
+    intro M l1 l2 h1 h2 hne; obtain ⟨tq, xq⟩ := exec_exists q M
+    exact lift_orders (· ++ tq) (fun _ x => ⟨.seq x xq, List.sublist_append_left _ _⟩) (ih h1 h2 hne)
+  | @seqR p q _ _ _ ih =>
+    intro M l1 l2 h1 h2 hne; obtain ⟨tp, xp⟩ := exec_exists p M
+    exact lift_orders (tp ++ ·) (fun _ x => ⟨.seq xp x, List.sublist_append_right _ _⟩) (ih h1 h2 hne)
+  | @iteL p q _ _ _ ih =>
+    intro M l1 l2 h1 h2 hne; obtain ⟨tq, xq⟩ := exec_exists q (fun _ => false)
+    exact lift_orders (· ++ tq) (fun _ x => ⟨.iteL (fun _ => by simp) x xq, List.sublist_append_left _ _⟩) (ih h1 h2 hne)
+  | @iteR p q _ _ _ ih =>
+    intro M l1 l2 h1 h2 hne; obtain ⟨tp, xp⟩ := exec_exists p (fun _ => false)
+    exact lift_orders (· ++ tp) (fun _ x => ⟨.iteR (fun _ => by simp) xp x, List.sublist_append_left _ _⟩) (ih h1 h2 hne)
 
 end AIRLean.SimdOrder

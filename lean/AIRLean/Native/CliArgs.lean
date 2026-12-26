@@ -688,10 +688,6 @@ def flagSpecsOf : Subcommand → List FlagSpec
       mkOptVal "--json" ["--json"] "-" "FILE" "write wavecheck JSON result to FILE (or stdout)"
     ]
 
-/-- All option strings accepted by a `Subcommand`. -/
-def allFlagNamesOf (sc : Subcommand) : List String :=
-  (flagSpecsOf sc).foldr (fun spec acc => spec.names ++ acc) []
-
 /-! ## Command Descriptions & Usage Signatures -/
 
 def Subcommand.positionalUsage : Subcommand → String

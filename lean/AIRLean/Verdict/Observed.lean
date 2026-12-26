@@ -56,14 +56,9 @@ open Lean AIRLean.Verdict AIRLean.JsonUtil
 def failing (cs : List (String × Bool)) : List String :=
   cs.filterMap fun p => if p.2 then none else some p.1
 
-theorem failing_nil {cs : List (String × Bool)} (h : failing cs = []) : ∀ p ∈ cs, p.2 = true := by
-  intro p hp
-  unfold failing at h
-  rw [List.filterMap_eq_nil_iff] at h
-  have := h p hp
-  by_cases hc : p.2 = true
-  · exact hc
-  · simp [hc] at this
+theorem failing_nil {cs : List (String × Bool)} (h : failing cs = []) : ∀ p ∈ cs, p.2 = true := fun p hp => by
+  have := (List.filterMap_eq_nil_iff.mp h) p hp
+  cases hc : p.2 <;> simp_all
 
 /-! ## String helpers -/
 
@@ -140,11 +135,11 @@ def arr (j : Json) (k : String) : List Json := jArr j k
 
 def isFalse (j : Json) : Bool := j == .bool false
 
-private def strictIntGe (j : Json) (k : String) (lo : Int) : Bool :=
-  match strictInt (get j k) with | some r => decide (lo ≤ r) | none => false
+private def strictIntCmp (rel : Int → Int → Prop) [DecidableRel rel] (j : Json) (k : String) (lo : Int) : Bool :=
+  match strictInt (get j k) with | some r => decide (rel lo r) | none => false
 
-private def strictIntGt (j : Json) (k : String) (lo : Int) : Bool :=
-  match strictInt (get j k) with | some r => decide (lo < r) | none => false
+private abbrev strictIntGe := strictIntCmp (· ≤ ·)
+private abbrev strictIntGt := strictIntCmp (· < ·)
 
 private def isFreshRepro (j : Json) : Bool := pyEq (get j "fresh") (.str "REPRODUCED")
 
@@ -460,104 +455,70 @@ def missing (p : String) (j : Json) : Option (List String) :=
 /-- A CONFIRMED answer (nothing missing) holds every condition of its path's rule. -/
 theorem confirmed_all {p : String} {j : Json} (h : missing p j = some []) :
     ∃ r ∈ rules, r.1 = p ∧ ∀ c ∈ r.2 j, c.2 = true := by
-  unfold missing at h
-  cases hf : rules.find? (·.1 == p) with
-  | none => simp [hf] at h
-  | some r =>
-    simp only [hf, Option.map_some, Option.some.injEq] at h
-    have hm := List.mem_of_find?_eq_some hf
-    have hp := List.find?_some hf
-    exact ⟨r, hm, by simpa using hp, failing_nil h⟩
+  obtain ⟨r, hf, hnil⟩ := Option.map_eq_some_iff.mp h
+  have hp := List.find?_some hf; simp only [beq_iff_eq] at hp
+  exact ⟨r, List.mem_of_find?_eq_some hf, hp, failing_nil hnil⟩
+
+private theorem strictIntCmp_true {rel : Int → Int → Prop} [DecidableRel rel]
+    {j : Json} {k : String} {lo : Int} (h : strictIntCmp rel j k lo = true) :
+    ∃ r, strictInt (get j k) = some r ∧ rel lo r := by
+  unfold strictIntCmp at h; cases hr : strictInt (get j k) <;> simp_all
+
+local macro "prove_confirmed" h:ident "[" rs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
+  `(tactic| (
+    have h_all := failing_nil $h
+    simp only [$rs,*, isFreshRepro, List.mem_cons, List.mem_nil_iff, or_false,
+      forall_eq_or_imp, forall_eq, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq,
+      List.all_eq_true, List.contains_iff_mem, Bool.not_eq_true'] at h_all
+    grind [strictIntCmp_true]))
 
 theorem gpu_error_confirmed {j : Json} (h : failing (gpuError j) = []) :
     let e1 := str ((arr j "errors").headD .null)
     (classify e1 (str (get j "kb_internal")) none).1 = INTERNAL ∧ (arr j "errors").length = 3 ∧
       (get? j "cpu_error" == some .null) = true ∧ pyEq (get j "fresh") (.str "REPRODUCED") = true := by
-  have := failing_nil h
-  simp only [gpuError, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq,
-    beq_iff_eq, Bool.and_eq_true] at this
-  exact ⟨this.1, this.2.1.1, this.2.2.1, this.2.2.2⟩
+  prove_confirmed h [gpuError]
 
 theorem large_stride_confirmed {j : Json} (h : failing (largeStride j) = []) :
     isFalse (get (get j "trigger") "gpu_ok") = true ∧ pastLimit (get j "trigger") true = true ∧
       pastLimit (get j "control") false = true ∧ isTrue (get (get j "control") "gpu_ok") = true ∧
       isFalse (get (get j "again") "gpu_ok") = true := by
-  have := failing_nil h
-  simp only [largeStride, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq,
-    Bool.and_eq_true] at this
-  exact ⟨this.1.2, this.2.1, this.2.2.1, this.2.2.2.1, this.2.2.2.2.2.1.1⟩
+  prove_confirmed h [largeStride]
 
 theorem large_tensor_confirmed {j : Json} (h : failing (largeTensor j) = []) :
     (arr j "gpu").length = 3 ∧ (∀ g ∈ arr j "gpu", isFalse g = true) ∧ isTrue (get j "cpu") = true := by
-  have := failing_nil h
-  simp only [largeTensor, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq,
-    Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at this
-  exact ⟨this.1.1, this.1.2, this.2⟩
+  prove_confirmed h [largeTensor]
 
 theorem ggml_confirmed {j : Json} (h : failing (ggml j) = []) :
     ggmlKind (get j "main") ∈ reported ∧ ggmlKind (get j "again") = ggmlKind (get j "main") ∧
       (ggmlKind (get j "main") ≠ "crash" →
         (ggmlLoc (get j "again") (ggmlKind (get j "main")) == ggmlLoc (get j "main") (ggmlKind (get j "main"))) = true) ∧
       (Ggml.largeOffset (str (get (get j "main") "spec")) = true → ggmlKind (get j "control") = "ok") := by
-  have := failing_nil h
-  simp only [ggml, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq,
-    Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, List.contains_iff_mem, Bool.not_eq_true'] at this
-  obtain ⟨⟨hr, -⟩, ⟨hk, hl⟩, hc⟩ := this
-  refine ⟨hr, hk, fun hn => ?_, fun ho => ?_⟩
-  · rcases hl with h1 | h1
-    · exact h1
-    · exact absurd h1 hn
-  · rcases hc with h1 | h1
-    · simp [ho] at h1
-    · exact h1
-
-private theorem strictIntGe_true {j : Json} {k : String} {lo : Int} (h : strictIntGe j k lo = true) :
-    ∃ r, strictInt (get j k) = some r ∧ lo ≤ r := by
-  unfold strictIntGe at h
-  cases hr : strictInt (get j k) with
-  | none => simp [hr] at h
-  | some r => simp only [hr, decide_eq_true_eq] at h; exact ⟨r, rfl, h⟩
-
-private theorem strictIntGt_true {j : Json} {k : String} {lo : Int} (h : strictIntGt j k lo = true) :
-    ∃ r, strictInt (get j k) = some r ∧ lo < r := by
-  unfold strictIntGt at h
-  cases hr : strictInt (get j k) with
-  | none => simp [hr] at h
-  | some r => simp only [hr, decide_eq_true_eq] at h; exact ⟨r, rfl, h⟩
+  prove_confirmed h [ggml]
 
 theorem harness_confirmed {j : Json} (h : failing (harness j) = []) :
     isTrue (get j "exact") = true ∧ (!truthy (get j "specials")) = true ∧
       (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
       isTrue (get j "cpu_ok") = true ∧ pyEq (get j "fresh") (.str "REPRODUCED") = true := by
-  have := failing_nil h
-  simp only [harness, isFreshRepro, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
-  exact ⟨this.1, this.2.1, strictIntGe_true this.2.2.1, this.2.2.2.1, this.2.2.2.2⟩
+  prove_confirmed h [harness]
 
 theorem call_order_confirmed {j : Json} (h : failing (callOrder j) = []) :
     (!truthy (get j "atomic")) = true ∧ (!truthy (get j "specials")) = true ∧
       isTrue (get j "differs") = true ∧ (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
       isTrue (get j "solo_consistent") = true ∧ isTrue (get j "cpu_ok") = true ∧
       pyEq (get j "fresh") (.str "REPRODUCED") = true := by
-  have := failing_nil h
-  simp only [callOrder, isFreshRepro, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
-  exact ⟨this.1, this.2.1, this.2.2.1, strictIntGe_true this.2.2.2.1, this.2.2.2.2.1,
-    this.2.2.2.2.2.1, this.2.2.2.2.2.2⟩
+  prove_confirmed h [callOrder]
 
 theorem non_interference_confirmed {j : Json} (h : failing (nonInterference j) = []) :
     isTrue (get j "inputs_exact") = true ∧ isTrue (get j "differs") = true ∧
       (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
       isTrue (get j "abab_stable") = true ∧ pyEq (get j "fresh") (.str "REPRODUCED") = true := by
-  have := failing_nil h
-  simp only [nonInterference, isFreshRepro, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
-  exact ⟨this.1, this.2.1, strictIntGe_true this.2.2.1, this.2.2.2.1, this.2.2.2.2⟩
+  prove_confirmed h [nonInterference]
 
 theorem layout_replay_confirmed {j : Json} (h : failing (layoutReplay j) = []) :
     isTrue (get j "exact_op") = true ∧ (!truthy (get j "specials")) = true ∧
       isTrue (get j "differs") = true ∧ (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
       isTrue (get j "abab_stable") = true ∧ pyEq (get j "fresh") (.str "REPRODUCED") = true := by
-  have := failing_nil h
-  simp only [layoutReplay, isFreshRepro, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
-  exact ⟨this.1, this.2.1, this.2.2.1, strictIntGe_true this.2.2.2.1, this.2.2.2.2.1, this.2.2.2.2.2⟩
+  prove_confirmed h [layoutReplay]
 
 theorem random_invariant_confirmed {j : Json} (h : failing (randomInvariant j) = []) :
     str (get j "invariant") ∈ exactRandomInvariants ∧
@@ -565,10 +526,7 @@ theorem random_invariant_confirmed {j : Json} (h : failing (randomInvariant j) =
       (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
       isTrue (get j "cpu_ok") = true ∧
       pyEq (get j "fresh") (.str "REPRODUCED") = true := by
-  have := failing_nil h
-  simp only [randomInvariant, isFreshRepro, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq,
-    List.contains_iff_mem] at this
-  exact ⟨this.1, this.2.1, strictIntGe_true this.2.2.1, this.2.2.2.1, this.2.2.2.2⟩
+  prove_confirmed h [randomInvariant]
 
 theorem ggml_exact_confirmed {j : Json} (h : failing (ggmlExact j) = []) :
     isTrue (get j "exact_op") = true ∧ isTrue (get j "exact_fill") = true ∧
@@ -576,10 +534,7 @@ theorem ggml_exact_confirmed {j : Json} (h : failing (ggmlExact j) = []) :
       (∃ d, strictInt (get j "exact_diff") = some d ∧ 0 < d) ∧
       (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
       pyEq (get j "fresh") (.str "REPRODUCED") = true := by
-  have := failing_nil h
-  simp only [ggmlExact, isFreshRepro, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
-  exact ⟨this.1, this.2.1, this.2.2.1, strictIntGt_true this.2.2.2.1, strictIntGe_true this.2.2.2.2.1,
-    this.2.2.2.2.2⟩
+  prove_confirmed h [ggmlExact]
 
 theorem fused_dag_confirmed {j : Json} (h : failing (fusedDag j) = []) :
     pyEq (get j "fuzzcheck") (.str "confirmed") = true ∧
@@ -587,8 +542,6 @@ theorem fused_dag_confirmed {j : Json} (h : failing (fusedDag j) = []) :
       (!truthy (get j "specials")) = true ∧
       (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
       pyEq (get j "fresh") (.str "REPRODUCED") = true := by
-  have := failing_nil h
-  simp only [fusedDag, isFreshRepro, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
-  exact ⟨this.1, this.2.1, this.2.2.1, strictIntGe_true this.2.2.2.1, this.2.2.2.2⟩
+  prove_confirmed h [fusedDag]
 
 end AIRLean.Verdict.Observed
