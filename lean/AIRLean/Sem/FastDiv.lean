@@ -2,19 +2,11 @@ import AIRLean.Sem.Eval
 import AIRLean.Sem.Float
 
 /-!
-# Fast-math fp32 division as Apple GPUs compute it (`tests/sem_ref/fastdiv.py`)
+# Fast-math fp32 division as Apple GPUs compute it
 
-`fdiv fast` on fp32 is `x * rcp(y)`, and the hardware reciprocal depends only on the mantissa of
-`y`: `rcp(m * 2^e) = rcp(m) * 2^-e`, denormals flushed on input and output, where `rcp(m)` is the
-correctly rounded `1/m` plus an offset of -1, 0 or +1 ulp measured once per GPU and OS build for
-all 2^23 mantissas (the table, one signed byte per mantissa). MEASURED bit-exact on M4
-(`tests/sem/test_sem_fastdiv_hw.py`). The table is an input, as for the interpreter.
-
-The interpreter uses the model where the quotient reaches an index (`FnCompiler.index_path`) and
-the divisor is computed (not a constant the back end may fold); elsewhere the quotient stays
-approximate. `mark` finds those divisions in a prepared program and flags them `fastFlag`, which
-the primitives read; it says yes only when the whole set of values the quotient reaches is
-explored within the interpreter's limit, so it never marks a division the interpreter does not.
+`fdiv fast` on fp32 is `x * rcp(y)`, where `rcp(m * 2^e) = rcp(m) * 2^-e` (denormals flushed)
+and `rcp(m)` adds the measured per-mantissa offset (-1, 0, +1 ulp) from `t`.
+`mark` flags quotients reaching an index (`indexPath`) with non-folded divisors via `fastFlag`.
 -/
 
 namespace AIRLean.Sem.FastDiv
@@ -34,7 +26,6 @@ def rcp (t : ByteArray) (y : UInt64) : UInt64 :=
     let cr := (binop .div .float false 0x3F800000 (m ||| 0x3F800000)).bits
     let o := (t.get! m.toNat).toUInt64
     let r1 := if o > 127 then cr + o - 256 else cr + o
-    -- r1 * 2^(127 - e), exactly in binary64 (r1 is in (1/2, 1]), then rounded to fp32
     let d := fpext .float .double false r1
     let d := if e ≤ 127 then d + ((127 - e) <<< 52) else d - ((e - 127) <<< 52)
     s ||| fptrunc .double .float true d
@@ -49,13 +40,12 @@ def fastFlag : String := "airlean.fastdiv"
 /-- Primitives `o` with marked fast fp32 divisions (`fastFlag`) computed via `FastDiv.fdiv t`. -/
 def ops {P : Type} (t : ByteArray) (o : Ops P) : Ops P :=
   { o with fbin := fun op fl k x y =>
-      if op == .fdiv && k == .float && fl.contains fastFlag then
-        match x, y with
-        | .flt _ a, .flt _ b => pure (.flt .float (fdiv t a b))
-        | _, _ => o.fbin op fl k x y
-      else o.fbin op fl k x y }
+      match op, k, x, y with
+      | .fdiv, .float, .flt _ a, .flt _ b =>
+        if fl.contains fastFlag then pure (.flt .float (fdiv t a b)) else o.fbin op fl k x y
+      | _, _, _, _ => o.fbin op fl k x y }
 
-/-- Values explored from a quotient (the interpreter's `index_path` explores 64). -/
+/-- Values explored from a quotient (half the interpreter's limit of 64). -/
 def limit : Nat := 32
 
 /-- The registers an instruction reads (the operands of `ins.args`). -/
@@ -75,10 +65,7 @@ def reads (i : PI) : Array Opnd :=
   | .cmpxchg _ _ _ _ p c n => #[p, c, n]
   | .br _ | .fence _ | .fault _ => #[]
 
-/-- Does register `r` reach an address, a branch or a conversion to an integer
-(`FnCompiler.index_path`)? Only when every value it reaches is explored within `limit`, half the
-interpreter's, so that a few instructions the prepared code may lack cannot let the interpreter
-stop before it finds the end. -/
+/-- Does register `r` reach an address, branch, or float-to-int cast within `limit` values? -/
 def indexPath (users : Array (Array (Option Nat × Bool))) (r : Nat) : Bool := Id.run do
   let mut seen : Std.HashSet Nat := {}
   let mut todo := [r]
@@ -101,8 +88,7 @@ def indexPath (users : Array (Array (Option Nat × Bool))) (r : Nat) : Bool := I
 def toInt (n : String) : Bool :=
   n.startsWith "air.convert." && (((n.splitOn ".f.").headD "").splitOn ".i").length > 1
 
-/-- The users of each register: the register the use defines (a phi's destination for a phi
-move) and whether the use is an index-path end. -/
+/-- Users of each register: defining destination (or phi dst) and whether the use is a sink. -/
 def usersOf (f : PFn) : Array (Array (Option Nat × Bool)) := Id.run do
   let mut us : Array (Array (Option Nat × Bool)) := Array.replicate f.nregs #[]
   for i in f.code do
@@ -117,24 +103,21 @@ def usersOf (f : PFn) : Array (Array (Option Nat × Bool)) := Id.run do
     let edges := match i.op with
       | .br e => [e]
       | .condbr _ t e => [t, e]
-      | .switch _ e cs => e :: cs.toList.map (fun (c : UInt64 × Edge) => c.2)
+      | .switch _ e cs => e :: cs.toList.map Prod.snd
       | _ => []
     for e in edges do
       for (dst, src) in e.moves do
         if let .reg x := src then us := us.modify x (·.push (some dst, false))
   return us
 
-/-- Mark the fp32 `fdiv fast` instructions of `f` the model computes: a computed divisor
-(`folds`: may the back end know it; never false where the interpreter's is true) and a quotient
-on an index path. -/
-def mark (folds : Opnd → Bool) (f : PFn) : PFn := Id.run do
+/-- Mark fp32 `fdiv fast` instructions with non-folded divisors on an index path. -/
+def mark (folds : Opnd → Bool) (f : PFn) : PFn :=
   let us := usersOf f
-  let code := f.code.map fun i => match i.op with
+  { f with code := f.code.map fun i => match i.op with
     | .fbin .fdiv fl .float a b@(.reg _) =>
       if fl.contains "fast" && !folds b && i.dst != 0 && indexPath us i.dst then
         { i with op := .fbin .fdiv (fastFlag :: fl) .float a b, note := i.note &&& ~~~noteApprox }
       else i
-    | _ => i
-  return { f with code }
+    | _ => i }
 
 end AIRLean.Sem.FastDiv

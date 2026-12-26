@@ -3,18 +3,9 @@ import AIRLean.Fuzz.FlushDefs
 import AIRLean.Bounds.ErrorBounds
 import AIRLean.Fuzz.Num
 
-/-!
-# Underflow in the fuzz check's sum and dot bounds (`Fuzz/Flush`)
-
-Proves `treeU`, `totalU`, `gUp_ge`, `dotU_sound`, `sumU_sound`, and `meanU_sound` for evaluation
-trees `EvU` where each rounding error satisfies both relative and absolute (`η`, `ηl`) bounds.
--/
-
 namespace AIRLean.Fuzz
 open AIRLean.ErrorBounds AIRLean.FormatBounds
 
-/-- Evaluation trees with underflow: `Ev` where each rounding may also lose `η` (`ηl` for a
-rounded product at a leaf). -/
 inductive EvU (u w η ηl : Rat) : Nat → Rat → Rat → Rat → Rat → Rat → Prop
   | leaf (x y : Rat) : ab (x - y) ≤ w * ab y + ηl → EvU u w η ηl 1 x x (ab x) y (ab y)
   | add {n₁ n₂ : Nat} {a b p₁ p₂ P₁ P₂ s₁ s₂ A₁ A₂ : Rat} (δ : Rat) :
@@ -25,8 +16,6 @@ inductive EvU (u w η ηl : Rat) : Nat → Rat → Rat → Rat → Rat → Rat �
       EvU u w η ηl n a p P s A → ab δ ≤ u * ab (a + y) + η → ab δ ≤ ab y + η →
       EvU u w η ηl (n + 1) (a + y + δ) (p + y) (P + ab y) (s + y) (A + ab y)
 
-/-! ## Powers -/
-
 theorem pow_mono_exp {b : Rat} (hb : 1 ≤ b) {m n : Nat} (h : m ≤ n) : b ^ m ≤ b ^ n := by
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le h; clear h
   induction k with
@@ -35,17 +24,13 @@ theorem pow_mono_exp {b : Rat} (hb : 1 ≤ b) {m n : Nat} (h : m ≤ n) : b ^ m 
     rw [← Nat.add_assoc, Rat.pow_succ]
     have := mul_le_l hb (Rat.pow_nonneg (a := b) (n := m + k) (by grind)); grind
 
-theorem one_le_pow {b : Rat} (hb : 1 ≤ b) (n : Nat) : 1 ≤ b ^ n := by
-  simpa using pow_mono_exp hb (Nat.zero_le n)
-
+theorem one_le_pow {b : Rat} (hb : 1 ≤ b) (n : Nat) : 1 ≤ b ^ n := by simpa using pow_mono_exp hb (Nat.zero_le n)
 theorem pow_mono_base {x y : Rat} (hx : 0 ≤ x) (h : x ≤ y) (n : Nat) : x ^ n ≤ y ^ n := by
   induction n with
   | zero => simp
   | succ n ih =>
-    rw [Rat.pow_succ, Rat.pow_succ]
-    have := Rat.mul_le_mul_of_nonneg_right ih hx
-    have := mul_le_l h (show 0 ≤ y ^ n by have := Rat.pow_nonneg (n := n) hx; grind)
-    grind
+    rw [Rat.pow_succ, Rat.pow_succ]; have := Rat.mul_le_mul_of_nonneg_right ih hx
+    have := mul_le_l h (show 0 ≤ y ^ n by have := Rat.pow_nonneg (n := n) hx; grind); grind
 
 theorem pow_add' (b : Rat) (m n : Nat) : b ^ (m + n) = b ^ m * b ^ n := by
   induction n with | zero => simp | succ n ih => rw [← Nat.add_assoc, Rat.pow_succ, Rat.pow_succ, ih]; grind
@@ -57,15 +42,12 @@ theorem pow_le_powUp {b : Rat} (hb : 0 ≤ b) (n : Nat) : b ^ n ≤ powUp b n :=
   induction n with
   | zero => simp [powUp, Nat.repeat]
   | succ n ih =>
-    show b ^ (n + 1) ≤ up 64 (powUp b n * b)
-    rw [Rat.pow_succ]
+    show b ^ (n + 1) ≤ up 64 (powUp b n * b); rw [Rat.pow_succ]
     have := Rat.mul_le_mul_of_nonneg_right ih hb; have := le_up 64 (powUp b n * b); grind
 
-theorem chunk_ge {b : Rat} (hb : 1 ≤ b) (m c : Nat) (hc : 0 < c) :
-    b ^ m ≤ powUp (powUp b c) (m / c + 1) := by
+theorem chunk_ge {b : Rat} (hb : 1 ≤ b) (m c : Nat) (hc : 0 < c) : b ^ m ≤ powUp (powUp b c) (m / c + 1) := by
   have h1 := pow_mono_exp hb (show m ≤ c * (m / c + 1) by have := Nat.lt_mul_div_succ m hc; omega)
-  rw [pow_mul'] at h1
-  have h0 : 0 ≤ b ^ c := Rat.pow_nonneg (by grind)
+  rw [pow_mul'] at h1; have h0 : 0 ≤ b ^ c := Rat.pow_nonneg (by grind)
   have hc' := pow_le_powUp (n := c) (show 0 ≤ b by grind)
   exact Rat.le_trans h1 (Rat.le_trans (pow_mono_base h0 hc' _) (pow_le_powUp (Rat.le_trans h0 hc') _))
 
@@ -74,15 +56,11 @@ theorem gUp_ge {u : Rat} (hu : 0 ≤ u) (n : Nat) : (1 + 2 * u) ^ (n - 1) ≤ gU
   · exact pow_le_powUp (by grind) _
   · exact chunk_ge (by grind) _ _ (by decide)
 
-/-! ## The tree -/
-
 theorem leavesU {u w η ηl : Rat} {n : Nat} {v p P s A : Rat} (hw : 0 ≤ w) (hl : 0 ≤ ηl)
     (h : EvU u w η ηl n v p P s A) :
-    1 ≤ n ∧ 0 ≤ A ∧ ab s ≤ A ∧ ab p ≤ P ∧ ab (p - s) ≤ w * A + n * ηl ∧
-      P ≤ (1 + w) * A + n * ηl := by
+    1 ≤ n ∧ 0 ≤ A ∧ ab s ≤ A ∧ ab p ≤ P ∧ ab (p - s) ≤ w * A + n * ηl ∧ P ≤ (1 + w) * A + n * ηl := by
   induction h with
-  | leaf x y hxy =>
-    have := ab_nonneg y; have := ab_add (x - y) y; push_cast; grind
+  | leaf x y hxy => have := ab_nonneg y; have := ab_add (x - y) y; push_cast; grind
   | @add _ _ _ _ p₁ p₂ _ _ s₁ s₂ _ _ _ _ _ _ _ _ ih₁ ih₂ =>
     have := ab_add s₁ s₂; have := ab_add p₁ p₂; have := ab_add (p₁ - s₁) (p₂ - s₂); push_cast; grind
   | @fma _ _ p _ s _ y _ _ _ _ ih =>
@@ -97,28 +75,24 @@ theorem add_step {u η N₁ N₂ P₁ P₂ G₁ G₂ Gp a b p₁ p₂ δ : Rat}
     (ih₂ : ab (b - p₂) ≤ (N₂ - 1) * u * P₂ + (N₂ - 1) * η * G₂)
     (hp₁ : ab p₁ ≤ P₁) (hp₂ : ab p₂ ≤ P₂)
     (hδu : ab δ ≤ u * ab (a + b) + η) (hδa : ab δ ≤ ab a + η) (hδb : ab δ ≤ ab b + η) :
-    ab (a + b + δ - (p₁ + p₂)) ≤
-      (N₁ + N₂ - 1) * u * (P₁ + P₂) + (N₁ + N₂ - 1) * η * (Gp * (1 + 2 * u)) := by
+    ab (a + b + δ - (p₁ + p₂)) ≤ (N₁ + N₂ - 1) * u * (P₁ + P₂) + (N₁ + N₂ - 1) * η * (Gp * (1 + 2 * u)) := by
   have hP₁ : 0 ≤ P₁ := by have := ab_nonneg p₁; grind
   have hP₂ : 0 ≤ P₂ := by have := ab_nonneg p₂; grind
-  have _ := mul_le_l hg₁ (nn (show 0 ≤ N₁ - 1 by grind) he)
-  have _ := mul_le_l hg₂ (nn (show 0 ≤ N₂ - 1 by grind) he)
-  have _ := nn (nn (show 0 ≤ N₁ - 1 by grind) he) hG₁
-  have _ := nn (nn (show 0 ≤ N₂ - 1 by grind) he) hG₂
+  have _ := mul_le_l hg₁ (nn (show 0 ≤ N₁ - 1 by grind) he); have _ := mul_le_l hg₂ (nn (show 0 ≤ N₂ - 1 by grind) he)
+  have _ := nn (nn (show 0 ≤ N₁ - 1 by grind) he) hG₁; have _ := nn (nn (show 0 ≤ N₂ - 1 by grind) he) hG₂
   have _ := mul_le_l hGp he; have eGu := nn (nn he (show 0 ≤ Gp by grind)) hu
   have _ := ab_add (a - p₁) (b - p₂); have _ := ab_add (a - p₁ + (b - p₂)) δ
   have _ := ab_add p₁ (a - p₁); have _ := ab_add p₂ (b - p₂)
   have _ := nn (nn (show 0 ≤ N₂ by grind) hu) hP₁; have _ := nn (nn (show 0 ≤ N₁ by grind) hu) hP₂
   have _ := nn (nn (show 0 ≤ N₁ - 1 by grind) hu) hP₁; have _ := nn (nn (show 0 ≤ N₂ - 1 by grind) hu) hP₂
-  suffices hδ : ab δ ≤ N₂ * u * P₁ + N₁ * u * P₂ + (η * Gp + 2 * (N₁ + N₂ - 2) * u * η * Gp) by
+  suffices ab δ ≤ N₂ * u * P₁ + N₁ * u * P₂ + (η * Gp + 2 * (N₁ + N₂ - 2) * u * η * Gp) by
     have := nn (nn (show (0:Rat) ≤ 2 by grind) eGu) (show (0:Rat) ≤ 1 by grind); grind
   have _ := nn (nn (show 0 ≤ N₁ + N₂ - 2 by grind) eGu) (show (0:Rat) ≤ 2 by grind)
   by_cases cb : ab b ≤ N₂ * u * P₁ + N₁ * u * P₂ + 2 * (N₁ + N₂ - 2) * u * η * Gp + (η * Gp - η)
   · grind
   by_cases ca : ab a ≤ N₂ * u * P₁ + N₁ * u * P₂ + 2 * (N₁ + N₂ - 2) * u * η * Gp + (η * Gp - η)
   · grind
-  have _ := mul_le_l hu1 (nn (show 0 ≤ N₂ - 1 by grind) hP₂)
-  have _ := mul_le_l hu1 (nn (show 0 ≤ N₁ - 1 by grind) hP₁)
+  have _ := mul_le_l hu1 (nn (show 0 ≤ N₂ - 1 by grind) hP₂); have _ := mul_le_l hu1 (nn (show 0 ≤ N₁ - 1 by grind) hP₁)
   have _ := mul_le_l h₁ (nn hu hP₂); have _ := mul_le_l h₂ (nn hu hP₁)
   have r₁ : u * P₁ < P₂ + η * Gp := lt_of_mul_lt (k := N₂) (by grind) (by grind)
   have r₂ : u * P₂ < P₁ + η * Gp := lt_of_mul_lt (k := N₁) (by grind) (by grind)
@@ -133,12 +107,11 @@ theorem fma_step {u η N P G a p y δ : Rat} (hu : 0 ≤ u) (he : 0 ≤ η) (hN 
     (hδu : ab δ ≤ u * ab (a + y) + η) (hδy : ab δ ≤ ab y + η) :
     ab (a + y + δ - (p + y)) ≤ N * u * (P + ab y) + N * η * (G * (1 + 2 * u)) := by
   have hP : 0 ≤ P := by have := ab_nonneg p; grind
-  have hy := ab_nonneg y
-  have _ := ab_add (a - p) δ; have _ := ab_add p (a - p)
+  have hy := ab_nonneg y; have _ := ab_add (a - p) δ; have _ := ab_add p (a - p)
   have _ := mul_le_l hG he; have eGu := nn (nn he (show 0 ≤ G by grind)) hu
   have _ := nn hu hP; have _ := nn (nn (show 0 ≤ N by grind) hu) hy
   have _ := nn (nn (show 0 ≤ N - 1 by grind) eGu) (show (0:Rat) ≤ 1 by grind)
-  suffices hδ : ab δ ≤ u * P + N * u * ab y + (η * G + 2 * N * u * η * G) by grind
+  suffices ab δ ≤ u * P + N * u * ab y + (η * G + 2 * N * u * η * G) by grind
   by_cases cy : ab y ≤ u * P + N * u * ab y + 2 * N * u * η * G + (η * G - η)
   · grind
   have _ := mul_le_l (show u * P ≤ ab y by grind) (nn (show 0 ≤ N - 1 by grind) hu)
@@ -169,19 +142,16 @@ theorem treeU {u w η ηl : Rat} {n : Nat} {v p P s A : Rat} (hu : 0 ≤ u) (hu1
 theorem totalU {u w η ηl : Rat} {n : Nat} {v p P s A : Rat} (hu : 0 ≤ u) (hu1 : u ≤ 1)
     (hw : 0 ≤ w) (hl : 0 ≤ ηl) (he : 0 ≤ η) (h : EvU u w η ηl n v p P s A) :
     ab (v - s) ≤ (((n : Rat) - 1) * u * (1 + w) + w) * A + flushX n u η ηl (gU u n) := by
-  have t := treeU hu hu1 hw hl he h
-  obtain ⟨hn, _, -, -, _, hP⟩ := leavesU hw hl h
-  have hn' : (1 : Rat) ≤ n := by exact_mod_cast hn
-  have _ := mul_le_l hP (nn (show 0 ≤ (n : Rat) - 1 by grind) hu)
-  have _ := ab_add (v - p) (p - s)
+  have t := treeU hu hu1 hw hl he h; obtain ⟨hn, _, -, -, _, hP⟩ := leavesU hw hl h
+  have : (1 : Rat) ≤ n := by exact_mod_cast hn
+  have _ := mul_le_l hP (nn (show 0 ≤ (n : Rat) - 1 by grind) hu); have _ := ab_add (v - p) (p - s)
   unfold flushX; grind
 
 theorem flushX_mono {n : Nat} {u uo η ηo ηl ηlo G Go : Rat} (hu : 0 ≤ u) (huo : u ≤ uo)
     (he : 0 ≤ η) (heo : η ≤ ηo) (hl : 0 ≤ ηl) (hlo : ηl ≤ ηlo) (hG : 0 ≤ G) (hGo : G ≤ Go)
     (hn : 1 ≤ n) : flushX n u η ηl G ≤ flushX n uo ηo ηlo Go := by
-  have hn' : (1 : Rat) ≤ n := by exact_mod_cast hn
-  unfold flushX
-  have k := nn (show 0 ≤ (n : Rat) - 1 by grind) (show (0 : Rat) ≤ n by grind)
+  have : (1 : Rat) ≤ n := by exact_mod_cast hn
+  unfold flushX; have k := nn (show 0 ≤ (n : Rat) - 1 by grind) (show (0 : Rat) ≤ n by grind)
   have _ := mul_le_l huo (nn k hl); have _ := mul_le_l hlo (nn k (show 0 ≤ uo by grind))
   have _ := mul_le_l heo (nn (show 0 ≤ (n : Rat) - 1 by grind) hG)
   have _ := mul_le_l hGo (nn (show 0 ≤ (n : Rat) - 1 by grind) (show 0 ≤ ηo by grind))
@@ -189,11 +159,8 @@ theorem flushX_mono {n : Nat} {u uo η ηo ηl ηlo G Go : Rat} (hu : 0 ≤ u) (
 
 theorem flushX_nonneg {n : Nat} {u η ηl G : Rat} (hu : 0 ≤ u) (he : 0 ≤ η) (hl : 0 ≤ ηl)
     (hG : 0 ≤ G) (hn : 1 ≤ n) : 0 ≤ flushX n u η ηl G := by
-  have h := flushX_mono (u := 0) (η := 0) (ηl := 0) (G := 0) Rat.le_refl hu Rat.le_refl he
-    Rat.le_refl hl Rat.le_refl hG hn
+  have h := flushX_mono (u := 0) (η := 0) (ηl := 0) (G := 0) Rat.le_refl hu Rat.le_refl he Rat.le_refl hl Rat.le_refl hG hn
   unfold flushX at h ⊢; grind
-
-/-! ## The output rounding -/
 
 theorem clamp {v s E X : Rat} (hE : 0 ≤ E) (hX : 0 ≤ X) (h : ab (v - s) ≤ E + X) :
     ∃ v', ab (v' - s) ≤ E ∧ ab (v - v') ≤ X := by
@@ -206,35 +173,27 @@ theorem clamp {v s E X : Rat} (hE : 0 ≤ E) (hX : 0 ≤ X) (h : ab (v - s) ≤ 
     unfold ab at h c ⊢; split at h <;> split at c <;> split <;> grind
 
 theorem shift {v v' s ε ρ₂ uo X τ r : Rat} (hvv : ab (v - v') ≤ X) (hε : ab ε ≤ uo)
-    (hr : r = v + v * ε + ρ₂) (hρ₂ : ab ρ₂ ≤ τ) :
-    ab (r - s) ≤ ab (v' + v' * ε - s) + (1 + uo) * X + τ := by
+    (hr : r = v + v * ε + ρ₂) (hρ₂ : ab ρ₂ ≤ τ) : ab (r - s) ≤ ab (v' + v' * ε - s) + (1 + uo) * X + τ := by
   have h1 : ab ((v - v') * (1 + ε)) ≤ X * (1 + uo) := by
-    rw [ab_mul]
-    have h1ε : ab (1 + ε) ≤ 1 + uo := by
-      have := ab_add 1 ε; have : ab (1 : Rat) = 1 := ab_of_nonneg (by grind); grind
+    rw [ab_mul]; have h1ε : ab (1 + ε) ≤ 1 + uo := by have := ab_add 1 ε; have : ab (1 : Rat) = 1 := ab_of_nonneg (by grind); grind
     have := Rat.mul_le_mul_of_nonneg_right hvv (ab_nonneg (1 + ε))
     have := mul_le_l h1ε (show 0 ≤ X by have := ab_nonneg (v - v'); grind); grind
   rw [show r - s = (v' + v' * ε - s) + (v - v') * (1 + ε) + ρ₂ by subst hr; grind]
-  have := ab_add (v' + v' * ε - s + (v - v') * (1 + ε)) ρ₂
-  have := ab_add (v' + v' * ε - s) ((v - v') * (1 + ε)); grind
+  have := ab_add (v' + v' * ε - s + (v - v') * (1 + ε)) ρ₂; have := ab_add (v' + v' * ε - s) ((v - v') * (1 + ε)); grind
 
 private theorem round_of_err_quad {u uo c₁ c₂ d₁ v s A r ρ : Rat}
-    (hu : 0 ≤ u) (huo : u ≤ uo) (huo1 : uo ≤ 1)
-    (hc₁ : 0 ≤ c₁) (hc₂ : 0 ≤ c₂) (hd₁ : c₁ + 1 ≤ d₁) (hA : 0 ≤ A) (hs : ab s ≤ A)
-    (e : ab (v - s) ≤ (c₁ * u + c₂ * u * u) * A)
+    (hu : 0 ≤ u) (huo : u ≤ uo) (huo1 : uo ≤ 1) (hc₁ : 0 ≤ c₁) (hc₂ : 0 ≤ c₂) (hd₁ : c₁ + 1 ≤ d₁)
+    (hA : 0 ≤ A) (hs : ab s ≤ A) (e : ab (v - s) ≤ (c₁ * u + c₂ * u * u) * A)
     (hr : r = v + ρ) (hρ : ab ρ ≤ uo * ab v) (hcase : ρ = 0 ∨ 2 * u ≤ uo) :
     ab (r - s) ≤ (d₁ * uo + c₂ * uo * uo) * A := by
   have huo0 : 0 ≤ uo := by grind
   have k₁ := nn hc₁ hA; have k₂ := nn hc₂ hA; have huoA := nn huo0 hA
   rcases hcase with rfl | h2
   · have hrv : r = v := by grind
-    subst hrv
-    have _ := mul_le_l huo k₁
-    have _ := mul_le_l (show u * u ≤ uo * uo by
-      have := mul_le_l huo hu; have := Rat.mul_le_mul_of_nonneg_right huo huo0; grind) k₂
+    subst hrv; have _ := mul_le_l huo k₁
+    have _ := mul_le_l (show u * u ≤ uo * uo by have := mul_le_l huo hu; have := Rat.mul_le_mul_of_nonneg_right huo huo0; grind) k₂
     have _ := nn (show 0 ≤ d₁ - c₁ by grind) huoA; grind
-  · have _ := round_out e hs huo0 hr hρ
-    have b1 := mul_le_l h2 k₁
+  · have _ := round_out e hs huo0 hr hρ; have b1 := mul_le_l h2 k₁
     have b2' := mul_le_l (show 4 * (u * u) ≤ uo * uo by
       have := mul_le_l h2 (show 0 ≤ 2 * u by grind); have := Rat.mul_le_mul_of_nonneg_right h2 huo0; grind) k₂
     have _ := mul_le_l huo1 (nn k₁ huo0); have _ := mul_le_l huo1 (nn (nn k₂ huo0) huo0)
@@ -251,24 +210,17 @@ theorem sum_round {u uo n v s A r ρ : Rat} (huo : u ≤ uo) (huo1 : uo ≤ 1)
     (hn : 1 ≤ n) (hA : 0 ≤ A) (hs : ab s ≤ A) (e : ab (v - s) ≤ (n - 1) * u * A)
     (hr : r = v + ρ) (hρ : ab ρ ≤ uo * ab v) (hcase : ρ = 0 ∨ 2 * u ≤ uo) (hu : 0 ≤ u) :
     ab (r - s) ≤ (n + 2) * uo * A := by
-  have := round_of_err_quad (c₁ := n - 1) (c₂ := 0) (d₁ := n + 2) hu huo huo1
-    (by grind) Rat.le_refl (by grind) hA hs (by grind) hr hρ hcase
-  grind
+  have := round_of_err_quad (c₁ := n - 1) (c₂ := 0) (d₁ := n + 2) hu huo huo1 (by grind) Rat.le_refl (by grind) hA hs (by grind) hr hρ hcase; grind
 
 private theorem evU_output_bound {u uo w η ηo ηl ηlo τ ε v p P s s' A' D r ρ₂ G E B : Rat} {n : Nat}
     (hu : 0 ≤ u) (huo : u ≤ uo) (huo1 : uo ≤ 1) (hw : 0 ≤ w) (he : 0 ≤ η) (heo : η ≤ ηo)
-    (hl : 0 ≤ ηl) (hlo : ηl ≤ ηlo)
-    (h : EvU u w η ηl n v p P s' A') (hd : ab (s' - s) ≤ D)
-    (hr : r = v + v * ε + ρ₂) (hε : ab ε ≤ uo) (hρ₂ : ab ρ₂ ≤ τ)
-    (hG : (1 + 2 * uo) ^ (n - 1) ≤ G)
+    (hl : 0 ≤ ηl) (hlo : ηl ≤ ηlo) (h : EvU u w η ηl n v p P s' A') (hd : ab (s' - s) ≤ D)
+    (hr : r = v + v * ε + ρ₂) (hε : ab ε ≤ uo) (hρ₂ : ab ρ₂ ≤ τ) (hG : (1 + 2 * uo) ^ (n - 1) ≤ G)
     (hE0 : 0 ≤ E) (hE : (((n : Rat) - 1) * u * (1 + w) + w) * A' ≤ E)
-    (hround : ∀ v', ab (v' - s') ≤ E → ab s' ≤ A' → 0 ≤ A' → (1 : Rat) ≤ n →
-      ab (v' + v' * ε - s') ≤ B) :
+    (hround : ∀ v', ab (v' - s') ≤ E → ab s' ≤ A' → 0 ≤ A' → (1 : Rat) ≤ n → ab (v' + v' * ε - s') ≤ B) :
     ab (r - s) ≤ B + D + (1 + uo) * flushX n uo ηo ηlo G + τ := by
-  obtain ⟨hn, hA', hs, -⟩ := leavesU hw hl h
-  have hn' : (1 : Rat) ≤ n := by exact_mod_cast hn
-  have t := totalU hu (by grind) hw hl he h
-  have hg0 : 0 ≤ gU u n := Rat.pow_nonneg (by grind)
+  obtain ⟨hn, hA', hs, -⟩ := leavesU hw hl h; have hn' : (1 : Rat) ≤ n := by exact_mod_cast hn
+  have t := totalU hu (by grind) hw hl he h; have hg0 : 0 ≤ gU u n := Rat.pow_nonneg (by grind)
   obtain ⟨v', hv', hvv⟩ := clamp (v := v) (s := s') hE0 (flushX_nonneg hu he hl hg0 hn) (by grind)
   have _ := shift (s := s') hvv hε hr hρ₂; have _ := hround v' hv' hs hA' hn'
   have hgm := Rat.le_trans (pow_mono_base (by grind) (show 1 + 2 * u ≤ 1 + 2 * uo by grind) _) hG
@@ -284,13 +236,11 @@ theorem dotU_sound {u uo η ηo τ ε v p P s s' A A' D r ρ₂ G : Rat} {K : Na
     (hr : r = v + v * ε + ρ₂) (hε : ab ε ≤ uo) (hcase : ε = 0 ∨ 2 * u ≤ uo)
     (hρ₂ : ab ρ₂ ≤ τ) (hG : (1 + 2 * uo) ^ (K - 1) ≤ G) :
     ab (r - s) ≤ dotB K uo A + D + (1 + uo) * flushX K uo ηo ηo G + τ := by
-  obtain ⟨hn, hA', -⟩ := leavesU hu he h; have hn' : (1 : Rat) ≤ K := by exact_mod_cast hn
+  obtain ⟨hn, hA', -⟩ := leavesU hu he h; have : (1 : Rat) ≤ K := by exact_mod_cast hn
   have hE0 : 0 ≤ (K * u + ((K : Rat) - 1) * u * u) * A' :=
-    nn (by have := nn (nn (show 0 ≤ (K : Rat) - 1 by grind) hu) hu
-           have := nn (show 0 ≤ (K : Rat) by grind) hu; grind) hA'
+    nn (by have := nn (nn (show 0 ≤ (K : Rat) - 1 by grind) hu) hu; have := nn (show 0 ≤ (K : Rat) by grind) hu; grind) hA'
   refine evU_output_bound hu huo huo1 hu he heo he heo h hd hr hε hρ₂ hG hE0 (by grind) fun v' hv' hs hA' hn' => ?_
-  have _ := dot_round hu huo huo1 hn' hA' hs hv' (r := v' + v' * ε) (ρ := v' * ε) rfl
-    (ab_mul_eps hε) (hcase.imp (fun h0 => by simp [h0]) id)
+  have _ := dot_round hu huo huo1 hn' hA' hs hv' (r := v' + v' * ε) (ρ := v' * ε) rfl (ab_mul_eps hε) (hcase.imp (fun h0 => by simp [h0]) id)
   have _ := mul_le_l hA (show 0 ≤ ((K : Rat) + 2) * uo + ((K : Rat) - 1) * uo * uo by
     have := nn (nn (show 0 ≤ (K : Rat) - 1 by grind) (show 0 ≤ uo by grind)) (show 0 ≤ uo by grind)
     have := nn (show 0 ≤ (K : Rat) + 2 by grind) (show 0 ≤ uo by grind); grind)
@@ -302,34 +252,27 @@ theorem sumU_sound {u uo η ηo τ ε v p P s s' A A' D r ρ₂ G : Rat} {n : Na
     (hr : r = v + v * ε + ρ₂) (hε : ab ε ≤ uo) (hcase : ε = 0 ∨ 2 * u ≤ uo)
     (hρ₂ : ab ρ₂ ≤ τ) (hG : (1 + 2 * uo) ^ (n - 1) ≤ G) :
     ab (r - s) ≤ sumB n uo A + D + (1 + uo) * flushX n uo ηo 0 G + τ := by
-  obtain ⟨hn, hA', -⟩ := leavesU Rat.le_refl Rat.le_refl h; have hn' : (1 : Rat) ≤ n := by exact_mod_cast hn
+  obtain ⟨hn, hA', -⟩ := leavesU Rat.le_refl Rat.le_refl h; have : (1 : Rat) ≤ n := by exact_mod_cast hn
   refine evU_output_bound hu huo huo1 Rat.le_refl he heo Rat.le_refl Rat.le_refl h hd hr hε hρ₂ hG
     (E := ((n : Rat) - 1) * u * A') (nn (nn (by grind) hu) hA') (by grind) fun v' hv' hs hA' hn' => ?_
-  have _ := sum_round huo huo1 hn' hA' hs hv' (r := v' + v' * ε) (ρ := v' * ε) rfl
-    (ab_mul_eps hε) (hcase.imp (fun h0 => by simp [h0]) id) hu
-  have _ := mul_le_l hA (nn (show 0 ≤ (n : Rat) + 2 by grind) (show 0 ≤ uo by grind))
-  unfold sumB; grind
+  have _ := sum_round huo huo1 hn' hA' hs hv' (r := v' + v' * ε) (ρ := v' * ε) rfl (ab_mul_eps hε) (hcase.imp (fun h0 => by simp [h0]) id) hu
+  have _ := mul_le_l hA (nn (show 0 ≤ (n : Rat) + 2 by grind) (show 0 ≤ uo by grind)); unfold sumB; grind
 
 theorem meanU_sound {u η ηo τ ε v p P s s' A A' D m mh ρ₂ G : Rat} {n : Nat}
     (hu : 0 ≤ u) (hu1 : u ≤ 1) (he : 0 ≤ η) (heo : η ≤ ηo)
     (h : EvU u 0 η 0 n v p P s' A') (hd : ab (s' - s) ≤ D) (hA : A' ≤ A)
     (hm : (n : Rat) * m = s) (hmh : (n : Rat) * mh = v * (1 + ε) + n * ρ₂) (hε : ab ε ≤ u)
     (hρ₂ : ab ρ₂ ≤ τ) (hG : (1 + 2 * u) ^ (n - 1) ≤ G) :
-    n * ab (mh - m) ≤ ((n + 2) * u + ((n : Rat) - 1) * u * u) * A + D
-      + (1 + u) * flushX n u ηo 0 G + n * τ := by
-  obtain ⟨hn, hA', -⟩ := leavesU Rat.le_refl Rat.le_refl h; have hn' : (1 : Rat) ≤ n := by exact_mod_cast hn
-  have hnρ : ab (n * ρ₂) ≤ n * τ := by
-    rw [ab_mul, ab_of_nonneg (show (0 : Rat) ≤ n by grind)]; exact mul_le_l hρ₂ (by grind)
+    n * ab (mh - m) ≤ ((n + 2) * u + ((n : Rat) - 1) * u * u) * A + D + (1 + u) * flushX n u ηo 0 G + n * τ := by
+  obtain ⟨hn, hA', -⟩ := leavesU Rat.le_refl Rat.le_refl h; have : (1 : Rat) ≤ n := by exact_mod_cast hn
+  have hnρ : ab (n * ρ₂) ≤ n * τ := by rw [ab_mul, ab_of_nonneg (show (0 : Rat) ≤ n by grind)]; exact mul_le_l hρ₂ (by grind)
   rw [show (n : Rat) * ab (mh - m) = ab (v * (1 + ε) + n * ρ₂ - s) by
-    rw [show v * (1 + ε) + n * ρ₂ - s = (n : Rat) * (mh - m) by grind, ab_mul,
-        ab_of_nonneg (show (0 : Rat) ≤ n by grind)]]
+    rw [show v * (1 + ε) + n * ρ₂ - s = (n : Rat) * (mh - m) by grind, ab_mul, ab_of_nonneg (show (0 : Rat) ≤ n by grind)]]
   refine evU_output_bound (uo := u) (ρ₂ := n * ρ₂) (τ := n * τ) hu Rat.le_refl hu1 Rat.le_refl he heo
-    Rat.le_refl Rat.le_refl h hd (by grind) hε hnρ hG (E := ((n : Rat) - 1) * u * A')
-    (nn (nn (by grind) hu) hA') (by grind) fun v' hv' hs hA' hn' => ?_
+    Rat.le_refl Rat.le_refl h hd (by grind) hε hnρ hG (E := ((n : Rat) - 1) * u * A') (nn (nn (by grind) hu) hA') (by grind) fun v' hv' hs hA' hn' => ?_
   have _ := round_out hv' hs hu (r := v' + v' * ε) (ρ := v' * ε) rfl (ab_mul_eps hε)
   have _ := mul_le_l hA (show 0 ≤ ((n : Rat) + 2) * u + ((n : Rat) - 1) * u * u by
-    have := nn (nn (show 0 ≤ (n : Rat) - 1 by grind) hu) hu
-    have := nn (show 0 ≤ (n : Rat) + 2 by grind) hu; grind)
+    have := nn (nn (show 0 ≤ (n : Rat) - 1 by grind) hu) hu; have := nn (show 0 ≤ (n : Rat) + 2 by grind) hu; grind)
   have _ := nn hu hA'; grind
 
 end AIRLean.Fuzz

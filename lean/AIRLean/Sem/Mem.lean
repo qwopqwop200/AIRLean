@@ -2,35 +2,10 @@ import AIRLean.Sem.MemDefs
 import AIRLean.Sem.ProofUtil
 
 /-!
-# Memory
+# Memory (proofs)
 
-Byte-addressed memory per allocation: device buffers (bindings), constant data, threadgroup
-memory, thread-private `alloca`s and global variables. An allocation has an id, an address
-space, its bytes (`ByteArray`), a per-byte state and a liveness flag. Pointers (`Ptr`) are an
-allocation id and a signed byte offset; id 0 is the null pointer and never an allocation.
-
-Typed loads and stores convert `Val` to and from little-endian bytes as
-`tests/sem_ref/layout.py` (`Codec.encode`, `Codec.decode`) does; `tests/lean/test_lean_mem.py` compares
-the bytes through `lake exe airlean-test memcheck`.
-
-Byte states (not the codes of Python's `Alloc.state`, which also carry taint):
-`0` uninitialised, `1` initialised, `2` part of an `undef` value, `3` part of a `poison` value.
-Reading uninitialised bytes is not a fault: `Mem.load` returns the bytes and a flag (the
-uninitialised-use rule is a monitor). A scalar with a poison (undef) byte loads as poison
-(undef).
-
-**Pointers in memory.** A stored pointer is the address the Python interpreter gives it
-(`runopts.PTR_SHIFT`, `runopts.PTR_CENTER`): `id · 2^40 + 2^39 + off` for allocation `id`, and the
-plain number `off` for id 0 (null, or a raw GPU address the recording could not map). Ids 1 to
-255 are never allocations (`state.RAW_UIDS`: their address range is where real GPU addresses
-live), so a raw address decodes to id 0. A pointer whose offset leaves its allocation's window
-(`|off| ≥ 2^39`) has no such address: storing it is `Fault.unsupported` (Python makes it
-`WILD`).
-
-**Faults** are raised on access only: null (id 0 with an address below `2^32`, as Python's null
-region), dead allocation, out of bounds (`off < 0` or `off + n > size`). An access through a raw
-GPU address or an unknown id is `Fault.unsupported` (Python: SUSPECT `unresolved-pointer`).
-Alignment and aliasing views of one `MTLBuffer` are not modelled here.
+Byte-level, pointer roundtrip, fault, store-frame, and load-after-store proofs for
+`AIRLean.Sem.MemDefs`.
 -/
 
 namespace AIRLean.Sem
@@ -52,15 +27,13 @@ theorem get!_set! (d : ByteArray) (i j : Nat) (b : UInt8) :
 
 theorem size_putLE (d : ByteArray) (o : Nat) (x : UInt64) (n : Nat) :
     (putLE d o x n).size = d.size := by
-  induction n generalizing d o x with
-  | zero => rfl
-  | succ n ih => simp [putLE, ih]
+  induction n generalizing d o x with | zero => rfl | succ _ ih => simp [putLE, ih]
 
 theorem get!_putLE_out (d : ByteArray) (o : Nat) (x : UInt64) (n j : Nat)
     (h : j < o ∨ o + n ≤ j) : (putLE d o x n).get! j = d.get! j := by
   induction n generalizing d o x with
   | zero => rfl
-  | succ n ih => simp only [putLE]; rw [ih _ _ _ (by omega), get!_set!]; simp; omega
+  | succ _ ih => simp only [putLE]; rw [ih _ _ _ (by omega), get!_set!]; simp; omega
 
 theorem get!_fill (d : ByteArray) (o : Nat) (c : UInt8) (n j : Nat) :
     (fill d o c n).get! j = if o ≤ j ∧ j < o + n ∧ j < d.size then c else d.get! j := by
@@ -83,27 +56,30 @@ theorem get!_copyIn (d : ByteArray) (o : Nat) (c : ByteArray) (i n j : Nat) :
     · subst h1; simp; intros; omega
     · by_cases h2 : o + (i + 1) ≤ j ∧ j < o + (i + 1) + n ∧ j < d.size <;> simp [h1, h2] <;> omega
 
-/-- `getLE` reads only its `n` bytes. -/
 theorem getLE_congr (d d' : ByteArray) (o o' n : Nat)
     (h : ∀ j, j < n → d.get! (o + j) = d'.get! (o' + j)) : getLE d o n = getLE d' o' n := by
   induction n generalizing o o' with
   | zero => rfl
-  | succ n ih =>
-    have h0 : d.get! o = d'.get! o' := by simpa using h 0 (by omega)
-    simp only [getLE, h0]
+  | succ _ ih =>
+    simp only [getLE, show d.get! o = d'.get! o' by simpa using h 0 (by omega)]
     rw [ih (o + 1) (o' + 1) fun j hj => by simpa [Nat.add_assoc, Nat.add_comm 1 j] using h (j + 1) (by omega)]
 
-private theorem anyEq_eq_true_iff (d : ByteArray) (o : Nat) (c : UInt8) (n : Nat) :
-    anyEq d o c n = true ↔ ∃ j, j < n ∧ d.get! (o + j) = c := by
+private theorem anyScan_iff (P : UInt8 → Bool) (f : ByteArray → Nat → Nat → Bool)
+    (h0 : ∀ d o, f d o 0 = false) (hs : ∀ d o n, f d o (n + 1) = (P (d.get! o) || f d (o + 1) n))
+    (d : ByteArray) (o n : Nat) : f d o n = true ↔ ∃ j, j < n ∧ P (d.get! (o + j)) = true := by
   induction n generalizing o with
-  | zero => simp [anyEq]
-  | succ n ih =>
-    simp only [anyEq, Bool.or_eq_true, beq_iff_eq, ih]
+  | zero => simp [h0]
+  | succ _ ih =>
+    rw [hs, Bool.or_eq_true, ih]
     exact ⟨fun h => h.elim (fun h0 => ⟨0, by omega, by simpa using h0⟩)
         (fun ⟨j, hj, eq⟩ => ⟨j + 1, by omega, by rwa [show o + (j + 1) = o + 1 + j by omega]⟩),
       fun ⟨j, hj, eq⟩ => match j with
-        | 0 => Or.inl (by simpa using eq)
-        | j + 1 => Or.inr ⟨j, by omega, by rwa [show o + 1 + j = o + (j + 1) by omega]⟩⟩
+        | 0 => .inl (by simpa using eq)
+        | j + 1 => .inr ⟨j, by omega, by rwa [show o + 1 + j = o + (j + 1) by omega]⟩⟩
+
+private theorem anyEq_eq_true_iff (d : ByteArray) (o : Nat) (c : UInt8) (n : Nat) :
+    anyEq d o c n = true ↔ ∃ j, j < n ∧ d.get! (o + j) = c := by
+  simpa [beq_iff_eq] using anyScan_iff (· == c) (fun d o n => anyEq d o c n) (fun _ _ => rfl) (fun _ _ _ => rfl) d o n
 
 theorem anyEq_congr (d d' : ByteArray) (o o' : Nat) (c : UInt8) (n : Nat)
     (h : ∀ j, j < n → d.get! (o + j) = d'.get! (o' + j)) : anyEq d o c n = anyEq d' o' c n := by
@@ -113,8 +89,8 @@ theorem anyEq_congr (d d' : ByteArray) (o o' : Nat) (c : UInt8) (n : Nat)
 theorem anyEq_fill (d : ByteArray) (o : Nat) (c c' : UInt8) (n : Nat) (h : o + n ≤ d.size) :
     anyEq (fill d o c n) o c' n = (n ≠ 0 && c == c') := by
   apply Bool.eq_iff_iff.2; simp only [anyEq_eq_true_iff, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
-  exact ⟨fun ⟨j, hj, eq⟩ => by rw [get!_fill, ite_eq_left (by omega)] at eq; exact ⟨by omega, eq⟩,
-    fun ⟨hn, eq⟩ => ⟨0, by omega, by rw [get!_fill, ite_eq_left (by omega)]; exact eq⟩⟩
+  exact ⟨fun ⟨_, hj, eq⟩ => by rw [get!_fill, ite_eq_left (by omega)] at eq; exact ⟨by omega, eq⟩,
+         fun ⟨hn, eq⟩ => ⟨0, by omega, by rw [get!_fill, ite_eq_left (by omega)]; exact eq⟩⟩
 
 theorem toNat_stPtrFrag (tag : UInt8) (k : Nat) (hk : k < 8) :
     (stPtrFrag tag k).toNat = 16 + (tag.toNat % 30) * 8 + k := by
@@ -154,11 +130,11 @@ theorem get!_putPtrFrag (s : ByteArray) (o : Nat) (x : UInt64) (j : Nat) :
   get!_putPtrFragGo s o (ptrFragTag x) 8 j
 
 theorem anyEq_putPtrFrag (s : ByteArray) (o : Nat) (x : UInt64) {c : UInt8} (hc : c.toNat < 16)
-    (h : o + 8 ≤ s.size) : anyEq (putPtrFrag s o x) o c 8 = false := by
-  rw [Bool.eq_false_iff]; intro ht
-  obtain ⟨j, hj, eq⟩ := (anyEq_eq_true_iff _ _ _ _).1 ht
-  rw [get!_putPtrFrag, ite_eq_left (by omega), Nat.add_sub_cancel_left] at eq
-  exact stPtrFrag_ne_lt16 _ j hj hc eq
+    (h : o + 8 ≤ s.size) : anyEq (putPtrFrag s o x) o c 8 = false :=
+  Bool.eq_false_iff.2 fun ht => by
+    obtain ⟨j, hj, eq⟩ := (anyEq_eq_true_iff _ _ _ _).1 ht
+    rw [get!_putPtrFrag, ite_eq_left (by omega), Nat.add_sub_cancel_left] at eq
+    exact stPtrFrag_ne_lt16 _ j hj hc eq
 
 private theorem allPtrFrag_eq_true_iff (s : ByteArray) (o : Nat) (tag : UInt8) (n : Nat) :
     allPtrFrag s o tag n = true ↔ ∀ j, j < n → s.get! (o + j) = stPtrFrag tag j := by
@@ -167,19 +143,11 @@ private theorem allPtrFrag_eq_true_iff (s : ByteArray) (o : Nat) (tag : UInt8) (
   | succ n ih =>
     simp only [allPtrFrag, Bool.and_eq_true, beq_iff_eq, ih]
     exact ⟨fun ⟨hn, hlt⟩ j hj => if he : j = n then he ▸ hn else hlt j (by omega),
-      fun h => ⟨h n (by omega), fun j hj => h j (by omega)⟩⟩
+           fun h => ⟨h n (by omega), fun j hj => h j (by omega)⟩⟩
 
 private theorem anyPtrFrag_eq_true_iff (s : ByteArray) (o : Nat) (n : Nat) :
-    anyPtrFrag s o n = true ↔ ∃ j, j < n ∧ isPtrFrag (s.get! (o + j)) = true := by
-  induction n generalizing o with
-  | zero => simp [anyPtrFrag]
-  | succ n ih =>
-    simp only [anyPtrFrag, Bool.or_eq_true, ih]
-    exact ⟨fun h => h.elim (fun h0 => ⟨0, by omega, by simpa using h0⟩)
-        (fun ⟨j, hj, eq⟩ => ⟨j + 1, by omega, by rwa [show o + (j + 1) = o + 1 + j by omega]⟩),
-      fun ⟨j, hj, eq⟩ => match j with
-        | 0 => Or.inl (by simpa using eq)
-        | j + 1 => Or.inr ⟨j, by omega, by rwa [show o + 1 + j = o + (j + 1) by omega]⟩⟩
+    anyPtrFrag s o n = true ↔ ∃ j, j < n ∧ isPtrFrag (s.get! (o + j)) = true :=
+  anyScan_iff isPtrFrag anyPtrFrag (fun _ _ => rfl) (fun _ _ _ => rfl) s o n
 
 theorem allPtrFrag_congr (s s' : ByteArray) (o o' : Nat) (tag : UInt8) (n : Nat)
     (h : ∀ j, j < n → s.get! (o + j) = s'.get! (o' + j)) :
@@ -189,16 +157,15 @@ theorem allPtrFrag_congr (s s' : ByteArray) (o o' : Nat) (tag : UInt8) (n : Nat)
 
 theorem allPtrFrag_putPtrFrag (s : ByteArray) (o : Nat) (x : UInt64) (h : o + 8 ≤ s.size) :
     allPtrFrag (putPtrFrag s o x) o (ptrFragTag x) 8 = true :=
-  (allPtrFrag_eq_true_iff _ _ _ _).2 fun j hj => by
+  (allPtrFrag_eq_true_iff _ _ _ _).2 fun _ _ => by
     rw [get!_putPtrFrag, ite_eq_left (by omega), Nat.add_sub_cancel_left]
 
 theorem allPtrFrag_put (s c : ByteArray) (o : Nat) (tag : UInt8) (n : Nat) (h : o + n ≤ s.size) :
     allPtrFrag (copyIn s o c 0 n) o tag n = allPtrFrag c 0 tag n :=
-  allPtrFrag_congr _ _ _ _ _ _ fun j hj => by rw [get!_copyIn, ite_eq_left (by omega)]; simp
+  allPtrFrag_congr _ _ _ _ _ _ fun _ _ => by rw [get!_copyIn, ite_eq_left (by omega)]; simp
 
 theorem toNat_mask (w : Nat) (hw : w ≤ 64) : (mask w).toNat = 2 ^ w - 1 := by
-  unfold mask
-  by_cases h : w ≥ 64
+  unfold mask; by_cases h : w ≥ 64
   · have : w = 64 := by omega
     subst this; rfl
   · have hs : ((1 : UInt64) <<< w.toUInt64).toNat = 2 ^ w := by
@@ -209,23 +176,21 @@ theorem toNat_and_mask (x : UInt64) (w : Nat) (hw : w ≤ 64) :
     (x &&& mask w).toNat = x.toNat % 2 ^ w := by
   rw [UInt64.toNat_and, toNat_mask w hw, Nat.and_two_pow_sub_one_eq_mod]
 
-/-- Little-endian bytes read back as written: the low `8 n` bits. -/
 theorem getLE_putLE (d : ByteArray) (o : Nat) (x : UInt64) (n : Nat) (hn : n ≤ 8)
     (h : o + n ≤ d.size) : (getLE (putLE d o x n) o n).toNat = x.toNat % 2 ^ (8 * n) := by
   induction n generalizing d o x with
   | zero => simp [getLE, Nat.mod_one]
   | succ n ih =>
-    simp only [putLE, getLE]
-    rw [get!_putLE_out _ _ _ _ _ (by omega), get!_set!, ite_eq_left (by omega)]
+    simp only [putLE, getLE]; rw [get!_putLE_out _ _ _ _ _ (by omega), get!_set!, ite_eq_left (by omega)]
     have ih' := ih (d.set! o x.toUInt8) (o + 1) (x / 256) (by omega) (by rw [size_set!]; omega)
     rw [show (x / 256).toNat = x.toNat / 256 from UInt64.toNat_div x 256] at ih'
-    have hp : 2 ^ (8 * n) ≤ 2 ^ 56 := Nat.pow_le_pow_right (by omega) (by omega)
-    have hb : x.toNat / 256 % 2 ^ (8 * n) < 2 ^ (8 * n) := Nat.mod_lt _ (Nat.two_pow_pos _)
+    have hp := Nat.pow_le_pow_right (by omega : 1 ≤ 2) (show 8 * n ≤ 56 by omega)
+    have hb := Nat.mod_lt (x.toNat / 256) (Nat.two_pow_pos (8 * n))
     have h64 : (2 : Nat) ^ 64 = 2 ^ 56 * 256 := by decide
     have h8 : 2 ^ (8 * (n + 1)) = 256 * 2 ^ (8 * n) := by rw [Nat.mul_succ, Nat.pow_add, Nat.mul_comm]
     rw [UInt64.toNat_add, UInt64.toNat_mul, ih', UInt8.toNat_toUInt64, UInt64.toNat_toUInt8, h8,
       Nat.mod_mul, show (256 : UInt64).toNat = 256 from rfl]
-    have hx : x.toNat % 2 ^ 8 < 256 := Nat.mod_lt _ (by decide)
+    have hx := Nat.mod_lt x.toNat (by decide : 0 < 2 ^ 8)
     rw [Nat.mod_eq_of_lt (show x.toNat / 256 % 2 ^ (8 * n) * 256 < 2 ^ 64 by omega),
       Nat.mod_eq_of_lt (show x.toNat % 2 ^ 8 + x.toNat / 256 % 2 ^ (8 * n) * 256 < 2 ^ 64 by omega),
       show (2 : Nat) ^ 8 = 256 from rfl]; omega
@@ -233,8 +198,7 @@ theorem getLE_putLE (d : ByteArray) (o : Nat) (x : UInt64) (n : Nat) (hn : n ≤
 /-! ## Pointer round trip -/
 
 theorem ofAddr_toAddr (p : Ptr) (x : UInt64) (h : p.toAddr? = some x) : Ptr.ofAddr x = p := by
-  obtain ⟨a, off⟩ := p
-  unfold Ptr.toAddr? at h; unfold Ptr.ofAddr; dsimp only at h ⊢
+  obtain ⟨a, off⟩ := p; unfold Ptr.toAddr? at h; unfold Ptr.ofAddr; dsimp only at h ⊢
   split at h <;> split at h
   · obtain ⟨h1, h2⟩ := ‹_ ∧ _›; cases h; subst ‹a = 0›
     have hx : (UInt64.ofNat off.toNat).toNat = off.toNat := by simp; omega
@@ -258,8 +222,6 @@ theorem get?_some {m : Mem} {id : Nat} {a : Alloc} (h : m.get? id = some a) :
   · cases h
   · exact ⟨by omega, h⟩
 
-/-- An access through a live allocation succeeds exactly when its bytes lie within `[0, size)`,
-and faults `oob` otherwise. -/
 theorem access_live (m : Mem) (p : Ptr) (n : Nat) (w : Bool) (a : Alloc)
     (ha : m.get? p.alloc = some a) (hl : a.live = true) :
     m.access p n w = if 0 ≤ p.off ∧ p.off + n ≤ a.size then .ok (p.alloc - firstId, p.off.toNat)
@@ -267,11 +229,9 @@ theorem access_live (m : Mem) (p : Ptr) (n : Nat) (w : Bool) (a : Alloc)
   have h0 : p.alloc ≠ 0 := by have := (get?_some ha).1; simp [firstId] at this; omega
   simp [Mem.access, h0, ha, hl, pure, Except.pure]
 
-/-- `oob` iff the access is not within `[0, size)`. -/
 theorem access_oob_iff (m : Mem) (p : Ptr) (n : Nat) (w : Bool) (a : Alloc)
     (ha : m.get? p.alloc = some a) (hl : a.live = true) :
-    m.access p n w = .error (.oob p.alloc p.off n a.size w) ↔
-      ¬(0 ≤ p.off ∧ p.off + n ≤ a.size) := by
+    m.access p n w = .error (.oob p.alloc p.off n a.size w) ↔ ¬(0 ≤ p.off ∧ p.off + n ≤ a.size) := by
   rw [access_live m p n w a ha hl]; split <;> simp_all
 
 theorem access_dead (m : Mem) (p : Ptr) (n : Nat) (w : Bool) (a : Alloc)
@@ -291,17 +251,17 @@ theorem access_ok {m : Mem} {p : Ptr} {n : Nat} {w : Bool} {k o : Nat}
   unfold Mem.access at h; sem_split_ok h
   next _ a ha hl hb => obtain ⟨rfl, rfl⟩ := h; exact ⟨a, ha, by simpa using hl, hb.1, hb.2, rfl, rfl⟩
 
-/-! ## Stores -/
+/-! ## Stores and load-after-store -/
+
+theorem getElem!_of_getElem? {xs : Array Alloc} {k : Nat} {a : Alloc} (h : xs[k]? = some a) :
+    xs[k]! = a := by simp [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, h]
 
 set_option maxRecDepth 4096 in
-/-- What a successful store did: the allocation `p` points into (live, the access in bounds)
-got the encoded chunk at `p.off`; every other allocation is unchanged. -/
 theorem store_ok {L : Layout} {m m' : Mem} {t : Ty} {v : Val} {p : Ptr}
     (h : m.store L t v p = .ok m') :
     ∃ (i : Info) (dc sc : ByteArray) (a : Alloc), L.info t = .ok i ∧ L.encode t v i.size = .ok (dc, sc) ∧
       m.get? p.alloc = some a ∧ a.live = true ∧ 0 ≤ p.off ∧ p.off + i.size ≤ a.size ∧
-      ∀ id, m'.get? id =
-        if id = p.alloc then some (a.put p.off.toNat dc sc i.size) else m.get? id := by
+      ∀ id, m'.get? id = if id = p.alloc then some (a.put p.off.toNat dc sc i.size) else m.get? id := by
   unfold Mem.store at h
   obtain ⟨i, hi, h⟩ := except_bind_eq_ok.1 h
   obtain ⟨⟨k, o⟩, hac, h⟩ := except_bind_eq_ok.1 h
@@ -310,9 +270,8 @@ theorem store_ok {L : Layout} {m m' : Mem} {t : Ty} {v : Val} {p : Ptr}
   obtain ⟨hf, hak⟩ := get?_some ha
   have hsz : p.alloc - firstId < m.allocs.size :=
     Nat.lt_of_not_ge fun hc => by rw [Array.getElem?_eq_none hc] at hak; cases hak
-  have hget : m.allocs[p.alloc - firstId]! = a := by
-    simp [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, hak]
-  rw [hget] at h; cases a; dsimp only at h; simp only [pure, Except.pure, Except.ok.injEq] at h
+  rw [getElem!_of_getElem? hak] at h; cases a; dsimp only at h
+  simp only [pure, Except.pure, Except.ok.injEq] at h
   refine ⟨i, dc, sc, _, hi, he, ha, hl, h1, h2, fun id => ?_⟩
   subst h; unfold Mem.get?
   by_cases hid : id < firstId
@@ -322,37 +281,25 @@ theorem store_ok {L : Layout} {m m' : Mem} {t : Ty} {v : Val} {p : Ptr}
     · subst he'; simp [hsz, Alloc.put]
     · simp [he', show p.alloc - firstId ≠ id - firstId by omega]
 
-/-- A store changes no byte (data or state) outside `[p.off, p.off + size)` of `p`'s
-allocation, and no allocation's size or liveness. -/
 theorem store_frame {L : Layout} {m m' : Mem} {t : Ty} {v : Val} {p : Ptr} {i : Info}
     (h : m.store L t v p = .ok m') (hi : L.info t = .ok i) (id j : Nat)
     (hd : id ≠ p.alloc ∨ (j : Int) < p.off ∨ p.off + i.size ≤ j) :
     (m'.get? id).map (fun a => (a.data.get! j, a.state.get! j)) =
       (m.get? id).map (fun a => (a.data.get! j, a.state.get! j)) := by
-  obtain ⟨i', dc, sc, a, hi', _, ha, _, h1, _, hm⟩ := store_ok h
-  rw [hi] at hi'; cases hi'
-  rw [hm id]
-  split
-  · subst id
-    simp only [ha, Option.map_some, Alloc.put, get!_copyIn]
+  obtain ⟨_, _, _, _, hi', _, ha, _, _, _, hm⟩ := store_ok h
+  rw [hi] at hi'; cases hi'; rw [hm id]; split
+  · subst id; simp only [ha, Option.map_some, Alloc.put, get!_copyIn]
     rw [ite_eq_right (by omega), ite_eq_right (by omega)]
   · rfl
 
 theorem store_shape {L : Layout} {m m' : Mem} {t : Ty} {v : Val} {p : Ptr}
     (h : m.store L t v p = .ok m') (id : Nat) :
     (m'.get? id).map (fun a => (a.size, a.live)) = (m.get? id).map (fun a => (a.size, a.live)) := by
-  obtain ⟨_, _, _, a, _, _, ha, _, _, _, hm⟩ := store_ok h
+  obtain ⟨_, _, _, _, _, _, ha, _, _, _, hm⟩ := store_ok h
   rw [hm id]; split
   · subst id; simp [ha, Alloc.put, Alloc.size, size_copyIn]
   · rfl
 
-/-! ## Load after store -/
-
-theorem getElem!_of_getElem? {xs : Array Alloc} {k : Nat} {a : Alloc} (h : xs[k]? = some a) :
-    xs[k]! = a := by
-  simp [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, h]
-
-/-- A load after a store at the same pointer reads the stored chunk. -/
 theorem load_store {L : Layout} {m m' : Mem} {t t' : Ty} {v : Val} {p : Ptr}
     (h : m.store L t v p = .ok m') :
     ∃ (i : Info) (dc sc : ByteArray) (a : Alloc), L.info t = .ok i ∧ L.encode t v i.size = .ok (dc, sc) ∧
@@ -362,26 +309,22 @@ theorem load_store {L : Layout} {m m' : Mem} {t t' : Ty} {v : Val} {p : Ptr}
           let r ← L.decode t' (a.put p.off.toNat dc sc i.size).data
             (a.put p.off.toNat dc sc i.size).state p.off.toNat
           pure (r, anyEq (a.put p.off.toNat dc sc i.size).state p.off.toNat stUninit i.size))) := by
-  obtain ⟨i, dc, sc, a, hi, he, ha, hl, h1, h2, hm⟩ := store_ok h
+  obtain ⟨i, dc, sc, a, hi, he, _, hl, h1, h2, hm⟩ := store_ok h
   refine ⟨i, dc, sc, a, hi, he, h1, h2, fun hi' => ?_⟩
   have ha' : m'.get? p.alloc = some (a.put p.off.toNat dc sc i.size) := by simp [hm]
   have hacc := access_live m' p i.size false _ ha' hl
-  have hsz : (a.put p.off.toNat dc sc i.size).size = a.size := by
-    simp [Alloc.put, Alloc.size, size_copyIn]
-  rw [hsz, ite_eq_left ⟨h1, h2⟩] at hacc
-  have hk := getElem!_of_getElem? (get?_some ha').2
-  simp [Mem.load, hi', hacc, bind, Except.bind, hk]
+  rw [show (a.put p.off.toNat dc sc i.size).size = a.size by simp [Alloc.put, Alloc.size, size_copyIn],
+    ite_eq_left ⟨h1, h2⟩] at hacc
+  simp [Mem.load, hi', hacc, bind, Except.bind, getElem!_of_getElem? (get?_some ha').2]
 
 theorem anyEq_put (s c : ByteArray) (o n : Nat) (x : UInt8) (h : o + n ≤ s.size) :
     anyEq (copyIn s o c 0 n) o x n = anyEq c 0 x n :=
-  anyEq_congr _ _ _ _ _ _ fun j hj => by rw [get!_copyIn, ite_eq_left (by omega)]; simp
+  anyEq_congr _ _ _ _ _ _ fun _ _ => by rw [get!_copyIn, ite_eq_left (by omega)]; simp
 
 theorem getLE_put (d c : ByteArray) (o n : Nat) (h : o + n ≤ d.size) :
     getLE (copyIn d o c 0 n) o n = getLE c 0 n :=
-  getLE_congr _ _ _ _ _ fun j hj => by rw [get!_copyIn, ite_eq_left (by omega)]; simp
+  getLE_congr _ _ _ _ _ fun _ _ => by rw [get!_copyIn, ite_eq_left (by omega)]; simp
 
-/-- Load after store of a scalar leaf `t` whose encoding is `x` on `n ≤ 8` bytes: the load
-decodes bytes whose little-endian value is `x mod 2^(8 n)`, and none is uninitialised. -/
 theorem load_store_leaf {L : Layout} {m m' : Mem} {t : Ty} {v : Val} {p : Ptr} {i : Info}
     {n : Nat} {x : UInt64} (hn : n ≤ 8) (h : m.store L t v p = .ok m')
     (hi : L.info t = .ok i) (hin : i.size = n)
@@ -390,24 +333,22 @@ theorem load_store_leaf {L : Layout} {m m' : Mem} {t : Ty} {v : Val} {p : Ptr} {
       else if anyEq s o stUndef n then pure (.undef t) else readLeaf t d o) :
     ∃ d : ByteArray, (getLE d p.off.toNat n).toNat = x.toNat % 2 ^ (8 * n) ∧
       m'.load L t p = (do let r ← readLeaf t d p.off.toNat; pure (r, false)) := by
-  obtain ⟨i', dc, sc, a, hi', he', h1, h2, hl⟩ := load_store (t' := t) h
-  rw [hi] at hi'; cases hi'; subst hin
-  rw [he] at he'; cases he'
+  obtain ⟨_, _, _, a, hi', he', _, h2, hl⟩ := load_store (t' := t) h
+  rw [hi] at hi'; cases hi'; subst hin; rw [he] at he'; cases he'
   have hsz : p.off.toNat + i.size ≤ a.data.size := by simp [Alloc.size] at h2; omega
   have hss : p.off.toNat + i.size ≤ a.state.size := by rw [a.wf]; exact hsz
-  have hfill : ∀ c, anyEq (fill ⟨Array.replicate i.size stUndef⟩ 0 stInit i.size) 0 c i.size =
-      (i.size ≠ 0 && stInit == c) := fun c => anyEq_fill _ _ _ _ _ (by simp [ByteArray.size])
-  refine ⟨copyIn a.data p.off.toNat (putLE (zeros i.size) 0 x i.size) 0 i.size, ?_, ?_⟩
-  · rw [getLE_put _ _ _ _ hsz, getLE_putLE _ _ _ _ hn (by simp [zeros, ByteArray.size])]
-  · rw [hl hi, hd]
-    simp only [Alloc.put, anyEq_put _ _ _ _ _ hss, hfill]
-    simp [stInit, stPoison, stUndef, stUninit]
+  refine ⟨copyIn a.data p.off.toNat (putLE (zeros i.size) 0 x i.size) 0 i.size,
+    by rw [getLE_put _ _ _ _ hsz, getLE_putLE _ _ _ _ hn (by simp [zeros, ByteArray.size])], ?_⟩
+  rw [hl hi, hd]
+  simp only [Alloc.put, anyEq_put _ _ _ _ _ hss,
+    fun c => anyEq_fill ⟨Array.replicate i.size stUndef⟩ 0 stInit c i.size (by simp [ByteArray.size])]
+  simp [stInit, stPoison, stUndef, stUninit]
 
 theorem decode_leaf (L : Layout) (t : Ty) (d s : ByteArray) (o : Nat)
     (ht : (∃ w, t = .int w) ∨ (∃ k, t = .float k)) :
     L.decode t d s o = if anyEq s o stPoison (leafSize t) then pure (.poison t)
       else if anyEq s o stUndef (leafSize t) then pure (.undef t) else readLeaf t d o := by
-  rcases ht with ⟨w, rfl⟩ | ⟨k, rfl⟩ <;>
+  rcases ht with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;>
     simp [Layout.decode, layoutFuel, Layout.readF, Layout.resolve, pure, Except.pure]
 
 theorem decode_ptr (L : Layout) (pt : Ty) (sp : AddrSpace) (d s : ByteArray) (o : Nat) :
@@ -418,7 +359,6 @@ theorem decode_ptr (L : Layout) (pt : Ty) (sp : AddrSpace) (d s : ByteArray) (o 
       else .error (.unsupported "partially overwritten pointer") := by
   simp [Layout.decode, layoutFuel, Layout.readF, Layout.resolve, leafSize, pure, Except.pure]; rfl
 
-/-- Load after store, integers (`i1` to `i64`): the stored value comes back, initialised. -/
 theorem load_store_int (L : Layout) (m m' : Mem) (p : Ptr) (w : Nat) (b : UInt64)
     (hw : w ≤ 64) (hb : b.toNat < 2 ^ w) (h : m.store L (.int w) (.int w b) p = .ok m') :
     m'.load L (.int w) p = .ok (.int w b, false) := by
@@ -426,36 +366,30 @@ theorem load_store_int (L : Layout) (m m' : Mem) (p : Ptr) (w : Nat) (b : UInt64
   obtain ⟨d, hg, hl⟩ := load_store_leaf (x := b &&& mask w)
     (i := ⟨(w + 7) / 8, alignFor L.intAlign w, roundUp ((w + 7) / 8) (alignFor L.intAlign w)⟩) hn h
     (by simp [Layout.info, layoutFuel, Layout.infoF, pure, Except.pure]) rfl
-    (by simp [Layout.encode, layoutFuel, Layout.writeF, Layout.resolve, leafBits, hw, bind,
-      Except.bind, pure, Except.pure])
+    (by simp [Layout.encode, layoutFuel, Layout.writeF, Layout.resolve, leafBits, hw, bind, Except.bind, pure, Except.pure])
     (decode_leaf L _ · · · (.inl ⟨w, rfl⟩))
   rw [hl]
-  have hw8 : 2 ^ w ≤ 2 ^ (8 * ((w + 7) / 8)) := Nat.pow_le_pow_right (by omega) (by omega)
-  have : getLE d p.off.toNat ((w + 7) / 8) &&& mask w = b := by
-    apply UInt64.toNat_inj.mp
+  have hw8 := Nat.pow_le_pow_right (by omega : 1 ≤ 2) (show w ≤ 8 * ((w + 7) / 8) by omega)
+  have : getLE d p.off.toNat ((w + 7) / 8) &&& mask w = b := UInt64.toNat_inj.mp (by
     rw [toNat_and_mask _ _ hw, hg, toNat_and_mask _ _ hw, Nat.mod_eq_of_lt hb,
-      Nat.mod_eq_of_lt (show b.toNat < 2 ^ (8 * ((w + 7) / 8)) by omega), Nat.mod_eq_of_lt hb]
+      Nat.mod_eq_of_lt (show b.toNat < 2 ^ (8 * ((w + 7) / 8)) by omega), Nat.mod_eq_of_lt hb])
   simp [readLeaf, hw, this, bind, Except.bind, pure, Except.pure]
 
-/-- Load after store, floats (`half`, `bfloat`, `float`, `double`): the bit pattern comes back,
-NaN payloads included. -/
 theorem load_store_float (L : Layout) (m m' : Mem) (p : Ptr) (k : FKind) (b : UInt64)
     (hb : b.toNat < 2 ^ k.bits) (h : m.store L (.float k) (.flt k b) p = .ok m') :
     m'.load L (.float k) p = .ok (.flt k b, false) := by
   have h8 : 8 * (k.bits / 8) = k.bits := by cases k <;> rfl
-  obtain ⟨d, hg, hl⟩ := load_store_leaf (x := b) (n := k.bits / 8) (i := ⟨k.bits / 8, k.bits / 8, k.bits / 8⟩) (by cases k <;> decide) h
+  obtain ⟨d, hg, hl⟩ := load_store_leaf (x := b) (n := k.bits / 8) (i := ⟨k.bits / 8, k.bits / 8, k.bits / 8⟩)
+    (by cases k <;> decide) h
     (by simp [Layout.info, layoutFuel, Layout.infoF, pure, Except.pure]) rfl
-    (by simp [Layout.encode, layoutFuel, Layout.writeF, Layout.resolve, leafBits, bind,
-      Except.bind, pure, Except.pure])
+    (by simp [Layout.encode, layoutFuel, Layout.writeF, Layout.resolve, leafBits, bind, Except.bind, pure, Except.pure])
     (decode_leaf L _ · · · (.inr ⟨k, rfl⟩))
   rw [hl]
-  have : getLE d p.off.toNat (k.bits / 8) = b := by
-    apply UInt64.toNat_inj.mp; rw [hg, h8, Nat.mod_eq_of_lt hb]
+  have : getLE d p.off.toNat (k.bits / 8) = b := UInt64.toNat_inj.mp (by rw [hg, h8, Nat.mod_eq_of_lt hb])
   simp [readLeaf, this, bind, Except.bind, pure, Except.pure]
 
 private theorem info_ptr (L : Layout) (pt : Ty) (sp : AddrSpace) :
-    L.info (.ptr pt sp) = .ok ⟨8, 8, 8⟩ := by
-  simp [Layout.info, layoutFuel, Layout.infoF, pure, Except.pure]
+    L.info (.ptr pt sp) = .ok ⟨8, 8, 8⟩ := by simp [Layout.info, layoutFuel, Layout.infoF, pure, Except.pure]
 
 private theorem store_ptr_ok {L : Layout} {m m' : Mem} {p q : Ptr} {pt : Ty} {sp : AddrSpace}
     (h : m.store L (.ptr pt sp) (.ptr sp q) p = .ok m') :
@@ -465,7 +399,7 @@ private theorem store_ptr_ok {L : Layout} {m m' : Mem} {p q : Ptr} {pt : Ty} {sp
       (∀ id, m'.get? id = if id = p.alloc
         then some (a.put p.off.toNat (putLE (zeros 8) 0 x 8) (putPtrFrag ⟨Array.replicate 8 stUndef⟩ 0 x) 8)
         else m.get? id) := by
-  obtain ⟨i, dc, sc, a, hi, he, ha, hl, h1, h2, hm⟩ := store_ok h
+  obtain ⟨_, _, _, a, hi, he, ha, hl, h1, h2, hm⟩ := store_ok h
   rw [info_ptr] at hi; cases hi
   cases hq : q.toAddr? with
   | none => simp [Layout.encode, layoutFuel, Layout.writeF, Layout.resolve, leafBits, hq, bind, Except.bind] at he
@@ -476,9 +410,6 @@ private theorem store_ptr_ok {L : Layout} {m m' : Mem} {p q : Ptr} {pt : Ty} {sp
     have hsz : p.off.toNat + 8 ≤ a.data.size := by simp [Alloc.size] at h2; omega
     exact ⟨x, a, rfl, ha, hl, h1, h2, hsz, by rw [a.wf]; exact hsz, hm⟩
 
-/-- Load after store, pointers: a pointer that could be stored (it has an address) comes back
-as the same allocation and offset, in the loaded type's address space, with intact fragment
-provenance. -/
 theorem load_store_ptr (L : Layout) (m m' : Mem) (p q : Ptr) (pt : Ty) (sp : AddrSpace)
     (h : m.store L (.ptr pt sp) (.ptr sp q) p = .ok m') :
     m'.load L (.ptr pt sp) p = .ok (.ptr sp q, false) := by
@@ -489,8 +420,7 @@ theorem load_store_ptr (L : Layout) (m m' : Mem) (p q : Ptr) (pt : Ty) (sp : Add
   have ha' : m'.get? p.alloc = some a' := by rw [hm, ite_eq_left rfl, hdc, hsc]
   have hacc : m'.access p 8 false = .ok (p.alloc - firstId, p.off.toNat) := by
     rw [access_live m' p 8 false a' ha' (by simp only [a', Alloc.put, hl]),
-      show a'.size = a.size by simp only [a', Alloc.put, Alloc.size, size_copyIn],
-      ite_eq_left ⟨h1, h2⟩]
+      show a'.size = a.size by simp only [a', Alloc.put, Alloc.size, size_copyIn], ite_eq_left ⟨h1, h2⟩]
   have hgle : getLE a'.data p.off.toNat 8 = x := UInt64.toNat_inj.mp (by
     simp only [a', Alloc.put]; rw [getLE_put _ _ _ _ hsz, ← hdc,
       getLE_putLE _ _ _ _ (by decide) (by simp [zeros, ByteArray.size]), Nat.mod_eq_of_lt (UInt64.toNat_lt x)])
@@ -504,20 +434,16 @@ theorem load_store_ptr (L : Layout) (m m' : Mem) (p q : Ptr) (pt : Ty) (sp : Add
     ptrFragOk, hgle, hfrag, Bool.or_true, Bool.false_eq_true, ↓reduceIte, readLeaf,
     ofAddr_toAddr q x hq, bind, Except.bind, pure, Except.pure]
 
-/-- Partially overwriting byte 0 of a stored pointer with a non-pointer byte (`i8`) invalidates
-its fragment provenance so a subsequent pointer load fails cleanly rather than forging a `Ptr`. -/
 theorem load_store_ptr_partial_overwrite_err (L : Layout) (m m' m'' : Mem) (p q : Ptr) (pt : Ty)
     (sp : AddrSpace) (b : UInt64)
     (h1 : m.store L (.ptr pt sp) (.ptr sp q) p = .ok m')
     (h2 : m'.store L (.int 8) (.int 8 b) p = .ok m'') :
     m''.load L (.ptr pt sp) p = .error (.unsupported "partially overwritten pointer") := by
   obtain ⟨x, a1, _, _, _, ho1, hs1, _, hss, hm1⟩ := store_ptr_ok h1
-  obtain ⟨i2, dc2, sc2, a2, hi2, he2, ha2, hl2, _, _, hm2⟩ := store_ok h2
-  have hi8 : L.info (.int 8) = .ok ⟨1, alignFor L.intAlign 8, roundUp 1 (alignFor L.intAlign 8)⟩ := by
-    simp [Layout.info, layoutFuel, Layout.infoF, pure, Except.pure]
-  rw [hi8] at hi2; cases hi2
-  simp only [Layout.encode, layoutFuel, Layout.writeF, Layout.resolve, leafBits, bind, Except.bind,
-    pure, Except.pure] at he2
+  obtain ⟨_, _, _, a2, hi2, he2, ha2, hl2, _, _, hm2⟩ := store_ok h2
+  rw [show L.info (.int 8) = .ok ⟨1, alignFor L.intAlign 8, roundUp 1 (alignFor L.intAlign 8)⟩
+    by simp [Layout.info, layoutFuel, Layout.infoF, pure, Except.pure]] at hi2; cases hi2
+  simp only [Layout.encode, layoutFuel, Layout.writeF, Layout.resolve, leafBits, bind, Except.bind, pure, Except.pure] at he2
   obtain ⟨rfl, rfl⟩ := he2
   have ha2eq : a2 = a1.put p.off.toNat (putLE (zeros 8) 0 x 8) (putPtrFrag ⟨Array.replicate 8 stUndef⟩ 0 x) 8 := by
     have := hm1 p.alloc; simp only [ha2, ↓reduceIte, Option.some.injEq] at this; exact this
@@ -526,23 +452,21 @@ theorem load_store_ptr_partial_overwrite_err (L : Layout) (m m' m'' : Mem) (p q 
   have ha2_ss : p.off.toNat + 8 ≤ a2.state.size := by rw [ha2eq]; simp only [Alloc.put, size_copyIn]; exact hss
   have hacc : m''.access p 8 false = .ok (p.alloc - firstId, p.off.toNat) := by
     rw [access_live m'' p 8 false a'' ha'' hl2,
-      show a''.size = a1.size by simp only [a'', ha2eq, Alloc.put, Alloc.size, size_copyIn],
-      ite_eq_left ⟨ho1, hs1⟩]
+      show a''.size = a1.size by simp only [a'', ha2eq, Alloc.put, Alloc.size, size_copyIn], ite_eq_left ⟨ho1, hs1⟩]
   have hst8Sz : (⟨Array.replicate 8 stUndef⟩ : ByteArray).size = 8 := by simp [ByteArray.size]
   have hst1Sz : (⟨Array.replicate 1 stUndef⟩ : ByteArray).size = 1 := by simp [ByteArray.size]
   have hst0 : a''.state.get! p.off.toNat = stInit := by
     simp only [a'', Alloc.put, get!_copyIn]; rw [ite_eq_left (by omega), Nat.sub_self, get!_fill, ite_eq_left (by omega)]
-  have hstK : ∀ j, 1 ≤ j → j < 8 → a''.state.get! (p.off.toNat + j) = stPtrFrag (ptrFragTag x) j := by
-    intro j hj1 hj8
+  have hstK : ∀ j, 1 ≤ j → j < 8 → a''.state.get! (p.off.toNat + j) = stPtrFrag (ptrFragTag x) j := fun j hj1 hj8 => by
     simp only [a'', Alloc.put, get!_copyIn]; rw [ite_eq_right (by omega), ha2eq]
     simp only [Alloc.put, get!_copyIn]; rw [ite_eq_left (by omega), Nat.add_sub_cancel_left,
       get!_putPtrFrag, ite_eq_left (by omega), Nat.sub_zero]
-  have hnoLt : ∀ c : UInt8, c.toNat < 16 → c ≠ stInit → anyEq a''.state p.off.toNat c 8 = false := by
-    intro c hc hne; rw [Bool.eq_false_iff]; intro ht
-    obtain ⟨j, hj, eq⟩ := (anyEq_eq_true_iff _ _ _ _).1 ht
-    match j with
-    | 0 => rw [Nat.add_zero, hst0] at eq; exact hne eq.symm
-    | j + 1 => rw [hstK (j + 1) (by omega) hj] at eq; exact stPtrFrag_ne_lt16 _ _ hj hc eq
+  have hnoLt : ∀ c : UInt8, c.toNat < 16 → c ≠ stInit → anyEq a''.state p.off.toNat c 8 = false := fun c hc hne =>
+    Bool.eq_false_iff.2 fun ht => by
+      obtain ⟨j, hj, eq⟩ := (anyEq_eq_true_iff _ _ _ _).1 ht
+      match j with
+      | 0 => rw [Nat.add_zero, hst0] at eq; exact hne eq.symm
+      | j + 1 => rw [hstK (j + 1) (by omega) hj] at eq; exact stPtrFrag_ne_lt16 _ _ hj hc eq
   have hany : anyPtrFrag a''.state p.off.toNat 8 = true :=
     (anyPtrFrag_eq_true_iff _ _ _).2 ⟨1, by omega, by rw [hstK 1 (by omega) (by omega)]; exact isPtrFrag_stPtrFrag _ 1 (by omega)⟩
   have hall : ∀ tag, allPtrFrag a''.state p.off.toNat tag 8 = false := fun tag =>
