@@ -28,18 +28,15 @@ private theorem identInt_lt (op : RedOp) (s : Bool) {w : Nat} (hw0 : 0 < w) (hw6
   | max =>
     cases s with
     | false => simp [identInt]; omega
-    | true =>
-      simp only [identInt, ↓reduceIte, one_shl_sub_one_toNat hw0 hw64]
-      exact Nat.pow_lt_pow_right (by omega) (by omega)
+    | true => simp only [identInt, ↓reduceIte, one_shl_sub_one_toNat hw0 hw64]; exact Nat.pow_lt_pow_right (by omega) (by omega)
 
 private theorem u64_of_imm_lt {w : Nat} (hw64 : w ≤ 64) (x : UInt64) (hlt : x.toNat < 2 ^ w) (V : Nat → PBV) :
-    Int.u64 ((Arg.imm x.toNat).val V w) = x := by
-  apply UInt64.toNat_inj.mp
-  rw [u64_toNat hw64]; simp only [Arg.val, BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt hlt
+    Int.u64 ((Arg.imm x.toNat).val V w) = x :=
+  UInt64.toNat_inj.mp (by rw [u64_toNat hw64]; simp only [Arg.val, BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt hlt)
 
 private theorem nat_xor_two_pow_of_lt {y k : Nat} (hy : y < 2 ^ k) : y ^^^ 2 ^ k = 2 ^ k + y := by
-  have hor : 2 ^ k + y = 2 ^ k ||| y := by simpa [Nat.shiftLeft_eq] using Nat.shiftLeft_add_eq_or_of_lt (a := 1) hy
-  rw [hor]; apply Nat.eq_of_testBit_eq; intro i
+  rw [show 2 ^ k + y = 2 ^ k ||| y by simpa [Nat.shiftLeft_eq] using Nat.shiftLeft_add_eq_or_of_lt (a := 1) hy]
+  apply Nat.eq_of_testBit_eq; intro i
   rw [Nat.testBit_xor, Nat.testBit_or, Nat.testBit_two_pow]
   by_cases hi : k = i
   · subst hi; simp [Nat.testBit_lt_two_pow hy]
@@ -58,9 +55,7 @@ private theorem le_eq_bv {s : Bool} {w : Nat} (hw0 : 0 < w) (hw64 : w ≤ 64) (a
       have := Nat.pow_succ 2 (w - 1); rw [show (w - 1).succ = w by omega] at this; omega
     have hbd : ∀ x : BitVec w, (x.msb = false → x.toNat < 2 ^ (w - 1)) ∧ (x.msb = true → 2 ^ (w - 1) ≤ x.toNat) := fun x =>
       ⟨fun hf => by have := (BitVec.msb_eq_false_iff_two_mul_lt (x := x)).mp hf; omega,
-       fun ht => by
-         have hne : ¬ x.msb = false := by simp [ht]
-         rw [BitVec.msb_eq_false_iff_two_mul_lt] at hne; omega⟩
+       fun ht => by have hne : ¬ x.msb = false := (by simp [ht]); rw [BitVec.msb_eq_false_iff_two_mul_lt] at hne; omega⟩
     have hxor : ∀ x : BitVec w, (Int.u64 x ^^^ ((1 : UInt64) <<< (w - 1).toUInt64)).toNat =
         if x.msb then x.toNat - 2 ^ (w - 1) else x.toNat + 2 ^ (w - 1) := fun x => by
       rw [UInt64.toNat_xor, u64_toNat hw64, one_shl_sub_one_toNat hw0 hw64]
@@ -77,11 +72,8 @@ private theorem le_eq_bv {s : Bool} {w : Nat} (hw0 : 0 < w) (hw64 : w ≤ 64) (a
     have ha_i : (a.toNat : Int) < (2 : Int) ^ w := by exact_mod_cast a.isLt
     have hb_i : (b.toNat : Int) < (2 : Int) ^ w := by exact_mod_cast b.isLt
     have hpow_i : (2 : Int) ^ w = 2 * (2 ^ (w - 1) : Nat) := by exact_mod_cast (by omega : 2 ^ w = 2 * 2 ^ (w - 1))
-    cases hma : a.msb <;> cases hmb : b.msb <;> simp only [↓reduceIte, Bool.false_eq_true, decide_eq_decide]
-    · omega
-    · have := (hbd a).1 hma; have := (hbd b).2 hmb; omega
-    · have := (hbd a).2 hma; have := (hbd b).1 hmb; omega
-    · have := (hbd a).2 hma; have := (hbd b).2 hmb; omega
+    cases hma : a.msb <;> cases hmb : b.msb <;> simp only [↓reduceIte, Bool.false_eq_true, decide_eq_decide] <;>
+      (have ha := hbd a; have hb := hbd b; rw [hma] at ha; rw [hmb] at hb; simp at ha hb; omega)
 
 private theorem symRedInt_minmax_ok {s : Bool} {w : Nat} (hw0 : 0 < w) (hw64 : w ≤ 64)
     {x y t f r : Arg} {ss ss' : SS}
@@ -90,9 +82,8 @@ private theorem symRedInt_minmax_ok {s : Bool} {w : Nat} (hw0 : 0 < w) (hw64 : w
       Int.u64 (r.val e.V w) =
         if Group.le s w (Int.u64 (x.val e.V w)) (Int.u64 (y.val e.V w)) then Int.u64 (t.val e.V w)
         else Int.u64 (f.val e.V w) := by
-  obtain ⟨leA, s1, h1, h2⟩ := sm_bind_ok h
-  obtain ⟨le1, hv1⟩ := sm_cmp_ok (by cases s <;> simp) h1
-  obtain ⟨le2, hv2⟩ := sm_ite_ok h2
+  obtain ⟨leA, _, h1, h2⟩ := sm_bind_ok h
+  obtain ⟨le1, hv1⟩ := sm_cmp_ok (by cases s <;> simp) h1; obtain ⟨le2, hv2⟩ := sm_ite_ok h2
   refine ⟨le1.trans le2, fun e hg => ?_⟩
   rw [hv2 e hg, le_eq_bv hw0 hw64]
   have hbit : (leA.val e.V 1).getLsbD 0 = (if s then (x.val e.V w).sle (y.val e.V w) else (x.val e.V w).ule (y.val e.V w)) := by
@@ -110,68 +101,50 @@ theorem symRedInt_ok {op : RedOp} {s : Bool} {w : Nat} (hw0 : 0 < w) (hw64 : w �
     refine ⟨hle, fun e hg => UInt64.toNat_inj.mp ?_⟩
     rw [u64_toNat hw64, hv e hg, Node.sem, redInt]
     first
-    | (rw [Sem.toNat_and_mask _ _ hw64, UInt64.toNat_add, u64_toNat hw64, u64_toNat hw64, BitVec.toNat_add]
-       exact (Nat.mod_mod_of_dvd _ (Nat.pow_dvd_pow 2 hw64)).symm)
-    | (rw [Sem.toNat_and_mask _ _ hw64, UInt64.toNat_mul, u64_toNat hw64, u64_toNat hw64, BitVec.toNat_mul]
-       exact (Nat.mod_mod_of_dvd _ (Nat.pow_dvd_pow 2 hw64)).symm)
+    | (rw [Sem.toNat_and_mask _ _ hw64, UInt64.toNat_add, u64_toNat hw64, u64_toNat hw64, BitVec.toNat_add]; exact (Nat.mod_mod_of_dvd _ (Nat.pow_dvd_pow 2 hw64)).symm)
+    | (rw [Sem.toNat_and_mask _ _ hw64, UInt64.toNat_mul, u64_toNat hw64, u64_toNat hw64, BitVec.toNat_mul]; exact (Nat.mod_mod_of_dvd _ (Nat.pow_dvd_pow 2 hw64)).symm)
     | rw [UInt64.toNat_and, u64_toNat hw64, u64_toNat hw64, BitVec.toNat_and]
     | rw [UInt64.toNat_or, u64_toNat hw64, u64_toNat hw64, BitVec.toNat_or]
     | rw [UInt64.toNat_xor, u64_toNat hw64, u64_toNat hw64, BitVec.toNat_xor]
   | min => exact symRedInt_minmax_ok hw0 hw64 h
-  | max =>
-    dsimp only at h; obtain ⟨hle, hv⟩ := symRedInt_minmax_ok hw0 hw64 h
-    exact ⟨hle, fun e hg => by rw [hv e hg, redInt]⟩
+  | max => obtain ⟨hle, hv⟩ := symRedInt_minmax_ok hw0 hw64 h; exact ⟨hle, fun e hg => by rw [hv e hg, redInt]⟩
 
 private theorem fbin_approx_false (op : Float.FBin) {k : FKind} (hk : k ≠ .double) (ftz : Bool)
     (a b : UInt64) : (Float.binop op k ftz a b).approx = false := by
   cases k with | half | bfloat => rfl | float => cases ftz <;> rfl | double => exact absurd rfl hk
 
+private abbrev SymFopSim (k : FKind) (gs : Arg → Arg → SM Arg) (gc : UInt64 → UInt64 → Float.FRes) : Prop :=
+  ∀ a b ss r ss', (gs a b).run ss = .ok (r, ss') → SLe ss ss' ∧
+    ∀ e, Good e ss' → Int.u64 (r.val e.V k.bits) = (gc (Int.u64 (a.val e.V k.bits)) (Int.u64 (b.val e.V k.bits))).bits
+
 private theorem symFop_ok {op : RedOp} {k : FKind} (hk : k ≠ .double) {ftz : Bool}
     {gs : Arg → Arg → SM Arg} {idn : UInt64} (h : symFop op k ftz = some (gs, idn)) :
-    idn.toNat < 2 ^ k.bits ∧
-    ∃ gc : UInt64 → UInt64 → Float.FRes,
-      fop op k ftz = some (gc, idn) ∧
-      (∀ x y, (gc x y).approx = false) ∧
-      ∀ a b ss r ss', (gs a b).run ss = .ok (r, ss') →
-        SLe ss ss' ∧ ∀ e, Good e ss' →
-          Int.u64 (r.val e.V k.bits) =
-            (gc (Int.u64 (a.val e.V k.bits)) (Int.u64 (b.val e.V k.bits))).bits := by
+    idn.toNat < 2 ^ k.bits ∧ ∃ gc : UInt64 → UInt64 → Float.FRes,
+      fop op k ftz = some (gc, idn) ∧ (∀ x y, (gc x y).approx = false) ∧ SymFopSim k gs gc := by
   unfold symFop at h; dsimp only at h
   have hk64 : k.bits ≤ 64 := fkind_bits_le k
   have hkd : (k == .double) = false := by cases k <;> simp_all
   cases op with
   | sum =>
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj h)
-    exact ⟨by cases k <;> simp_all [Float.signBit, FKind.bits], Float.binop .add k ftz,
-      by simp [fop], fbin_approx_false .add hk ftz,
-      fun _ _ _ _ _ hr => sm_opq_u64_ok (o := .fbin .add k ftz) hk64 hk64 hk64 hk64 hr⟩
+    exact ⟨by cases k <;> simp_all [Float.signBit, FKind.bits], Float.binop .add k ftz, by simp [fop],
+      fbin_approx_false .add hk ftz, fun _ _ _ _ _ hr => sm_opq_u64_ok (o := .fbin .add k ftz) hk64 hk64 hk64 hk64 hr⟩
   | product =>
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj h)
-    exact ⟨by cases k <;> simp_all [Float.one, FKind.bits], Float.binop .mul k ftz,
-      by simp [fop], fbin_approx_false .mul hk ftz,
-      fun _ _ _ _ _ hr => sm_opq_u64_ok (o := .fbin .mul k ftz) hk64 hk64 hk64 hk64 hr⟩
-  | min =>
+    exact ⟨by cases k <;> simp_all [Float.one, FKind.bits], Float.binop .mul k ftz, by simp [fop],
+      fbin_approx_false .mul hk ftz, fun _ _ _ _ _ hr => sm_opq_u64_ok (o := .fbin .mul k ftz) hk64 hk64 hk64 hk64 hr⟩
+  | min | max =>
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj h)
     refine ⟨by cases k <;> simp_all [Float.qnan, FKind.bits],
-      fun x y => ⟨fpick false (ftz && (k == .float || k == .bfloat)) k x y,
-        k == .double && Sem.Float.isNaN .double x && Sem.Float.isNaN .double y⟩,
+      fun x y => ⟨fpick _ (ftz && (k == .float || k == .bfloat)) k x y, k == .double && Sem.Float.isNaN .double x && Sem.Float.isNaN .double y⟩,
       rfl, fun _ _ => by simp [hkd],
-      fun _ _ _ _ _ hr => sm_opq_u64_ok (o := .fpick false (ftz && (k == .float || k == .bfloat)) k) hk64 hk64 hk64 hk64 hr⟩
-  | max =>
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj h)
-    refine ⟨by cases k <;> simp_all [Float.qnan, FKind.bits],
-      fun x y => ⟨fpick true (ftz && (k == .float || k == .bfloat)) k x y,
-        k == .double && Sem.Float.isNaN .double x && Sem.Float.isNaN .double y⟩,
-      rfl, fun _ _ => by simp [hkd],
-      fun _ _ _ _ _ hr => sm_opq_u64_ok (o := .fpick true (ftz && (k == .float || k == .bfloat)) k) hk64 hk64 hk64 hk64 hr⟩
+      fun _ _ _ _ _ hr => sm_opq_u64_ok (o := .fpick _ (ftz && (k == .float || k == .bfloat)) k) hk64 hk64 hk64 hk64 hr⟩
   | and | or | xor => cases h
 
 /-! ## `sklansky`, `butterfly`, `floatCol` -/
 
-private theorem symArrayUpdateStep_ok {k : FKind}
-    {v v' : Array Arg} {ss ss' : SS}
-    {stepS : Array Arg → Nat → SM (Array Arg)}
-    {stepC : Array UInt64 → (Array UInt64 × Bool) → Nat → Array UInt64 × Bool}
+private theorem symArrayUpdateStep_ok {k : FKind} {v v' : Array Arg} {ss ss' : SS}
+    {stepS : Array Arg → Nat → SM (Array Arg)} {stepC : Array UInt64 → (Array UInt64 × Bool) → Nat → Array UInt64 × Bool}
     (hstep : ∀ i < v.size, ∀ acc s acc1 s1, acc.size = v.size → (stepS acc i).run s = .ok (acc1, s1) →
       SLe s s1 ∧ acc1.size = v.size ∧
       ∀ e, Good e s1 → ∀ vC p0 : Array UInt64, vC.size = v.size → p0.size = v.size →
@@ -184,18 +157,15 @@ private theorem symArrayUpdateStep_ok {k : FKind}
     ∀ e, Good e ss' → ∀ vC : Array UInt64, vC.size = v.size →
       (∀ i < v.size, Int.u64 (v[i]!.val e.V k.bits) = vC[i]!) →
       let res := (List.range v.size).foldl (stepC vC) (vC, false)
-      res.1.size = v.size ∧ res.2 = false ∧
-      ∀ i < v.size, Int.u64 (v'[i]!.val e.V k.bits) = res.1[i]! := by
+      res.1.size = v.size ∧ res.2 = false ∧ ∀ i < v.size, Int.u64 (v'[i]!.val e.V k.bits) = res.1[i]! := by
   have hsim := sm_foldlM_sim_pure (List.range v.size)
     (Valid := fun e (vC : Array UInt64) => vC.size = v.size ∧ ∀ i < v.size, Int.u64 (v[i]!.val e.V k.bits) = vC[i]!)
-    (Shape := fun acc : Array Arg => acc.size = v.size)
-    (fC := stepC)
+    (Shape := fun acc : Array Arg => acc.size = v.size) (fC := stepC)
     (Rel := fun _ e _ accS p => p.1.size = v.size ∧ p.2 = false ∧ ∀ i < v.size, Int.u64 (accS[i]!.val e.V k.bits) = p.1[i]!)
     rfl h fun xs i _ acc s acc1 s1 hxs hsz hst => by
       have hi_lt : i < v.size := by have hlen := congrArg List.length hxs; simp at hlen; have := range_elem hxs; omega
       obtain ⟨hle, hsz1, hst1⟩ := hstep i hi_lt acc s acc1 s1 hsz hst
-      refine ⟨hle, hsz1, fun e vC hge ⟨hvSz, hvEq⟩ ⟨p0, ap⟩ ⟨hpSz, hap, hpEq⟩ => ?_⟩
-      subst hap; exact hst1 e hge vC p0 hvSz hpSz hvEq hpEq
+      exact ⟨hle, hsz1, fun e vC hge ⟨hvSz, hvEq⟩ ⟨p0, ap⟩ ⟨hpSz, hap, hpEq⟩ => by subst hap; exact hst1 e hge vC p0 hvSz hpSz hvEq hpEq⟩
   exact ⟨hsim.1, hsim.2.1, fun e hge vC hvSz hvEq => hsim.2.2 e vC hge ⟨hvSz, hvEq⟩ (vC, false) ⟨hvSz, rfl, hvEq⟩⟩
 
 private theorem array_set!_agree {k : FKind} {V : Nat → PBV} {n i : Nat} (hi : i < n)
@@ -207,29 +177,19 @@ private theorem array_set!_agree {k : FKind} {V : Nat → PBV} {n i : Nat} (hi :
   · subst hji; rw [ProofUtil.array_getElem!_set!_self (by omega), ProofUtil.array_getElem!_set!_self (by omega)]; exact hr
   · rw [ProofUtil.array_getElem!_set!_ne _ hji, ProofUtil.array_getElem!_set!_ne _ hji]; exact heq j hj
 
-private theorem symSklanskyStep_ok {k : FKind} {gs : Arg → Arg → SM Arg}
-    {gc : UInt64 → UInt64 → Float.FRes}
-    (hgc_ap : ∀ x y, (gc x y).approx = false)
-    (hg : ∀ a b ss r ss', (gs a b).run ss = .ok (r, ss') → SLe ss ss' ∧
-      ∀ e, Good e ss' → Int.u64 (r.val e.V k.bits) =
-        (gc (Int.u64 (a.val e.V k.bits)) (Int.u64 (b.val e.V k.bits))).bits)
-    {d : Nat} {v v' : Array Arg} {ss ss' : SS}
-    (h : (symSklanskyStep gs d v).run ss = .ok (v', ss')) :
+private theorem symSklanskyStep_ok {k : FKind} {gs : Arg → Arg → SM Arg} {gc : UInt64 → UInt64 → Float.FRes}
+    (hgc_ap : ∀ x y, (gc x y).approx = false) (hg : SymFopSim k gs gc)
+    {d : Nat} {v v' : Array Arg} {ss ss' : SS} (h : (symSklanskyStep gs d v).run ss = .ok (v', ss')) :
     SLe ss ss' ∧ v'.size = v.size ∧
     ∀ e, Good e ss' → ∀ vC : Array UInt64, vC.size = v.size →
       (∀ i < v.size, Int.u64 (v[i]!.val e.V k.bits) = vC[i]!) →
       let res := (List.range v.size).foldl (fun (p : Array UInt64 × Bool) i =>
-        if (i / d) % 2 == 1 then
-          let r := gc p.1[i / (2 * d) * (2 * d) + d - 1]! p.1[i]!
-          (p.1.set! i r.bits, p.2 || r.approx)
+        if (i / d) % 2 == 1 then let r := gc p.1[i / (2 * d) * (2 * d) + d - 1]! p.1[i]!; (p.1.set! i r.bits, p.2 || r.approx)
         else p) (vC, false)
-      res.1.size = v.size ∧ res.2 = false ∧
-      ∀ i < v.size, Int.u64 (v'[i]!.val e.V k.bits) = res.1[i]! := by
+      res.1.size = v.size ∧ res.2 = false ∧ ∀ i < v.size, Int.u64 (v'[i]!.val e.V k.bits) = res.1[i]! := by
   unfold symSklanskyStep at h
   exact symArrayUpdateStep_ok (k := k)
-    (stepC := fun _ p i => if (i / d) % 2 == 1 then
-      let r := gc p.1[i / (2 * d) * (2 * d) + d - 1]! p.1[i]!
-      (p.1.set! i r.bits, p.2 || r.approx) else p)
+    (stepC := fun _ p i => if (i / d) % 2 == 1 then let r := gc p.1[i / (2 * d) * (2 * d) + d - 1]! p.1[i]!; (p.1.set! i r.bits, p.2 || r.approx) else p)
     (fun i hi acc s acc1 s1 hsz hst => by
       by_cases hodd : ((i / d) % 2 == 1) = true
       · simp only [hodd, ↓reduceIte] at hst
@@ -239,36 +199,25 @@ private theorem symSklanskyStep_ok {k : FKind} {gs : Arg → Arg → SM Arg}
         simp only [hodd, ↓reduceIte, Array.size_set!, hp0, hgc_ap, Bool.or_false, true_and]
         have hidx_lt : i / (2 * d) * (2 * d) + d - 1 < v.size := by
           have hd0 : 0 < d := by cases d with | zero => simp at hodd | succ _ => omega
-          have hdiv : i / d = 2 * (i / (2 * d)) + (i / d) % 2 := by
-            have hdm := (Nat.div_add_mod (i / d) 2).symm
-            rwa [Nat.div_div_eq_div_mul, Nat.mul_comm d 2] at hdm
-          have hrem : (i / d) % 2 = 1 := beq_iff_eq.mp hodd
+          have hdiv : i / d = 2 * (i / (2 * d)) + (i / d) % 2 := by have hdm := (Nat.div_add_mod (i / d) 2).symm; rwa [Nat.div_div_eq_div_mul, Nat.mul_comm d 2] at hdm
           have hle_i : i / d * d ≤ i := Nat.div_mul_le_self i d
-          rw [hdiv, hrem, Nat.add_mul, Nat.one_mul, Nat.mul_comm 2, Nat.mul_assoc] at hle_i; omega
+          rw [hdiv, beq_iff_eq.mp hodd, Nat.add_mul, Nat.one_mul, Nat.mul_comm 2, Nat.mul_assoc] at hle_i; omega
         exact array_set!_agree hi hsz hp0 hp0Eq (by rw [hvr e hge, hp0Eq _ hidx_lt, hp0Eq i hi])
-      · have hf : ((i / d) % 2 == 1) = false := Bool.eq_false_iff.mpr hodd
+      · have hf := Bool.eq_false_iff.mpr hodd
         simp only [hf, Bool.false_eq_true, ↓reduceIte] at hst; obtain ⟨rfl, rfl⟩ := sm_pure_ok hst
         exact ⟨SLe.refl _, hsz, fun _ _ _ _ _ hp0 _ hp0Eq => by simp only [hf, Bool.false_eq_true, ↓reduceIte]; exact ⟨hp0, trivial, hp0Eq⟩⟩) h
 
-private theorem symButterflyStep_ok {k : FKind} {gs : Arg → Arg → SM Arg}
-    {gc : UInt64 → UInt64 → Float.FRes}
-    (hgc_ap : ∀ x y, (gc x y).approx = false)
-    (hg : ∀ a b ss r ss', (gs a b).run ss = .ok (r, ss') → SLe ss ss' ∧
-      ∀ e, Good e ss' → Int.u64 (r.val e.V k.bits) =
-        (gc (Int.u64 (a.val e.V k.bits)) (Int.u64 (b.val e.V k.bits))).bits)
-    {d : Nat} {v w' : Array Arg} {ss ss' : SS}
-    (hpow : ∃ m, v.size = 2 ^ m) (hd : d < v.size)
+private theorem symButterflyStep_ok {k : FKind} {gs : Arg → Arg → SM Arg} {gc : UInt64 → UInt64 → Float.FRes}
+    (hgc_ap : ∀ x y, (gc x y).approx = false) (hg : SymFopSim k gs gc)
+    {d : Nat} {v w' : Array Arg} {ss ss' : SS} (hpow : ∃ m, v.size = 2 ^ m) (hd : d < v.size)
     (h : (symButterflyStep gs d v).run ss = .ok (w', ss')) :
     SLe ss ss' ∧ w'.size = v.size ∧
     ∀ e, Good e ss' → ∀ vC : Array UInt64, vC.size = v.size →
       (∀ i < v.size, Int.u64 (v[i]!.val e.V k.bits) = vC[i]!) →
       let res := (List.range v.size).foldl (fun (p : Array UInt64 × Bool) i =>
-        let r := gc vC[i]! vC[i ^^^ d]!
-        (p.1.set! i r.bits, p.2 || r.approx)) (vC, false)
-      res.1.size = v.size ∧ res.2 = false ∧
-      ∀ i < v.size, Int.u64 (w'[i]!.val e.V k.bits) = res.1[i]! := by
-  obtain ⟨m, hm⟩ := hpow
-  unfold symButterflyStep at h
+        let r := gc vC[i]! vC[i ^^^ d]!; (p.1.set! i r.bits, p.2 || r.approx)) (vC, false)
+      res.1.size = v.size ∧ res.2 = false ∧ ∀ i < v.size, Int.u64 (w'[i]!.val e.V k.bits) = res.1[i]! := by
+  obtain ⟨m, hm⟩ := hpow; unfold symButterflyStep at h
   exact symArrayUpdateStep_ok (k := k)
     (stepC := fun vC p i => let r := gc vC[i]! vC[i ^^^ d]!; (p.1.set! i r.bits, p.2 || r.approx))
     (fun i hi acc s acc1 s1 hsz hst => by
@@ -281,8 +230,7 @@ private theorem symButterflyStep_ok {k : FKind} {gs : Arg → Arg → SM Arg}
 
 /-- Parametric simulation for `symDoubleLoop` (shared by Sklansky and butterfly). -/
 private theorem symDoubleLoop_ok {k : FKind} {P : Array Arg → Prop}
-    {stepS : Nat → Array Arg → SM (Array Arg)}
-    {stepC : Nat → Nat → (Array UInt64 × Bool) → Array UInt64 × Bool}
+    {stepS : Nat → Array Arg → SM (Array Arg)} {stepC : Nat → Nat → (Array UInt64 × Bool) → Array UInt64 × Bool}
     (hstep : ∀ d v v' ss ss', P v → d < v.size → (stepS d v).run ss = .ok (v', ss') →
       SLe ss ss' ∧ v'.size = v.size ∧ P v' ∧
       ∀ e, Good e ss' → ∀ vC : Array UInt64, vC.size = v.size →
@@ -296,11 +244,8 @@ private theorem symDoubleLoop_ok {k : FKind} {P : Array Arg → Prop}
         (∀ i < v.size, Int.u64 (v[i]!.val e.V k.bits) = vC[i]!) →
         let res := (forIn (m := Id) (List.range' 0 fuel 1) (vC, false, d) fun _ p =>
           if p.2.2 ≥ v.size then (pure (.done p) : Id _)
-          else
-            let p' := stepC v.size p.2.2 (p.1, p.2.1)
-            (pure (.yield (p'.1, p'.2, 2 * p.2.2)) : Id _)).run
-        res.1.size = v.size ∧ res.2.1 = false ∧
-        ∀ i < v.size, Int.u64 (r[i]!.val e.V k.bits) = res.1[i]!
+          else let p' := stepC v.size p.2.2 (p.1, p.2.1); (pure (.yield (p'.1, p'.2, 2 * p.2.2)) : Id _)).run
+        res.1.size = v.size ∧ res.2.1 = false ∧ ∀ i < v.size, Int.u64 (r[i]!.val e.V k.bits) = res.1[i]!
   | 0, _, v, r, ss, ss', _, h => by
     unfold symDoubleLoop at h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h
     exact ⟨SLe.refl _, rfl, fun _ _ _ hvSz hvEq => ⟨hvSz, rfl, hvEq⟩⟩
@@ -308,9 +253,7 @@ private theorem symDoubleLoop_ok {k : FKind} {P : Array Arg → Prop}
     unfold symDoubleLoop at h
     by_cases hge : d ≥ v.size
     · simp only [hge, ↓reduceIte] at h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h
-      refine ⟨SLe.refl _, rfl, fun _ _ vC hvSz hvEq => ?_⟩
-      simp only [List.range'_succ, List.forIn_cons, hge, ↓reduceIte, pure, Id.run]
-      exact ⟨hvSz, rfl, hvEq⟩
+      exact ⟨SLe.refl _, rfl, fun _ _ vC hvSz hvEq => by simp only [List.range'_succ, List.forIn_cons, hge, ↓reduceIte, pure, Id.run]; exact ⟨hvSz, rfl, hvEq⟩⟩
     · simp only [hge, ↓reduceIte] at h
       obtain ⟨v1, s1, h1, h2⟩ := sm_bind_ok h
       obtain ⟨le1, hsz1, hP1, hst1⟩ := hstep d v v1 ss s1 hP (by omega) h1
@@ -330,79 +273,54 @@ private theorem symDoubleLoop_ok {k : FKind} {P : Array Arg → Prop}
       rw [hsh]; rw [hsz1] at h2res; exact h2res
 
 private theorem forIn_nested_range_eq_foldl (n : Nat)
-    (innerStep : Array UInt64 → Nat → (Array UInt64 × Bool) → Nat → Array UInt64 × Bool)
-    (v0 : Array UInt64) :
+    (innerStep : Array UInt64 → Nat → (Array UInt64 × Bool) → Nat → Array UInt64 × Bool) (v0 : Array UInt64) :
     (forIn (m := Id) [0:n] (v0, false, 1) fun _ p =>
       if p.2.2 ≥ n then (pure (.done (p.1, p.2.1, p.2.2)) : Id _)
-      else do
-        let q ← forIn [0:n] (p.1, p.2.1) fun i q => pure (.yield (innerStep p.1 p.2.2 q i))
-        pure (.yield (q.1, q.2, 2 * p.2.2))) =
+      else do let q ← forIn [0:n] (p.1, p.2.1) fun i q => pure (.yield (innerStep p.1 p.2.2 q i)); pure (.yield (q.1, q.2, 2 * p.2.2))) =
     (forIn (m := Id) (List.range' 0 n 1) (v0, false, 1) fun _ p =>
       if p.2.2 ≥ n then (pure (.done p) : Id _)
-      else
-        let p' := (List.range n).foldl (innerStep p.1 p.2.2) (p.1, p.2.1)
-        (pure (.yield (p'.1, p'.2, 2 * p.2.2)) : Id _)) := by
+      else let p' := (List.range n).foldl (innerStep p.1 p.2.2) (p.1, p.2.1); (pure (.yield (p'.1, p'.2, 2 * p.2.2)) : Id _)) := by
   rw [Std.Legacy.Range.forIn_eq_forIn_range']
   simp only [Std.Legacy.Range.size, Nat.sub_zero, Nat.add_sub_cancel, Nat.div_one]
   suffices ∀ (l : List Nat) (st : Array UInt64 × Bool × Nat),
       (forIn (m := Id) l st fun _ p =>
         if p.2.2 ≥ n then (pure (.done (p.1, p.2.1, p.2.2)) : Id _)
-        else do
-          let q ← forIn [0:n] (p.1, p.2.1) fun i q => pure (.yield (innerStep p.1 p.2.2 q i))
-          pure (.yield (q.1, q.2, 2 * p.2.2))) =
+        else do let q ← forIn [0:n] (p.1, p.2.1) fun i q => pure (.yield (innerStep p.1 p.2.2 q i)); pure (.yield (q.1, q.2, 2 * p.2.2))) =
       (forIn (m := Id) l st fun _ p =>
         if p.2.2 ≥ n then (pure (.done p) : Id _)
-        else
-          let p' := (List.range n).foldl (innerStep p.1 p.2.2) (p.1, p.2.1)
-          (pure (.yield (p'.1, p'.2, 2 * p.2.2)) : Id _)) from this _ _
+        else let p' := (List.range n).foldl (innerStep p.1 p.2.2) (p.1, p.2.1); (pure (.yield (p'.1, p'.2, 2 * p.2.2)) : Id _)) from this _ _
   intro l; induction l with
   | nil => intro _; rfl
   | cons _ l ih =>
-    intro st; simp only [List.forIn_cons]
-    split; · rfl
+    intro st; simp only [List.forIn_cons]; split
+    · rfl
     · have hi := forIn_range'_id n (fun i q => innerStep st.1 st.2.2 q i) (st.1, st.2.1)
       change (do let q ← forIn (m := Id) [0:n] (st.1, st.2.1) fun i q =>
         (pure (ForInStep.yield (innerStep st.1 st.2.2 q i)) : Id _); (pure (ForInStep.yield (q.1, q.2, 2 * st.2.2)) : Id _)) >>= _ = _
       rw [show (forIn (m := Id) [0:n] (st.1, st.2.1) fun i q =>
-        (pure (ForInStep.yield (innerStep st.1 st.2.2 q i)) : Id _)) =
-        (List.range n).foldl (innerStep st.1 st.2.2) (st.1, st.2.1) from hi]
+        (pure (ForInStep.yield (innerStep st.1 st.2.2 q i)) : Id _)) = (List.range n).foldl (innerStep st.1 st.2.2) (st.1, st.2.1) from hi]
       exact ih _
 
-private theorem forIn_range_swap_id {α β : Type} (n : Nat) (f : α × β → Nat → α × β)
-    (a0 : α) (b0 : β) :
-    (forIn (m := Id) [0:n] (b0, a0) fun i q =>
-      let r := f (q.2, q.1) i; (pure (.yield (r.2, r.1)) : Id _)).run =
-    let r := (forIn (m := Id) [0:n] (a0, b0) fun i q => (pure (.yield (f q i)) : Id _)).run
-    (r.2, r.1) := by
-  rw [forIn_range'_id n (fun i q => let r := f (q.2, q.1) i; (r.2, r.1)) (b0, a0),
-    forIn_range'_id n (fun i q => f q i) (a0, b0)]
-  suffices ∀ (l : List Nat) (st : α × β),
-      l.foldl (fun q i => let r := f (q.2, q.1) i; (r.2, r.1)) (st.2, st.1) =
-      let r := l.foldl f st; (r.2, r.1) from this _ (a0, b0)
+private theorem forIn_range_swap_id {α β : Type} (n : Nat) (f : α × β → Nat → α × β) (a0 : α) (b0 : β) :
+    (forIn (m := Id) [0:n] (b0, a0) fun i q => let r := f (q.2, q.1) i; (pure (.yield (r.2, r.1)) : Id _)).run =
+    let r := (forIn (m := Id) [0:n] (a0, b0) fun i q => (pure (.yield (f q i)) : Id _)).run; (r.2, r.1) := by
+  rw [forIn_range'_id n (fun i q => let r := f (q.2, q.1) i; (r.2, r.1)) (b0, a0), forIn_range'_id n (fun i q => f q i) (a0, b0)]
+  suffices ∀ (l : List Nat) (st : α × β), l.foldl (fun q i => let r := f (q.2, q.1) i; (r.2, r.1)) (st.2, st.1) = let r := l.foldl f st; (r.2, r.1) from this _ (a0, b0)
   intro l; induction l with | nil => intro _; rfl | cons x l ih => intro st; exact ih (f st x)
 
-private theorem symSklansky_ok {k : FKind} {gs : Arg → Arg → SM Arg}
-    {gc : UInt64 → UInt64 → Float.FRes}
-    (hgc_ap : ∀ x y, (gc x y).approx = false)
-    (hg : ∀ a b ss r ss', (gs a b).run ss = .ok (r, ss') → SLe ss ss' ∧
-      ∀ e, Good e ss' → Int.u64 (r.val e.V k.bits) =
-        (gc (Int.u64 (a.val e.V k.bits)) (Int.u64 (b.val e.V k.bits))).bits)
-    {xs xs' : Array Arg} {ss ss' : SS}
-    (h : (symSklansky gs xs).run ss = .ok (xs', ss')) :
+private theorem symSklansky_ok {k : FKind} {gs : Arg → Arg → SM Arg} {gc : UInt64 → UInt64 → Float.FRes}
+    (hgc_ap : ∀ x y, (gc x y).approx = false) (hg : SymFopSim k gs gc)
+    {xs xs' : Array Arg} {ss ss' : SS} (h : (symSklansky gs xs).run ss = .ok (xs', ss')) :
     SLe ss ss' ∧ xs'.size = xs.size ∧
     ∀ e, Good e ss' → ∀ xsC : Array UInt64, xsC.size = xs.size →
       (∀ i < xs.size, Int.u64 (xs[i]!.val e.V k.bits) = xsC[i]!) →
       (sklansky gc xsC).1.size = xs.size ∧ (sklansky gc xsC).2 = false ∧
       ∀ i < xs.size, Int.u64 (xs'[i]!.val e.V k.bits) = (sklansky gc xsC).1[i]! := by
   let inner (_ : Array UInt64) (d : Nat) (q : Array UInt64 × Bool) (i : Nat) : Array UInt64 × Bool :=
-    if (i / d) % 2 == 1 then
-      let r := gc q.1[i / (2 * d) * (2 * d) + d - 1]! q.1[i]!
-      (q.1.set! i r.bits, q.2 || r.approx)
-    else q
+    if (i / d) % 2 == 1 then let r := gc q.1[i / (2 * d) * (2 * d) + d - 1]! q.1[i]!; (q.1.set! i r.bits, q.2 || r.approx) else q
   obtain ⟨hle, hsz', hloop⟩ := symDoubleLoop_ok (k := k) (P := fun v => v.size = xs.size)
     (stepS := symSklanskyStep gs) (stepC := fun n d q => (List.range n).foldl (inner q.1 d) q)
-    (fun d v v' ss ss' hPv _ h1 => by
-      obtain ⟨hle, hsz, hst⟩ := symSklanskyStep_ok hgc_ap hg h1; exact ⟨hle, hsz, hsz.trans hPv, hst⟩)
+    (fun _ _ _ _ _ hPv _ h1 => let ⟨hle, hsz, hst⟩ := symSklanskyStep_ok hgc_ap hg h1; ⟨hle, hsz, hsz.trans hPv, hst⟩)
     xs.size 1 xs xs' ss ss' rfl h
   refine ⟨hle, hsz', fun e hge xsC hvSz hvEq => ?_⟩
   have hsk : sklansky gc xsC =
@@ -415,43 +333,32 @@ private theorem symSklansky_ok {k : FKind} {gs : Arg → Arg → SM Arg}
         if p.2.2 ≥ xs.size then (pure (.done (p.1, p.2.1, p.2.2)) : Id _)
         else do
           let q ← forIn [0:xs.size] (p.1, p.2.1) fun i q =>
-            if (i / p.2.2) % 2 == 1 then
-              let r := gc q.1[i / (2 * p.2.2) * (2 * p.2.2) + p.2.2 - 1]! q.1[i]!
-              pure (.yield (q.1.set! i r.bits, q.2 || r.approx))
+            if (i / p.2.2) % 2 == 1 then let r := gc q.1[i / (2 * p.2.2) * (2 * p.2.2) + p.2.2 - 1]! q.1[i]!; pure (.yield (q.1.set! i r.bits, q.2 || r.approx))
             else pure (.yield q)
           pure (.yield (q.1, q.2, 2 * p.2.2))) =
       (forIn (m := Id) [0:xs.size] (xsC, false, 1) fun _ p =>
         if p.2.2 ≥ xs.size then (pure (.done (p.1, p.2.1, p.2.2)) : Id _)
-        else do
-          let q ← forIn [0:xs.size] (p.1, p.2.1) fun i q => pure (.yield (inner p.1 p.2.2 q i))
-          pure (.yield (q.1, q.2, 2 * p.2.2))) := by
-      congr 1; funext _ p; split; · rfl
+        else do let q ← forIn [0:xs.size] (p.1, p.2.1) fun i q => pure (.yield (inner p.1 p.2.2 q i)); pure (.yield (q.1, q.2, 2 * p.2.2))) := by
+      congr 1; funext _ p; split
+      · rfl
       · congr 1; congr 1; funext i q; dsimp only [inner]; split <;> rfl
     exact congrArg (fun r => (r.1, r.2.1)) (hcongr.trans (forIn_nested_range_eq_foldl xs.size inner xsC))
   rw [hsk]; exact hloop e hge xsC hvSz hvEq
 
-private theorem symButterfly_ok {k : FKind} {gs : Arg → Arg → SM Arg}
-    {gc : UInt64 → UInt64 → Float.FRes}
-    (hgc_ap : ∀ x y, (gc x y).approx = false)
-    (hg : ∀ a b ss r ss', (gs a b).run ss = .ok (r, ss') → SLe ss ss' ∧
-      ∀ e, Good e ss' → Int.u64 (r.val e.V k.bits) =
-        (gc (Int.u64 (a.val e.V k.bits)) (Int.u64 (b.val e.V k.bits))).bits)
+private theorem symButterfly_ok {k : FKind} {gs : Arg → Arg → SM Arg} {gc : UInt64 → UInt64 → Float.FRes}
+    (hgc_ap : ∀ x y, (gc x y).approx = false) (hg : SymFopSim k gs gc)
     {xs : Array Arg} (hpow : ∃ m, xs.size = 2 ^ m) {r : Arg} {ss ss' : SS}
     (h : (symButterfly gs xs).run ss = .ok (r, ss')) :
-    SLe ss ss' ∧
-    ∀ e, Good e ss' → ∀ xsC : Array UInt64, xsC.size = xs.size →
+    SLe ss ss' ∧ ∀ e, Good e ss' → ∀ xsC : Array UInt64, xsC.size = xs.size →
       (∀ i < xs.size, Int.u64 (xs[i]!.val e.V k.bits) = xsC[i]!) →
       (butterfly gc xsC).2 = false ∧ Int.u64 (r.val e.V k.bits) = (butterfly gc xsC).1 := by
   unfold symButterfly at h
   obtain ⟨v', _, hloopRun, hpu⟩ := sm_bind_ok h; obtain ⟨rfl, rfl⟩ := sm_pure_ok hpu
   let inner (v0 : Array UInt64) (d : Nat) (q : Array UInt64 × Bool) (i : Nat) : Array UInt64 × Bool :=
-    let r := gc v0[i]! v0[i ^^^ d]!
-    (q.1.set! i r.bits, q.2 || r.approx)
+    let r := gc v0[i]! v0[i ^^^ d]!; (q.1.set! i r.bits, q.2 || r.approx)
   obtain ⟨hle, _, hloop⟩ := symDoubleLoop_ok (k := k) (P := fun v => ∃ m, v.size = 2 ^ m)
     (stepS := symButterflyStep gs) (stepC := fun n d q => (List.range n).foldl (inner q.1 d) q)
-    (fun d v v' ss ss' hPv hd h1 => by
-      obtain ⟨hle, hsz, hst⟩ := symButterflyStep_ok hgc_ap hg hPv hd h1
-      exact ⟨hle, hsz, by obtain ⟨m, hm⟩ := hPv; exact ⟨m, by omega⟩, hst⟩)
+    (fun _ _ _ _ _ hPv hd h1 => let ⟨hle, hsz, hst⟩ := symButterflyStep_ok hgc_ap hg hPv hd h1; ⟨hle, hsz, by obtain ⟨m, hm⟩ := hPv; exact ⟨m, by omega⟩, hst⟩)
     xs.size 1 xs v' ss ss' hpow hloopRun
   refine ⟨hle, fun e hge xsC hvSz hvEq => ?_⟩
   have hl := hloop e hge xsC hvSz hvEq
@@ -464,41 +371,36 @@ private theorem symButterfly_ok {k : FKind} {gs : Arg → Arg → SM Arg}
     have hcongr : (forIn (m := Id) [0:xs.size] (xsC, false, 1) fun _ p =>
         if p.2.2 ≥ xs.size then (pure (.done (p.1, p.2.1, p.2.2)) : Id _)
         else do
-          let q ← forIn [0:xs.size] (p.2.1, p.1) fun i q =>
-            let r := gc p.1[i]! p.1[i ^^^ p.2.2]!
-            pure (.yield (q.1 || r.approx, q.2.set! i r.bits))
+          let q ← forIn [0:xs.size] (p.2.1, p.1) fun i q => let r := gc p.1[i]! p.1[i ^^^ p.2.2]!; pure (.yield (q.1 || r.approx, q.2.set! i r.bits))
           pure (.yield (q.2, q.1, 2 * p.2.2))) =
       (forIn (m := Id) [0:xs.size] (xsC, false, 1) fun _ p =>
         if p.2.2 ≥ xs.size then (pure (.done (p.1, p.2.1, p.2.2)) : Id _)
-        else do
-          let q ← forIn [0:xs.size] (p.1, p.2.1) fun i q => pure (.yield (inner p.1 p.2.2 q i))
-          pure (.yield (q.1, q.2, 2 * p.2.2))) := by
-      congr 1; funext _ p; split; · rfl
+        else do let q ← forIn [0:xs.size] (p.1, p.2.1) fun i q => pure (.yield (inner p.1 p.2.2 q i)); pure (.yield (q.1, q.2, 2 * p.2.2))) := by
+      congr 1; funext _ p; split
+      · rfl
       · have hsw := forIn_range_swap_id xs.size (inner p.1 p.2.2) p.1 p.2.1
         change (let q := (forIn (m := Id) [0:xs.size] (p.2.1, p.1) fun i q =>
           let r := gc p.1[i]! p.1[i ^^^ p.2.2]!; pure (ForInStep.yield (q.1 || r.approx, q.2.set! i r.bits))).run
           (pure (ForInStep.yield (q.2, q.1, 2 * p.2.2)) : Id _)) = _
         rw [hsw]; rfl
     exact congrArg (fun r => (r.1[0]!, r.2.1)) (hcongr.trans (forIn_nested_range_eq_foldl xs.size inner xsC))
-  obtain ⟨m, hm⟩ := hpow
-  rw [hbt]; exact ⟨hl.2.1, hl.2.2 0 (by rw [hm]; exact Nat.two_pow_pos m)⟩
+  obtain ⟨m, hm⟩ := hpow; rw [hbt]; exact ⟨hl.2.1, hl.2.2 0 (by rw [hm]; exact Nat.two_pow_pos m)⟩
+
+private abbrev FloatColPost (op : RedOp) (k : FKind) (ftz : Bool) (scan : Option Bool)
+    (xs rs : Array Arg) (ss ss' : SS) : Prop :=
+  k ≠ .double ∧ SLe ss ss' ∧ rs.size = xs.size ∧
+  ∀ e, Good e ss' → ∀ xsC : Array UInt64, xsC.size = xs.size →
+    (∀ i < xs.size, Int.u64 (xs[i]!.val e.V k.bits) = xsC[i]!) →
+    ∃ rsC : Array UInt64, floatCol op k ftz scan xsC = .ok (rsC, false) ∧
+      rsC.size = xs.size ∧ ∀ i < xs.size, Int.u64 (rs[i]!.val e.V k.bits) = rsC[i]!
 
 private theorem symFloatCol_minmax_ok {op : RedOp} {k : FKind} {ftz : Bool}
-    {gs : Arg → Arg → SM Arg} {gc : UInt64 → UInt64 → Float.FRes} {idn : UInt64}
-    {xs rs : Array Arg} {ss ss' : SS}
+    {gs : Arg → Arg → SM Arg} {gc : UInt64 → UInt64 → Float.FRes} {idn : UInt64} {xs rs : Array Arg} {ss ss' : SS}
     (hk : k ≠ .double) (hkd : (k == .double) = false) (hk64 : k.bits ≤ 64)
     (hidn_lt : idn.toNat < 2 ^ k.bits) (hfopC : fop op k ftz = some (gc, idn))
-    (hop : op = .min ∨ op = .max)
-    (hgs : ∀ a b ss r ss', (gs a b).run ss = .ok (r, ss') → SLe ss ss' ∧
-      ∀ e, Good e ss' → Int.u64 (r.val e.V k.bits) =
-        (gc (Int.u64 (a.val e.V k.bits)) (Int.u64 (b.val e.V k.bits))).bits)
+    (hop : op = .min ∨ op = .max) (hgs : SymFopSim k gs gc)
     (h : (do let r ← xs.toList.foldlM gs (.imm idn.toNat); pure (Array.replicate xs.size r)).run ss = .ok (rs, ss')) :
-    k ≠ .double ∧ SLe ss ss' ∧ rs.size = xs.size ∧
-    ∀ e, Good e ss' → ∀ xsC : Array UInt64, xsC.size = xs.size →
-      (∀ i < xs.size, Int.u64 (xs[i]!.val e.V k.bits) = xsC[i]!) →
-      ∃ rsC : Array UInt64, floatCol op k ftz none xsC = .ok (rsC, false) ∧
-        rsC.size = xs.size ∧
-        ∀ i < xs.size, Int.u64 (rs[i]!.val e.V k.bits) = rsC[i]! := by
+    FloatColPost op k ftz none xs rs ss ss' := by
   obtain ⟨r, _, h1, h2⟩ := sm_bind_ok h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h2
   obtain ⟨hle, hres⟩ := sm_foldlM_ok xs.toList
     (fun done acc s => ∀ e, Good e s → ∀ xsC : Array UInt64, xsC.size = xs.size →
@@ -509,13 +411,10 @@ private theorem symFloatCol_minmax_ok {op : RedOp} {k : FKind} {ftz : Bool}
       refine ⟨hle, fun e hge xsC hvSz hvEq => ?_⟩
       obtain ⟨hlen, hx_eq, htake⟩ := list_foldl_take_step hdone (by simpa using hvSz)
       have hlen' : done.length < xs.size := by simpa using hlen
-      have hx' : x = xs[done.length]! := by
-        rw [hx_eq, getElem!_pos xs.toList done.length hlen, getElem!_pos xs done.length hlen']; rfl
+      have hx' : x = xs[done.length]! := by rw [hx_eq, getElem!_pos xs.toList done.length hlen, getElem!_pos xs done.length hlen']; rfl
       simp only [List.length_append, List.length_cons, List.length_nil]
-      rw [htake, List.foldl_append, List.foldl_cons, List.foldl_nil, hvr e hge,
-        hinv e (hge.mono hle) xsC hvSz hvEq, hx', hvEq done.length hlen'])
-    xs.toList [] (.imm idn.toNat) ss r ss' rfl
-    (fun e _ _ _ _ => u64_of_imm_lt hk64 idn hidn_lt e.V) h1
+      rw [htake, List.foldl_append, List.foldl_cons, List.foldl_nil, hvr e hge, hinv e (hge.mono hle) xsC hvSz hvEq, hx', hvEq done.length hlen'])
+    xs.toList [] (.imm idn.toNat) ss r ss' rfl (fun e _ _ _ _ => u64_of_imm_lt hk64 idn hidn_lt e.V) h1
   refine ⟨hk, hle, by simp, fun e hge xsC hvSz hvEq =>
     ⟨Array.replicate xsC.size (xsC.foldl (fun a b => (gc a b).bits) idn), ?_, by simp [hvSz], fun i hi => ?_⟩⟩
   · rcases hop with rfl | rfl <;> (unfold floatCol; simp only [hfopC, hkd, Bool.false_and]; rfl)
@@ -528,37 +427,21 @@ private theorem symFloatCol_butterfly_ok {op : RedOp} {k : FKind} {ftz : Bool}
     {gs : Arg → Arg → SM Arg} {gc : UInt64 → UInt64 → Float.FRes} {idn : UInt64}
     {xs rs : Array Arg} (hpow : ∃ m, xs.size = 2 ^ m) {ss ss' : SS}
     (hk : k ≠ .double) (hfopC : fop op k ftz = some (gc, idn))
-    (hgc_ap : ∀ x y, (gc x y).approx = false) (hop : op ≠ .min ∧ op ≠ .max)
-    (hgs : ∀ a b ss r ss', (gs a b).run ss = .ok (r, ss') → SLe ss ss' ∧
-      ∀ e, Good e ss' → Int.u64 (r.val e.V k.bits) =
-        (gc (Int.u64 (a.val e.V k.bits)) (Int.u64 (b.val e.V k.bits))).bits)
+    (hgc_ap : ∀ x y, (gc x y).approx = false) (hop : op ≠ .min ∧ op ≠ .max) (hgs : SymFopSim k gs gc)
     (h : (do let r ← symButterfly gs xs; pure (Array.replicate xs.size r)).run ss = .ok (rs, ss')) :
-    k ≠ .double ∧ SLe ss ss' ∧ rs.size = xs.size ∧
-    ∀ e, Good e ss' → ∀ xsC : Array UInt64, xsC.size = xs.size →
-      (∀ i < xs.size, Int.u64 (xs[i]!.val e.V k.bits) = xsC[i]!) →
-      ∃ rsC : Array UInt64, floatCol op k ftz none xsC = .ok (rsC, false) ∧
-        rsC.size = xs.size ∧
-        ∀ i < xs.size, Int.u64 (rs[i]!.val e.V k.bits) = rsC[i]! := by
+    FloatColPost op k ftz none xs rs ss ss' := by
   obtain ⟨r, _, h1, h2⟩ := sm_bind_ok h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h2
   obtain ⟨hle, hbt⟩ := symButterfly_ok hgc_ap hgs hpow h1
   refine ⟨hk, hle, by simp, fun e hge xsC hvSz hvEq => ?_⟩
   obtain ⟨hap, hval⟩ := hbt e hge xsC hvSz hvEq
   refine ⟨Array.replicate xsC.size (butterfly gc xsC).1, ?_, by simp [hvSz], fun i hi => ?_⟩
-  · cases op with
-    | min => exact absurd rfl hop.1
-    | max => exact absurd rfl hop.2
-    | _ => unfold floatCol; simp only [hfopC, hap]; rfl
+  · cases op with | min => exact absurd rfl hop.1 | max => exact absurd rfl hop.2 | _ => unfold floatCol; simp only [hfopC, hap]; rfl
   · rw [getElem!_pos _ i (by simp; exact hi), getElem!_pos _ i (by simp [hvSz]; exact hi)]; simp [hval]
 
 private theorem symFloatCol_scan_ok {op : RedOp} {k : FKind} {ftz incl : Bool}
-    {gs : Arg → Arg → SM Arg} {gc : UInt64 → UInt64 → Float.FRes} {idn : UInt64}
-    {xs rs : Array Arg} {ss ss' : SS}
-    (hk : k ≠ .double) (hk64 : k.bits ≤ 64)
-    (hidn_lt : idn.toNat < 2 ^ k.bits) (hfopC : fop op k ftz = some (gc, idn))
-    (hgc_ap : ∀ x y, (gc x y).approx = false)
-    (hgs : ∀ a b ss r ss', (gs a b).run ss = .ok (r, ss') → SLe ss ss' ∧
-      ∀ e, Good e ss' → Int.u64 (r.val e.V k.bits) =
-        (gc (Int.u64 (a.val e.V k.bits)) (Int.u64 (b.val e.V k.bits))).bits)
+    {gs : Arg → Arg → SM Arg} {gc : UInt64 → UInt64 → Float.FRes} {idn : UInt64} {xs rs : Array Arg} {ss ss' : SS}
+    (hk : k ≠ .double) (hk64 : k.bits ≤ 64) (hidn_lt : idn.toNat < 2 ^ k.bits)
+    (hfopC : fop op k ftz = some (gc, idn)) (hgc_ap : ∀ x y, (gc x y).approx = false) (hgs : SymFopSim k gs gc)
     (h : (do
       let sk ← symSklansky gs xs
       let excl ← (List.range xs.size).mapM fun i =>
@@ -566,48 +449,38 @@ private theorem symFloatCol_scan_ok {op : RedOp} {k : FKind} {ftz incl : Bool}
         else if ftz && (k == .float || k == .bfloat) then opq (.fflush k) sk[i - 1]!
         else pure sk[i - 1]!
       if !incl then pure excl.toArray
-      else do
-        let rsL ← (List.range xs.size).mapM fun i => gs excl.toArray[i]! xs[i]!
-        pure rsL.toArray : SM (Array Arg)).run ss = .ok (rs, ss')) :
-    k ≠ .double ∧ SLe ss ss' ∧ rs.size = xs.size ∧
-    ∀ e, Good e ss' → ∀ xsC : Array UInt64, xsC.size = xs.size →
-      (∀ i < xs.size, Int.u64 (xs[i]!.val e.V k.bits) = xsC[i]!) →
-      ∃ rsC : Array UInt64, floatCol op k ftz (some incl) xsC = .ok (rsC, false) ∧
-        rsC.size = xs.size ∧
-        ∀ i < xs.size, Int.u64 (rs[i]!.val e.V k.bits) = rsC[i]! := by
-  obtain ⟨sk, s1, h1, h2⟩ := sm_bind_ok h
-  obtain ⟨excl, s2, h3, h4⟩ := sm_bind_ok h2
+      else do let rsL ← (List.range xs.size).mapM fun i => gs excl.toArray[i]! xs[i]!; pure rsL.toArray : SM (Array Arg)).run ss = .ok (rs, ss')) :
+    FloatColPost op k ftz (some incl) xs rs ss ss' := by
+  obtain ⟨sk, s1, h1, h2⟩ := sm_bind_ok h; obtain ⟨excl, s2, h3, h4⟩ := sm_bind_ok h2
   obtain ⟨le1, _, hsk⟩ := symSklansky_ok hgc_ap hgs h1
   let fz := ftz && (k == .float || k == .bfloat)
   let exclVal (xsC : Array UInt64) (i : Nat) : UInt64 :=
     if i == 0 then idn else let v := (sklansky gc xsC).1[i - 1]!; if fz then Float.flush k v else v
   obtain ⟨le2, hexclLen, hexcl⟩ := sm_mapM_ok h3
     (fun i a s => ∀ e, Good e s → ∀ xsC : Array UInt64, xsC.size = xs.size →
-      (∀ j < xs.size, Int.u64 (xs[j]!.val e.V k.bits) = xsC[j]!) →
-      Int.u64 (a.val e.V k.bits) = exclVal xsC i)
+      (∀ j < xs.size, Int.u64 (xs[j]!.val e.V k.bits) = xsC[j]!) → Int.u64 (a.val e.V k.bits) = exclVal xsC i)
     (fun _ _ _ _ hp hle e hge => hp e (hge.mono hle))
-    (fun i hi s0 a s' hle0 hm => by
+    (fun i hi _ a _ hle0 hm => by
       have hi_lt : i < xs.size := List.mem_range.mp hi
       by_cases hi0 : (i == 0) = true
       · simp only [hi0, ↓reduceIte] at hm; obtain ⟨rfl, rfl⟩ := sm_pure_ok hm
         exact ⟨SLe.refl _, fun e _ _ _ _ => by simp only [exclVal, hi0, ↓reduceIte]; exact u64_of_imm_lt hk64 idn hidn_lt e.V⟩
-      · have hi0f : (i == 0) = false := Bool.eq_false_iff.mpr hi0
+      · have hi0f := Bool.eq_false_iff.mpr hi0
         have hi_pos : 0 < i := by cases i with | zero => simp at hi0f | succ _ => omega
         simp only [hi0f, Bool.false_eq_true, ↓reduceIte] at hm
         by_cases hfz : fz = true
         · simp only [fz] at hfz; simp only [hfz, ↓reduceIte] at hm
           obtain ⟨hleF, hvalF⟩ := sm_opq_u64_ok (o := .fflush k) hk64 hk64 hk64 hk64 hm
           refine ⟨hleF, fun e hge xsC hvSz hvEq => ?_⟩
-          have hsk_res := hsk e (hge.mono (hle0.trans hleF)) xsC hvSz hvEq
           simp only [exclVal, hi0f, Bool.false_eq_true, ↓reduceIte, fz, hfz]
           have hvf := hvalF e hge; simp only [Opq.width, Opq.argWidth, Opq.eval] at hvf
-          rw [hvf, hsk_res.2.2 (i - 1) (by omega)]
-        · have hfzf : fz = false := Bool.eq_false_iff.mpr hfz
+          rw [hvf, (hsk e (hge.mono (hle0.trans hleF)) xsC hvSz hvEq).2.2 (i - 1) (by omega)]
+        · have hfzf := Bool.eq_false_iff.mpr hfz
           simp only [fz] at hfzf; simp only [hfzf, Bool.false_eq_true, ↓reduceIte] at hm
           obtain ⟨rfl, rfl⟩ := sm_pure_ok hm
-          refine ⟨SLe.refl _, fun e hge xsC hvSz hvEq => ?_⟩
-          simp only [exclVal, hi0f, Bool.false_eq_true, ↓reduceIte, fz, hfzf]
-          exact (hsk e (hge.mono hle0) xsC hvSz hvEq).2.2 (i - 1) (by omega))
+          exact ⟨SLe.refl _, fun e hge xsC hvSz hvEq => by
+            simp only [exclVal, hi0f, Bool.false_eq_true, ↓reduceIte, fz, hfzf]
+            exact (hsk e (hge.mono hle0) xsC hvSz hvEq).2.2 (i - 1) (by omega)⟩)
   have hexclSz : excl.toArray.size = xs.size := by simpa using hexclLen
   have hexcl_at : ∀ e, Good e s2 → ∀ xsC : Array UInt64, xsC.size = xs.size →
       (∀ j < xs.size, Int.u64 (xs[j]!.val e.V k.bits) = xsC[j]!) →
@@ -618,18 +491,17 @@ private theorem symFloatCol_scan_ok {op : RedOp} {k : FKind} {ftz incl : Bool}
   cases incl with
   | false =>
     simp only [Bool.not_false, ↓reduceIte] at h4; obtain ⟨rfl, rfl⟩ := sm_pure_ok h4
-    refine ⟨hk, le1.trans le2, hexclSz, fun e hge xsC hvSz hvEq =>
-      ⟨(Array.range xsC.size).map (exclVal xsC), ?_, by simp [hvSz], hexcl_at e hge xsC hvSz hvEq⟩⟩
-    unfold floatCol; simp only [hfopC, (hsk e (hge.mono le2) xsC hvSz hvEq).2.1]; rfl
+    exact ⟨hk, le1.trans le2, hexclSz, fun e hge xsC hvSz hvEq =>
+      ⟨(Array.range xsC.size).map (exclVal xsC), by unfold floatCol; simp only [hfopC, (hsk e (hge.mono le2) xsC hvSz hvEq).2.1]; rfl,
+        by simp [hvSz], hexcl_at e hge xsC hvSz hvEq⟩⟩
   | true =>
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h4
-    obtain ⟨rsL, s3, h5, h6⟩ := sm_bind_ok h4; obtain ⟨rfl, rfl⟩ := sm_pure_ok h6
+    obtain ⟨rsL, _, h5, h6⟩ := sm_bind_ok h4; obtain ⟨rfl, rfl⟩ := sm_pure_ok h6
     obtain ⟨le3, hrsLen, hrs⟩ := sm_mapM_ok h5
       (fun i a s => ∀ e, Good e s → ∀ xsC : Array UInt64, xsC.size = xs.size →
-        (∀ j < xs.size, Int.u64 (xs[j]!.val e.V k.bits) = xsC[j]!) →
-        Int.u64 (a.val e.V k.bits) = (gc (exclVal xsC i) xsC[i]!).bits)
+        (∀ j < xs.size, Int.u64 (xs[j]!.val e.V k.bits) = xsC[j]!) → Int.u64 (a.val e.V k.bits) = (gc (exclVal xsC i) xsC[i]!).bits)
       (fun _ _ _ _ hp hle e hge => hp e (hge.mono hle))
-      (fun i hi s0 a s' hle0 hm => by
+      (fun i hi _ _ _ hle0 hm => by
         have hi_lt : i < xs.size := List.mem_range.mp hi
         obtain ⟨hle, hvr⟩ := hgs _ _ _ _ _ hm
         refine ⟨hle, fun e hge xsC hvSz hvEq => ?_⟩
@@ -639,18 +511,14 @@ private theorem symFloatCol_scan_ok {op : RedOp} {k : FKind} {ftz incl : Bool}
     refine ⟨hk, (le1.trans le2).trans le3, by simpa using hrsLen, fun e hge xsC hvSz hvEq => ?_⟩
     let exclC := (Array.range xsC.size).map (exclVal xsC)
     let rsC0 := (Array.range xsC.size).map fun i => gc exclC[i]! xsC[i]!
-    have hany : rsC0.any (·.approx) = false := by
-      rw [Array.any_eq_false]; intro i hi; simp only [rsC0, Array.size_map, Array.size_range] at hi; simp [rsC0, hgc_ap]
-    refine ⟨rsC0.map (·.bits), ?_, by simp [rsC0, hvSz], fun i hi => ?_⟩
-    · unfold floatCol
-      simp only [hfopC, (hsk e (hge.mono (le2.trans le3)) xsC hvSz hvEq).2.1,
-        Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.false_or, exclC, rsC0, hany, exclVal, fz, pure, Except.pure]
-    · have hri := hrs i (by simp at hrsLen; omega) (by simp; exact hi) e hge xsC hvSz hvEq
-      simp only [List.getElem_range] at hri
-      rw [getElem!_pos rsL.toArray i (by simp [hrsLen]; exact hi),
-        getElem!_pos (rsC0.map (·.bits)) i (by simp [rsC0, hvSz]; exact hi)]
-      simp only [List.getElem_toArray, Array.getElem_map, rsC0, Array.getElem_range]
-      rw [getElem!_pos exclC i (by simp [exclC, hvSz]; exact hi)]; simpa [exclC, hvSz] using hri
+    have hany : rsC0.any (·.approx) = false := by rw [Array.any_eq_false]; intro i hi; simp only [rsC0, Array.size_map, Array.size_range] at hi; simp [rsC0, hgc_ap]
+    refine ⟨rsC0.map (·.bits), by unfold floatCol; simp only [hfopC, (hsk e (hge.mono (le2.trans le3)) xsC hvSz hvEq).2.1, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.false_or, exclC, rsC0, hany, exclVal, fz, pure, Except.pure],
+      by simp [rsC0, hvSz], fun i hi => ?_⟩
+    have hri := hrs i (by simp at hrsLen; omega) (by simp; exact hi) e hge xsC hvSz hvEq
+    simp only [List.getElem_range] at hri
+    rw [getElem!_pos rsL.toArray i (by simp [hrsLen]; exact hi), getElem!_pos (rsC0.map (·.bits)) i (by simp [rsC0, hvSz]; exact hi)]
+    simp only [List.getElem_toArray, Array.getElem_map, rsC0, Array.getElem_range]
+    rw [getElem!_pos exclC i (by simp [exclC, hvSz]; exact hi)]; simpa [exclC, hvSz] using hri
 
 theorem symFloatCol_ok {op : RedOp} {k : FKind} {ftz : Bool} {scan : Option Bool}
     {xs rs : Array Arg} (hpow : ∃ m, xs.size = 2 ^ m) {ss ss' : SS}
@@ -659,13 +527,9 @@ theorem symFloatCol_ok {op : RedOp} {k : FKind} {ftz : Bool} {scan : Option Bool
     ∀ e, Good e ss' → ∀ xsC : Array UInt64, xsC.size = xs.size →
       (∀ i < xs.size, Int.u64 (xs[i]!.val e.V k.bits) = xsC[i]!) →
       ∃ rsC : Array UInt64, floatCol op k ftz scan xsC = .ok (rsC, false) ∧
-        rsC.size = xs.size ∧
-        ∀ i < xs.size, Int.u64 (rs[i]!.val e.V k.bits) = rsC[i]! := by
-  unfold symFloatCol at h
-  obtain ⟨hkd', h⟩ := sm_ite_unsup_left_ok h
-  have hkd : (k == .double) = false := Bool.eq_false_iff.mpr hkd'
-  have hk : k ≠ .double := fun he => by rw [he] at hkd; simp at hkd
-  have hk64 : k.bits ≤ 64 := fkind_bits_le k
+        rsC.size = xs.size ∧ ∀ i < xs.size, Int.u64 (rs[i]!.val e.V k.bits) = rsC[i]! := by
+  unfold symFloatCol at h; obtain ⟨hkd', h⟩ := sm_ite_unsup_left_ok h
+  have hkd := Bool.eq_false_iff.mpr hkd'; have hk : k ≠ .double := fun he => by rw [he] at hkd; simp at hkd
   cases hfop : symFop op k ftz with
   | none => rw [hfop] at h; exact (sm_unsup_ok h).elim
   | some p =>
@@ -674,10 +538,10 @@ theorem symFloatCol_ok {op : RedOp} {k : FKind} {ftz : Bool} {scan : Option Bool
     cases scan with
     | none =>
       cases op with
-      | min => exact symFloatCol_minmax_ok hk hkd hk64 hidn_lt hfopC (.inl rfl) hgs h
-      | max => exact symFloatCol_minmax_ok hk hkd hk64 hidn_lt hfopC (.inr rfl) hgs h
+      | min => exact symFloatCol_minmax_ok hk hkd (fkind_bits_le k) hidn_lt hfopC (.inl rfl) hgs h
+      | max => exact symFloatCol_minmax_ok hk hkd (fkind_bits_le k) hidn_lt hfopC (.inr rfl) hgs h
       | _ => exact symFloatCol_butterfly_ok hpow hk hfopC hgc_ap ⟨by decide, by decide⟩ hgs h
-    | some _ => exact symFloatCol_scan_ok hk hk64 hidn_lt hfopC hgc_ap hgs h
+    | some _ => exact symFloatCol_scan_ok hk (fkind_bits_le k) hidn_lt hfopC hgc_ap hgs h
 
 /-! ## `symColumn` and `symReduceGroup` -/
 
@@ -689,24 +553,17 @@ private def colStepC (t : Ty) (xsC : Array (Option Val)) (i : Nat)
   | some (.undef _) => pure (st.1.set! i 0, st.2.1, st.2.2 <|> some i)
   | some x =>
     match x, t with
-    | .int w' b, .int w =>
-      if w' = w then pure (st.1.set! i b, st.2.1, st.2.2)
-      else throw (.unsupported "SIMD reduction of mixed widths")
-    | .flt k' b, .float k =>
-      if k' == k then pure (st.1.set! i b, st.2.1, st.2.2)
-      else throw (.unsupported "SIMD reduction of mixed formats")
+    | .int w' b, .int w => if w' = w then pure (st.1.set! i b, st.2.1, st.2.2) else throw (.unsupported "SIMD reduction of mixed widths")
+    | .flt k' b, .float k => if k' == k then pure (st.1.set! i b, st.2.1, st.2.2) else throw (.unsupported "SIMD reduction of mixed formats")
     | _, _ => throw (.unsupported "SIMD reduction operand")
 
 private theorem column_eq_of_gather {op : RedOp} {s ftz : Bool} {scan : Option Bool}
     {t : Ty} {idn : UInt64} {xsC : Array (Option Val)} {bsC : Array UInt64}
     (hidn : (match t with
       | .int w => pure (identInt op s w)
-      | .float k => match fop op k ftz with
-        | some (_, i) => pure i
-        | none => throw (.unsupported "float SIMD and, or, xor")
+      | .float k => match fop op k ftz with | some (_, i) => pure i | none => throw (.unsupported "float SIMD and, or, xor")
       | _ => throw (.unsupported "SIMD reduction operand type") : R UInt64) = .ok idn)
-    (hloop : (List.range xsC.size).foldlM (fun st i => colStepC t xsC i st)
-      (Array.replicate xsC.size idn, none, none) = .ok (bsC, none, none)) :
+    (hloop : (List.range xsC.size).foldlM (fun st i => colStepC t xsC i st) (Array.replicate xsC.size idn, none, none) = .ok (bsC, none, none)) :
     column op s ftz scan t xsC = (do
       let (rs, ap) ← match t with
         | .float k => floatCol op k ftz scan bsC
@@ -729,12 +586,11 @@ private theorem column_eq_of_gather {op : RedOp} {s ftz : Bool} {scan : Option B
     rw [forIn_range_except_eq (f := colStepC (.int w) xsC)]
     · rw [hloop]; rfl
     · intro i ⟨_, _, _⟩; dsimp only [colStepC]
-      cases xsC[i]! with
-      | none => rfl
-      | some v => cases v with
-        | poison _ | undef _ => rfl
-        | int w' _ => by_cases hw' : w' = w <;> simp [hw', bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
-        | _ => simp [bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+      rcases xsC[i]! with _ | v <;> try rfl
+      cases v with
+      | poison _ | undef _ => rfl
+      | int w' _ => by_cases hw' : w' = w <;> simp [hw', bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
+      | _ => simp [bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
   | float k =>
     dsimp only at hidn
     cases hf : fop op k ftz with
@@ -745,12 +601,11 @@ private theorem column_eq_of_gather {op : RedOp} {s ftz : Bool} {scan : Option B
       rw [forIn_range_except_eq (f := colStepC (.float k) xsC)]
       · rw [hloop]; dsimp only; cases floatCol op k ftz scan bsC <;> simp
       · intro i ⟨_, _, _⟩; dsimp only [colStepC]
-        cases xsC[i]! with
-        | none => rfl
-        | some v => cases v with
-          | poison _ | undef _ => rfl
-          | flt k' _ => by_cases hk' : (k' == k) = true <;> simp [hk', bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
-          | _ => simp [bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+        rcases xsC[i]! with _ | v <;> try rfl
+        cases v with
+        | poison _ | undef _ => rfl
+        | flt k' _ => by_cases hk' : (k' == k) = true <;> simp [hk', bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
+        | _ => simp [bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
   | _ => cases hidn
 
 private theorem col_gather_ok {w : Nat} (hw64 : w ≤ 64) {idn : UInt64} (hidn_lt : idn.toNat < 2 ^ w)
@@ -766,35 +621,26 @@ private theorem col_gather_ok {w : Nat} (hw64 : w ≤ 64) {idn : UInt64} (hidn_l
     ∀ (e : SEnv) (xsC : Array (Option Val)), xsC.size = xs.size →
       (∀ i < xs.size, OptSVOK e.V xs[i]! xsC[i]!) →
       ∃ bsC : Array UInt64,
-        (List.range xsC.size).foldlM (fun st i => colStepC t xsC i st) (Array.replicate xsC.size idn, none, none) =
-          .ok (bsC, none, none) ∧
-        bsC.size = xs.size ∧
-        ∀ i < xs.size, Int.u64 (bs[i]!.val e.V w) = bsC[i]! := by
+        (List.range xsC.size).foldlM (fun st i => colStepC t xsC i st) (Array.replicate xsC.size idn, none, none) = .ok (bsC, none, none) ∧
+        bsC.size = xs.size ∧ ∀ i < xs.size, Int.u64 (bs[i]!.val e.V w) = bsC[i]! := by
   obtain ⟨le1, hbsLen, hbs⟩ := sm_mapM_ok h1
     (fun opt a _ => ∀ (e : SEnv) (oc : Option Val), OptSVOK e.V opt oc →
       (oc = none ∧ a = .imm idn.toNat) ∨
-      (∃ b, Int.u64 (a.val e.V w) = b ∧
-        ∀ (xsC : Array (Option Val)) (i : Nat) (arr : Array UInt64),
-          xsC[i]! = oc → colStepC t xsC i (arr, none, none) = .ok (arr.set! i b, none, none)))
+      (∃ b, Int.u64 (a.val e.V w) = b ∧ ∀ (xsC : Array (Option Val)) (i : Nat) (arr : Array UInt64),
+        xsC[i]! = oc → colStepC t xsC i (arr, none, none) = .ok (arr.set! i b, none, none)))
     (fun _ _ _ _ hp _ => hp) (fun opt _ _ _ _ _ hm => hfS opt _ _ _ hm)
   have hbsLen' : bs.length = xs.size := by simpa using hbsLen
   refine ⟨le1, hbsLen', fun e xsC hxSz hxOK => ?_⟩
   have hind : ∀ k0 ≤ xs.size,
       ∃ bsC : Array UInt64,
-        (List.range k0).foldlM (fun st i => colStepC t xsC i st) (Array.replicate xs.size idn, none, none) =
-          .ok (bsC, none, none) ∧
-        bsC.size = xs.size ∧
-        (∀ i < k0, Int.u64 (bs[i]!.val e.V w) = bsC[i]!) ∧
-        (∀ i, k0 ≤ i → i < xs.size → bsC[i]! = idn) := by
+        (List.range k0).foldlM (fun st i => colStepC t xsC i st) (Array.replicate xs.size idn, none, none) = .ok (bsC, none, none) ∧
+        bsC.size = xs.size ∧ (∀ i < k0, Int.u64 (bs[i]!.val e.V w) = bsC[i]!) ∧ (∀ i, k0 ≤ i → i < xs.size → bsC[i]! = idn) := by
     intro k0; induction k0 with
-    | zero =>
-      intro _; exact ⟨Array.replicate xs.size idn, rfl, by simp, fun _ h => absurd h (Nat.not_lt_zero _),
-        fun i _ hi => by rw [getElem!_pos _ i (by simp; exact hi)]; simp⟩
+    | zero => intro _; exact ⟨Array.replicate xs.size idn, rfl, by simp, fun _ h => absurd h (Nat.not_lt_zero _), fun i _ hi => by rw [getElem!_pos _ i (by simp; exact hi)]; simp⟩
     | succ k0 ih =>
       intro hk0; obtain ⟨bs1, h1', hsz1, heq1, htail1⟩ := ih (by omega)
       rw [List.range_succ, List.foldlM_append, h1']; simp only [bind, Except.bind, List.foldlM_cons, List.foldlM_nil]
-      have hbi := hbs k0 (by omega) (by simp; omega) e xsC[k0]!
-        (by rw [Array.getElem_toList, ← getElem!_pos xs k0 (by omega)]; exact hxOK k0 (by omega))
+      have hbi := hbs k0 (by omega) (by simp; omega) e xsC[k0]! (by rw [Array.getElem_toList, ← getElem!_pos xs k0 (by omega)]; exact hxOK k0 (by omega))
       rw [← getElem!_pos bs k0 (by omega)] at hbi
       rcases hbi with ⟨hn, ha⟩ | ⟨b, hbk, hsc⟩
       · refine ⟨bs1, by rw [show colStepC t xsC k0 (bs1, none, none) = .ok (bs1, none, none) by simp [colStepC, hn, pure, Except.pure]]; rfl,
@@ -817,16 +663,13 @@ theorem symColumn_ok {op : RedOp} {s ftz : Bool} {scan : Option Bool} {t : Ty}
     ∀ e, Good e ss' → ∀ xsC : Array (Option Val), xsC.size = xs.size →
       (∀ i < xs.size, OptSVOK e.V xs[i]! xsC[i]!) →
       ∃ resC : Array (Val × Bool), column op s ftz scan t xsC = .ok resC ∧
-        resC.size = xs.size ∧
-        ∀ i < xs.size, SVOK e.V rs[i]! resC[i]!.1 ∧ resC[i]!.2 = false := by
+        resC.size = xs.size ∧ ∀ i < xs.size, SVOK e.V rs[i]! resC[i]!.1 ∧ resC[i]!.2 = false := by
   unfold symColumn at h
   cases t with
   | int w =>
-    dsimp only at h
-    obtain ⟨hokw, h⟩ := sm_ite_unsup_ok h
+    dsimp only at h; obtain ⟨hokw, h⟩ := sm_ite_unsup_ok h
     simp only [okW, Bool.and_eq_true, decide_eq_true_eq] at hokw; obtain ⟨hw0, hw64⟩ := hokw
-    let idn := identInt op s w
-    have hidn_lt : idn.toNat < 2 ^ w := identInt_lt op s hw0 hw64
+    let idn := identInt op s w; have hidn_lt : idn.toNat < 2 ^ w := identInt_lt op s hw0 hw64
     obtain ⟨bs, s1, h1, h2⟩ := sm_bind_ok h
     obtain ⟨le1, hbsLen', hcol_loop⟩ := col_gather_ok hw64 hidn_lt (t := .int w)
       (fun opt _ a _ hm => by
@@ -835,30 +678,22 @@ theorem symColumn_ok {op : RedOp} {s ftz : Bool} {scan : Option Bool} {t : Ty}
         | some sv => cases sv with
           | int w' a' =>
             dsimp only at hm; obtain ⟨hweq, hm'⟩ := sm_ite_unsup_ok hm
-            obtain rfl : w' = w := beq_iff_eq.mp hweq; obtain ⟨rfl, rfl⟩ := sm_pure_ok hm'
-            refine ⟨SLe.refl _, fun e oc hoc => ?_⟩
-            cases oc with
-            | none => exact hoc.elim
-            | some vc =>
-              have hvc : vc = .int w' (Int.u64 (a.val e.V w')) := hoc
-              exact .inr ⟨Int.u64 (a.val e.V w'), rfl, fun xsC i arr hx => by simp [colStepC, hx, hvc, pure, Except.pure]⟩
+            obtain rfl := beq_iff_eq.mp hweq; obtain ⟨rfl, rfl⟩ := sm_pure_ok hm'
+            exact ⟨SLe.refl _, fun e oc hoc => by cases oc with | none => exact hoc.elim | some vc => have hvc : vc = _ := hoc; subst hvc; exact .inr ⟨Int.u64 (a.val e.V w'), rfl, fun _ _ _ hx => by simp [colStepC, hx, pure, Except.pure]⟩⟩
           | _ => exact (sm_unsup_ok hm).elim) h1
     cases scan with
     | none =>
-      obtain ⟨r, _, hr, hp0⟩ := sm_bind_ok h2
-      obtain ⟨rsA, _, hp1, hp2⟩ := sm_bind_ok hp0
+      obtain ⟨r, _, hr, hp0⟩ := sm_bind_ok h2; obtain ⟨rsA, _, hp1, hp2⟩ := sm_bind_ok hp0
       obtain ⟨rfl, rfl⟩ := sm_pure_ok hp1; obtain ⟨rfl, rfl⟩ := sm_pure_ok hp2
       obtain ⟨le2, hres⟩ := sm_foldlM_ok (f := symRedInt op s w) bs
         (fun done acc ss0 => ∀ e, Good e ss0 → ∀ bsC : Array UInt64, bsC.size = xs.size →
-          (∀ i < xs.size, Int.u64 (bs[i]!.val e.V w) = bsC[i]!) →
-          Int.u64 (acc.val e.V w) = (bsC.toList.take done.length).foldl (redInt op s w) idn)
+          (∀ i < xs.size, Int.u64 (bs[i]!.val e.V w) = bsC[i]!) → Int.u64 (acc.val e.V w) = (bsC.toList.take done.length).foldl (redInt op s w) idn)
         (fun done x rest acc ss0 acc1 s1 hdone hinv hst => by
           obtain ⟨hle, hvr⟩ := symRedInt_ok hw0 hw64 hst
           refine ⟨hle, fun e hge bsC hbSz hbEq => ?_⟩
           obtain ⟨hlen, hx_eq, htake⟩ := list_foldl_take_step (xsC := bsC) hdone (by omega)
           simp only [List.length_append, List.length_cons, List.length_nil]
-          rw [htake, List.foldl_append, List.foldl_cons, List.foldl_nil, hvr e hge,
-            hinv e (hge.mono hle) bsC hbSz hbEq, hx_eq, hbEq done.length (by omega)])
+          rw [htake, List.foldl_append, List.foldl_cons, List.foldl_nil, hvr e hge, hinv e (hge.mono hle) bsC hbSz hbEq, hx_eq, hbEq done.length (by omega)])
         bs [] (.imm idn.toNat) s1 r ss' rfl (fun e _ _ _ _ => u64_of_imm_lt hw64 idn hidn_lt e.V) hr
       refine ⟨le1.trans le2, by simp, fun e hge xsC hxSz hxOK => ?_⟩
       obtain ⟨bsC, hloopC, hbsCSz, hbsCEq⟩ := hcol_loop e xsC hxSz hxOK
@@ -877,10 +712,8 @@ theorem symColumn_ok {op : RedOp} {s ftz : Bool} {scan : Option Bool} {t : Ty}
         (fun done acc ss0 => acc.size = done.length ∧
           ∀ e, Good e ss0 → ∀ bsC : Array UInt64, bsC.size = xs.size →
             (∀ i < xs.size, Int.u64 (bs[i]!.val e.V w) = bsC[i]!) →
-            let inclC := (bsC.toList.take done.length).foldl
-              (fun (a : Array UInt64) b => a.push (redInt op s w (a.back?.getD idn) b)) #[]
-            inclC.size = done.length ∧
-            ∀ i < done.length, Int.u64 (acc[i]!.val e.V w) = inclC[i]!)
+            let inclC := (bsC.toList.take done.length).foldl (fun (a : Array UInt64) b => a.push (redInt op s w (a.back?.getD idn) b)) #[]
+            inclC.size = done.length ∧ ∀ i < done.length, Int.u64 (acc[i]!.val e.V w) = inclC[i]!)
         (fun done x rest acc ss0 acc1 s1 hdone ⟨haccSz, hprev⟩ hst => by
           obtain ⟨gval, _, hg, hpu⟩ := sm_bind_ok hst; obtain ⟨rfl, rfl⟩ := sm_pure_ok hpu
           obtain ⟨hle, hvr⟩ := symRedInt_ok hw0 hw64 hg
@@ -890,30 +723,26 @@ theorem symColumn_ok {op : RedOp} {s ftz : Bool} {scan : Option Bool} {t : Ty}
           simp only [List.length_append, List.length_cons, List.length_nil]
           rw [htake, List.foldl_append, List.foldl_cons, List.foldl_nil]
           generalize hinclC : (bsC.toList.take done.length).foldl _ #[] = inclC at hiSz hiEq ⊢
-          refine ⟨by simp [hiSz], fun i hi => ?_⟩
           have hback : Int.u64 ((acc.back?.getD (.imm idn.toNat)).val e.V w) = inclC.back?.getD idn := by
             cases hdl : done.length with
             | zero => simp [Array.back?, show acc.size = 0 by omega, show inclC.size = 0 by omega]; exact u64_of_imm_lt hw64 idn hidn_lt e.V
             | succ m =>
               rw [Array.back?, Array.back?, Array.getElem?_eq_getElem (by omega), Array.getElem?_eq_getElem (by omega)]
-              simp only [haccSz, hiSz, hdl, Nat.add_sub_cancel, Option.getD_some,
-                ← getElem!_pos acc m (by omega), ← getElem!_pos inclC m (by omega)]
+              simp only [haccSz, hiSz, hdl, Nat.add_sub_cancel, Option.getD_some, ← getElem!_pos acc m (by omega), ← getElem!_pos inclC m (by omega)]
               exact hiEq m (by omega)
+          refine ⟨by simp [hiSz], fun i hi => ?_⟩
           by_cases hik : i = done.length
           · subst hik
             have ha' := ProofUtil.array_getElem!_push_self acc gval; rw [haccSz] at ha'
             have hc' := ProofUtil.array_getElem!_push_self inclC (redInt op s w (inclC.back?.getD idn) bsC[done.length]!); rw [hiSz] at hc'
             rw [ha', hc', hvr e hge, hback, hx_eq, hbEq done.length (by omega)]
-          · rw [ProofUtil.array_getElem!_push_lt (by omega), ProofUtil.array_getElem!_push_lt (by omega)]
-            exact hiEq i (by omega))
-        bs [] #[] s1 incls s0 rfl
-        ⟨rfl, fun _ _ _ _ _ => ⟨rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩⟩ hinc
+          · rw [ProofUtil.array_getElem!_push_lt (by omega), ProofUtil.array_getElem!_push_lt (by omega)]; exact hiEq i (by omega))
+        bs [] #[] s1 incls s0 rfl ⟨rfl, fun _ _ _ _ _ => ⟨rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩⟩ hinc
       simp only [List.nil_append] at hincSz
       have hinc_arr : ∀ e, Good e s0 → ∀ bsC : Array UInt64, bsC.size = xs.size →
           (∀ i < xs.size, Int.u64 (bs[i]!.val e.V w) = bsC[i]!) →
           let inclC := bsC.foldl (fun (a : Array UInt64) b => a.push (redInt op s w (a.back?.getD idn) b)) #[]
-          inclC.size = xs.size ∧ ∀ i < xs.size, Int.u64 (incls[i]!.val e.V w) = inclC[i]! := by
-        intro e hge bsC hbsCSz hbsCEq
+          inclC.size = xs.size ∧ ∀ i < xs.size, Int.u64 (incls[i]!.val e.V w) = inclC[i]! := fun e hge bsC hbsCSz hbsCEq => by
         obtain ⟨hszC, heqC⟩ := hincRes e hge bsC hbsCSz hbsCEq
         simp only [List.nil_append] at hszC heqC
         rw [List.take_of_length_le (by simp [hbsCSz, hbsLen']), hbsLen'] at hszC heqC
@@ -922,8 +751,7 @@ theorem symColumn_ok {op : RedOp} {s ftz : Bool} {scan : Option Bool} {t : Ty}
         cases incl <;> simp only [↓reduceIte, Bool.false_eq_true] at hp0 ⊢ <;>
           (obtain ⟨_, _, hp1, hp2⟩ := sm_bind_ok hp0; obtain ⟨rfl, rfl⟩ := sm_pure_ok hp1; exact sm_pure_ok hp2)
       obtain ⟨rfl, rfl⟩ := hfin
-      have hrsSz : (if incl then incls else (Array.range xs.size).map fun i => if i == 0 then .imm idn.toNat else incls[i - 1]!).size = xs.size := by
-        cases incl <;> simp [hincSz, hbsLen']
+      have hrsSz : (if incl then incls else (Array.range xs.size).map fun i => if i == 0 then .imm idn.toNat else incls[i - 1]!).size = xs.size := by cases incl <;> simp [hincSz, hbsLen']
       refine ⟨le1.trans le2, by rw [Array.size_map, hrsSz], fun e hge xsC hxSz hxOK => ?_⟩
       obtain ⟨bsC, hloopC, hbsCSz, hbsCEq⟩ := hcol_loop e xsC hxSz hxOK
       obtain ⟨_, hincCEq⟩ := hinc_arr e hge bsC hbsCSz hbsCEq
@@ -931,9 +759,7 @@ theorem symColumn_ok {op : RedOp} {s ftz : Bool} {scan : Option Bool} {t : Ty}
       rw [getElem!_pos _ i (by rw [Array.size_map, hrsSz]; exact hi), getElem!_pos _ i (by simp [hxSz]; exact hi)]
       simp only [Array.getElem_map, Array.getElem_range]
       cases incl with
-      | true =>
-        simp only [↓reduceIte, ← getElem!_pos incls i (by omega)]
-        exact ⟨congrArg (Val.int w) (hincCEq i hi).symm, trivial⟩
+      | true => simp only [↓reduceIte, ← getElem!_pos incls i (by omega)]; exact ⟨congrArg (Val.int w) (hincCEq i hi).symm, trivial⟩
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte, Array.getElem_map, Array.getElem_range]
         rw [getElem!_pos _ i (by simp [hxSz]; exact hi)]; simp only [Array.getElem_map, Array.getElem_range]
@@ -941,19 +767,15 @@ theorem symColumn_ok {op : RedOp} {s ftz : Bool} {scan : Option Bool} {t : Ty}
         | zero => simp only [beq_self_eq_true, ↓reduceIte]; exact ⟨congrArg (Val.int w) (u64_of_imm_lt hw64 idn hidn_lt e.V).symm, trivial⟩
         | succ i' => simp only [Nat.succ_ne_zero, beq_iff_eq, ↓reduceIte, Nat.add_sub_cancel]; exact ⟨congrArg (Val.int w) (hincCEq i' (by omega)).symm, trivial⟩
   | float k =>
-    dsimp only at h
-    obtain ⟨hkd', h⟩ := sm_ite_unsup_left_ok h
-    have hkd : (k == .double) = false := Bool.eq_false_iff.mpr hkd'
-    have hk : k ≠ .double := fun he => by rw [he] at hkd; simp at hkd
-    have hk64 : k.bits ≤ 64 := fkind_bits_le k
+    dsimp only at h; obtain ⟨hkd', h⟩ := sm_ite_unsup_left_ok h
+    have hkd := Bool.eq_false_iff.mpr hkd'; have hk : k ≠ .double := fun he => by rw [he] at hkd; simp at hkd
     cases hfop : symFop op k ftz with
     | none => rw [hfop] at h; exact (sm_unsup_ok h).elim
     | some p =>
       obtain ⟨gs, idn⟩ := p; rw [hfop] at h; dsimp only at h
       obtain ⟨hidn_lt, gc, hfopC, _, _⟩ := symFop_ok hk hfop
-      obtain ⟨bs, s1, h1, h2⟩ := sm_bind_ok h
-      obtain ⟨rsA, s2, h3, h4⟩ := sm_bind_ok h2; obtain ⟨rfl, rfl⟩ := sm_pure_ok h4
-      obtain ⟨le1, hbsLen', hcol_loop⟩ := col_gather_ok hk64 hidn_lt (t := .float k)
+      obtain ⟨bs, s1, h1, h2⟩ := sm_bind_ok h; obtain ⟨rsA, s2, h3, h4⟩ := sm_bind_ok h2; obtain ⟨rfl, rfl⟩ := sm_pure_ok h4
+      obtain ⟨le1, hbsLen', hcol_loop⟩ := col_gather_ok (fkind_bits_le k) hidn_lt (t := .float k)
         (fun opt _ a _ hm => by
           cases opt with
           | none => obtain ⟨rfl, rfl⟩ := sm_pure_ok hm; exact ⟨SLe.refl _, fun _ oc hoc => by cases oc with | none => exact .inl ⟨rfl, rfl⟩ | some _ => exact hoc.elim⟩
@@ -961,40 +783,28 @@ theorem symColumn_ok {op : RedOp} {s ftz : Bool} {scan : Option Bool} {t : Ty}
             | flt k' a' =>
               dsimp only at hm; obtain ⟨hkeq, hm'⟩ := sm_ite_unsup_ok hm
               cases fkind_beq hkeq; obtain ⟨rfl, rfl⟩ := sm_pure_ok hm'
-              refine ⟨SLe.refl _, fun e oc hoc => ?_⟩
-              cases oc with
-              | none => exact hoc.elim
-              | some vc =>
-                have hvc : vc = .flt k (Int.u64 (a.val e.V k.bits)) := hoc
-                exact .inr ⟨Int.u64 (a.val e.V k.bits), rfl, fun xsC i arr hx => by simp [colStepC, hx, hvc, pure, Except.pure]⟩
+              exact ⟨SLe.refl _, fun e oc hoc => by cases oc with | none => exact hoc.elim | some vc => have hvc : vc = _ := hoc; subst hvc; exact .inr ⟨Int.u64 (a.val e.V k.bits), rfl, fun _ _ _ hx => by simp [colStepC, hx, pure, Except.pure]⟩⟩
             | _ => exact (sm_unsup_ok hm).elim) h1
-      obtain ⟨_, le2, hrsSz, hfc⟩ := symFloatCol_ok
-        (by obtain ⟨m, hm⟩ := hpow; exact ⟨m, by simp [hbsLen', hm]⟩) h3
+      obtain ⟨_, le2, hrsSz, hfc⟩ := symFloatCol_ok (by obtain ⟨m, hm⟩ := hpow; exact ⟨m, by simp [hbsLen', hm]⟩) h3
       refine ⟨le1.trans le2, by simp [hrsSz, hbsLen'], fun e hge xsC hxSz hxOK => ?_⟩
       obtain ⟨bsC, hfoldC, hbsCSz, hbsCEq⟩ := hcol_loop e xsC hxSz hxOK
       obtain ⟨rsC, hfcC, hrsCSz, hrsCEq⟩ := hfc e hge bsC (by simp [hbsCSz, hbsLen']) fun i hi => by
         have hi' : i < xs.size := by simp [hbsLen'] at hi; exact hi
-        rw [getElem!_pos bs.toArray i hi, List.getElem_toArray, ← getElem!_pos bs i (by omega)]
-        exact hbsCEq i hi'
-      refine ⟨_, (column_eq_of_gather (by simp [hfopC]; rfl) hfoldC).trans (by simp [hfcC]; rfl),
-        by simp [hxSz], fun i hi => ?_⟩
+        rw [getElem!_pos bs.toArray i hi, List.getElem_toArray, ← getElem!_pos bs i (by omega)]; exact hbsCEq i hi'
+      refine ⟨_, (column_eq_of_gather (by simp [hfopC]; rfl) hfoldC).trans (by simp [hfcC]; rfl), by simp [hxSz], fun i hi => ?_⟩
       rw [getElem!_pos _ i (by simp [hrsSz, hbsLen']; exact hi), getElem!_pos _ i (by simp [hxSz]; exact hi)]
       simp only [Array.getElem_map, Array.getElem_range]
-      have := hrsCEq i (by simp [hbsLen']; exact hi)
-      rw [getElem!_pos rsA i (by simp [hrsSz, hbsLen']; exact hi)] at this
+      have := hrsCEq i (by simp [hbsLen']; exact hi); rw [getElem!_pos rsA i (by simp [hrsSz, hbsLen']; exact hi)] at this
       exact ⟨congrArg (Val.flt k) this.symm, trivial⟩
   | _ => exact (sm_unsup_ok h).elim
 
 private theorem findSome_agree {V : Nat → PBV} {xs : Array (Option SV)} {xsC : Array (Option Val)}
     (hsz : xs.size = xsC.size) (hok : ∀ i < xs.size, OptSVOK V xs[i]! xsC[i]!) :
     match xs.find? Option.isSome, xsC.find? Option.isSome with
-    | none, none => True
-    | some a, some b => OptSVOK V a b
-    | _, _ => False := by
+    | none, none => True | some a, some b => OptSVOK V a b | _, _ => False := by
   have aux : ∀ (l1 : List (Option SV)) (l2 : List (Option Val)), l1.length = l2.length →
       (∀ i (h1 : i < l1.length) (h2 : i < l2.length), OptSVOK V l1[i] l2[i]) →
-      match l1.find? Option.isSome, l2.find? Option.isSome with
-      | none, none => True | some a, some b => OptSVOK V a b | _, _ => False := by
+      match l1.find? Option.isSome, l2.find? Option.isSome with | none, none => True | some a, some b => OptSVOK V a b | _, _ => False := by
     intro l1; induction l1 with
     | nil => intro l2 hl _; cases l2 with | nil => trivial | cons _ _ => simp at hl
     | cons a l1 ih =>
@@ -1005,17 +815,13 @@ private theorem findSome_agree {V : Nat → PBV} {xs : Array (Option SV)} {xsC :
       · exact h0.elim
       · exact h0.elim
       · exact h0
-  rcases xs with ⟨l1⟩; rcases xsC with ⟨l2⟩
-  simp only [List.find?_toArray]
+  rcases xs with ⟨l1⟩; rcases xsC with ⟨l2⟩; simp only [List.find?_toArray]
   exact aux l1 l2 (by simpa using hsz) fun i h1 h2 => by
-    have := hok i (by simpa using h1)
-    rwa [getElem!_pos l1.toArray i (by simpa using h1), getElem!_pos l2.toArray i (by simpa using h2)] at this
+    have := hok i (by simpa using h1); rwa [getElem!_pos l1.toArray i (by simpa using h1), getElem!_pos l2.toArray i (by simpa using h2)] at this
 
 private theorem svLeafTy_sound {V : Nat → PBV} {v : SV} {vc : Val} {t : Ty}
     (hok : SVOK V v vc) (ht : svLeafTy v = some t) : leafTy vc = some t := by
-  cases v with
-  | int _ _ | flt _ _ => simp only [svLeafTy, Option.some.injEq] at ht; subst ht; rw [hok]; rfl
-  | _ => simp [svLeafTy] at ht
+  cases v with | int _ _ | flt _ _ => simp only [svLeafTy, Option.some.injEq] at ht; subst ht; rw [hok]; rfl | _ => simp [svLeafTy] at ht
 
 theorem symReduceGroup_ok {op : RedOp} {s ftz : Bool} {scan : Option Bool}
     {xs : Array (Option SV)} (hpow : ∃ m, xs.size = 2 ^ m) {rs : Array SV} {ss ss' : SS}
@@ -1024,190 +830,151 @@ theorem symReduceGroup_ok {op : RedOp} {s ftz : Bool} {scan : Option Bool}
     ∀ e, Good e ss' → ∀ xsC : Array (Option Val), xsC.size = xs.size →
       (∀ i < xs.size, OptSVOK e.V xs[i]! xsC[i]!) →
       ∃ resC : Array Out, reduceGroup op s ftz scan xsC = .ok resC ∧
-        resC.size = xs.size ∧
-        ∀ i < xs.size, SVOK e.V rs[i]! resC[i]!.val ∧
-          resC[i]!.inactive = false ∧ resC[i]!.approx = false := by
+        resC.size = xs.size ∧ ∀ i < xs.size, SVOK e.V rs[i]! resC[i]!.val ∧ resC[i]!.inactive = false ∧ resC[i]!.approx = false := by
   unfold symReduceGroup at h
-  cases hf : xs.find? Option.isSome with
-  | none => rw [hf] at h; exact (sm_unsup_ok h).elim
-  | some opt0 =>
-    cases opt0 with
-    | none => rw [hf] at h; exact (sm_unsup_ok h).elim
-    | some v0 =>
-      rw [hf] at h; dsimp only at h
-      cases v0 with
-      | vec es0 =>
-        dsimp only at h
-        obtain ⟨hnpos, h⟩ := sm_ite_unsup_ok h
-        obtain ⟨cols, s1, h1, h2⟩ := sm_bind_ok h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h2
-        obtain ⟨le1, hcolsLen, hcols⟩ := sm_mapM_ok h1
-          (fun el colRes ss0 => colRes.size = xs.size ∧
-            ∀ (e : SEnv), Good e ss0 → ∀ xsC : Array (Option Val), xsC.size = xs.size →
-              (∀ i < xs.size, OptSVOK e.V xs[i]! xsC[i]!) →
-              ∀ vs0 : Array Val, SVsOK e.V es0 vs0.toList →
-              ∃ colC : Array (Option Val),
-                (xsC.mapM fun
-                  | none => (pure none : R (Option Val))
-                  | some (.vec es) => if es.size = es0.length then (pure (some es[el]!) : R (Option Val))
-                      else throw (Fault.unsupported "SIMD reduction of mixed vector sizes")
-                  | some _ => throw (Fault.unsupported "SIMD reduction of a vector and a scalar")) = Except.ok colC ∧
-                ∃ t, leafTy vs0[el]! = some t ∧
-                ∃ resC : Array (Val × Bool), column op s ftz scan t colC = Except.ok resC ∧
-                  resC.size = xs.size ∧
-                  ∀ i < xs.size, SVOK e.V colRes[i]! resC[i]!.1 ∧ resC[i]!.2 = false)
-          (fun _ _ _ _ hp hle => ⟨hp.1, fun e hge => hp.2 e (hge.mono hle)⟩)
-          (fun el hel _ _ _ _ hm => by
-            have hel_lt : el < es0.length := List.mem_range.mp hel
-            obtain ⟨colL, sA, hA, hB⟩ := sm_bind_ok hm
-            obtain ⟨leA, hcolLen, hcolMap⟩ := sm_mapM_ok hA
-              (fun opt res _ => ∀ (e : SEnv) (oc : Option Val), OptSVOK e.V opt oc →
-                ∃ rC : Option Val,
-                  (match oc with
-                    | none => (pure none : R (Option Val))
-                    | some (.vec es) => if es.size = es0.length then (pure (some es[el]!) : R (Option Val))
-                        else throw (Fault.unsupported "SIMD reduction of mixed vector sizes")
-                    | some _ => throw (Fault.unsupported "SIMD reduction of a vector and a scalar")) = Except.ok rC ∧
-                  OptSVOK e.V res rC)
-              (fun _ _ _ _ hp _ => hp)
-              (fun opt _ _ _ _ _ hopt => by
-                cases opt with
-                | none =>
-                  obtain ⟨rfl, rfl⟩ := sm_pure_ok hopt
-                  exact ⟨SLe.refl _, fun _ oc hoc => by cases oc with | none => exact ⟨none, rfl, trivial⟩ | some _ => exact hoc.elim⟩
-                | some sv => cases sv with
-                  | vec es =>
-                    dsimp only at hopt
-                    cases hsz : (es.length == es0.length) with
-                    | false => simp only [hsz, Bool.false_eq_true, ↓reduceIte] at hopt; exact (sm_unsup_ok hopt).elim
-                    | true =>
-                      simp only [hsz, ↓reduceIte] at hopt
-                      have hesLen : es.length = es0.length := beq_iff_eq.mp hsz
-                      obtain ⟨rfl, rfl⟩ := sm_pure_ok hopt
-                      refine ⟨SLe.refl _, fun e oc hoc => ?_⟩
-                      cases oc with | none => exact hoc.elim | some vc => cases vc with
-                      | vec ves =>
-                        have hvesSz : ves.size = es0.length := by have := SVsOK.length hoc; simp at this; omega
-                        refine ⟨some ves[el]!, by simp [hvesSz, pure, Except.pure], ?_⟩
-                        rw [getElem!_pos es el (by omega), getElem!_pos ves el (by omega)]
-                        show SVOK e.V es[el] ves[el]
-                        have h1 := SVsOK.getElem hoc el (by omega) (by simp; omega)
-                        simpa [Array.getElem_toList] using h1
-                      | _ => exact hoc.elim
-                  | _ => exact (sm_unsup_ok hopt).elim)
-            have hcolLen' : colL.length = xs.size := by simpa using hcolLen
-            cases ht : svLeafTy es0[el]! with
-            | none => rw [ht] at hB; exact (sm_unsup_ok hB).elim
-            | some t =>
-              rw [ht] at hB; dsimp only at hB
-              obtain ⟨leB, hresSz, hcolOK⟩ := symColumn_ok
-                (by obtain ⟨m, hm⟩ := hpow; exact ⟨m, by simp [hcolLen', hm]⟩) hB
-              refine ⟨leA.trans leB, by simp [hresSz, hcolLen'], fun e hge xsC hxSz hxOK vs0 hvs0 => ?_⟩
-              obtain ⟨colCL, hcolCL, hcolCLLen, hcolCLOK⟩ := ProofUtil.list_mapM_except_ok_of_forall
-                (f := fun oc : Option Val => match oc with
-                  | none => (pure none : R (Option Val))
-                  | some (.vec es) => if es.size = es0.length then (pure (some es[el]!) : R (Option Val))
-                      else throw (Fault.unsupported "SIMD reduction of mixed vector sizes")
-                  | some _ => throw (Fault.unsupported "SIMD reduction of a vector and a scalar"))
-                (l := xsC.toList)
-                (P := fun i _ rc => ∀ (hi : i < colL.length), OptSVOK e.V colL[i] rc)
-                (fun i hi => by
-                  have hi' : i < xs.size := by simp [hxSz] at hi; exact hi
-                  have hok_i := hxOK i hi'; rw [getElem!_pos xs i hi', getElem!_pos xsC i (by omega)] at hok_i
-                  obtain ⟨rc, hrc, hokc⟩ := hcolMap i (by omega) (by simp; exact hi') e xsC.toList[i] hok_i
-                  exact ⟨rc, hrc, fun _ => hokc⟩)
-              have hvs0Sz : vs0.size = es0.length := by have := SVsOK.length hvs0; simp at this; omega
-              have hleaf : leafTy vs0[el]! = some t := by
-                have hok_el := SVsOK.getElem hvs0 el hel_lt (by simp; omega)
-                rw [getElem!_pos es0 el hel_lt] at ht; rw [getElem!_pos vs0 el (by omega)]
-                exact svLeafTy_sound (by simpa [Array.getElem_toList] using hok_el) ht
-              obtain ⟨resC, hcolC, hresCSz, hresCOK⟩ := hcolOK e hge colCL.toArray
-                (by simp [hcolCLLen, hxSz, hcolLen']) fun i hi => by
-                  have hi' : i < colL.length := by simpa using hi
-                  rw [getElem!_pos colL.toArray i hi, getElem!_pos colCL.toArray i (by simp [hcolCLLen, hxSz]; omega)]
-                  exact hcolCLOK i (by simp [hcolCLLen, hxSz]; omega) (by simp [hxSz]; omega) hi'
-              exact ⟨colCL.toArray, by rw [Array.mapM_eq_mapM_toList, hcolCL]; rfl,
-                t, hleaf, resC, hcolC, by simpa [hcolLen'] using hresCSz, fun i hi => hresCOK i (by simp [hcolLen']; exact hi)⟩)
-        simp only [List.length_range] at hcolsLen
-        refine ⟨le1, by simp, fun e hge xsC hxSz hxOK => ?_⟩
-        have hfa := findSome_agree hxSz.symm hxOK; rw [hf] at hfa
-        cases hfC : xsC.find? Option.isSome with
-        | none => rw [hfC] at hfa; exact hfa.elim
-        | some optC =>
-          rw [hfC] at hfa; cases optC with | none => exact hfa.elim | some vC => cases vC with
-          | vec vs0 =>
-            have hvs0Sz : vs0.size = es0.length := by have := SVsOK.length hfa; simp at this; omega
-            let stepC (el : Nat) (acc : Array (Array (Val × Bool))) : R (Array (Array (Val × Bool))) := do
-              let col ← xsC.mapM fun
-                | none => pure none
-                | some (.vec es) => if es.size = vs0.size then pure (some es[el]!)
-                    else throw (.unsupported "SIMD reduction of mixed vector sizes")
-                | some _ => throw (.unsupported "SIMD reduction of a vector and a scalar")
-              let some t := leafTy vs0[el]! | throw (.unsupported "SIMD reduction operand")
-              pure (acc.push (← column op s ftz scan t col))
-            have hind : ∀ k0 ≤ es0.length,
-                ∃ colsC : Array (Array (Val × Bool)),
-                  (List.range k0).foldlM (fun acc el => stepC el acc) #[] = .ok colsC ∧
-                  colsC.size = k0 ∧
-                  ∀ el < k0, colsC[el]!.size = xs.size ∧
-                    ∀ i < xs.size, SVOK e.V cols[el]![i]! colsC[el]![i]!.1 ∧ colsC[el]![i]!.2 = false := by
-              intro k0; induction k0 with
-              | zero => intro _; exact ⟨#[], rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩
-              | succ k0 ih =>
-                intro hk0; obtain ⟨c1, hc1, hsz1, hok1⟩ := ih (by omega)
-                have hkel := hcols k0 (by omega) (by simp; omega); simp only [List.getElem_range] at hkel
-                obtain ⟨colC, hmapC, t, hleaf, resC, hcolC, hresCSz, hresCOK⟩ := hkel.2 e hge xsC hxSz hxOK vs0 hfa
-                rw [List.range_succ, List.foldlM_append, hc1]; simp only [bind, Except.bind, List.foldlM_cons, List.foldlM_nil]
-                have hstepk : stepC k0 c1 = .ok (c1.push resC) := by
-                  dsimp only [stepC]; simp only [hvs0Sz]; rw [hmapC]
-                  simp only [bind, Except.bind, hleaf, hcolC, pure, Except.pure]
-                rw [hstepk]; refine ⟨c1.push resC, rfl, by simp [hsz1], fun el hel => ?_⟩
-                by_cases heq : el = k0
-                · rw [heq, ← hsz1, ProofUtil.array_getElem!_push_self, hsz1, getElem!_pos cols k0 (by omega)]; exact ⟨hresCSz, hresCOK⟩
-                · rw [ProofUtil.array_getElem!_push_lt (by omega)]; exact hok1 el (by omega)
-            obtain ⟨colsC, hcolsC, hcolsCSz, hcolsCOK⟩ := hind es0.length (Nat.le_refl _)
-            let resC := (Array.range xsC.size).map fun i =>
-              { val := Val.vec (colsC.map (·[i]!.1)), approx := colsC.any (·[i]!.2) : Out }
-            refine ⟨resC, ?_, by simp [resC, hxSz], fun i hi => ?_⟩
-            · unfold reduceGroup; simp only [hfC, bind, Except.bind, pure, Except.pure]
-              rw [forIn_range_except_eq (f := stepC)]
-              · rw [hvs0Sz, hcolsC]
-              · intro el _; dsimp only [stepC]; simp only [bind, Except.bind, pure, Except.pure]
-                cases xsC.mapM (m := R) (fun | none => Except.ok none | some (.vec es) => if es.size = vs0.size then Except.ok (some es[el]!) else throw (Fault.unsupported "SIMD reduction of mixed vector sizes") | some _ => throw (Fault.unsupported "SIMD reduction of a vector and a scalar")) with
-                | error _ => rfl
-                | ok col => dsimp only; cases leafTy vs0[el]! with | none => simp [throw, throwThe, MonadExceptOf.throw] | some t => dsimp only; cases column op s ftz scan t col <;> rfl
-            · rw [getElem!_pos _ i (by simp; exact hi), getElem!_pos resC i (by simp [resC, hxSz]; exact hi)]
-              simp only [Array.getElem_map, Array.getElem_range, resC]
-              refine ⟨?_, trivial, ?_⟩
-              · show SVsOK e.V (cols.map (·[i]!)) (colsC.map (·[i]!.1)).toList; rw [Array.toList_map]
-                refine svsOK_of_getElem (by simp [hcolsLen, hcolsCSz]) fun el h1' _ => ?_
-                have hel : el < es0.length := by simp [hcolsLen] at h1'; exact h1'
-                simp only [List.getElem_map, Array.getElem_toList]
-                have := (hcolsCOK el hel).2 i hi
-                rw [getElem!_pos cols el (by omega), getElem!_pos colsC el (by omega)] at this; exact this.1
-              · rw [Array.any_eq_false]; intro el hel
-                have := (hcolsCOK el (by omega)).2 i hi
-                rw [getElem!_pos colsC el (by omega)] at this; simp [this.2]
-          | _ => exact hfa.elim
-      | int _ _ | flt _ _ =>
-        dsimp only [svLeafTy] at h
-        obtain ⟨hle, hrsSz, hcol⟩ := symColumn_ok hpow h
-        refine ⟨hle, hrsSz, fun e hge xsC hxSz hxOK => ?_⟩
-        have hfa := findSome_agree hxSz.symm hxOK; rw [hf] at hfa
-        cases hfC : xsC.find? Option.isSome with
-        | none => rw [hfC] at hfa; exact hfa.elim
-        | some optC =>
-          rw [hfC] at hfa; cases optC with | none => exact hfa.elim | some vC =>
-          have hleaf : leafTy vC = some _ := svLeafTy_sound hfa rfl
-          have hnv : ∀ es, vC ≠ .vec es := fun es he => by rw [he] at hleaf; cases hleaf
-          obtain ⟨resC, hcolC, hresCSz, hresCOK⟩ := hcol e hge xsC hxSz hxOK
-          refine ⟨resC.map fun (v, ap) => { val := v, approx := ap }, ?_, by simp [hresCSz], fun i hi => ?_⟩
-          · unfold reduceGroup; rw [hfC]; dsimp only
-            cases vC with
-            | vec es => exact absurd rfl (hnv es)
-            | _ => simp only [hleaf, hcolC, bind, Except.bind, pure, Except.pure]
-          · rw [getElem!_pos (resC.map _) i (by simp [hresCSz]; exact hi)]; simp only [Array.getElem_map]
-            have := hresCOK i hi; rw [getElem!_pos resC i (by omega)] at this
-            exact ⟨this.1, trivial, this.2⟩
-      | _ => simp [svLeafTy] at h; exact (sm_unsup_ok h).elim
+  rcases hf : xs.find? Option.isSome with _ | (_ | v0) <;> rw [hf] at h <;> try exact (sm_unsup_ok h).elim
+  dsimp only at h
+  cases v0 with
+  | vec es0 =>
+    dsimp only at h; obtain ⟨hnpos, h⟩ := sm_ite_unsup_ok h
+    obtain ⟨cols, s1, h1, h2⟩ := sm_bind_ok h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h2
+    obtain ⟨le1, hcolsLen, hcols⟩ := sm_mapM_ok h1
+      (fun el colRes ss0 => colRes.size = xs.size ∧
+        ∀ (e : SEnv), Good e ss0 → ∀ xsC : Array (Option Val), xsC.size = xs.size →
+          (∀ i < xs.size, OptSVOK e.V xs[i]! xsC[i]!) → ∀ vs0 : Array Val, SVsOK e.V es0 vs0.toList →
+          ∃ colC : Array (Option Val),
+            (xsC.mapM fun x => match x with
+              | none => (pure none : R (Option Val))
+              | some (.vec es) => if es.size = es0.length then (pure (some es[el]!) : R (Option Val)) else throw (Fault.unsupported "SIMD reduction of mixed vector sizes")
+              | some _ => throw (Fault.unsupported "SIMD reduction of a vector and a scalar")) = Except.ok colC ∧
+            ∃ t, leafTy vs0[el]! = some t ∧ ∃ resC : Array (Val × Bool), column op s ftz scan t colC = Except.ok resC ∧
+              resC.size = xs.size ∧ ∀ i < xs.size, SVOK e.V colRes[i]! resC[i]!.1 ∧ resC[i]!.2 = false)
+      (fun _ _ _ _ hp hle => ⟨hp.1, fun e hge => hp.2 e (hge.mono hle)⟩)
+      (fun el hel _ _ _ _ hm => by
+        have hel_lt : el < es0.length := List.mem_range.mp hel
+        obtain ⟨colL, sA, hA, hB⟩ := sm_bind_ok hm
+        obtain ⟨leA, hcolLen, hcolMap⟩ := sm_mapM_ok hA
+          (fun opt res _ => ∀ (e : SEnv) (oc : Option Val), OptSVOK e.V opt oc →
+            ∃ rC : Option Val, (match oc with
+              | none => (pure none : R (Option Val))
+              | some (.vec es) => if es.size = es0.length then (pure (some es[el]!) : R (Option Val)) else throw (Fault.unsupported "SIMD reduction of mixed vector sizes")
+              | some _ => throw (Fault.unsupported "SIMD reduction of a vector and a scalar")) = Except.ok rC ∧ OptSVOK e.V res rC)
+          (fun _ _ _ _ hp _ => hp)
+          (fun opt _ _ _ _ _ hopt => by
+            cases opt with
+            | none => obtain ⟨rfl, rfl⟩ := sm_pure_ok hopt; exact ⟨SLe.refl _, fun _ oc hoc => by cases oc with | none => exact ⟨none, rfl, trivial⟩ | some _ => exact hoc.elim⟩
+            | some sv => cases sv with
+              | vec es =>
+                dsimp only at hopt
+                cases hsz : (es.length == es0.length) with
+                | false => simp only [hsz, Bool.false_eq_true, ↓reduceIte] at hopt; exact (sm_unsup_ok hopt).elim
+                | true =>
+                  simp only [hsz, ↓reduceIte] at hopt; have hesLen := beq_iff_eq.mp hsz; obtain ⟨rfl, rfl⟩ := sm_pure_ok hopt
+                  refine ⟨SLe.refl _, fun e oc hoc => ?_⟩
+                  rcases oc with _ | vc
+                  · exact hoc.elim
+                  cases vc with
+                  | vec ves =>
+                    have hvesSz : ves.size = es0.length := by have := SVsOK.length hoc; simp at this; omega
+                    refine ⟨some ves[el]!, by simp [hvesSz, pure, Except.pure], ?_⟩
+                    rw [getElem!_pos es el (by omega), getElem!_pos ves el (by omega)]
+                    show SVOK e.V es[el] ves[el]
+                    have hg := SVsOK.getElem hoc el (by omega) (by simp; omega)
+                    simp only [Array.getElem_toList] at hg; exact hg
+                  | _ => exact hoc.elim
+              | _ => exact (sm_unsup_ok hopt).elim)
+        have hcolLen' : colL.length = xs.size := by simpa using hcolLen
+        cases ht : svLeafTy es0[el]! with
+        | none => rw [ht] at hB; exact (sm_unsup_ok hB).elim
+        | some t =>
+          rw [ht] at hB; dsimp only at hB
+          obtain ⟨leB, hresSz, hcolOK⟩ := symColumn_ok (by obtain ⟨m, hm⟩ := hpow; exact ⟨m, by simp [hcolLen', hm]⟩) hB
+          refine ⟨leA.trans leB, by simp [hresSz, hcolLen'], fun e hge xsC hxSz hxOK vs0 hvs0 => ?_⟩
+          obtain ⟨colCL, hcolCL, hcolCLLen, hcolCLOK⟩ := ProofUtil.list_mapM_except_ok_of_forall
+            (f := fun oc : Option Val => match oc with
+              | none => (pure none : R (Option Val))
+              | some (.vec es) => if es.size = es0.length then (pure (some es[el]!) : R (Option Val)) else throw (Fault.unsupported "SIMD reduction of mixed vector sizes")
+              | some _ => throw (Fault.unsupported "SIMD reduction of a vector and a scalar"))
+            (l := xsC.toList) (P := fun i _ rc => ∀ (hi : i < colL.length), OptSVOK e.V colL[i] rc)
+            (fun i hi => by
+              have hi' : i < xs.size := by simp [hxSz] at hi; exact hi
+              have hok_i := hxOK i hi'; rw [getElem!_pos xs i hi', getElem!_pos xsC i (by omega)] at hok_i
+              obtain ⟨rc, hrc, hokc⟩ := hcolMap i (by omega) (by simp; exact hi') e xsC.toList[i] hok_i
+              exact ⟨rc, hrc, fun _ => hokc⟩)
+          have hvs0Sz : vs0.size = es0.length := by have := SVsOK.length hvs0; simp at this; omega
+          have hleaf : leafTy vs0[el]! = some t := by
+            rw [getElem!_pos es0 el hel_lt] at ht; rw [getElem!_pos vs0 el (by omega)]
+            have hg := SVsOK.getElem hvs0 el hel_lt (by simp; omega)
+            simp only [Array.getElem_toList] at hg; exact svLeafTy_sound hg ht
+          obtain ⟨resC, hcolC, hresCSz, hresCOK⟩ := hcolOK e hge colCL.toArray (by simp [hcolCLLen, hxSz, hcolLen']) fun i hi => by
+            have hi' : i < colL.length := by simpa using hi
+            rw [getElem!_pos colL.toArray i hi, getElem!_pos colCL.toArray i (by simp [hcolCLLen, hxSz]; omega)]
+            exact hcolCLOK i (by simp [hcolCLLen, hxSz]; omega) (by simp [hxSz]; omega) hi'
+          exact ⟨colCL.toArray, by rw [Array.mapM_eq_mapM_toList, hcolCL]; rfl, t, hleaf, resC, hcolC,
+            by simpa [hcolLen'] using hresCSz, fun i hi => hresCOK i (by simp [hcolLen']; exact hi)⟩)
+    simp only [List.length_range] at hcolsLen
+    refine ⟨le1, by simp, fun e hge xsC hxSz hxOK => ?_⟩
+    have hfa := findSome_agree hxSz.symm hxOK; rw [hf] at hfa
+    rcases hfC : xsC.find? Option.isSome with _ | (_ | vC) <;> rw [hfC] at hfa <;> try exact hfa.elim
+    cases vC with
+    | vec vs0 =>
+      have hvs0Sz : vs0.size = es0.length := by have := SVsOK.length hfa; simp at this; omega
+      let stepC (el : Nat) (acc : Array (Array (Val × Bool))) : R (Array (Array (Val × Bool))) := do
+        let col ← xsC.mapM fun x => match x with
+          | none => pure none
+          | some (.vec es) => if es.size = vs0.size then pure (some es[el]!) else throw (.unsupported "SIMD reduction of mixed vector sizes")
+          | some _ => throw (.unsupported "SIMD reduction of a vector and a scalar")
+        let some t := leafTy vs0[el]! | throw (.unsupported "SIMD reduction operand")
+        pure (acc.push (← column op s ftz scan t col))
+      have hind : ∀ k0 ≤ es0.length, ∃ colsC : Array (Array (Val × Bool)),
+          (List.range k0).foldlM (fun acc el => stepC el acc) #[] = .ok colsC ∧ colsC.size = k0 ∧
+          ∀ el < k0, colsC[el]!.size = xs.size ∧ ∀ i < xs.size, SVOK e.V cols[el]![i]! colsC[el]![i]!.1 ∧ colsC[el]![i]!.2 = false := by
+        intro k0; induction k0 with
+        | zero => intro _; exact ⟨#[], rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩
+        | succ k0 ih =>
+          intro hk0; obtain ⟨c1, hc1, hsz1, hok1⟩ := ih (by omega)
+          have hkel := hcols k0 (by omega) (by simp; omega); simp only [List.getElem_range] at hkel
+          obtain ⟨colC, hmapC, t, hleaf, resC, hcolC, hresCSz, hresCOK⟩ := hkel.2 e hge xsC hxSz hxOK vs0 hfa
+          rw [List.range_succ, List.foldlM_append, hc1]; simp only [bind, Except.bind, List.foldlM_cons, List.foldlM_nil]
+          rw [show stepC k0 c1 = .ok (c1.push resC) by dsimp only [stepC]; simp only [hvs0Sz]; rw [hmapC]; simp only [bind, Except.bind, hleaf, hcolC, pure, Except.pure]]
+          refine ⟨c1.push resC, rfl, by simp [hsz1], fun el hel => ?_⟩
+          by_cases heq : el = k0
+          · rw [heq, ← hsz1, ProofUtil.array_getElem!_push_self, hsz1, getElem!_pos cols k0 (by omega)]; exact ⟨hresCSz, hresCOK⟩
+          · rw [ProofUtil.array_getElem!_push_lt (by omega)]; exact hok1 el (by omega)
+      obtain ⟨colsC, hcolsC, hcolsCSz, hcolsCOK⟩ := hind es0.length (Nat.le_refl _)
+      let resC := (Array.range xsC.size).map fun i => { val := Val.vec (colsC.map (·[i]!.1)), approx := colsC.any (·[i]!.2) : Out }
+      refine ⟨resC, ?_, by simp [resC, hxSz], fun i hi => ?_⟩
+      · unfold reduceGroup; simp only [hfC, bind, Except.bind, pure, Except.pure]
+        rw [forIn_range_except_eq (f := stepC)]
+        · rw [hvs0Sz, hcolsC]
+        · intro el _; dsimp only [stepC]; simp only [bind, Except.bind, pure, Except.pure]
+          cases xsC.mapM (m := R) (fun | none => Except.ok none | some (.vec es) => if es.size = vs0.size then Except.ok (some es[el]!) else throw (Fault.unsupported "SIMD reduction of mixed vector sizes") | some _ => throw (Fault.unsupported "SIMD reduction of a vector and a scalar")) with
+          | error _ => rfl
+          | ok col => dsimp only; cases leafTy vs0[el]! with | none => simp [throw, throwThe, MonadExceptOf.throw] | some t => dsimp only; cases column op s ftz scan t col <;> rfl
+      · rw [getElem!_pos _ i (by simp; exact hi), getElem!_pos resC i (by simp [resC, hxSz]; exact hi)]
+        simp only [Array.getElem_map, Array.getElem_range, resC]
+        refine ⟨?_, trivial, ?_⟩
+        · show SVsOK e.V (cols.map (·[i]!)) (colsC.map (·[i]!.1)).toList; rw [Array.toList_map]
+          refine svsOK_of_getElem (by simp [hcolsLen, hcolsCSz]) fun el h1' _ => ?_
+          have hel : el < es0.length := by simp [hcolsLen] at h1'; exact h1'
+          simp only [List.getElem_map, Array.getElem_toList]
+          have := (hcolsCOK el hel).2 i hi; rw [getElem!_pos cols el (by omega), getElem!_pos colsC el (by omega)] at this; exact this.1
+        · rw [Array.any_eq_false]; intro el hel
+          have := (hcolsCOK el (by omega)).2 i hi; rw [getElem!_pos colsC el (by omega)] at this; simp [this.2]
+    | _ => exact hfa.elim
+  | int _ _ | flt _ _ =>
+    dsimp only [svLeafTy] at h; obtain ⟨hle, hrsSz, hcol⟩ := symColumn_ok hpow h
+    refine ⟨hle, hrsSz, fun e hge xsC hxSz hxOK => ?_⟩
+    have hfa := findSome_agree hxSz.symm hxOK; rw [hf] at hfa
+    rcases hfC : xsC.find? Option.isSome with _ | (_ | vC) <;> rw [hfC] at hfa <;> try exact hfa.elim
+    have hleaf : leafTy vC = some _ := svLeafTy_sound hfa rfl
+    have hnv : ∀ es, vC ≠ .vec es := fun es he => by rw [he] at hleaf; cases hleaf
+    obtain ⟨resC, hcolC, hresCSz, hresCOK⟩ := hcol e hge xsC hxSz hxOK
+    refine ⟨resC.map fun (v, ap) => { val := v, approx := ap }, ?_, by simp [hresCSz], fun i hi => ?_⟩
+    · unfold reduceGroup; rw [hfC]; dsimp only
+      cases vC with | vec es => exact absurd rfl (hnv es) | _ => simp only [hleaf, hcolC, bind, Except.bind, pure, Except.pure]
+    · rw [getElem!_pos (resC.map _) i (by simp [hresCSz]; exact hi)]; simp only [Array.getElem_map]
+      have := hresCOK i hi; rw [getElem!_pos resC i (by omega)] at this; exact ⟨this.1, trivial, this.2⟩
+  | _ => simp [svLeafTy] at h; exact (sm_unsup_ok h).elim
 
 end AIRLean.Prove
