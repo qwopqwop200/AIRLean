@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.Verdict.Observed
 
 /-!
@@ -17,6 +18,7 @@ Decides the tier of a recorded Metal library, function, or compute-pipeline crea
 namespace AIRLean.Verdict.BuildFail
 
 open Lean AIRLean.Verdict
+open AIRLean.JsonUtil (jGet jStr)
 open AIRLean.Verdict.Observed (pyLower pyStrip)
 
 def DEFINITE := "definite"
@@ -81,19 +83,16 @@ def decide (libPath callerImg errText fnName stderrTail : String) (exitCode : In
     (DEFINITE, "non-Apple kernel build failure matching program exit")
 
 def intField (j : Json) (k : String) : Int :=
-  match get j k with
+  match jGet j k with
   | .num n => if n.exponent == 0 then n.mantissa else 0
   | _ => 0
 
-private def strField (j : Json) (k : String) : String :=
-  match get j k with | .str s => s | _ => ""
-
 def answer (j : Json) : Json :=
-  let lp := strField j "library_path"
-  let ci := strField j "caller_image"
-  let err := strField j "error"
-  let fn := strField j "name"
-  let tail := strField j "stderr_tail"
+  let lp := jStr j "library_path"
+  let ci := jStr j "caller_image"
+  let err := jStr j "error"
+  let fn := jStr j "name"
+  let tail := jStr j "stderr_tail"
   let rc := intField j "exit_code"
   let (tier, why) := decide lp ci err fn tail rc
   Json.mkObj [("tier", .str tier), ("why", .str why),

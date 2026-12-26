@@ -1,6 +1,6 @@
 import AIRLean.Sem.Eval
 import AIRLean.Sem.Group
-import AIRLean.Sem.Mem
+import AIRLean.Sem.MemDefs
 
 /-!
 # The evaluator under the threadgroup scheduler

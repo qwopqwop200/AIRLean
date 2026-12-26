@@ -60,6 +60,19 @@ structure ValMatch where
 /-- Metal address spaces accepted in the macOS 15/26 `Invalid <space> <op> at ...` format. -/
 def addrSpaces : List String := ["device", "constant", "threadgroup", "thread"]
 
+/-- Shader stage names accepted in validation messages. -/
+private def stageNames : List String :=
+  ["compute", "kernel", "vertex", "fragment", "mesh", "object"]
+
+private def matchValOp (tail : String → List Char → Option ValMatch) (cs : List Char) : Option ValMatch :=
+  (lit "load" cs >>= tail "load")
+    |>.orElse (fun _ => lit "store" cs >>= tail "store")
+    |>.orElse fun _ => do
+      let r ← lit "atomic" cs
+      let run := r.takeWhile fun c => lower c || c == ' '
+      (List.range (run.length + 1)).reverse.findSome? fun k =>
+        tail ("atomic" ++ String.ofList (run.take k)) (r.drop k)
+
 /-- `at (?:offset (\d+)|GPU address (0x[0-9a-fA-F]+))` after the operation and address space. -/
 def valLoc (op s1 space : String) (cs : List Char) : Option ValMatch := do
   let cs ← lit " at " cs
@@ -93,34 +106,14 @@ def valSpaceOp (cs : List Char) : Option ValMatch := do
   let s1 := String.ofList s1c
   if !addrSpaces.contains s1 then none
   let cs ← lit " " cs
-  match lit "load" cs >>= valLoc "load" s1 s1 with
-  | some r => some r
-  | none =>
-    match lit "store" cs >>= valLoc "store" s1 s1 with
-    | some r => some r
-    | none => do
-      let r ← lit "atomic" cs
-      let run := r.takeWhile fun c => lower c || c == ' '
-      (List.range (run.length + 1)).reverse.findSome? fun k =>
-        valLoc ("atomic" ++ String.ofList (run.take k)) s1 s1 (r.drop k)
+  matchValOp (fun op => valLoc op s1 s1) cs
 
 /-- `_VAL_RE` at the start of `cs`, matching both macOS 27+ (`Invalid <op> in '<space>' ...`) and
 macOS 15/26 (`Invalid <space> <op> at ...`) formats, with the backtracking of the greedy
 `atomic[a-z ]*` (longest run first). -/
 def valAt (cs : List Char) : Option ValMatch := do
   let cs ← lit "Invalid " cs
-  let opFirst : Option ValMatch :=
-    match lit "load" cs >>= valTail "load" with
-    | some r => some r
-    | none =>
-      match lit "store" cs >>= valTail "store" with
-      | some r => some r
-      | none => do
-        let r ← lit "atomic" cs
-        let run := r.takeWhile fun c => lower c || c == ' '
-        (List.range (run.length + 1)).reverse.findSome? fun k =>
-          valTail ("atomic" ++ String.ofList (run.take k)) (r.drop k)
-  opFirst.orElse fun _ => valSpaceOp cs
+  (matchValOp valTail cs).orElse fun _ => valSpaceOp cs
 
 /-- Every non-overlapping match of `_VAL_RE` in a message, left to right (`re.finditer`). -/
 def valMatches (m : String) : List ValMatch :=
@@ -139,8 +132,6 @@ either `(?:executing|used in) (?:compute|kernel|vertex|fragment|mesh|object) fun
 anywhere, or a line starting with
 `(?:compute|kernel|vertex|fragment|mesh|object) function: "([^"]+)"` (Metal 4 tensor validation format). -/
 def functionOf (m : String) : Option String :=
-  let stageNames : List String :=
-    ["compute", "kernel", "vertex", "fragment", "mesh", "object"]
   let stageFn (suffix : String) (cs : List Char) : Option (List Char) :=
     stageNames.findSome? fun st => lit (st ++ suffix) cs
   let quotedFn (cs : List Char) : Option String := do
@@ -201,7 +192,7 @@ def parseValidation (msgs : List String) : List Report := Id.run do
       continue
     last := []
     let fn := functionOf m
-    if (["compute", "kernel", "vertex", "fragment", "mesh", "object"].any fun st =>
+    if (stageNames.any fun st =>
         contains m s!"Stack Overflow executing {st} function") && !seen.contains "stack" then
       seen := "stack" :: seen
       out := out.push { op := "stack", space := "", offset := none, address := none, function := fn,

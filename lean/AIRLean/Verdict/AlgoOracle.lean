@@ -43,13 +43,16 @@ inductive ScanWitness where
   | valueMismatch (idx : Nat) (expected actual : Int)
   deriving Repr, DecidableEq
 
-/-- Elementwise comparison returning the first mismatch witness. -/
-def firstIntMismatch : Nat → List Int → List Int → Option ScanWitness
+private def firstMismatch {α : Type} (mkLen : Nat → Nat → α) (mkVal : Nat → Int → Int → α) :
+    Nat → List Int → List Int → Option α
   | _, [], [] => none
   | idx, e :: es, a :: as =>
-    if e == a then firstIntMismatch (idx + 1) es as
-    else some (.valueMismatch idx e a)
-  | _, es, as => some (.lengthMismatch es.length as.length)
+    if e == a then firstMismatch mkLen mkVal (idx + 1) es as else some (mkVal idx e a)
+  | _, es, as => some (mkLen es.length as.length)
+
+/-- Elementwise comparison returning the first mismatch witness. -/
+def firstIntMismatch : Nat → List Int → List Int → Option ScanWitness :=
+  firstMismatch ScanWitness.lengthMismatch ScanWitness.valueMismatch
 
 /-- Verify a GPU prefix scan output `out` against `expectedScan kind inp`. -/
 def checkScan (kind : ScanKind) (inp out : List Int) : Option ScanWitness :=
@@ -121,12 +124,8 @@ def expectedCompact : List Int → List Bool → List Int
   | _ :: xs, false :: ms => expectedCompact xs ms
   | _, _ => []
 
-def firstCompactMismatch : Nat → List Int → List Int → Option CompactWitness
-  | _, [], [] => none
-  | idx, e :: es, a :: as =>
-    if e == a then firstCompactMismatch (idx + 1) es as
-    else some (.elemMismatch idx e a)
-  | _, es, as => some (.lengthMismatch es.length as.length)
+def firstCompactMismatch : Nat → List Int → List Int → Option CompactWitness :=
+  firstMismatch CompactWitness.lengthMismatch CompactWitness.elemMismatch
 
 /-- Verify a GPU stream compaction output `out` against `expectedCompact inp mask`. -/
 def checkCompact (inp : List Int) (mask : List Bool) (out : List Int) : Option CompactWitness :=
@@ -138,34 +137,33 @@ def checkCompact (inp : List Int) (mask : List Bool) (out : List Int) : Option C
 
 /-! ## Soundness Theorems -/
 
-private theorem firstIntMismatch_none_iff :
+private theorem firstMismatch_none_iff {α : Type}
+    (mkLen : Nat → Nat → α) (mkVal : Nat → Int → Int → α) :
     ∀ (idx : Nat) (xs ys : List Int),
-      firstIntMismatch idx xs ys = none ↔ xs = ys
-  | _, [], [] => by simp [firstIntMismatch]
-  | _, _ :: _, [] => by simp [firstIntMismatch]
-  | _, [], _ :: _ => by simp [firstIntMismatch]
+      firstMismatch mkLen mkVal idx xs ys = none ↔ xs = ys
+  | _, [], [] => by simp [firstMismatch]
+  | _, _ :: _, [] => by simp [firstMismatch]
+  | _, [], _ :: _ => by simp [firstMismatch]
   | idx, x :: xs, y :: ys => by
-    unfold firstIntMismatch
+    unfold firstMismatch
     by_cases hxy : x = y
-    · subst hxy
-      simp [firstIntMismatch_none_iff (idx + 1) xs ys]
-    · have hbeq : (x == y) = false := beq_false_of_ne hxy
-      simp [hbeq, hxy]
+    · subst hxy; simp [firstMismatch_none_iff mkLen mkVal (idx + 1) xs ys]
+    · simp [beq_false_of_ne hxy, hxy]
 
 /-- **Prefix scan oracle soundness**: `checkScan kind inp out = none` if and only if
 `out = expectedScan kind inp`. -/
 theorem scanOracle_sound (kind : ScanKind) (inp out : List Int) :
     checkScan kind inp out = none ↔ out = expectedScan kind inp := by
-  unfold checkScan
+  unfold checkScan firstIntMismatch
   constructor
   · intro h
     dsimp only at h
     split at h
     · cases h
-    · exact ((firstIntMismatch_none_iff 0 (expectedScan kind inp) out).mp h).symm
+    · exact ((firstMismatch_none_iff ..).mp h).symm
   · intro heq
     subst heq
-    simp [(firstIntMismatch_none_iff 0 (expectedScan kind inp) (expectedScan kind inp)).mpr rfl]
+    simp [(firstMismatch_none_iff ..).mpr rfl]
 
 private theorem checkBinsFrom_none_get :
     ∀ (inp : List Nat) (base : Nat) (bs : List Nat),
@@ -215,33 +213,19 @@ theorem histogramOracle_conservation_sound (numBins : Nat) (inp bins : List Nat)
         have hget := checkBinsFrom_none_get inp 0 bins hok b (by omega)
         simpa using hget
 
-private theorem firstCompactMismatch_none_iff :
-    ∀ (idx : Nat) (xs ys : List Int),
-      firstCompactMismatch idx xs ys = none ↔ xs = ys
-  | _, [], [] => by simp [firstCompactMismatch]
-  | _, _ :: _, [] => by simp [firstCompactMismatch]
-  | _, [], _ :: _ => by simp [firstCompactMismatch]
-  | idx, x :: xs, y :: ys => by
-    unfold firstCompactMismatch
-    by_cases hxy : x = y
-    · subst hxy
-      simp [firstCompactMismatch_none_iff (idx + 1) xs ys]
-    · have hbeq : (x == y) = false := beq_false_of_ne hxy
-      simp [hbeq, hxy]
-
 /-- **Stream compaction oracle soundness**: `checkCompact inp mask out = none` if and only if
 `out = expectedCompact inp mask`. -/
 theorem compactOracle_sound (inp : List Int) (mask : List Bool) (out : List Int) :
     checkCompact inp mask out = none ↔ out = expectedCompact inp mask := by
-  unfold checkCompact
+  unfold checkCompact firstCompactMismatch
   constructor
   · intro h
     dsimp only at h
     split at h
     · cases h
-    · exact ((firstCompactMismatch_none_iff 0 (expectedCompact inp mask) out).mp h).symm
+    · exact ((firstMismatch_none_iff ..).mp h).symm
   · intro heq
     subst heq
-    simp [(firstCompactMismatch_none_iff 0 (expectedCompact inp mask) (expectedCompact inp mask)).mpr rfl]
+    simp [(firstMismatch_none_iff ..).mpr rfl]
 
 end AIRLean.Verdict.AlgoOracle

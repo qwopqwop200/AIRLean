@@ -38,26 +38,10 @@ inductive StopReason where
 
 /-- Complete enumeration of all 20 canonical stop reasons. -/
 def StopReason.all : List StopReason := [
-  .ok,
-  .timeLimit,
-  .stepLimit,
-  .moveLimit,
-  .traceLimit,
-  .byteLimit,
-  .oom,
-  .unsupportedConstruct,
-  .noAir,
-  .appleCode,
-  .tensorOps,
-  .bufferTooLarge,
-  .interpreterError,
-  .interrupted,
-  .budgetExceeded,
-  .filtered,
-  .unchanged,
-  .unverifiedHardware,
-  .solverTimeout,
-  .solverConflictLimit
+  .ok, .timeLimit, .stepLimit, .moveLimit, .traceLimit, .byteLimit, .oom,
+  .unsupportedConstruct, .noAir, .appleCode, .tensorOps, .bufferTooLarge,
+  .interpreterError, .interrupted, .budgetExceeded, .filtered, .unchanged,
+  .unverifiedHardware, .solverTimeout, .solverConflictLimit
 ]
 
 /-- Canonical `snake_case` wire code for each `StopReason`. -/
@@ -89,41 +73,14 @@ instance : ToString StopReason := ⟨StopReason.code⟩
 def StopReason.toJson (r : StopReason) : Json := .str r.code
 
 /-- Parse a canonical `snake_case` code string into a `StopReason`. -/
-def StopReason.fromCode? : String → Option StopReason
-  | "ok" => some .ok
-  | "time_limit" => some .timeLimit
-  | "step_limit" => some .stepLimit
-  | "move_limit" => some .moveLimit
-  | "trace_limit" => some .traceLimit
-  | "byte_limit" => some .byteLimit
-  | "oom" => some .oom
-  | "unsupported_construct" => some .unsupportedConstruct
-  | "no_air" => some .noAir
-  | "apple_code" => some .appleCode
-  | "tensor_ops" => some .tensorOps
-  | "buffer_too_large" => some .bufferTooLarge
-  | "interpreter_error" => some .interpreterError
-  | "interrupted" => some .interrupted
-  | "budget_exceeded" => some .budgetExceeded
-  | "filtered" => some .filtered
-  | "unchanged" => some .unchanged
-  | "unverified_hardware" => some .unverifiedHardware
-  | "solver_timeout" => some .solverTimeout
-  | "solver_conflict_limit" => some .solverConflictLimit
-  | _ => none
+def StopReason.fromCode? (s : String) : Option StopReason :=
+  StopReason.all.find? (·.code == s)
 
 /-- True iff the stop reason represents a resource limit (time, steps, moves, trace, bytes,
 memory, wall budget, or solver timeout/conflict cap). -/
 def StopReason.isResourceLimit : StopReason → Bool
-  | .timeLimit
-  | .stepLimit
-  | .moveLimit
-  | .traceLimit
-  | .byteLimit
-  | .oom
-  | .budgetExceeded
-  | .solverTimeout
-  | .solverConflictLimit => true
+  | .timeLimit | .stepLimit | .moveLimit | .traceLimit | .byteLimit
+  | .oom | .budgetExceeded | .solverTimeout | .solverConflictLimit => true
   | _ => false
 
 /-- Substring predicate helper using total list-based search. -/
@@ -141,6 +98,30 @@ private def hasWord (haystack word : String) : Bool :=
       else go rest []
   go haystack.toList []
 
+/-- Ordered legacy stop-reason matching rules `(substrings, wholeWords, reason)`. -/
+private def legacyStopRules : List (List String × List String × StopReason) := [
+  (["solver timeout", "sat timeout", "cadical timeout"], [], .solverTimeout),
+  (["solver conflict", "conflict limit"], [], .solverConflictLimit),
+  (["buffer too large"], [], .bufferTooLarge),
+  (["tensor op"], [], .tensorOps),
+  (["apple code"], [], .appleCode),
+  (["no air", "kernel not found in air index", "compile failed",
+    "air index is for another version", "metallib extract failed"], [], .noAir),
+  (["unchanged"], [], .unchanged),
+  (["filtered"], [], .filtered),
+  (["interrupted", "sigint"], [], .interrupted),
+  (["unverified hardware", "untested hardware", "untested_hardware"], [], .unverifiedHardware),
+  (["out of memory", "memory limit", "sigkill"], ["oom"], .oom),
+  (["step limit", "step budget", "out of steps", "max_steps"], [], .stepLimit),
+  (["move limit", "move budget", "scheduler moves"], [], .moveLimit),
+  (["trace limit", "trace cap"], [], .traceLimit),
+  (["byte limit", "byte budget"], [], .byteLimit),
+  (["time limit", "timeout", "timed out", "time_limited"], [], .timeLimit),
+  (["budget"], [], .budgetExceeded),
+  (["unsupported", "not modelled", "grid not known", "linked functions",
+    "interpreter off"], [], .unsupportedConstruct)
+]
+
 /-- Map a legacy human-readable stop / not-analysed reason string (or canonical code) to a
 canonical `StopReason`. Specific patterns are matched before generic ones; unrecognised
 non-empty error strings fail closed to `.interpreterError`. -/
@@ -150,38 +131,11 @@ def StopReason.fromLegacy (s : String) : StopReason :=
   | some r => r
   | none =>
     if low.isEmpty || low == "ok" then .ok
-    else if hasSubstr low "solver timeout" || hasSubstr low "sat timeout"
-            || hasSubstr low "cadical timeout" then .solverTimeout
-    else if hasSubstr low "solver conflict" || hasSubstr low "conflict limit" then
-      .solverConflictLimit
-    else if hasSubstr low "buffer too large" then .bufferTooLarge
-    else if hasSubstr low "tensor op" then .tensorOps
-    else if hasSubstr low "apple code" then .appleCode
-    else if low == "no air" || hasSubstr low "no air"
-            || hasSubstr low "kernel not found in air index"
-            || hasSubstr low "compile failed"
-            || hasSubstr low "air index is for another version"
-            || hasSubstr low "metallib extract failed" then .noAir
-    else if hasSubstr low "unchanged" then .unchanged
-    else if low == "filtered" || hasSubstr low "filtered" then .filtered
-    else if hasSubstr low "interrupted" || hasSubstr low "sigint" then .interrupted
-    else if hasSubstr low "unverified hardware" || hasSubstr low "untested hardware"
-            || hasSubstr low "untested_hardware" then .unverifiedHardware
-    else if hasSubstr low "out of memory" || hasSubstr low "memory limit"
-            || hasSubstr low "sigkill" || hasWord low "oom" then .oom
-    else if hasSubstr low "step limit" || hasSubstr low "step budget"
-            || hasSubstr low "out of steps" || hasSubstr low "max_steps" then .stepLimit
-    else if hasSubstr low "move limit" || hasSubstr low "move budget"
-            || hasSubstr low "scheduler moves" then .moveLimit
-    else if hasSubstr low "trace limit" || hasSubstr low "trace cap" then .traceLimit
-    else if hasSubstr low "byte limit" || hasSubstr low "byte budget" then .byteLimit
-    else if hasSubstr low "time limit" || hasSubstr low "timeout"
-            || hasSubstr low "timed out" || hasSubstr low "time_limited" then .timeLimit
-    else if hasSubstr low "budget" then .budgetExceeded
-    else if hasSubstr low "unsupported" || hasSubstr low "not modelled"
-            || hasSubstr low "grid not known" || hasSubstr low "linked functions"
-            || hasSubstr low "interpreter off" then .unsupportedConstruct
-    else .interpreterError
+    else
+      match legacyStopRules.find? fun (subs, words, _) =>
+        subs.any (hasSubstr low) || words.any (hasWord low) with
+      | some (_, _, r) => r
+      | none => .interpreterError
 
 /-- Orthogonal execution status of an individual analysis stage. -/
 inductive CheckStatus where

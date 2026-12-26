@@ -1,3 +1,4 @@
+import AIRLean.JsonUtil
 import AIRLean.Verdict.Py
 
 /-!
@@ -45,20 +46,15 @@ def isIncludeLine (line : String) : Bool :=
 /-- Split `expected` around `#include` lines into trimmed, non-empty contiguous code chunks,
 returning `(hasInclude, chunks)`. -/
 def nonIncludeChunks (expected : String) : Bool × List String :=
-  let lines := (normLF expected).splitOn "\n"
+  let flush (cur acc : List String) : List String :=
+    let chunk := ("\n".intercalate cur.reverse).trimAscii.toString
+    if chunk.isEmpty then acc else chunk :: acc
   let rec go : List String → List String → List String → Bool → Bool × List String
-    | [], cur, acc, seenInc =>
-      let chunk := ("\n".intercalate cur.reverse).trimAscii.toString
-      let acc' := if chunk.isEmpty then acc else chunk :: acc
-      (seenInc, acc'.reverse)
+    | [], cur, acc, seenInc => (seenInc, (flush cur acc).reverse)
     | ln :: lns, cur, acc, seenInc =>
-      if isIncludeLine ln then
-        let chunk := ("\n".intercalate cur.reverse).trimAscii.toString
-        let acc' := if chunk.isEmpty then acc else chunk :: acc
-        go lns [] acc' true
-      else
-        go lns (ln :: cur) acc seenInc
-  go lines [] [] false
+      if isIncludeLine ln then go lns [] (flush cur acc) true
+      else go lns (ln :: cur) acc seenInc
+  go ((normLF expected).splitOn "\n") [] [] false
 
 /-- True when every non-empty chunk in `chunks` occurs in `hay` in order. -/
 def containsOrdered : String → List String → Bool
@@ -158,20 +154,14 @@ theorem definite_sound {expected pipeline : String} {lazy ambiguous apple : Bool
 
 /-! ## JSON interface (`verdictcheck` `kernel-identity`) -/
 
-def strOf (j : Json) (k : String) : String :=
-  match Verdict.get j k with
-  | .str s => s
-  | _ => ""
+def strOf (j : Json) (k : String) : String := JsonUtil.jStr j k
 
-def boolOf (j : Json) (k : String) : Bool :=
-  match Verdict.get j k with
-  | .bool b => b
-  | _ => false
+def boolOf (j : Json) (k : String) : Bool := JsonUtil.jBool j k
 
 def natOf (j : Json) (k : String) : Nat :=
-  match Verdict.strictInt (Verdict.get j k) with
-  | some i => if i ≥ 0 then i.toNat else 0
-  | none => 0
+  match Verdict.strictInt (JsonUtil.jGet j k) with
+  | some (.ofNat n) => n
+  | _ => 0
 
 def answer (j : Json) : Json :=
   let expected := strOf j "expected_source"

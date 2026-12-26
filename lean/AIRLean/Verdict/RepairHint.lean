@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 
 /-!
 # Structured Delta-Minimized Counterexample & Typed Repair Hints (`AIRLean.Verdict.RepairHint`)
@@ -28,7 +28,7 @@ produces delta-minimized witness slices:
 
 namespace AIRLean.Verdict.RepairHint
 
-open Lean
+open Lean AIRLean.JsonUtil
 
 /-- Element dtype for structured diff classification. -/
 inductive ElemDtype where
@@ -102,30 +102,17 @@ def HintKind.toString : HintKind → String
   | .intWrap => "int_wrap"
   | .roundingDrift => "rounding_drift"
 
-/-- Exact IEEE-754 bit-field parameters `(signMask, expMask, expShift, fracMask)` per float dtype. -/
-def fpSignMask : ElemDtype → UInt64
-  | .f32 => 0x80000000
-  | .f16 => 0x8000
-  | .bf16 => 0x8000
-  | .i32 | .u32 => 0
+/-- Exact IEEE-754 bit-field masks `(sign, mag, exp, frac)` per dtype. -/
+private def fpMasks : ElemDtype → UInt64 × UInt64 × UInt64 × UInt64
+  | .f32 => (0x80000000, 0x7FFFFFFF, 0x7F800000, 0x007FFFFF)
+  | .f16 => (0x8000, 0x7FFF, 0x7C00, 0x03FF)
+  | .bf16 => (0x8000, 0x7FFF, 0x7F80, 0x007F)
+  | .i32 | .u32 => (0, 0xFFFFFFFF, 0, 0)
 
-def fpMagMask : ElemDtype → UInt64
-  | .f32 => 0x7FFFFFFF
-  | .f16 => 0x7FFF
-  | .bf16 => 0x7FFF
-  | .i32 | .u32 => 0xFFFFFFFF
-
-def fpExpMask : ElemDtype → UInt64
-  | .f32 => 0x7F800000
-  | .f16 => 0x7C00
-  | .bf16 => 0x7F80
-  | .i32 | .u32 => 0
-
-def fpFracMask : ElemDtype → UInt64
-  | .f32 => 0x007FFFFF
-  | .f16 => 0x03FF
-  | .bf16 => 0x007F
-  | .i32 | .u32 => 0
+def fpSignMask (dt : ElemDtype) : UInt64 := (fpMasks dt).1
+def fpMagMask (dt : ElemDtype) : UInt64 := (fpMasks dt).2.1
+def fpExpMask (dt : ElemDtype) : UInt64 := (fpMasks dt).2.2.1
+def fpFracMask (dt : ElemDtype) : UInt64 := (fpMasks dt).2.2.2
 
 /-- Pure bit-level IEEE-754 value classifier. -/
 def classifyFpBits (dt : ElemDtype) (bits : UInt64) : FpClass :=
@@ -389,7 +376,7 @@ def ElemDiff.toJson (d : ElemDiff) : Json :=
     ("dtype", .str d.dtype.toString),
     ("base_bits", .num d.baseBits.toNat),
     ("cand_bits", .num d.candBits.toNat),
-    ("ulp_delta", match d.ulpDelta with | some u => .num u | none => .null),
+    ("ulp_delta", jOptNat d.ulpDelta),
     ("fp_class_pair", .arr #[.str d.fpClassPair.1.toString, .str d.fpClassPair.2.toString]),
     ("hint_kind", .str d.hintKind.toString)
   ]
@@ -403,38 +390,22 @@ def WitnessSlice.toJson (w : WitnessSlice) : Json :=
     ("diffs", .arr (w.diffs.map ElemDiff.toJson).toArray)
   ]
 
-private def jsonToNat? : Json → Except String Nat
-  | .num n =>
-    if n.exponent == 0 && n.mantissa ≥ 0 then .ok n.mantissa.toNat
-    else .error s!"RepairHint: expected non-negative integer"
-  | other => .error s!"RepairHint: expected integer, got {other.compress}"
-
 private def parseAndClassifyElem (dt : ElemDtype) (validCount : Nat) (j : Json) :
     Except String ElemDiff := do
-  let idx ← j.getObjVal? "index" >>= jsonToNat?
-  let off ← j.getObjVal? "byte_offset" >>= jsonToNat?
-  let bBits ← j.getObjVal? "base_bits" >>= jsonToNat?
-  let cBits ← j.getObjVal? "cand_bits" >>= jsonToNat?
+  let idx ← (reqNat j "index").mapError ("RepairHint: " ++ ·)
+  let off ← (reqNat j "byte_offset").mapError ("RepairHint: " ++ ·)
+  let bBits ← (reqNat j "base_bits").mapError ("RepairHint: " ++ ·)
+  let cBits ← (reqNat j "cand_bits").mapError ("RepairHint: " ++ ·)
   .ok (classifyDiff dt idx off validCount (UInt64.ofNat bBits) (UInt64.ofNat cBits))
 
-private def parseDiffs (dt : ElemDtype) (validCount : Nat) : List Json → Except String (List ElemDiff)
-  | [] => .ok []
-  | x :: xs => do
-    let d ← parseAndClassifyElem dt validCount x
-    let rest ← parseDiffs dt validCount xs
-    .ok (d :: rest)
-
 def answerRepairHint (j : Json) : Except String Json := do
-  let dtStr ← j.getObjValAs? String "dtype"
+  let dtStr ← (reqStr j "dtype").mapError ("RepairHint: " ++ ·)
   let some dt := ElemDtype.ofString? dtStr
     | .error s!"RepairHint: unknown dtype {dtStr}"
-  let validCount ← j.getObjVal? "valid_count" >>= jsonToNat?
-  let maxWindow := match j.getObjVal? "max_window" with
-    | .ok v => (jsonToNat? v).toOption.getD 8
-    | .error _ => 8
-  let elems ← match j.getObjVal? "elements" with
-    | .ok (.arr a) => parseDiffs dt validCount a.toList
-    | _ => .error "RepairHint: missing elements array"
+  let validCount ← (reqNat j "valid_count").mapError ("RepairHint: " ++ ·)
+  let maxWindow := jNat j "max_window" 8
+  let rawElems ← (reqArr j "elements").mapError fun _ => "RepairHint: missing elements array"
+  let elems ← rawElems.mapM (parseAndClassifyElem dt validCount)
   .ok (minimizeCounterexample elems maxWindow).toJson
 
 end AIRLean.Verdict.RepairHint

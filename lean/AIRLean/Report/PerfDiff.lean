@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 
 /-!
 # Pure Lean 4 Performance Rollup & `perf diff OLD NEW` Regression Classifier
@@ -25,7 +25,7 @@ All definitions are total (zero `sorry`, zero `partial def`).
 
 namespace AIRLean.Report.PerfDiff
 
-open Lean
+open Lean AIRLean.JsonUtil
 
 /-! ## Core Performance Record & Summary Types -/
 
@@ -616,9 +616,9 @@ def AccessDiffRow.toJson (r : AccessDiffRow) : Json :=
     ("space", .str r.space),
     ("access", .str r.access),
     ("metric", .str r.metric),
-    ("old", match r.oldVal with | some v => .num v | none => .null),
-    ("new", match r.newVal with | some v => .num v | none => .null),
-    ("delta", match r.delta with | some d => .num d | none => .null)
+    ("old", jOptNat r.oldVal),
+    ("new", jOptNat r.newVal),
+    ("delta", jOptInt r.delta)
   ]
 
 def PerfDiffResult.toJson (d : PerfDiffResult) : Json :=
@@ -651,54 +651,37 @@ def jsonSecToNs (jn : JsonNumber) : Nat :=
     if jn.exponent ≤ 9 then m * (10 ^ (9 - jn.exponent))
     else m / (10 ^ (jn.exponent - 9))
 
-private def jGet (j : Json) (k : String) : Json :=
-  (j.getObjVal? k).toOption.getD .null
-
-private def jStr (j : Json) (k : String) (d : String := "") : String :=
-  match jGet j k with | .str s => s | _ => d
-
-private def jNat (j : Json) (k : String) (d : Nat := 0) : Nat :=
-  match jGet j k with
-  | .num ⟨m, 0⟩ => if m ≥ 0 then m.toNat else d
-  | _ => d
-
 /-- Parse either a flat `PerfRecord` or an `airlean-perf` JSONL row (`{kind, kernel, quantity, extra}`). -/
 def PerfRecord.fromJson (j : Json) : PerfRecord :=
   let kind := PerfKind.ofString (jStr j "kind" "perf-time")
-  let kernel := jStr j "kernel" ""
-  let q := match jGet j "quantity" with | .obj _ => jGet j "quantity" | _ => j
-  let x := match jGet j "extra" with | .obj _ => jGet j "extra" | _ => j
+  let kernel := jStr j "kernel"
+  let q := match jGet j "quantity" with | v@(.obj _) => v | _ => j
+  let x := match jGet j "extra" with | v@(.obj _) => v | _ => j
   let durationNs :=
-    match jGet q "duration_ns" with
-    | .num ⟨m, 0⟩ => if m ≥ 0 then m.toNat else 0
-    | _ =>
-      match jGet q "median_ns" with
-      | .num ⟨m, 0⟩ => if m ≥ 0 then m.toNat else 0
-      | _ =>
-        match jGet q "median_s" with
+    (jNat? q "duration_ns").orElse (fun _ => jNat? q "median_ns") |>.getD <|
+      match jGet q "median_s" with
+      | .num jn => jsonSecToNs jn
+      | _ => match jGet q "total_s" with
         | .num jn => jsonSecToNs jn
-        | _ =>
-          match jGet q "total_s" with
-          | .num jn => jsonSecToNs jn
-          | _ => 0
+        | _ => 0
   let launches :=
-    let l := jNat q "launches" 0
+    let l := jNat q "launches"
     if l == 0 then 1 else l
   { kind
     kernel
     durationNs
     launches
-    bytes := jNat q "bytes" 0
-    writtenBytes := jNat q "written_bytes" 0
-    line := jNat x "line" (jNat j "line" 0)
+    bytes := jNat q "bytes"
+    writtenBytes := jNat q "written_bytes"
+    line := jNat x "line" (jNat j "line")
     space := jStr x "space" (jStr j "space" "device")
     access := jStr x "access" (jStr j "access" "load")
-    simdAccesses := jNat q "simd_accesses" 0
-    segments64B := jNat q "segments_64B" 0
-    minSegments64B := jNat q "minimum_segments_64B" 0
-    unsharedSegments64B := jNat q "unshared_segments_64B" 0
-    sameWordMod32 := jNat q "same_word_mod_32" 0
-    mostWordsSameMod32 := jNat q "most_words_same_mod_32" 0 }
+    simdAccesses := jNat q "simd_accesses"
+    segments64B := jNat q "segments_64B"
+    minSegments64B := jNat q "minimum_segments_64B"
+    unsharedSegments64B := jNat q "unshared_segments_64B"
+    sameWordMod32 := jNat q "same_word_mod_32"
+    mostWordsSameMod32 := jNat q "most_words_same_mod_32" }
 
 def formatPerfDiffText (d : PerfDiffResult) : String :=
   let hdr := [

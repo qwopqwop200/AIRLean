@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.IR.Syntax
 
 /-!
@@ -12,6 +13,7 @@ the Python side of `airparse --json`, which checks that both parsers give the sa
 
 namespace AIRLean.IR.FromJson
 open Lean (Json)
+open AIRLean.JsonUtil
 
 abbrev M := Except String
 
@@ -20,13 +22,9 @@ def str (j : Json) : M String := j.getStr?
 def nat (j : Json) : M Nat := j.getNat?
 def int (j : Json) : M Int := j.getInt?
 def at! (j : Json) (i : Nat) : M Json := j.getArrVal? i
-def fld (j : Json) (k : String) : M Json := j.getObjVal? k
+def fld (j : Json) (k : String) : M Json := reqField j k
 /-- An optional field: missing or `null` is `none`. -/
-def opt (j : Json) (k : String) : Option Json :=
-  match j.getObjVal? k with
-  | .ok .null => none
-  | .ok v => some v
-  | .error _ => none
+def opt (j : Json) (k : String) : Option Json := jFirst? j [k]
 
 def fkind : String → M FKind
   | "half" => pure .half | "bfloat" => pure .bfloat | "float" => pure .float
@@ -120,108 +118,102 @@ def ordering (j : Option Json) : M Ordering := do
     | "acq_rel" => return .acq_rel | "seq_cst" => return .seq_cst
     | o => throw s!"ordering {o}"
 
-def optNat (j : Json) (k : String) : M (Option Nat) := do
-  match opt j k with
-  | none => return none
-  | some v => return some (← nat v)
+def optNat (j : Json) (k : String) : M (Option Nat) :=
+  (jFirst? j [k]).mapM nat
 
 def instr (j : Json) : M Instr := do
-  let o ← str (← fld j "o")
-  let args ← (← arr (← fld j "a")).mapM value
-  let x ← fld j "x"
+  let o ← reqStr j "o"
+  let args ← (← reqArr j "a").toArray.mapM value
+  let x ← reqField j "x"
   let a (i : Nat) : M Value := match args[i]? with
     | some v => pure v
     | none => throw s!"{o}: missing operand {i}"
-  let lbl (k : String) : M String := do str (← fld x k)
   let op : Op ← match o with
     | "fneg" => pure (.fneg (← a 0))
     | "freeze" => pure (.freeze (← a 0))
-    | "icmp" => pure (.icmp (← icmp (← str (← fld j "p"))) (← a 0) (← a 1))
-    | "fcmp" => pure (.fcmp (← fcmp (← str (← fld j "p"))) (← a 0) (← a 1))
+    | "icmp" => pure (.icmp (← icmp (← reqStr j "p")) (← a 0) (← a 1))
+    | "fcmp" => pure (.fcmp (← fcmp (← reqStr j "p")) (← a 0) (← a 1))
     | "select" => pure (.select (← a 0) (← a 1) (← a 2))
     | "phi" => do
-        let inc ← (← arr (← fld x "incoming")).mapM fun p => do
+        let inc ← (← reqArr x "incoming").mapM fun p => do
           return (← value (← at! p 0), ← str (← at! p 1))
-        pure (.phi inc.toList)
-    | "getelementptr" => pure (.gep (← ty (← fld x "src_ty")) (← a 0) (args.toList.drop 1))
-    | "load" => pure (.load (← ty (← fld j "t")) (← a 0) (← optNat x "align"))
+        pure (.phi inc)
+    | "getelementptr" => pure (.gep (← ty (← reqField x "src_ty")) (← a 0) (args.toList.drop 1))
+    | "load" => pure (.load (← ty (← reqField j "t")) (← a 0) (← optNat x "align"))
     | "store" => pure (.store (← a 0) (← a 1) (← optNat x "align"))
-    | "alloca" => pure (.alloca (← ty (← fld x "alloc_ty")) args[0]? (← optNat x "align"))
-    | "call" => pure (.call (← str (← fld x "callee")) (← ty (← fld x "fn_ty")) args.toList
-        ((← (← arr (← fld x "attrs")).mapM str).toList))
-    | "br" => pure (.br (← lbl "target"))
-    | "condbr" => pure (.condbr (← a 0) (← lbl "true") (← lbl "false"))
+    | "alloca" => pure (.alloca (← ty (← reqField x "alloc_ty")) args[0]? (← optNat x "align"))
+    | "call" => pure (.call (← reqStr x "callee") (← ty (← reqField x "fn_ty")) args.toList
+        (← (← reqArr x "attrs").mapM str))
+    | "br" => pure (.br (← reqStr x "target"))
+    | "condbr" => pure (.condbr (← a 0) (← reqStr x "true") (← reqStr x "false"))
     | "switch" => do
-        let cs ← (← arr (← fld x "cases")).mapM fun c => do
+        let cs ← (← reqArr x "cases").mapM fun c => do
           return (← int (← at! c 0), ← str (← at! c 1))
-        pure (.switch (← a 0) (← lbl "default") cs.toList)
+        pure (.switch (← a 0) (← reqStr x "default") cs)
     | "ret" => pure (.ret args[0]?)
     | "unreachable" => pure .unreachable
     | "extractelement" => pure (.extractelement (← a 0) (← a 1))
     | "insertelement" => pure (.insertelement (← a 0) (← a 1) (← a 2))
     | "shufflevector" => do
-        let m ← (← arr (← fld x "mask")).mapM fun e => do
+        let m ← (← reqArr x "mask").mapM fun e => do
           let i ← int e
           return if i < 0 then none else some i.toNat
-        pure (.shufflevector (← a 0) (← a 1) m.toList)
-    | "extractvalue" => pure (.extractvalue (← a 0) ((← (← arr (← fld x "indices")).mapM nat).toList))
-    | "insertvalue" => pure (.insertvalue (← a 0) (← a 1)
-        ((← (← arr (← fld x "indices")).mapM nat).toList))
-    | "atomicrmw" => pure (.atomicrmw (← rmw (← str (← fld x "op"))) (← a 0) (← a 1)
-        (← ordering (opt x "ordering")))
+        pure (.shufflevector (← a 0) (← a 1) m)
+    | "extractvalue" => pure (.extractvalue (← a 0) (← (← reqArr x "indices").mapM nat))
+    | "insertvalue" => pure (.insertvalue (← a 0) (← a 1) (← (← reqArr x "indices").mapM nat))
+    | "atomicrmw" => pure (.atomicrmw (← rmw (← reqStr x "op")) (← a 0) (← a 1)
+        (← ordering (jFirst? x ["ordering"])))
     | "cmpxchg" => do
-        let os ← arr (← fld x "ordering")
+        let os ← reqArr x "ordering"
         pure (.cmpxchg (← a 0) (← a 1) (← a 2) (← ordering os[0]?) (← ordering os[1]?)
-          (← (← fld x "weak").getBool?))
-    | "fence" => pure (.fence (← ordering (opt x "ordering")))
+          (← reqBool x "weak"))
+    | "fence" => pure (.fence (← ordering (jFirst? x ["ordering"])))
     | o => match binop? o, castop? o with
       | some b, _ => do pure (.bin b (← a 0) (← a 1))
-      | none, some c => do pure (.cast c (← a 0) (← ty (← fld j "t")))
+      | none, some c => do pure (.cast c (← a 0) (← ty (← reqField j "t")))
       | none, none => throw s!"opcode {o}"
-  let res ← match opt j "r" with
-    | none => pure none
-    | some r => some <$> str r
-  let t ← match opt j "t" with
+  let res ← (jFirst? j ["r"]).mapM str
+  let t ← match jFirst? j ["t"] with
     | none => pure Ty.void
     | some t => ty t
-  let flags ← match opt j "fl" with
+  let flags ← match jFirst? j ["fl"] with
     | none => pure []
     | some f => do pure (← (← arr f).mapM str).toList
-  return { res, ty := t, op, flags, line := ← nat (← fld j "ln") }
+  return { res, ty := t, op, flags, line := ← reqNat j "ln" }
 
 def argKind : String → ArgKind
   | "buffer" => .buffer | "builtin" => .builtin | "threadgroup" => .threadgroup
   | "texture" => .texture | "sampler" => .sampler | "raytracing" => .raytracing | _ => .other
 
 def kernelArg (j : Json) : M KernelArg := do
-  return { index := ← nat (← fld j "index"), kind := argKind (← str (← fld j "kind")),
-           name := (← str (← fld j "name")), typeName := (← str (← fld j "type_name")),
+  return { index := ← reqNat j "index", kind := argKind (← reqStr j "kind"),
+           name := ← reqStr j "name", typeName := ← reqStr j "type_name",
            typeSize := ← optNat j "type_size", location := ← optNat j "location",
            bufferSize := ← optNat j "buffer_size", addressSpace := ← optNat j "address_space",
-           builtin := ← (opt j "builtin").mapM str }
+           builtin := ← (jFirst? j ["builtin"]).mapM str }
 
 def function (j : Json) : M Function := do
-  let params ← (← arr (← fld j "params")).mapM fun p => do
+  let params ← (← reqArr j "params").mapM fun p => do
     return ({ ty := ← ty (← at! p 0), name := ← str (← at! p 1) } : Param)
-  let blocks ← (← arr (← fld j "blocks")).mapM fun b => do
+  let blocks ← (← reqArr j "blocks").toArray.mapM fun b => do
     return ({ label := ← str (← at! b 0), instrs := ← (← arr (← at! b 1)).mapM instr } : Block)
-  return { name := ← str (← fld j "name"), ret := ← ty (← fld j "ret"), params := params.toList,
-           blocks, line := ← nat (← fld j "line") }
+  return { name := ← reqStr j "name", ret := ← ty (← reqField j "ret"), params,
+           blocks, line := ← reqNat j "line" }
 
 def globalVar (j : Json) : M GlobalVar := do
-  return { name := ← str (← fld j "name"), ty := ← ty (← fld j "ty"), as := ← nat (← fld j "as"),
-           init := ← (opt j "init").mapM value, isConst := ← (← fld j "const").getBool?,
-           line := ← nat (← fld j "line") }
+  return { name := ← reqStr j "name", ty := ← ty (← reqField j "ty"), as := ← reqNat j "as",
+           init := ← (jFirst? j ["init"]).mapM value, isConst := ← reqBool j "const",
+           line := ← reqNat j "line" }
 
 def module (j : Json) : M Module := do
-  let types ← (← arr (← fld j "types")).mapM fun p => do
+  let types ← (← reqArr j "types").mapM fun p => do
     return (← str (← at! p 0), ← ty (← at! p 1))
-  let kernels ← (← arr (← fld j "kernels")).mapM fun k => do
-    return ({ name := ← str (← fld k "name"),
-              args := (← (← arr (← fld k "args")).mapM kernelArg).toList } : KernelInfo)
-  return { datalayout := ← str (← fld j "datalayout"), types := types.toList,
-           globals := (← (← arr (← fld j "globals")).mapM globalVar).toList,
-           functions := (← (← arr (← fld j "functions")).mapM function).toList,
-           kernels := kernels.toList }
+  let kernels ← (← reqArr j "kernels").mapM fun k => do
+    return ({ name := ← reqStr k "name",
+              args := ← (← reqArr k "args").mapM kernelArg } : KernelInfo)
+  return { datalayout := ← reqStr j "datalayout", types,
+           globals := ← (← reqArr j "globals").mapM globalVar,
+           functions := ← (← reqArr j "functions").mapM function,
+           kernels }
 
 end AIRLean.IR.FromJson

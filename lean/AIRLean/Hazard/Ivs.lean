@@ -1,3 +1,5 @@
+import AIRLean.Hazard.IvsDefs
+
 /-!
 # Sorted disjoint interval sets (`V53a`)
 
@@ -15,26 +17,6 @@ Wired into `AIRLean.HazardUnwritten` for interval-based unwritten-byte set opera
 -/
 
 namespace AIRLean.Hazard.Ivs
-
-/-- A half-open byte interval `[lo, hi)`. -/
-abbrev Iv := Nat × Nat
-
-/-- Sorted, disjoint, non-adjacent non-empty half-open intervals `[lo, hi)`. -/
-abbrev Ivs := List Iv
-
-/-- Well-formedness from lower bound `bound`: every `(lo, hi)` has `bound ≤ lo < hi`, and
-consecutive intervals are strictly separated (`hi + 1 ≤ nextLo`, so neither overlapping nor
-adjacent). -/
-def WFFrom (bound : Nat) : Ivs → Prop
-  | [] => True
-  | (lo, hi) :: rest => bound ≤ lo ∧ lo < hi ∧ WFFrom (hi + 1) rest
-
-/-- Canonical interval-set invariant. -/
-def WF (xs : Ivs) : Prop := WFFrom 0 xs
-
-/-- Semantic membership of byte offset `x` in interval set `xs`. -/
-def mem (x : Nat) (xs : Ivs) : Prop :=
-  ∃ iv ∈ xs, iv.1 ≤ x ∧ x < iv.2
 
 theorem wfFrom_mono {b₁ b₂ : Nat} {xs : Ivs} (h : b₁ ≤ b₂) (hw : WFFrom b₂ xs) :
     WFFrom b₁ xs := by
@@ -73,11 +55,6 @@ theorem mem_cons_iff (x lo hi : Nat) (rest : Ivs) :
 
 /-! ## Constructors and membership -/
 
-def empty : Ivs := []
-
-def singleton (lo hi : Nat) : Ivs :=
-  if lo < hi then [(lo, hi)] else []
-
 theorem wf_empty : WF empty := trivial
 
 theorem wf_singleton (lo hi : Nat) : WF (singleton lo hi) := by
@@ -86,26 +63,11 @@ theorem wf_singleton (lo hi : Nat) : WF (singleton lo hi) := by
   · next h => exact ⟨Nat.zero_le _, h, trivial⟩
   · trivial
 
-def contains (xs : Ivs) (x : Nat) : Bool :=
-  xs.any fun iv => decide (iv.1 ≤ x ∧ x < iv.2)
-
 theorem contains_iff (xs : Ivs) (x : Nat) : contains xs x = true ↔ mem x xs := by
   unfold contains mem
   simp [List.any_eq_true]
 
 /-! ## Insert (with coalescing) -/
-
-private def insertAux (lo hi : Nat) : Ivs → Ivs
-  | [] => [(lo, hi)]
-  | (a, b) :: rest =>
-    if hi < a then (lo, hi) :: (a, b) :: rest
-    else if b < lo then (a, b) :: insertAux lo hi rest
-    else insertAux (min lo a) (max hi b) rest
-
-/-- Insert half-open interval `[lo, hi)` into `xs`, preserving canonical order and coalescing
-overlapping or adjacent intervals. -/
-def insert (xs : Ivs) (lo hi : Nat) : Ivs :=
-  if lo < hi then insertAux lo hi xs else xs
 
 private theorem wfFrom_insertAux {b lo hi : Nat} {xs : Ivs}
     (hb : b ≤ lo) (hlt : lo < hi) (hw : WFFrom b xs) :
@@ -196,19 +158,6 @@ theorem mem_insert_iff (xs : Ivs) (lo hi x : Nat) :
       · omega
 
 /-! ## Subtract -/
-
-private def subtractAux (lo hi : Nat) : Ivs → Ivs
-  | [] => []
-  | (a, b) :: rest =>
-    if hi ≤ a then (a, b) :: rest
-    else if b ≤ lo then (a, b) :: subtractAux lo hi rest
-    else
-      let tail := if hi < b then (hi, b) :: rest else subtractAux lo hi rest
-      if a < lo then (a, lo) :: tail else tail
-
-/-- Remove half-open interval `[lo, hi)` from `xs`. -/
-def subtract (xs : Ivs) (lo hi : Nat) : Ivs :=
-  if lo < hi then subtractAux lo hi xs else xs
 
 private theorem wfFrom_subtractAux {bound lo hi : Nat} {xs : Ivs}
     (hlt : lo < hi) (hw : WFFrom bound xs) :
@@ -328,10 +277,6 @@ theorem mem_subtract_iff {xs : Ivs} (hw : WF xs) (lo hi x : Nat) :
 
 /-! ## Union, Overlap, and Intersection -/
 
-/-- Set union of two interval sets. -/
-def union (xs ys : Ivs) : Ivs :=
-  ys.foldl (fun acc iv => insert acc iv.1 iv.2) xs
-
 theorem wf_union {xs ys : Ivs} (hx : WF xs) : WF (union xs ys) := by
   unfold union
   induction ys generalizing xs with
@@ -361,15 +306,6 @@ theorem mem_union_iff (xs ys : Ivs) (x : Nat) :
       · exact Or.inl (Or.inl h)
       · exact Or.inl (Or.inr h)
       · exact Or.inr h
-
-/-- Linear-time overlap check between two canonical interval sets. -/
-def overlaps : Ivs → Ivs → Bool
-  | [], _ => false
-  | _, [] => false
-  | (a, b) :: xs, (c, d) :: ys =>
-    if b ≤ c then overlaps xs ((c, d) :: ys)
-    else if d ≤ a then overlaps ((a, b) :: xs) ys
-    else true
 
 private theorem overlaps_iff_aux {bx by_ : Nat} {xs ys : Ivs}
     (hx : WFFrom bx xs) (hy : WFFrom by_ ys) :
@@ -420,19 +356,6 @@ private theorem overlaps_iff_aux {bx by_ : Nat} {xs ys : Ivs}
 theorem overlaps_iff {xs ys : Ivs} (hx : WF xs) (hy : WF ys) :
     overlaps xs ys = true ↔ ∃ x, mem x xs ∧ mem x ys :=
   overlaps_iff_aux hx hy
-
-/-- Linear-time intersection of two canonical interval sets. -/
-def inter : Ivs → Ivs → Ivs
-  | [], _ => []
-  | _, [] => []
-  | (a, b) :: xs, (c, d) :: ys =>
-    if b ≤ c then inter xs ((c, d) :: ys)
-    else if d ≤ a then inter ((a, b) :: xs) ys
-    else
-      let lo := max a c
-      let hi := min b d
-      let rest := if b ≤ d then inter xs ((c, d) :: ys) else inter ((a, b) :: xs) ys
-      if lo < hi then (lo, hi) :: rest else rest
 
 private theorem wfFrom_inter {bound bx by_ : Nat} {xs ys : Ivs}
     (hb : bound ≤ bx ∨ bound ≤ by_)
@@ -558,10 +481,6 @@ theorem mem_inter_iff {xs ys : Ivs} (hx : WF xs) (hy : WF ys) (x : Nat) :
 
 /-! ## Conversion helpers for `HazardUnwritten` -/
 
-/-- Build a canonical `Ivs` from an array of `[lo, hi)` runs. -/
-def ofRuns (rs : Array (Nat × Nat)) : Ivs :=
-  rs.foldl (fun acc (lo, hi) => insert acc lo hi) []
-
 theorem wf_ofRuns (rs : Array (Nat × Nat)) : WF (ofRuns rs) := by
   unfold ofRuns
   rw [← Array.foldl_toList]
@@ -571,15 +490,5 @@ theorem wf_ofRuns (rs : Array (Nat × Nat)) : WF (ofRuns rs) := by
   induction l with
   | nil => intro acc h; exact h
   | cons iv rest ih => intro acc h; exact ih _ (wf_insert h iv.1 iv.2)
-
-/-- Convert a canonical `Ivs` to an array of `[lo, hi)` runs. -/
-def toRuns (xs : Ivs) : Array (Nat × Nat) := xs.toArray
-
-/-- Shift every interval in `xs` by signed offset `delta`, dropping any part below 0. -/
-def shift (xs : Ivs) (delta : Int) : Ivs :=
-  xs.foldl (fun acc (lo, hi) =>
-    let lo' := max 0 ((lo : Int) + delta)
-    let hi' := max 0 ((hi : Int) + delta)
-    insert acc lo'.toNat hi'.toNat) []
 
 end AIRLean.Hazard.Ivs

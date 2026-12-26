@@ -1,5 +1,5 @@
 import AIRLean.Overflow.Term
-import AIRLean.Symb.DivFact
+import AIRLean.Symb.DivFactDefs
 import Std.Tactic.BVDecide.LRAT.Parser
 import Std.Sat.CNF.Dimacs
 import Lean.Meta.Tactic.BVDecide.LRAT.Trim

@@ -3,6 +3,8 @@ import AIRLean.Symb.SymEval
 import AIRLean.IR.Parse
 import AIRLean.Verdict.Seal
 import Lean.Data.Json
+import AIRLean.JsonUtil
+import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.SymbCheck
 
@@ -63,7 +65,7 @@ reaches the fault, `AIRLean.Symb.SymEval.concrete_sound_of_check_opt` /
 when the evaluator cannot build it.
 -/
 
-open AIRLean.Symb Std.Tactic.BVDecide Std.Sat
+open AIRLean.Symb Std.Tactic.BVDecide Std.Sat AIRLean.JsonUtil AIRLean.Cmd.JsonRpc
 open Lean (Json)
 
 structure Query where
@@ -322,8 +324,8 @@ def answer (o : Opts) (line : String) : IO String := do
         widths := p.nodes.map (·.w) }
     let ans ← answerLine o q p.goal
     if ans.startsWith "valid" then
-      let kernel := (j.getObjValAs? String "kernel").toOption.getD ""
-      let kind := (j.getObjValAs? String "kind").toOption.getD ""
+      let kernel := jStr j "kernel"
+      let kind := jStr j "kind"
       let ln := AIRLean.Verdict.Seal.optNat (j.getObjValD "line")
       AIRLean.Verdict.Seal.appendRecord
         { decider := "symbcheck", source := "symb", kind, tier := "definite", kernel, line := ln }
@@ -331,17 +333,12 @@ def answer (o : Opts) (line : String) : IO String := do
 
 end Air
 
-partial def airLoop (o : Opts) (stdin stdout : IO.FS.Stream) : IO Unit := do
-  let line ← stdin.getLine
-  if line.isEmpty then return
-  let line := line.trimAscii.toString
-  unless line.isEmpty do
+def airLoop (o : Opts) : IO Unit :=
+  runLinesUnitIO fun line => do
     let t0 ← IO.monoMsNow
     let ans ← try Air.answer o line catch e => pure s!"error {e}"
     let t1 ← IO.monoMsNow
-    stdout.putStrLn s!"{ans} ms={t1 - t0}"
-    stdout.flush
-  airLoop o stdin stdout
+    pure (some s!"{ans} ms={t1 - t0}")
 
 def main (args : List String) : IO UInt32 := do
   let sysroot ← IO.getEnv "LEAN_SYSROOT"
@@ -367,7 +364,7 @@ def main (args : List String) : IO UInt32 := do
     | .error e =>
       IO.eprintln s!"symbcheck: {e}\nusage: symbcheck [--air] [--cadical PATH] [--timeout SECONDS] [--conflicts N] [--plain] [--no-trim]"
       return 2
-  if useAir then airLoop o (← IO.getStdin) (← IO.getStdout)
+  if useAir then airLoop o
   else loop o (← IO.getStdin) (← IO.getStdout) (.ok {})
   return 0
 

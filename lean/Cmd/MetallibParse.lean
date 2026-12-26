@@ -2,6 +2,7 @@ import Lean.Data.Json
 import AIRLean.IR.Metallib
 import AIRLean.IR.Bitcode
 import AIRLean.Rec.Sha256
+import AIRLean.JsonUtil
 
 /-!
 # `metallibparse` CLI Entrypoint
@@ -15,22 +16,13 @@ and every embedded bitcode module.
 namespace AIRLean.Cmd.MetallibParse
 
 open Lean
-open AIRLean.IR
-open AIRLean.Rec
-
-private def optNatJson : Option Nat → Json
-  | some n => Json.num n
-  | none => .null
-
-private def optBoolJson : Option Bool → Json
-  | some b => .bool b
-  | none => .null
+open AIRLean.IR AIRLean.Rec AIRLean.JsonUtil
 
 private def fnEntryJson (fn : Metallib.MetallibFn) (m : Bitcode.BitcodeModule) : Json :=
   Json.mkObj [
     ("name", .str fn.name),
     ("kind", .str fn.kind.toString),
-    ("raw_type", optNatJson (fn.rawType.map (·.toNat))),
+    ("raw_type", jOptNat (fn.rawType.map (·.toNat))),
     ("bc_offset", Json.num fn.bcOffset),
     ("bc_size", Json.num fn.bcSize),
     ("triple", .str m.triple),
@@ -44,7 +36,7 @@ private def fnEntryJson (fn : Metallib.MetallibFn) (m : Bitcode.BitcodeModule) :
     ("num_blocks", Json.num m.numBlocks),
     ("symbols", .arr (m.symbols.map .str)),
     ("sha256", .str fn.sha256Hex),
-    ("hash_verified", optBoolJson fn.hashVerified)
+    ("hash_verified", jOptBool fn.hashVerified)
   ]
 
 private def decodeMetallibFunctions : List Metallib.MetallibFn → Array Json → Except String (Array Json)
@@ -62,8 +54,7 @@ private def parseMetallibJson (bytes : ByteArray) : Except String Json :=
     | .error e => .error e
     | .ok fnJsons =>
       let h := lib.header
-      .ok <| Json.mkObj [
-        ("ok", .bool true),
+      .ok <| jOk [
         ("format", .str "metallib"),
         ("magic", .str "MTLB"),
         ("version", .str s!"{h.versionMajor.toNat}.{h.versionMinor.toNat}"),
@@ -120,8 +111,7 @@ private def parseBitcodeJson (bytes : ByteArray) : Except String Json :=
             ("symbols", .arr (m.symbols.map .str)),
             ("sha256", .str sha)
           ]
-    .ok <| Json.mkObj [
-      ("ok", .bool true),
+    .ok <| jOk [
       ("format", .str "bitcode"),
       ("magic", .str magicStr),
       ("version", .str (toString m.moduleVersion)),

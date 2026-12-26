@@ -1,4 +1,5 @@
 import AIRLean.Prove.CrossRace
+import AIRLean.Prove.SweepDisjoint
 
 /-!
 # Prove mode is sound

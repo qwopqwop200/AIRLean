@@ -212,18 +212,7 @@ theorem scanVectorLaneOob_sound (m : Module) (f : MslUbFinding) (h : f ∈ scanV
   obtain ⟨i, hiMem, hchk⟩ := hi
   unfold checkVecInstr at hchk
   cases hop : i.op with
-  | extractelement vec idx =>
-    simp only [hop] at hchk
-    cases hw : vecWidthOfValue vec with
-    | none => simp [hw] at hchk
-    | some w =>
-      cases hl : constNatOfValue idx with
-      | none => simp [hw, hl] at hchk
-      | some lane =>
-        simp only [hw, hl] at hchk
-        obtain ⟨hf, hge⟩ := checkVectorLaneOob_sound fn.name i.line w lane f hchk
-        exact ⟨fn, hfn, blk, hblkMem, i, hiMem, w, lane, hf, hge⟩
-  | insertelement vec elt idx =>
+  | extractelement vec idx | insertelement vec _ idx =>
     simp only [hop] at hchk
     cases hw : vecWidthOfValue vec with
     | none => simp [hw] at hchk
@@ -330,17 +319,10 @@ theorem checkMul24Truncation_sound (fnName : String) (line : Nat) (isSigned : Bo
     injection h with hf
     refine ⟨hf.symm, ?_⟩
     simp only [Bool.or_eq_true] at hcond
-    cases isSigned with
-    | true =>
-      simp only [↓reduceIte]
-      unfold mul24OutOfRange MUL24_SMIN MUL24_SMAX at hcond
-      simp only [↓reduceIte, Bool.or_eq_true, decide_eq_true_eq] at hcond
-      exact hcond
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      unfold mul24OutOfRange MUL24_UMAX at hcond
-      simp only [Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, decide_eq_true_eq] at hcond
-      exact hcond
+    cases isSigned <;> (
+      unfold mul24OutOfRange MUL24_SMIN MUL24_SMAX MUL24_UMAX at hcond
+      simp only [↓reduceIte, Bool.false_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hcond ⊢
+      exact hcond)
   · cases h
 
 /-! ## 7. Recursive Call-Graph Cycles in Linked AIR -/

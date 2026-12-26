@@ -2,7 +2,7 @@ import Std.Data.HashMap
 import AIRLean.IR.Syntax
 import AIRLean.Sem.Layout
 import AIRLean.Overflow.Model
-import AIRLean.Overflow.DemandedGuard
+import AIRLean.Overflow.DemandedGuardDefs
 
 /-!
 # From AIR to the overflow model

@@ -82,39 +82,33 @@ def FeatureIssue.reason : FeatureIssue → String
   | .unsupportedKernelArg .sampler => "sampler kernel argument disqualifies exact proof/symbolic"
   | .unsupportedKernelArg _ => "unsupported kernel argument kind"
 
+/-- Engine-blocking mask `(stageB, stageC, prove, overflow, nan)` for each `FeatureIssue`. -/
+def FeatureIssue.engineMask : FeatureIssue → Bool × Bool × Bool × Bool × Bool
+  | .indirectCall _ | .inlineAsm _ | .unsupportedAddrSpace _ | .varargFunc =>
+    (true, true, true, true, true)
+  | .unsupportedKernelArg .raytracing => (true, true, true, false, true)
+  | .pointerProvenanceCast _ => (false, true, true, true, false)
+  | .nonExactTranscendental _ | .opaqueType _ | .unsupportedKernelArg _ =>
+    (false, true, true, false, false)
+
 /-- Whether `issue` disables Stage B concrete replay. -/
-def FeatureIssue.blocksStageB : FeatureIssue → Bool
-  | .indirectCall _ | .inlineAsm _ | .unsupportedAddrSpace _ | .varargFunc => true
-  | .unsupportedKernelArg .raytracing => true
-  | _ => false
-
+def FeatureIssue.blocksStageB (k : FeatureIssue) : Bool := k.engineMask.1
 /-- Whether `issue` disables Stage C symbolic search. -/
-def FeatureIssue.blocksStageC : FeatureIssue → Bool
-  | .indirectCall _ | .inlineAsm _ | .unsupportedAddrSpace _ | .nonExactTranscendental _
-  | .opaqueType _ | .varargFunc | .pointerProvenanceCast _ | .unsupportedKernelArg _ => true
-
+def FeatureIssue.blocksStageC (k : FeatureIssue) : Bool := k.engineMask.2.1
 /-- Whether `issue` disables exact Lean `prove`. -/
-def FeatureIssue.blocksProve : FeatureIssue → Bool
-  | .indirectCall _ | .inlineAsm _ | .unsupportedAddrSpace _ | .nonExactTranscendental _
-  | .opaqueType _ | .varargFunc | .pointerProvenanceCast _ | .unsupportedKernelArg _ => true
-
+def FeatureIssue.blocksProve (k : FeatureIssue) : Bool := k.engineMask.2.2.1
 /-- Whether `issue` disables `overflow` analysis. -/
-def FeatureIssue.blocksOverflow : FeatureIssue → Bool
-  | .indirectCall _ | .inlineAsm _ | .unsupportedAddrSpace _ | .varargFunc
-  | .pointerProvenanceCast _ => true
-  | _ => false
-
+def FeatureIssue.blocksOverflow (k : FeatureIssue) : Bool := k.engineMask.2.2.2.1
 /-- Whether `issue` disables `nan` analysis. -/
-def FeatureIssue.blocksNan : FeatureIssue → Bool
-  | .indirectCall _ | .inlineAsm _ | .unsupportedAddrSpace _ | .varargFunc => true
-  | .unsupportedKernelArg .raytracing => true
-  | _ => false
+def FeatureIssue.blocksNan (k : FeatureIssue) : Bool := k.engineMask.2.2.2.2
 
 /-- Every `FeatureIssue` restricts at least one engine (guarantees no spurious disqualifiers). -/
 theorem FeatureIssue.blocks_some_engine (k : FeatureIssue) :
     k.blocksStageB = true ∨ k.blocksStageC = true ∨ k.blocksProve = true ∨
     k.blocksOverflow = true ∨ k.blocksNan = true := by
-  cases k <;> simp [blocksStageB, blocksStageC, blocksProve, blocksOverflow, blocksNan]
+  cases k with
+  | unsupportedKernelArg a => cases a <;> simp [blocksStageB, blocksStageC, blocksProve, blocksOverflow, blocksNan, engineMask]
+  | _ => simp [blocksStageB, blocksStageC, blocksProve, blocksOverflow, blocksNan, engineMask]
 
 /-- Build an `EngineSupport` bitmask directly from a list of collected `FeatureIssue`s. -/
 def EngineSupport.ofIssues (issues : List FeatureIssue) : EngineSupport :=
@@ -142,29 +136,11 @@ def isInlineAsmCallee (callee : String) : Bool :=
 
 /-- Prefixes of non-exact transcendental math intrinsics. -/
 def nonExactTranscendentalPrefixes : List String :=
-  [ "air.fast_"
-  , "air.sin."
-  , "air.cos."
-  , "air.tan."
-  , "air.asin."
-  , "air.acos."
-  , "air.atan"
-  , "air.exp"
-  , "air.log"
-  , "air.pow"
-  , "air.rsqrt"
-  , "air.precise.sin"
-  , "air.precise.cos"
-  , "air.precise.tan"
-  , "air.precise.exp"
-  , "air.precise.log"
-  , "air.precise.pow"
-  , "llvm.sin."
-  , "llvm.cos."
-  , "llvm.exp"
-  , "llvm.log"
-  , "llvm.pow"
-  ]
+  ["air.fast_", "air.sin.", "air.cos.", "air.tan.", "air.asin.", "air.acos.",
+   "air.atan", "air.exp", "air.log", "air.pow", "air.rsqrt",
+   "air.precise.sin", "air.precise.cos", "air.precise.tan",
+   "air.precise.exp", "air.precise.log", "air.precise.pow",
+   "llvm.sin.", "llvm.cos.", "llvm.exp", "llvm.log", "llvm.pow"]
 
 /-- Whether a callee name is a non-exact transcendental intrinsic. -/
 def isNonExactTranscendental (callee : String) : Bool :=

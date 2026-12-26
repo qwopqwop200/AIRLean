@@ -11,7 +11,7 @@ import AIRLean.Sem.Render
 import AIRLean.Sem.DiffExec
 import AIRLean.Sem.WitTrace
 import AIRLean.Sem.PerfFacts
-import AIRLean.Sem.SpecUlp
+import AIRLean.Sem.SpecUlpDefs
 
 /-!
 # The evaluator as a stage B finder

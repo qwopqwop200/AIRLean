@@ -2,7 +2,7 @@ import AIRLean.Sem.GroupEval
 import AIRLean.Sem.Float
 import AIRLean.Sem.PackedFloat
 import AIRLean.Sem.Shadow
-import AIRLean.Sem.Mem
+import AIRLean.Sem.MemDefs
 
 /-!
 # Metal 4 tensor operations (`tests/sem_ref/tensorops.py`)

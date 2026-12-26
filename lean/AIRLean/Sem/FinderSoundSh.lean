@@ -1,5 +1,6 @@
 import AIRLean.Sem.Finder
 import AIRLean.Sem.MonitorSound
+import AIRLean.Sem.Int
 
 /-!
 # Soundness of the finder's shadow rules

@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 
 /-!
 # Pure Lean 4 MSL/Itanium Symbol Demangler, CLI Formatter & `findings-v1` Assembler
@@ -17,7 +17,7 @@ All definitions are total (zero `sorry`, zero `partial def`, standard 3 axioms o
 
 namespace AIRLean.Engine.CliFormat
 
-open Lean
+open Lean AIRLean.JsonUtil
 
 /-! ## Terminal Sanitization (`sanitizeInline`, `sanitizeBlock`, `mdEscape`) -/
 
@@ -410,15 +410,15 @@ def buildFindingsV1 (env : FindingsV1Envelope) : Json :=
     , ("schema_version", .num 1)
     , ("airlean_version", .str env.airleanVersion)
     ] ++
-    (match env.command with | some c => [("command", .str c)] | none => []) ++
-    (match env.repo with | some r => [("repo", .str r)] | none => []) ++
+    jOptField "command" .str env.command ++
+    jOptField "repo" .str env.repo ++
     [ ("kernels", .arr env.kernels.toArray)
     , ("skipped", .arr env.skipped.toArray)
     , ("environment", env.environment)
     , ("cwd", .str env.cwd)
     , ("exit_code", .num env.exitCode)
     , ("docs", .str env.docs)
-    , ("notes", .arr (env.notes.map Json.str).toArray)
+    , ("notes", jStrArr env.notes)
     , ("stats", env.stats)
     , ("coverage", env.coverage)
     , ("findings", .arr env.findings.toArray)

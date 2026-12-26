@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 
 /-!
 # Pure Lean 4 `.airlean.toml` Subset Parser, Validator & Precedence Merger (`AIRLean.Engine.ConfigParse`)
@@ -18,6 +18,7 @@ All definitions are total (zero `sorry`, zero `partial def`, standard 3 axioms o
 namespace AIRLean.Engine.ConfigParse
 
 open Lean
+open AIRLean.JsonUtil
 
 /-! ## TOML value AST and document representation -/
 
@@ -625,7 +626,7 @@ def TomlEntry.toJson (e : TomlEntry) : Json :=
 
 def TomlDoc.toJson (d : TomlDoc) : Json :=
   Json.mkObj [
-    ("sections", .arr (d.sections.map Json.str).toArray),
+    ("sections", jStrArr d.sections),
     ("entries", .arr (d.entries.map TomlEntry.toJson).toArray)
   ]
 
@@ -635,14 +636,7 @@ def configMapToJson (m : ConfigMap) : Json :=
 def configMapFromJson (j : Json) : Except String ConfigMap :=
   match j with
   | .null => .ok []
-  | .obj m =>
-    let rec go : List (String × Json) → Except String ConfigMap
-      | [] => .ok []
-      | (k, v) :: rest => do
-        let tv ← TomlVal.fromJson v
-        let rs ← go rest
-        pure ((k, tv) :: rs)
-    go m.toList
+  | .obj m => m.toList.mapM fun (k, v) => do pure (k, ← TomlVal.fromJson v)
   | other => .error s!"expected JSON object for config map, got {other.compress}"
 
 end AIRLean.Engine.ConfigParse

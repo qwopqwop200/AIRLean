@@ -1,4 +1,4 @@
-import AIRLean.Hazard.CmdOrderFast
+import AIRLean.Hazard.CmdOrderFastDefs
 
 /-!
 # Trace key-uniqueness checks (`CmdOrderKeys`)

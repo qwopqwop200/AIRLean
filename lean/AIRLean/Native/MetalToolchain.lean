@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.Rec.Sha256
 
 /-!
@@ -26,6 +27,7 @@ standard axioms (`propext`, `Classical.choice`, `Quot.sound`) only.
 
 namespace AIRLean.Native.MetalToolchain
 open Lean
+open AIRLean.JsonUtil
 
 /-- Options controlling Apple Metal shader compilation (`xcrun -sdk macosx metal`). -/
 structure CompileOpts where
@@ -52,23 +54,19 @@ structure ToolchainStatus where
   error? : Option String := none
   deriving Repr, BEq, DecidableEq, Inhabited
 
-private def optStrToJson : Option String → Json
-  | some s => .str s
-  | none => .null
-
 def CompileArtifacts.toJson (a : CompileArtifacts) : Json :=
   Json.mkObj [
-    ("air_path", optStrToJson a.airPath),
-    ("ll_path", optStrToJson a.llPath),
-    ("metallib_path", optStrToJson a.metallibPath)
+    ("air_path", jOptStr a.airPath),
+    ("ll_path", jOptStr a.llPath),
+    ("metallib_path", jOptStr a.metallibPath)
   ]
 
 def ToolchainStatus.toJson (s : ToolchainStatus) : Json :=
   Json.mkObj [
     ("available", .bool s.available),
-    ("xcrun_path", optStrToJson s.xcrunPath),
-    ("metal_version", optStrToJson s.metalVersion),
-    ("error", optStrToJson s.error?)
+    ("xcrun_path", jOptStr s.xcrunPath),
+    ("metal_version", jOptStr s.metalVersion),
+    ("error", jOptStr s.error?)
   ]
 
 /-! ### Pure argument builders -/

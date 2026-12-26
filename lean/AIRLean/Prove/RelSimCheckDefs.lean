@@ -1,9 +1,11 @@
-import AIRLean.Prove.SweepDisjoint
+import AIRLean.Prove.SweepDisjointDefs
 import Lean.Data.Json
+import AIRLean.JsonUtil
 
 namespace AIRLean.Prove.RelSimCheck
 open AIRLean.Prove.SweepDisjoint
 open Lean (Json)
+open AIRLean.JsonUtil
 
 /-- Verified algebraic semiring carriers supported by `ParamNCert`. -/
 inductive SemiringKind where
@@ -58,13 +60,6 @@ def semiringKindToJson : SemiringKind → Json
   | .tropMax => Json.str "tropMax"
 
 
-private def jsonToNat? : Json → Except String Nat
-  | .num n =>
-    if n.exponent == 0 && n.mantissa ≥ 0 then .ok n.mantissa.toNat
-    else .error s!"expected non-negative integer, got {n}"
-  | other => .error s!"expected non-negative integer, got {other.compress}"
-
-
 def semiringKindOfJson? : Json → Except String SemiringKind
   | .str "rat" => .ok .rat
   | .str "int" => .ok .int
@@ -78,13 +73,13 @@ def semiringKindOfJson? : Json → Except String SemiringKind
     else
       .error s!"unknown semiring kind: {s}"
   | j => do
-    let kind ← j.getObjValAs? String "kind"
+    let kind ← reqStr j "kind"
     match kind with
     | "rat" => .ok .rat
     | "int" => .ok .int
     | "tropMax" => .ok .tropMax
     | "bv" =>
-      let w ← j.getObjVal? "width" >>= jsonToNat?
+      let w ← reqNat j "width"
       .ok (.bv w)
     | other => .error s!"unknown semiring kind: {other}"
 
@@ -100,43 +95,24 @@ def spanItemToJson (s : SpanItem) : Json :=
 
 
 def spanItemOfJson? (j : Json) : Except String SpanItem := do
-  let alloc ← j.getObjVal? "alloc" >>= jsonToNat?
-  let lo ← j.getObjVal? "lo" >>= jsonToNat?
-  let hi ← j.getObjVal? "hi" >>= jsonToNat?
-  let owner ← j.getObjVal? "owner" >>= jsonToNat?
-  let isWrite ← j.getObjValAs? Bool "isWrite"
-  .ok { alloc, lo, hi, owner, isWrite }
-
-
-private def parseSpanList : List Json → Except String (List SpanItem)
-  | [] => .ok []
-  | j :: rest => do
-    let hd ← spanItemOfJson? j
-    let tl ← parseSpanList rest
-    .ok (hd :: tl)
+  pure
+    { alloc := ← reqNat j "alloc"
+      lo := ← reqNat j "lo"
+      hi := ← reqNat j "hi"
+      owner := ← reqNat j "owner"
+      isWrite := ← reqBool j "isWrite" }
 
 
 private def optSpansField (j : Json) (key : String) : Except String (List SpanItem) :=
-  match j.getObjVal? key with
-  | .error _ => .ok []
-  | .ok .null => .ok []
-  | .ok (.arr arr) => parseSpanList arr.toList
-  | .ok other => .error s!"expected array for {key}, got {other.compress}"
+  if (jFirst? j [key]).isNone then .ok []
+  else reqArr j key >>= (·.mapM spanItemOfJson?)
 
 
 private def optSemiringField (j : Json) (key : String) (default : SemiringKind) :
     Except String SemiringKind :=
-  match j.getObjVal? key with
-  | .error _ => .ok default
-  | .ok .null => .ok default
-  | .ok v => semiringKindOfJson? v
-
-
-private def optNatField (j : Json) (key : String) (default : Nat) : Except String Nat :=
-  match j.getObjVal? key with
-  | .error _ => .ok default
-  | .ok .null => .ok default
-  | .ok v => jsonToNat? v
+  match jFirst? j [key] with
+  | none => .ok default
+  | some v => semiringKindOfJson? v
 
 
 /-- Serialize a `ParamNCert` to canonical JSON. -/
@@ -173,26 +149,26 @@ def ParamNCert.toJson : ParamNCert → Json
 
 /-- Parse a `ParamNCert` from JSON. -/
 def ParamNCert.ofJson? (j : Json) : Except String ParamNCert := do
-  let kind ← j.getObjValAs? String "kind"
+  let kind ← reqStr j "kind"
   match kind with
   | "unroll" =>
-    let factor ← j.getObjVal? "factor" >>= jsonToNat?
-    let sr ← j.getObjVal? "semiring" >>= semiringKindOfJson?
+    let factor ← reqNat j "factor"
+    let sr ← reqField j "semiring" >>= semiringKindOfJson?
     .ok (.unroll factor sr)
   | "interchange" =>
-    let dimOuter ← j.getObjVal? "dimOuter" >>= jsonToNat?
-    let dimInner ← j.getObjVal? "dimInner" >>= jsonToNat?
+    let dimOuter ← reqNat j "dimOuter"
+    let dimInner ← reqNat j "dimInner"
     let sr ← optSemiringField j "semiring" .int
     let writeSpans ← optSpansField j "writeSpans"
     .ok (.interchange dimOuter dimInner sr writeSpans)
   | "tile" =>
-    let tileSize ← j.getObjVal? "tileSize" >>= jsonToNat?
+    let tileSize ← reqNat j "tileSize"
     let sr ← optSemiringField j "semiring" .int
     let writeSpans ← optSpansField j "writeSpans"
     .ok (.tile tileSize sr writeSpans)
   | "pingPong" | "ping-pong" =>
-    let unroll2 ← j.getObjValAs? Bool "unroll2"
-    let slots ← optNatField j "slots" 2
+    let unroll2 ← reqBool j "unroll2"
+    let slots ← if (jFirst? j ["slots"]).isNone then .ok 2 else reqNat j "slots"
     let stageSpans ← optSpansField j "stageSpans"
     .ok (.pingPong unroll2 slots stageSpans)
   | other => .error s!"unknown ParamNCert kind: {other}"

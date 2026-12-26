@@ -250,28 +250,11 @@ private theorem checkFieldAbi_sound (idx : Nat) (hf : HostField) (af : AirFieldL
   | false =>
     simp only [hd, Bool.false_eq_true, ↓reduceIte, List.mem_append] at hm
     refine ⟨rfl, ?_⟩
-    rcases hm with (hmOff | hmSize) | hmAlign
-    · split at hmOff
-      · rename_i hne
-        simp only [List.mem_singleton] at hmOff
-        subst hmOff
-        simp only [bne_iff_ne] at hne
-        exact ⟨rfl, rfl, rfl, rfl, hne⟩
-      · simp at hmOff
-    · split at hmSize
-      · rename_i hne
-        simp only [List.mem_singleton] at hmSize
-        subst hmSize
-        simp only [bne_iff_ne] at hne
-        exact ⟨rfl, rfl, rfl, rfl, hne⟩
-      · simp at hmSize
-    · split at hmAlign
-      · rename_i hne
-        simp only [List.mem_singleton] at hmAlign
-        subst hmAlign
-        simp only [bne_iff_ne] at hne
-        exact ⟨rfl, rfl, rfl, rfl, hne⟩
-      · simp at hmAlign
+    rcases hm with (h | h) | h <;> (
+      split at h
+      · rename_i hne; simp only [List.mem_singleton] at h; subst h
+        exact ⟨rfl, rfl, rfl, rfl, bne_iff_ne.mp hne⟩
+      · simp at h)
 
 private theorem checkFieldsAbi_sound :
     ∀ (idx : Nat) (hfs : List HostField) (afs : List AirFieldLayout) (m : AbiMismatch),
@@ -292,30 +275,10 @@ private theorem checkFieldsAbi_sound :
     rcases hm with hmHead | hmTail
     · obtain ⟨hlive, hprop⟩ := checkFieldAbi_sound idx hf af m hmHead
       refine ⟨0, hf, af, rfl, rfl, hlive, ?_⟩
-      cases m with
-      | fieldOffsetDrift fname i ho ao =>
-        rcases hprop with ⟨rfl, rfl, rfl, rfl, hne⟩
-        exact ⟨by omega, rfl, rfl, rfl, hne⟩
-      | sizeMismatch fname i hsz asz =>
-        rcases hprop with ⟨rfl, rfl, rfl, rfl, hne⟩
-        exact ⟨by omega, rfl, rfl, rfl, hne⟩
-      | alignMismatch fname i hal aal =>
-        rcases hprop with ⟨rfl, rfl, rfl, rfl, hne⟩
-        exact ⟨by omega, rfl, rfl, rfl, hne⟩
-      | strideSkew _ _ _ => exact hprop.elim
+      cases m <;> first | exact hprop.elim | (rcases hprop with ⟨rfl, rfl, rfl, rfl, hne⟩; exact ⟨by omega, rfl, rfl, rfl, hne⟩)
     · obtain ⟨k, hf', af', hh, ha, hlive, hprop⟩ := checkFieldsAbi_sound (idx + 1) hfs afs m hmTail
       refine ⟨k + 1, hf', af', by simpa using hh, by simpa using ha, hlive, ?_⟩
-      cases m with
-      | fieldOffsetDrift fname i ho ao =>
-        rcases hprop with ⟨hi, rfl, rfl, rfl, hne⟩
-        exact ⟨by omega, rfl, rfl, rfl, hne⟩
-      | sizeMismatch fname i hsz asz =>
-        rcases hprop with ⟨hi, rfl, rfl, rfl, hne⟩
-        exact ⟨by omega, rfl, rfl, rfl, hne⟩
-      | alignMismatch fname i hal aal =>
-        rcases hprop with ⟨hi, rfl, rfl, rfl, hne⟩
-        exact ⟨by omega, rfl, rfl, rfl, hne⟩
-      | strideSkew _ _ _ => exact hprop.elim
+      cases m <;> first | exact hprop.elim | (rcases hprop with ⟨hi, rfl, rfl, rfl, hne⟩; exact ⟨by omega, rfl, rfl, rfl, hne⟩)
 
 /-- Soundness of `checkStructAbi`: every reported mismatch witnesses a live field offset/size/align
 discrepancy or a stride skew on a live struct without dead trailing fields. -/
@@ -325,23 +288,11 @@ theorem checkStructAbi_sound (hs : HostStruct) (air : AirStructLayout) (m : AbiM
   simp only [List.mem_append] at hm
   rcases hm with hmFields | hmStride
   · obtain ⟨k, hf, af, hh, ha, hlive, hprop⟩ := checkFieldsAbi_sound 0 hs.fields air.fields m hmFields
-    cases m with
-    | fieldOffsetDrift fname i ho ao =>
-      rcases hprop with ⟨hi, rfl, rfl, rfl, hne⟩
-      have hi' : i = k := by omega
-      subst hi'
-      exact ⟨hf, af, hh, ha, hlive, rfl, rfl, rfl, hne⟩
-    | sizeMismatch fname i hsz asz =>
-      rcases hprop with ⟨hi, rfl, rfl, rfl, hne⟩
-      have hi' : i = k := by omega
-      subst hi'
-      exact ⟨hf, af, hh, ha, hlive, rfl, rfl, rfl, hne⟩
-    | alignMismatch fname i hal aal =>
-      rcases hprop with ⟨hi, rfl, rfl, rfl, hne⟩
-      have hi' : i = k := by omega
-      subst hi'
-      exact ⟨hf, af, hh, ha, hlive, rfl, rfl, rfl, hne⟩
-    | strideSkew _ _ _ => exact hprop.elim
+    cases m <;> first
+      | exact hprop.elim
+      | (rcases hprop with ⟨hi, rfl, rfl, rfl, hne⟩
+         simp only [Nat.zero_add] at hi; subst hi
+         exact ⟨hf, af, hh, ha, hlive, rfl, rfl, rfl, hne⟩)
   · split at hmStride
     · rename_i hcond
       simp only [List.mem_singleton] at hmStride

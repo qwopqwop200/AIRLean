@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 
 /-!
 # Pure Lean 4 Advisory AIR Barrier & Bounds-Guard Patch Synthesizer
@@ -25,7 +25,7 @@ All definitions are total (zero `sorry`, zero `partial def`).
 
 namespace AIRLean.Report.PatchGen
 
-open Lean
+open Lean AIRLean.JsonUtil
 
 def patchPrefix : String := "airlean.report.patch"
 
@@ -347,66 +347,29 @@ def PatchResult.toJson (r : PatchResult) : Json :=
     ("ok", .bool r.ok),
     ("kind", .str r.kind.toString),
     ("summary", .str r.summary),
-    ("patched_lines", .arr (r.patchedLines.map .str).toArray),
-    ("diff", .arr (r.diffLines.map .str).toArray),
+    ("patched_lines", jStrArr r.patchedLines),
+    ("diff", jStrArr r.diffLines),
     ("unified_diff", .str r.unifiedDiff)
   ]
 
-private def jGet (j : Json) (k : String) : Json :=
-  (j.getObjVal? k).toOption.getD .null
-
-private def jStr (j : Json) (k : String) (d : String := "") : String :=
-  match jGet j k with | .str s => s | _ => d
-
-private def jNat (j : Json) (k : String) (d : Nat := 0) : Nat :=
-  match jGet j k with
-  | .num ⟨m, 0⟩ => if m ≥ 0 then m.toNat else d
-  | _ => d
-
-private def jBool (j : Json) (k : String) (d : Bool := false) : Bool :=
-  match jGet j k with | .bool b => b | _ => d
-
 def PatchSite.fromJson (j : Json) : PatchSite :=
-  let indexReg :=
-    let s1 := jStr j "indexReg"
-    if !s1.isEmpty then s1 else jStr j "index_reg" "%idx"
-  let idxTy :=
-    let s1 := jStr j "idxTy"
-    if !s1.isEmpty then s1 else jStr j "idx_ty" "i32"
-  let limitVal :=
-    match jGet j "limitVal" with
-    | .num ⟨m, 0⟩ => if m ≥ 0 then m.toNat else 0
-    | _ => jNat j "limit_val" 0
-  let barrierScopeStr :=
-    let s1 := jStr j "barrierScope"
-    if !s1.isEmpty then s1 else jStr j "barrier_scope" "threadgroup"
+  let str2 (k1 k2 d : String) : String := (jStrNE? j k1).getD (jStr j k2 d)
+  let limitVal := (jNat? j "limitVal").getD (jNat j "limit_val" 0)
   let isLoad :=
-    match jGet j "isLoad" with
-    | .bool b => b
-    | _ => match jGet j "is_load" with
-      | .bool b => b
-      | _ => jStr j "op" == "load"
-  { line := jNat j "line" 0
+    (jBool? j "isLoad").orElse (fun _ => jBool? j "is_load") |>.getD (jStr j "op" == "load")
+  { line := jNat j "line"
     kind := PatchKind.ofString (jStr j "kind" "barrier")
-    indexReg
-    idxTy
+    indexReg := str2 "indexReg" "index_reg" "%idx"
+    idxTy := str2 "idxTy" "idx_ty" "i32"
     limitVal
-    barrierScope := BarrierScope.ofString barrierScopeStr
+    barrierScope := BarrierScope.ofString (str2 "barrierScope" "barrier_scope" "threadgroup")
     isLoad
-    resReg :=
-      let s1 := jStr j "resReg"
-      if !s1.isEmpty then s1 else jStr j "res_reg" "%val"
-    valTy :=
-      let s1 := jStr j "valTy"
-      if !s1.isEmpty then s1 else jStr j "val_ty" "float"
-    zeroLit :=
-      let s1 := jStr j "zeroLit"
-      if !s1.isEmpty then s1 else jStr j "zero_lit" "0.0"
-    predLabel :=
-      let s1 := jStr j "predLabel"
-      if !s1.isEmpty then s1 else jStr j "pred_label" "%entry"
+    resReg := str2 "resReg" "res_reg" "%val"
+    valTy := str2 "valTy" "val_ty" "float"
+    zeroLit := str2 "zeroLit" "zero_lit" "0.0"
+    predLabel := str2 "predLabel" "pred_label" "%entry"
     bufferName := jStr j "buffer_name" "buffer"
-    locationIndex := jNat j "location_index" 0
+    locationIndex := jNat j "location_index"
     initPtr := jStr j "init_ptr" "%slot" }
 
 end AIRLean.Report.PatchGen

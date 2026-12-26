@@ -1,50 +1,13 @@
+import AIRLean.Symb.PolyDefs
+
 /-!
 # Polynomials over bit vectors
 
-A polynomial at width `w` is a list of monomials `(c, [j1, ..., jn])`, the value
-`c * x_j1 * ... * x_jn` in `BitVec w`, where `x_j` is the value of atom `j` (`Poly.eval`). The
-simplifier (`Symb/Simp.lean`) gives each `add`, `sub`, `mul` and `neg` node the polynomial of
-its operands and merges nodes with equal polynomials, so that identities such as
-`(x + 1) * y = x * y + y`, which the bit-blasted SAT problem cannot do in reasonable time for
-32-bit unknowns, are decided before bit-blasting.
-
-`Poly.norm` sorts the atoms of each monomial and the monomials, adds the coefficients of equal
-monomials and drops zero coefficients, so equal polynomials (in the commutative ring
-`BitVec w`) get equal normal forms. Only that the operations keep the value is proved
-(`eval_add`, `eval_neg`, `eval_mul`, `eval_norm`); canonicity is needed only to find equal nodes.
+Soundness proofs (`eval_add`, `eval_neg`, `eval_mul`, `eval_norm`, etc.) for the bit-vector
+polynomial operations defined in `AIRLean.Symb.PolyDefs`.
 -/
 
 namespace AIRLean.Symb
-
-abbrev Mono := Nat × List Nat
-abbrev Poly := List Mono
-
-def Mono.eval {w : Nat} (x : Nat → BitVec w) (m : Mono) : BitVec w :=
-  BitVec.ofNat w m.1 * m.2.foldr (fun j a => x j * a) 1#w
-
-def Poly.eval {w : Nat} (x : Nat → BitVec w) (p : Poly) : BitVec w :=
-  p.foldr (fun m acc => m.eval x + acc) 0#w
-
-def Poly.const (w c : Nat) : Poly := [(c % 2 ^ w, [])]
-
-def Poly.atom (j : Nat) : Poly := [(1, [j])]
-
-def Poly.neg (w : Nat) (p : Poly) : Poly := p.map fun m => (2 ^ w - m.1 % 2 ^ w, m.2)
-
-def Poly.mul (p q : Poly) : Poly := p.flatMap fun m => q.map fun n => (m.1 * n.1, m.2 ++ n.2)
-
-/-- Adds the coefficients of equal neighbouring monomials. -/
-def Poly.combine (w : Nat) : Poly → Poly
-  | [] => []
-  | m :: ms =>
-    match Poly.combine w ms with
-    | n :: ns => if m.2 = n.2 then ((m.1 + n.1) % 2 ^ w, m.2) :: ns else m :: n :: ns
-    | [] => [m]
-
-def Poly.norm (w : Nat) (p : Poly) : Poly :=
-  let p := p.map fun m => (m.1 % 2 ^ w, m.2.mergeSort)
-  let p := p.mergeSort fun m n => decide (m.2 < n.2) || m.2 == n.2
-  (Poly.combine w p).filter fun m => m.1 % 2 ^ w != 0
 
 /-! ## The operations keep the value -/
 

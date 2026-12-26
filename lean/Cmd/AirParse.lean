@@ -4,6 +4,7 @@ import AIRLean.IR.Print
 import AIRLean.IR.WF
 import AIRLean.IR.FromJson
 import AIRLean.IR.ParseJson
+import AIRLean.JsonUtil
 
 namespace AIRLean.Cmd.AirParse
 
@@ -22,7 +23,7 @@ lines is `roundtrip ok` when both parses give the same canonical text up to line
 the first differing line of each, or the error of either parse.
 -/
 
-open AIRLean.IR
+open AIRLean.IR AIRLean.JsonUtil
 
 /-- `m` with every line number 0 (they differ in the printed text). -/
 def noLines (m : Module) : Module :=
@@ -98,13 +99,11 @@ def moduleJson (m : Module) : Lean.Json :=
           ("op", .str op),
           ("args", .arr (args.map valSummary).toArray),
           ("flags", .arr (i.flags.map .str).toArray)
-        ] ++ match opPred i.op with
-          | some p => [("pred", .str p)]
-          | none => []
+        ] ++ jOptField "pred" .str (opPred i.op)
         Lean.Json.mkObj fields
       Lean.Json.mkObj [("label", .str b.label), ("instrs", .arr ins)]
     Lean.Json.mkObj [("name", .str f.name), ("blocks", .arr blks)]
-  Lean.Json.mkObj [("ok", .bool true), ("functions", .arr fns.toArray)]
+  jOk [("functions", .arr fns.toArray)]
 
 def jsonLine (line : String) : IO String := do
   match line.splitOn "\t" with

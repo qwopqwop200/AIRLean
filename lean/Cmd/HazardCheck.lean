@@ -7,7 +7,7 @@ import AIRLean.Hazard.HazardWhy
 import AIRLean.Hazard.HeapAlias
 import AIRLean.Rec.Observe
 import AIRLean.Hazard.HazardAir
-import AIRLean.Hazard.HazardConflict
+import AIRLean.Hazard.HazardConflictDefs
 import AIRLean.Hazard.HazardUnwritten
 import AIRLean.Hazard.HazardCaps
 import AIRLean.Hazard.HazardWalk
@@ -16,6 +16,8 @@ import AIRLean.Hazard.HazardBindRead
 import AIRLean.Hazard.HazardAirFile
 import AIRLean.Verdict.Seal
 import AIRLean.Verdict.HwProfiles
+import AIRLean.JsonUtil
+import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.HazardCheck
 
@@ -106,7 +108,7 @@ nothing beyond them); a pair's `text` says why it is not ordered. All three are 
 the reason given is true of it).
 -/
 
-open Lean AIRLean.CmdOrder AIRLean.HazardRules
+open Lean AIRLean.CmdOrder AIRLean.HazardRules AIRLean.JsonUtil AIRLean.Cmd.JsonRpc
 open AIRLean.Rec (natAt boolAt optAt)
 
 def arr (j : Json) (k : String) : Except String (Array Json) := (j.getObjValD k).getArr?
@@ -245,8 +247,6 @@ def ctxOf (j : Json) : Except String Ctx := do
     | v => v.getBool?
   pure ⟨← nats "blits", ← nats "icb", ← flag "mtl4", ← flag "efault", ← flag "opaque"⟩
 
-def strs (l : List String) : Json := Json.arr (l.map Json.str).toArray
-
 /-- A reported pair with its relation (`HazardRules.relation`, which needs no verdict) and its
 text (`pairWhy`). -/
 def pairS (t : Trace) (byN : Std.HashMap Nat Op) : Nat × Nat × Nat × Except String Verdict → Json
@@ -290,8 +290,8 @@ def traceAnswers (j : Json) (bad : List (String × Nat × String) := []) : Excep
   let modes ← qrows pq "modes" fun r => do pure ((← natAt r 0, ← natAt r 1), ← natAt r 2)
   let fws ← qrows j "fence_ops" fun r => do pure (← natAt r 0, ← natAt r 1)
   let x : AIRLean.HazardPairs.Obs := ⟨Std.HashMap.ofList modes, Std.HashMap.ofList fws⟩
-  let cap := (pq.getObjValD "cap").getNat?.toOption.getD 100000
-  let budget := (pq.getObjValD "budget").getNat?.toOption.getD 100000
+  let cap := jNat pq "cap" 100000
+  let budget := jNat pq "budget" 100000
   -- the graphs only when a question needs them
   let isOk {α : Type} : Except String α → Bool
     | .ok _ => true
@@ -365,10 +365,10 @@ def traceAnswers (j : Json) (bad : List (String × Nat × String) := []) : Excep
       let k := AIRLean.HazardPairs.hostTierW t cx x (← natAt r 14) tr
       pure (tierS k, if k == .suspect then ((hostWhy t cx tr).map HostWhy.text).getD "" else "")
   let aliasOut := if (j.getObjValD "alias_race").isNull then [] else
-    [("alias_race", Json.arr arace.toArray), ("alias_race_why", strs araceW)]
+    [("alias_race", Json.arr arace.toArray), ("alias_race_why", jStrArr araceW)]
   return [("order", Json.arr order.toArray), ("race", Json.arr race.toArray),
-    ("race_why", strs raceW), ("gpu_error", strs gpu), ("host", strs (host.map (·.1))),
-    ("host_why", strs (host.map (·.2)))] ++ aliasOut ++ pairs
+    ("race_why", jStrArr raceW), ("gpu_error", jStrArr gpu), ("host", jStrArr (host.map (·.1))),
+    ("host_why", jStrArr (host.map (·.2)))] ++ aliasOut ++ pairs
 
 /-- Lowest `tgMemoryWorks` across committed hardware profiles that verified `launch-tg-memory`. -/
 def minProfileTgWorks : Nat :=
@@ -411,8 +411,8 @@ def answer (j : Json) (bad : List (String × Nat × String) := []) : Except Stri
   let tr ← match j.getObjValD "trace" with
     | Json.null => pure []
     | _ => traceAnswers j bad
-  return Json.mkObj (tr ++ [("launch", Json.arr launch.toArray), ("unwritten", strs unw),
-    ("air", Json.arr air.toArray), ("cap", strs cap), ("confirm", Json.arr confirm.toArray)])
+  return Json.mkObj (tr ++ [("launch", Json.arr launch.toArray), ("unwritten", jStrArr unw),
+    ("air", Json.arr air.toArray), ("cap", jStrArr cap), ("confirm", Json.arr confirm.toArray)])
 
 /-- Element `i` of the array `k` of `a` set to `v`. -/
 def setAt (a : Json) (k : String) (i : Nat) (v : Json) : Json :=
@@ -545,7 +545,7 @@ def withEvents (j : Json) :
       [("lost", AIRLean.Rec.lostJson im.lost)], bad1 ++ bad2 ++ bad3 ++ bad3b ++ bad4, some (rec, t, pid, epoch))
 
 def sealAnswer (req out : Json) : IO Unit := do
-  let reqKernel := (req.getObjValAs? String "kernel").toOption.getD ""
+  let reqKernel := jStr req "kernel"
   let emit (source kind tier rule : String) (kernel : String := reqKernel) : IO Unit :=
     if AIRLean.Verdict.Seal.isStrong tier then
       AIRLean.Verdict.Seal.appendRecord
@@ -558,30 +558,30 @@ def sealAnswer (req out : Json) : IO Unit := do
         | .error _ => false
       | _ => false
     if hasRaw then "dispatch-race" else "dispatch-race-war-waw"
-  let raceReqs := (req.getObjValD "race").getArr?.toOption.getD #[]
-  let raceOuts := (out.getObjValD "race").getArr?.toOption.getD #[]
+  let raceReqs := (jArr req "race").toArray
+  let raceOuts := (jArr out "race").toArray
   for i in [0:min raceReqs.size raceOuts.size] do
     if let .ok (.str t) := raceOuts[i]!.getArrVal? 2 then
       emit "hazard" "dispatch-race" t (raceRule ((raceReqs[i]!.getArrVal? 3).toOption.getD .null))
-  let araceReqs := (req.getObjValD "alias_race").getArr?.toOption.getD #[]
-  let araceOuts := (out.getObjValD "alias_race").getArr?.toOption.getD #[]
+  let araceReqs := (jArr req "alias_race").toArray
+  let araceOuts := (jArr out "alias_race").toArray
   for i in [0:min araceReqs.size araceOuts.size] do
     if let .ok (.str t) := araceOuts[i]!.getArrVal? 2 then
       emit "hazard" "dispatch-race" t (raceRule ((araceReqs[i]!.getArrVal? 7).toOption.getD .null))
-  for r in (out.getObjValD "launch").getArr?.toOption.getD #[] do
+  for r in jArr out "launch" do
     if let .ok (.str t) := r.getArrVal? 0 then emit "hazard-launch" "launch-limit" t "launch-threads"
     if let .ok (.str t) := r.getArrVal? 1 then emit "hazard-launch" "launch-limit" t "launch-tg-memory"
-  for r in (out.getObjValD "gpu_error").getArr?.toOption.getD #[] do
+  for r in jArr out "gpu_error" do
     if let .str t := r then emit "hazard-gpu-error" "gpu-error" t "gpu-error"
-  for r in (out.getObjValD "host").getArr?.toOption.getD #[] do
+  for r in jArr out "host" do
     if let .str t := r then emit "hazard-host" "host-race" t "host-race"
-  for r in (out.getObjValD "unwritten").getArr?.toOption.getD #[] do
+  for r in jArr out "unwritten" do
     if let .str t := r then emit "hazard-unwritten" "unwritten-read" t "unwritten-read"
-  for r in (out.getObjValD "unwritten_read").getArr?.toOption.getD #[] do
-    if (r.getObjValAs? Bool "drop").toOption != some true then
-      if let .ok t := r.getObjValAs? String "tier" then emit "hazard-unwritten" "unwritten-read" t "unwritten-read"
-  let creqs := (req.getObjValD "confirm").getArr?.toOption.getD #[]
-  let cans := (out.getObjValD "confirm").getArr?.toOption.getD #[]
+  for r in jArr out "unwritten_read" do
+    if jBool? r "drop" != some true then
+      if let some t := jStr? r "tier" then emit "hazard-unwritten" "unwritten-read" t "unwritten-read"
+  let creqs := (jArr req "confirm").toArray
+  let cans := (jArr out "confirm").toArray
   for i in [0:min creqs.size cans.size] do
     match creqs[i]!.getArrVal? 0, cans[i]! with
     | .ok (.str "race"), .str t =>
@@ -592,13 +592,12 @@ def sealAnswer (req out : Json) : IO Unit := do
     | .ok (.str "launch"), .arr #[.str t, _] => emit "hazard-launch" "launch-limit" t "launch-threads"
     | _, _ => pure ()
 
-partial def loop (c : AIRLean.HazardBindRead.Cache) (h : IO.FS.Stream) (o : IO.FS.Stream) : IO Unit := do
-  let line ← h.getLine
-  if line.isEmpty then return
-  if line.trimAscii.isEmpty then return ← loop c h o
-  let out ← try
-      match Json.parse line with
-      | .ok j@(.obj _) =>
+def main : IO UInt32 := do
+  let c ← AIRLean.HazardBindRead.Cache.new
+  runJsonLoopIO (lax := false) (onParseErr := bareErrJson) fun j =>
+    try
+      match j with
+      | .obj _ =>
         let (j, extra, bad, ev) ← withEvents j
         let (j, facts) ← AIRLean.HazardBindRead.request c j ev
         let extra := extra ++ facts ++ (← AIRLean.HazardConflict.answers j) ++
@@ -612,16 +611,8 @@ partial def loop (c : AIRLean.HazardBindRead.Cache) (h : IO.FS.Stream) (o : IO.F
           let full := a.mergeObj (Json.mkObj extra)
           sealAnswer j full
           pure full
-        | .error e => pure (Json.mkObj [("error", Json.str e)])
-      | .ok _ => pure (Json.mkObj [("error", Json.str "request must be a JSON object")])
-      | .error e => pure (Json.mkObj [("error", Json.str e)])
-    catch e => pure (Json.mkObj [("error", Json.str (toString e))])
-  o.putStrLn out.compress
-  o.flush
-  loop c h o
-
-def main : IO UInt32 := do
-  loop (← AIRLean.HazardBindRead.Cache.new) (← IO.getStdin) (← IO.getStdout)
-  return 0
+        | .error e => pure (bareErrJson e)
+      | _ => pure (bareErrJson "request must be a JSON object")
+    catch e => pure (bareErrJson (toString e))
 
 end AIRLean.Cmd.HazardCheck

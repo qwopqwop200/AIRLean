@@ -214,19 +214,6 @@ def checkBarB (u : Array SyncItem) (sp : Nat) (R : Array Bool) : Bool :=
   checkBarGo u sp R 0 {}
 
 
-structure BarInv (u : Array SyncItem) (sp : Nat) (R : Array Bool) (j : Nat)
-    (bs : BarState) : Prop where
-  seenTg : ∀ a x, a < j → inR R a = true → u[a]? = some x → bs.seenTg.contains x.tg = true
-  seenNonTh : ∀ a x, a < j → inR R a = true → u[a]? = some x → x.thread? = none →
-    bs.seenNonTh.contains x.tg = true
-  seenTh : ∀ a x g th, a < j → inR R a = true → u[a]? = some x → x.thread? = some (g, th) →
-    bs.seenTh.contains (x.tg, th) = true
-  bar : ∀ a c x fl part y, a < c → c < j → inR R a = true → u[a]? = some x →
-    u[c]? = some (.bar x.tg fl part) → flagsCover fl sp = true →
-    partAllows part x = true → x.tg = y.tg → partAllows part y = true →
-    bs.reached y = true
-
-
 def checkSgBarGo (u : Array SyncItem) (sp : Nat) (R : Array Bool) (j : Nat)
     (seenLanes barLanes : Std.HashMap (Nat × Nat) UInt32) : Bool :=
   if h : j < u.size then

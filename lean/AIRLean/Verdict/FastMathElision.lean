@@ -121,23 +121,15 @@ def classifyFcmpInstr (fnName : String) (i : Instr) : Option FcmpSite :=
   match i.op with
   | .fcmp p a b =>
     let selfCmp := sameLocal a b
-    if selfCmp && (p == .uno || p == .une) then
-      some { fnName, line := i.line, pred := p, flags := i.flags,
-             guardKind := .isnanCheck, selfCompare := true, folded := .preserved }
-    else if selfCmp && (p == .ord || p == .oeq) then
-      some { fnName, line := i.line, pred := p, flags := i.flags,
-             guardKind := .isfiniteCheck, selfCompare := true, folded := .preserved }
-    else if p == .uno then
-      some { fnName, line := i.line, pred := p, flags := i.flags,
-             guardKind := .isnanCheck, selfCompare := false, folded := .preserved }
-    else if p == .ord then
-      some { fnName, line := i.line, pred := p, flags := i.flags,
-             guardKind := .isfiniteCheck, selfCompare := false, folded := .preserved }
+    let mk (guardKind : GuardKind) (selfCompare : Bool) : Option FcmpSite :=
+      some { fnName, line := i.line, pred := p, flags := i.flags, guardKind, selfCompare, folded := .preserved }
+    if selfCmp && (p == .uno || p == .une) then mk .isnanCheck true
+    else if selfCmp && (p == .ord || p == .oeq) then mk .isfiniteCheck true
+    else if p == .uno then mk .isnanCheck false
+    else if p == .ord then mk .isfiniteCheck false
     else if (p == .oeq || p == .une) && (isFloatZeroLit a || isFloatZeroLit b) && hasNoSignedZeros i.flags then
-      some { fnName, line := i.line, pred := p, flags := i.flags,
-             guardKind := .signedZeroCheck, selfCompare := false, folded := .preserved }
-    else
-      none
+      mk .signedZeroCheck false
+    else none
   | _ => none
 
 /-- Extract all guard `FcmpSite`s from a parsed AIR `Module`. -/

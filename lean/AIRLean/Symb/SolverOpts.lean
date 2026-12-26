@@ -1,5 +1,5 @@
 import AIRLean.Symb.Formula
-import AIRLean.Symb.Solve
+import AIRLean.Symb.SolveProofs
 
 /-!
 # Proved Pure-Lean SAT & Symbolic Solver Optimizations

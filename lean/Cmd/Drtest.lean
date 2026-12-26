@@ -1,4 +1,6 @@
 import AIRLean.Sem.EvalDriver
+import AIRLean.JsonUtil
+import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.Drtest
 
@@ -15,7 +17,7 @@ Avoids per-kernel process startup overhead for `airsmith` / DRT campaigns.
 -/
 
 open Lean (Json)
-open AIRLean.Sem
+open AIRLean.Sem AIRLean.JsonUtil AIRLean.Cmd.JsonRpc
 
 def runOne (path : String) : IO (Except String Json) := do
   try
@@ -32,9 +34,7 @@ def parseResult (r : Except String Json) : Json :=
     | .error _ => Json.mkObj [("status", "error"), ("reason", s)]
 
 def findingsOf (j : Json) : Array Json :=
-  match j.getObjVal? "findings" with
-  | .ok (.arr a) => a
-  | _ => #[]
+  (jArr j "findings").toArray
 
 def diffBuffers (ja jb : Json) : Except String (List String) :=
   match ja.getObjVal? "memory", jb.getObjVal? "memory" with
@@ -50,16 +50,13 @@ def diffBuffers (ja jb : Json) : Except String (List String) :=
     .ok (diffA ++ diffB)
   | _, _ => .error "missing 'memory' object in evaluator output"
 
-def handleLine (line : String) : IO Json := do
-  let req ← match Json.parse line with
-    | .ok j => pure j
-    | .error e => return Json.mkObj [("status", "error"), ("reason", s!"bad json: {e}")]
+def handleReq (req : Json) : IO Json := do
   match req.getObjValAs? String "case_a", req.getObjValAs? String "case_b" with
   | .ok pa, .ok pb =>
     let ja := parseResult (← runOne pa)
     let jb := parseResult (← runOne pb)
-    let sa := (ja.getObjValAs? String "status").toOption.getD "error"
-    let sb := (jb.getObjValAs? String "status").toOption.getD "error"
+    let sa := jStr ja "status" "error"
+    let sb := jStr jb "status" "error"
     if sa != "ok" || sb != "ok" then
       return Json.mkObj [("status", .str (if sa != "ok" then sa else sb)),
         ("status_a", .str sa), ("status_b", .str sb),
@@ -74,12 +71,12 @@ def handleLine (line : String) : IO Json := do
     | .ok [] =>
       return Json.mkObj [("status", "agree"), ("diff_buffers", .arr #[])]
     | .ok diffs =>
-      return Json.mkObj [("status", "differ"), ("diff_buffers", .arr (diffs.map .str).toArray)]
+      return Json.mkObj [("status", "differ"), ("diff_buffers", jStrArr diffs)]
   | _, _ =>
     match req.getObjValAs? String "case" with
     | .ok p =>
       let j := parseResult (← runOne p)
-      let s := (j.getObjValAs? String "status").toOption.getD "error"
+      let s := jStr j "status" "error"
       if s != "ok" then
         return Json.mkObj [("status", s), ("reason", j.getObjValD "reason")]
       let fs := findingsOf j
@@ -92,16 +89,8 @@ def main (args : List String) : IO UInt32 := do
   unless args.isEmpty do
     IO.eprintln "usage: drtest"
     return 2
-  let stdin ← IO.getStdin
-  let out ← IO.getStdout
-  repeat
-    let line ← stdin.getLine
-    if line.isEmpty then break
-    let trimmed := line.trimAscii.toString
-    if trimmed.isEmpty then continue
-    let ans ← handleLine trimmed
-    out.putStrLn ans.compress
-    out.flush
-  return 0
+  runJsonLoopIO (lax := false)
+    (onParseErr := fun e => Json.mkObj [("status", "error"), ("reason", s!"bad json: {e}")])
+    handleReq
 
 end AIRLean.Cmd.Drtest

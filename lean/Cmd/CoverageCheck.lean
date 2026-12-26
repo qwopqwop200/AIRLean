@@ -5,6 +5,8 @@ import AIRLean.Rec.Launches
 import AIRLean.Rec.Signature
 import AIRLean.Coverage.Support
 import AIRLean.IR.DataDep
+import AIRLean.JsonUtil
+import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.CoverageCheck
 
@@ -40,7 +42,7 @@ JSON object per line, in order (`{"error": ...}` for a request it cannot read).
 * `{"below": [full, launches, num, den]}` → `{"below": b}` (`AIRLean.Coverage.below`)
 -/
 
-open Lean AIRLean.Coverage
+open Lean AIRLean.Coverage AIRLean.JsonUtil AIRLean.Cmd.JsonRpc
 
 def at? (r : Json) (i : Nat) : Except String Json := r.getArrVal? i
 
@@ -67,13 +69,11 @@ def factOf (r : Json) : Except String Fact := do
     | v => some <$> v.getStr?
   pure ⟨sel, ← repOf (← at? r 1), ← boolAt r 2, replay⟩
 
-def nats (l : List Nat) : Json := .arr (l.map fun n => toJson n).toArray
-
 def counter (m : List (String × Nat)) : Json := Json.mkObj (m.map fun (k, n) => (k, toJson n))
 
 def claimsJson (c : Claims) : Json :=
-  Json.mkObj [("launches", c.launches), ("full", c.full), ("sampled", nats c.sampled),
-    ("time_limited", nats c.timeLimited), ("generated", c.generated),
+  Json.mkObj [("launches", c.launches), ("full", c.full), ("sampled", jNatArr c.sampled),
+    ("time_limited", jNatArr c.timeLimited), ("generated", c.generated),
     ("represented", c.represented), ("apple_replayed", c.appleReplayed),
     ("not_analysed", counter c.notAnalysed), ("apple_not_replayed", counter c.appleNotReplayed)]
 
@@ -88,9 +88,6 @@ def withLaunches (fs : List Fact) (keys : List (Nat × Nat × Nat)) (ls : Array 
 
 def keyAt (r : Json) (i : Nat) : Except String Key := do
   pure (← natAt r i, ← natAt r (i + 1), ← natAt r (i + 2))
-
-def natsAt (r : Json) (i : Nat) : Except String (Array Nat) := do
-  (← (← at? r i).getArr?).mapM Json.getNat?
 
 /-- A report: its key, the signature of the launch it ran (`sigOf`), what it says. -/
 def repIn (sigOf : Key → Json → IO Nat) (r : Json) : IO RepIn := do
@@ -174,7 +171,7 @@ def answerIO (j : Json) : IO Json := do
     match AIRLean.IR.Kernel.parseKernel (← IO.FS.readBinFile path) kernel with
     | .ok m =>
       let bufs := AIRLean.IR.DataDep.dataDepBuffers m kernel
-      return Json.mkObj [("buffers", .arr (bufs.map toJson).toArray)]
+      return Json.mkObj [("buffers", jNatArr bufs)]
     | .error e =>
       return Json.mkObj [("parse_error", .str s!"{e.line}: {e.msg}")]
   if let .str path := j.getObjValD "support" then
@@ -183,7 +180,7 @@ def answerIO (j : Json) : IO Json := do
       | ks => do pure (some (← (← ks.getArr?).toList.mapM (·.getStr?))))
     let res ← IO.ofExcept (AIRLean.Coverage.Support.scan (← IO.FS.readBinFile path) only)
     return Json.mkObj [("support", .arr (res.map fun (k, cs) =>
-      Json.arr #[.str k, .arr (cs.map Json.str).toArray]).toArray)]
+      Json.arr #[.str k, jStrArr cs]).toArray)]
   if let .obj _ := j.getObjValD "run" then
     let some rec := rec? | throw (IO.userError "a run needs its recording")
     return ← runAnswer (← IO.ofExcept (j.getObjValD "sem").getBool?) (j.getObjValD "run") rec
@@ -192,22 +189,8 @@ def answerIO (j : Json) : IO Json := do
     | none => pure none
   IO.ofExcept (answer j ls)
 
-partial def loop (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
-  let line ← inp.getLine
-  if line.isEmpty then return
-  let t := line.trimAscii.toString
-  unless t.isEmpty do
-    let res ← try
-        match Json.parse t with
-        | .error e => pure (Json.mkObj [("error", .str e)])
-        | .ok j => answerIO j
-      catch e => pure (Json.mkObj [("error", .str (toString e))])
-    out.putStrLn res.compress
-    out.flush
-  loop inp out
-
-def main : IO UInt32 := do
-  loop (← IO.getStdin) (← IO.getStdout)
-  return 0
+def main : IO UInt32 :=
+  runJsonLoopIO (lax := false) (onParseErr := bareErrJson) fun j =>
+    try answerIO j catch e => pure (bareErrJson (toString e))
 
 end AIRLean.Cmd.CoverageCheck

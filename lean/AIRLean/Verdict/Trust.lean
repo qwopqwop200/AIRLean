@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.Verdict.RuleIds
 import AIRLean.Verdict.Guards
 import AIRLean.Verdict.Assumptions
@@ -12,7 +12,7 @@ theorems, and canonical hardware/model assumptions (`Verdict/Assumptions.lean`) 
 -/
 
 namespace AIRLean.Verdict.Trust
-open Lean AIRLean.Verdict
+open Lean AIRLean.JsonUtil AIRLean.Verdict
 
 abbrev AssumptionState := Assumptions.AssumptionState
 
@@ -26,11 +26,19 @@ structure TrustRecord where
 def TrustRecord.toJson (t : TrustRecord) : Json :=
   Json.mkObj [
     ("decider", .str t.decider),
-    ("theorems", .arr (t.theorems.map .str).toArray),
-    ("assumptions", .arr (t.assumptions.map .str).toArray),
+    ("theorems", jStrArr t.theorems),
+    ("assumptions", jStrArr t.assumptions),
     ("assumption_states", .arr (t.assumptionStates.map fun (id, st) =>
       Json.mkObj [("id", .str id), ("triggered", st.toJson)]).toArray)
   ]
+
+/-- Canonical assumption IDs unconditionally triggered whenever cited by a finding. -/
+private def unconditionalTriggerIds : List String := [
+  "A-MEM", "A-CMD", "A-OBS", "A-REPORT", "A-RETAIN", "A-RES", "A-ACCESS", "A-REPLAY",
+  "A-LLVM14", "A-IEEE754", "A-MEASURED", "A-LAUNCH-LIMITS", "A-GRID-WRAP", "A-MERGED-LOAD",
+  "A-GPU-VALIDATION", "A-DETERMINISTIC-NO-ATOMICS", "A-GPU-OBSERVATION", "A-HOST-CONTRACT",
+  "A-PROVE-DISJOINT-BUFS"
+]
 
 /-- Exhaustive default status over all 25 canonical assumption IDs given `(source, rule)`.
 `triggered` when the rule/producer unconditionally relies on the assumption, `unknown` when
@@ -38,36 +46,15 @@ whether the assumption was exercised depends on runtime kernel/trace behaviour n
 `(source, rule)` alone. Any unregistered ID fails closed to `unknown`. -/
 def defaultTriggerState (source rule id : String) : Assumptions.TriggerState :=
   match id with
-  | "A-MEM" => .triggered
   | "A-SIMD" => if rule == "simdgroup-barrier-divergence" then .triggered else .unknown
-  | "A-CMD" => .triggered
-  | "A-OBS" => .triggered
-  | "A-REPORT" => .triggered
-  | "A-RETAIN" => .triggered
-  | "A-RES" => .triggered
-  | "A-ACCESS" => .triggered
-  | "A-OBE" => .unknown
   | "A-RLX" => if rule == "race-relaxed-flag" then .triggered else .unknown
-  | "A-REPLAY" => .triggered
-  | "A-LLVM14" => .triggered
   | "A-APPLE-FLOAT" =>
     if source == "fuzz" || rule == "gpu-interp-mismatch" || rule == "format-signature" then
       .triggered
-    else
-      .unknown
-  | "A-IEEE754" => .triggered
-  | "A-MEASURED" => .triggered
-  | "A-LAUNCH-LIMITS" => .triggered
-  | "A-GRID-WRAP" => .triggered
-  | "A-MERGED-LOAD" => .triggered
-  | "A-GPU-VALIDATION" => .triggered
-  | "A-DETERMINISTIC-NO-ATOMICS" => .triggered
-  | "A-GPU-OBSERVATION" => .triggered
-  | "A-HOST-CONTRACT" => .triggered
+    else .unknown
   | "A-IDEAL-REAL" => if rule == "ideal-real" then .triggered else .unknown
-  | "A-PROVE-DISJOINT-BUFS" => .triggered
   | "A-OPAQUE-POINTWISE" => if source == "prove" then .triggered else .unknown
-  | _ => .unknown
+  | _ => if unconditionalTriggerIds.contains id then .triggered else .unknown
 
 /-- Observed runtime / static IR facts used to refine per-finding assumption trigger states. -/
 structure RuntimeFacts where
@@ -81,17 +68,13 @@ structure RuntimeFacts where
   deriving Repr, DecidableEq, BEq
 
 def RuntimeFacts.ofJson (j : Json) : RuntimeFacts :=
-  let flag (k : String) (d : Bool) : Bool :=
-    match get j k with
-    | .bool b => b
-    | _ => d
-  { atomicsFree := flag "atomics_free" false
-    usesFloat := flag "uses_float" true
-    usedMathTable := flag "used_math_table" false
-    usedRcpTable := flag "used_rcp_table" false
-    idealReal := flag "ideal_real" false
-    aliasedBuffers := flag "aliased_buffers" false
-    multiBackingBufs := flag "multi_backing_bufs" true }
+  { atomicsFree := jBool j "atomics_free" false
+    usesFloat := jBool j "uses_float" true
+    usedMathTable := jBool j "used_math_table" false
+    usedRcpTable := jBool j "used_rcp_table" false
+    idealReal := jBool j "ideal_real" false
+    aliasedBuffers := jBool j "aliased_buffers" false
+    multiBackingBufs := jBool j "multi_backing_bufs" true }
 
 /-- True when `id`'s runtime dependency is active (and not violated) under `rf`. -/
 def factActive (rf : RuntimeFacts) (id : String) : Bool :=
@@ -409,18 +392,17 @@ def forFindingWith (source kind rule : String) (symbolicSizes : Bool := false)
   | none => tr
 
 def answer (j : Json) : Json :=
-  let str (k : String) : String := match get j k with | .str s => s | _ => ""
-  let source := str "source"
-  let kind := str "kind"
-  let rule := str "rule"
+  let source := jStr j "source"
+  let kind := jStr j "kind"
+  let rule := jStr j "rule"
   let symSizes :=
     rule == "symbolic-sizes" ||
-    str "mode" == "symbolic-sizes" ||
-    (match get j "symbolic_sizes" with | .bool b => b | _ => false) ||
-    !(str "pre_sha256").isEmpty
+    jStr j "mode" == "symbolic-sizes" ||
+    jBool j "symbolic_sizes" ||
+    (jStrNE? j "pre_sha256").isSome
   let rf : Option RuntimeFacts :=
-    match get j "runtime_facts" with
-    | .obj m => some (RuntimeFacts.ofJson (.obj m))
+    match jGet? j "runtime_facts" with
+    | some (.obj m) => some (RuntimeFacts.ofJson (.obj m))
     | _ => none
   let tr := forFindingWith source kind rule symSizes rf
   Json.mkObj [("trust", tr.toJson)]
@@ -453,6 +435,9 @@ theorem ruleAssumptions_known (source rule : String) :
 
 theorem citedTheorems_nodup : citedTheorems.Nodup := by decide
 
+private theorem unconditionalTriggerIds_mem_valid :
+    ∀ id ∈ unconditionalTriggerIds, id ∈ Assumptions.validIds := by decide
+
 theorem defaultTriggerState_unknown_unregistered (source rule id : String)
     (h : Assumptions.isKnown id = false) :
     defaultTriggerState source rule id = .unknown := by
@@ -461,10 +446,11 @@ theorem defaultTriggerState_unknown_unregistered (source rule id : String)
     have hk : Assumptions.isKnown id = true := (Assumptions.isKnown_iff_mem id).mpr hmem
     rw [hk] at h
     contradiction
+  have hnotU : id ∉ unconditionalTriggerIds := fun hm => hnotmem (unconditionalTriggerIds_mem_valid id hm)
   unfold defaultTriggerState
   split <;> first
-    | rfl
     | (exfalso; exact hnotmem (by decide))
+    | simp [hnotU]
 
 theorem refineTriggerStates_ids (rf : RuntimeFacts) (states : List (String × AssumptionState)) :
     (refineTriggerStates rf states).map Prod.fst = states.map Prod.fst := by

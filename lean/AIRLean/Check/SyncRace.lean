@@ -673,6 +673,19 @@ private theorem barState_reached_mono_onBar {bs : BarState} {g : Nat} {part : Op
     · exact h
 
 
+structure BarInv (u : Array SyncItem) (sp : Nat) (R : Array Bool) (j : Nat)
+    (bs : BarState) : Prop where
+  seenTg : ∀ a x, a < j → inR R a = true → u[a]? = some x → bs.seenTg.contains x.tg = true
+  seenNonTh : ∀ a x, a < j → inR R a = true → u[a]? = some x → x.thread? = none →
+    bs.seenNonTh.contains x.tg = true
+  seenTh : ∀ a x g th, a < j → inR R a = true → u[a]? = some x → x.thread? = some (g, th) →
+    bs.seenTh.contains (x.tg, th) = true
+  bar : ∀ a c x fl part y, a < c → c < j → inR R a = true → u[a]? = some x →
+    u[c]? = some (.bar x.tg fl part) → flagsCover fl sp = true →
+    partAllows part x = true → x.tg = y.tg → partAllows part y = true →
+    bs.reached y = true
+
+
 private theorem checkBarGo_sound {u : Array SyncItem} {sp : Nat} {R : Array Bool} (j : Nat)
     (bs : BarState) (h : checkBarGo u sp R j bs = true) (hI : BarInv u sp R j bs) :
     ∀ a b, b ≥ j → inR R a = true → BarOrd u sp a b → inR R b = true := by

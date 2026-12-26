@@ -2,7 +2,7 @@ import Std.Data.HashMap
 import Std.Data.HashSet
 import AIRLean.IR.Parse
 import AIRLean.IR.CFG
-import AIRLean.Verdict.Py
+import AIRLean.JsonUtil
 
 /-!
 # The barrier-uniformity lint (`Cmd.VerdictCheck` / `Cmd.NativeChecks`)
@@ -95,21 +95,14 @@ depth (a function past depth 8 counts as inexact `false`; a call back into a fun
 immediately, while `false` results are cached only when `exact = true`. -/
 def barrierIn (fns : Std.HashMap String Function) :
     Nat → Std.HashSet String → String → StateM (Std.HashMap String Bool) (Bool × Bool)
-  | 0, _, name => do
+  | fuel, active, name => do
     if isBarrierName name then return (true, true)
-    match fns.get? name with
-    | none => return (false, true)
-    | some f =>
-      if f.blocks.isEmpty then return (false, true)
-      if let some b := (← getThe (Std.HashMap String Bool))[name]? then return (b, true)
-      return (false, false)
-  | fuel' + 1, active, name => do
-    if isBarrierName name then return (true, true)
-    match fns.get? name with
-    | none => return (false, true)
-    | some f =>
-      if f.blocks.isEmpty then return (false, true)
-      if let some b := (← getThe (Std.HashMap String Bool))[name]? then return (b, true)
+    let some f := fns.get? name | return (false, true)
+    if f.blocks.isEmpty then return (false, true)
+    if let some b := (← getThe (Std.HashMap String Bool))[name]? then return (b, true)
+    match fuel with
+    | 0 => return (false, false)
+    | fuel' + 1 =>
       if active.contains name then return (false, false)
       let active' := active.insert name
       let mut hit := false
@@ -125,8 +118,7 @@ def barrierIn (fns : Std.HashMap String Function) :
         modify (·.insert name true)
         return (true, true)
       else
-        if exact then
-          modify (·.insert name false)
+        if exact then modify (·.insert name false)
         return (false, exact)
 
 /-- One lead: the branch's line and the lines of the barriers its successors reach first. -/
@@ -233,13 +225,13 @@ def leads (m : Module) (kernel : String) : List Lead := Id.run do
   return found
 
 def leadJson (x : Lead) : Lean.Json :=
-  Lean.Json.mkObj [("line", .num x.line), ("barriers", .arr (x.barriers.map fun l => .num l).toArray)]
+  Lean.Json.mkObj [("line", .num x.line), ("barriers", AIRLean.JsonUtil.jNatArr x.barriers)]
 
 /-- `barrier-leads` `{text, kernel}` -> `{kernels: [{name, leads: [{line, barriers}]}]}`: the
 leads of `kernel`, or of every kernel of the module when `kernel` is null. -/
 def answer (j : Lean.Json) : Except String Lean.Json := do
-  let .str text := AIRLean.Verdict.get j "text" | throw "text is not a string"
-  let names ← match AIRLean.Verdict.get j "kernel" with
+  let .str text := AIRLean.JsonUtil.jGet j "text" | throw "text is not a string"
+  let names ← match AIRLean.JsonUtil.jGet j "kernel" with
     | .str k => pure (some [k])
     | .null => pure none
     | _ => throw "kernel is not a string or null"

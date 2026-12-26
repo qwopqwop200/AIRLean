@@ -1,6 +1,6 @@
 import AIRLean.Sem.Eval
 import AIRLean.Sem.Layout
-import AIRLean.Sem.Mem
+import AIRLean.Sem.MemDefs
 import AIRLean.Sem.RulesDefs
 
 /-!

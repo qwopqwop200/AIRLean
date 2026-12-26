@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.Rec.Sha256
 import AIRLean.Rec.Api
 import AIRLean.Api.ApiRulesCheck
@@ -24,7 +25,7 @@ re-verified inside Lean with `airlean verify`.
 -/
 
 namespace AIRLean.Rec.DeciderCert
-open Lean AIRLean.Rec
+open Lean AIRLean.Rec AIRLean.JsonUtil
 
 inductive Status where
   | verified | refuted | cannotCheck
@@ -32,14 +33,12 @@ inductive Status where
 
 abbrev Outcome := Status × String
 
-def get? (j : Json) (k : String) : Option Json :=
-  match j.getObjVal? k with | .ok v => some v | .error _ => none
+def get? (j : Json) (k : String) : Option Json := jGet? j k
 
 /-- Public JSON object lookup used in `DeciderCert` specifications. -/
 def field? (j : Json) (k : String) : Option Json := get? j k
 
-def strOf (j : Json) (k : String) : String :=
-  match get? j k with | some (.str s) => s | _ => ""
+def strOf (j : Json) (k : String) : String := jStr j k
 
 /-- Does `finding.tier` explicitly name `"definite"` or `"confirmed"`? Missing or non-string tiers
 fail closed. -/
@@ -55,18 +54,10 @@ theorem tierAllowed_iff (finding : Json) :
   unfold tierAllowed
   split <;> simp_all
 
-private def intOf : Json → Option Int
-  | .num n => if n.exponent == 0 then some n.mantissa else none
-  | _ => none
-
-private def natOf (j : Json) : Option Nat :=
-  (intOf j).bind fun i => if i ≥ 0 then some i.toNat else none
-
-def boolOf (j : Json) (k : String) (d : Bool := false) : Bool :=
-  match get? j k with | some (.bool b) => b | _ => d
+def boolOf (j : Json) (k : String) (d : Bool := false) : Bool := jBool j k d
 
 private def optBool (j : Json) (k : String) : Except String Bool :=
-  match get? j k with
+  match jGet? j k with
   | none | some .null => pure false
   | some v => v.getBool?
 
@@ -228,12 +219,15 @@ theorem checkObserved_verified {finding payload : Json} {msg : String}
     · cases h
     · split at h
       · rename_i ht
-        simp only [beq_iff_eq, strOf] at ht
+        simp only [beq_iff_eq, strOf, jStr, jStr?] at ht
         cases hq : get? (AIRLean.Verdict.BuildFail.answer ((get? payload "request").getD payload)) "tier" with
-        | none => simp [hq] at ht
+        | none =>
+          have hq' : jGet? (AIRLean.Verdict.BuildFail.answer ((get? payload "request").getD payload)) "tier" = none := hq
+          simp [hq'] at ht
         | some v =>
-          rw [hq] at ht
-          cases v <;> simp at ht
+          have hq' : jGet? (AIRLean.Verdict.BuildFail.answer ((get? payload "request").getD payload)) "tier" = some v := hq
+          rw [hq'] at ht
+          cases v <;> simp [asStr?] at ht
           subst ht
           exact .inr (.inl hq)
       · cases h
@@ -241,12 +235,15 @@ theorem checkObserved_verified {finding payload : Json} {msg : String}
     · cases h
     · split at h
       · rename_i ht
-        simp only [beq_iff_eq, strOf] at ht
+        simp only [beq_iff_eq, strOf, jStr, jStr?] at ht
         cases hq : get? (AIRLean.Verdict.KernelIdentity.answer ((get? payload "request").getD payload)) "tier" with
-        | none => simp [hq] at ht
+        | none =>
+          have hq' : jGet? (AIRLean.Verdict.KernelIdentity.answer ((get? payload "request").getD payload)) "tier" = none := hq
+          simp [hq'] at ht
         | some v =>
-          rw [hq] at ht
-          cases v <;> simp at ht
+          have hq' : jGet? (AIRLean.Verdict.KernelIdentity.answer ((get? payload "request").getD payload)) "tier" = some v := hq
+          rw [hq'] at ht
+          cases v <;> simp [asStr?] at ht
           subst ht
           exact .inr (.inr (.inl hq))
       · cases h
@@ -730,8 +727,8 @@ theorem checkHazard_verified {finding payload : Json} {msg : String}
 /-! ## overflowcheck -/
 
 private def ovfNatArr (j : Json) (k : String) (d : Array Nat) : Array Nat :=
-  let a := ((j.getObjVal? k).toOption.bind (·.getArr?.toOption)).getD #[]
-  if a.size == 3 then a.map fun x => (x.getNat?.toOption).getD 1 else d
+  let a := jArr j k
+  if a.length == 3 then (a.map fun x => (asNat? x).getD 1).toArray else d
 
 private def ovfComplete (w : Std.HashMap String Int) : Std.HashMap String Int := Id.run do
   let mut w := w
@@ -809,26 +806,26 @@ def checkOverflowPure (airBytes : ByteArray) (cert finding payload : Json) : Out
       | .ok mod =>
         let recorded := boolOf payload "recorded" false
         let recv : Std.HashMap (Nat × Nat × Nat) Int :=
-          (((payload.getObjVal? "rec").toOption.bind (·.getArr?.toOption)).getD #[]).foldl
+          (jArr payload "rec").foldl
             (fun m r =>
-              match (r.getArrVal? 0).toOption.bind (·.getNat?.toOption),
-                    (r.getArrVal? 1).toOption.bind (·.getNat?.toOption),
-                    (r.getArrVal? 2).toOption.bind (·.getNat?.toOption),
-                    (r.getArrVal? 3).toOption.bind (·.getInt?.toOption) with
+              match (r.getArrVal? 0).toOption.bind asNat?,
+                    (r.getArrVal? 1).toOption.bind asNat?,
+                    (r.getArrVal? 2).toOption.bind asNat?,
+                    (r.getArrVal? 3).toOption.bind asInt? with
               | some p, some o, some b, some v => m.insert (p, o, b) v
               | _, _, _, _ => m) {}
         let fc : Std.HashMap String (Option Int) :=
-          (((payload.getObjVal? "fc").toOption.bind (·.getArr?.toOption)).getD #[]).foldl
+          (jArr payload "fc").foldl
             (fun m r =>
-              match (r.getArrVal? 0).toOption.bind (·.getStr?.toOption) with
-              | some g => m.insert g ((r.getArrVal? 1).toOption.bind (·.getInt?.toOption))
+              match (r.getArrVal? 0).toOption.bind asStr? with
+              | some g => m.insert g ((r.getArrVal? 1).toOption.bind asInt?)
               | none => m) {}
         let tptg := ovfNatArr payload "tptg" #[1, 1, 1]
         let tgpg := ovfNatArr payload "tgpg" #[1, 1, 1]
         let ctx : AIRLean.Overflow.Ctx :=
           { recorded, recv, fc, tptg, tgpg, tpg := ovfNatArr payload "tpg" #[1, 1, 1] }
-        let cap := ((get? payload "cap").bind intOf).getD (2 ^ 36)
-        let fuel := (((get? payload "fuel").bind intOf).getD 300000).toNat
+        let cap := jInt payload "cap" (2 ^ 36)
+        let fuel := (jInt payload "fuel" 300000).toNat
         match AIRLean.Overflow.lowerKernel mod kname ctx with
         | .error e => (.cannotCheck, s!"overflowcheck lowering failed: {e}")
         | .ok l =>
@@ -837,15 +834,13 @@ def checkOverflowPure (airBytes : ByteArray) (cert finding payload : Json) : Out
             (Array.replicate l.prog.nregs false)
           let data := fun d => dataArr.getD d false
           let witnesses : List (Std.HashMap String Int) :=
-            let ws := ((payload.getObjVal? "witness").toOption.bind (·.getArr?.toOption)).getD #[]
+            let ws := jArr payload "witness"
             if !ws.isEmpty then
-              ws.toList.map fun w => ovfComplete (match w.getObj? with
-                | .ok kv => kv.toArray.foldl (fun (m : Std.HashMap String Int) (k, v) =>
-                    match v.getInt? with | .ok i => m.insert k i | .error _ => m) {}
-                | .error _ => {})
+              ws.map fun w => ovfComplete ((jObjEntries w).foldl (fun (m : Std.HashMap String Int) (k, v) =>
+                match asInt? v with | some i => m.insert k i | none => m) {})
             else if recorded then ovfCorners tptg tgpg
             else [{}]
-          let wantLine := (get? finding "line").bind natOf
+          let wantLine := jNat? finding "line"
           let (wrapped, defWrap) := ovfEvalWitnesses l r data recorded cap fuel wantLine witnesses
           if defWrap then
             (.verified, "overflowcheck confirmed DEFINITE 32-bit index overflow")
@@ -1213,26 +1208,26 @@ def checkOverflowPureWithSeal (airBytes : ByteArray) (cert finding payload : Jso
       | .error _ => (res, none)
       | .ok mod =>
         let recv : Std.HashMap (Nat × Nat × Nat) Int :=
-          (((payload.getObjVal? "rec").toOption.bind (·.getArr?.toOption)).getD #[]).foldl
+          (jArr payload "rec").foldl
             (fun m r =>
-              match (r.getArrVal? 0).toOption.bind (·.getNat?.toOption),
-                    (r.getArrVal? 1).toOption.bind (·.getNat?.toOption),
-                    (r.getArrVal? 2).toOption.bind (·.getNat?.toOption),
-                    (r.getArrVal? 3).toOption.bind (·.getInt?.toOption) with
+              match (r.getArrVal? 0).toOption.bind asNat?,
+                    (r.getArrVal? 1).toOption.bind asNat?,
+                    (r.getArrVal? 2).toOption.bind asNat?,
+                    (r.getArrVal? 3).toOption.bind asInt? with
               | some p, some o, some b, some v => m.insert (p, o, b) v
               | _, _, _, _ => m) {}
         let fc : Std.HashMap String (Option Int) :=
-          (((payload.getObjVal? "fc").toOption.bind (·.getArr?.toOption)).getD #[]).foldl
+          (jArr payload "fc").foldl
             (fun m r =>
-              match (r.getArrVal? 0).toOption.bind (·.getStr?.toOption) with
-              | some g => m.insert g ((r.getArrVal? 1).toOption.bind (·.getInt?.toOption))
+              match (r.getArrVal? 0).toOption.bind asStr? with
+              | some g => m.insert g ((r.getArrVal? 1).toOption.bind asInt?)
               | none => m) {}
         let tptg := ovfNatArr payload "tptg" #[1, 1, 1]
         let tgpg := ovfNatArr payload "tgpg" #[1, 1, 1]
         let ctx : AIRLean.Overflow.Ctx :=
           { recorded, recv, fc, tptg, tgpg, tpg := ovfNatArr payload "tpg" #[1, 1, 1] }
-        let cap := ((get? payload "cap").bind intOf).getD (2 ^ 36)
-        let fuel := (((get? payload "fuel").bind intOf).getD 300000).toNat
+        let cap := jInt payload "cap" (2 ^ 36)
+        let fuel := (jInt payload "fuel" 300000).toNat
         match AIRLean.Overflow.lowerKernel mod kname ctx with
         | .error _ => (res, none)
         | .ok l =>
@@ -1241,14 +1236,12 @@ def checkOverflowPureWithSeal (airBytes : ByteArray) (cert finding payload : Jso
             (Array.replicate l.prog.nregs false)
           let data := fun d => dataArr.getD d false
           let witnesses : List (Std.HashMap String Int) :=
-            let ws := ((payload.getObjVal? "witness").toOption.bind (·.getArr?.toOption)).getD #[]
+            let ws := jArr payload "witness"
             if !ws.isEmpty then
-              ws.toList.map fun w => ovfComplete (match w.getObj? with
-                | .ok kv => kv.toArray.foldl (fun (m : Std.HashMap String Int) (k, v) =>
-                    match v.getInt? with | .ok i => m.insert k i | .error _ => m) {}
-                | .error _ => {})
+              ws.map fun w => ovfComplete ((jObjEntries w).foldl (fun (m : Std.HashMap String Int) (k, v) =>
+                match asInt? v with | some i => m.insert k i | none => m) {})
             else ovfCorners tptg tgpg
-          let wantLine := (get? finding "line").bind natOf
+          let wantLine := jNat? finding "line"
           let (_, defWrap, defLine) := ovfEvalWitnessesWithLine l r data recorded cap fuel wantLine witnesses
           let seal? := if defWrap then
               some { decider := "overflowcheck", source := "overflow",

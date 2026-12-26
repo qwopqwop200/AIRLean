@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import AIRLean.JsonUtil
 import AIRLean.Verdict.JsonLax
 import AIRLean.Rec.Blobs
 import AIRLean.Rec.Info
@@ -26,6 +27,7 @@ Headline theorems (for `AxiomAudit.lean`):
 
 namespace AIRLean.Native.RecReader
 open Lean
+open AIRLean.JsonUtil
 
 /-! ## Core Recording-v2 Structures -/
 
@@ -142,54 +144,23 @@ inductive RecordEntry where
 
 /-! ## JSON Helpers -/
 
-private def getField? (j : Json) (k : String) : Option Json :=
-  match j.getObjVal? k with
-  | .ok v => some v
-  | .error _ => none
-
-private def getStr? (j : Json) (k : String) : Option String :=
-  match getField? j k with
-  | some (.str s) => some s
-  | _ => none
-
-private def getBool? (j : Json) (k : String) : Option Bool :=
-  match getField? j k with
-  | some (.bool b) => some b
-  | _ => none
-
-private def jsonToNat? : Json → Option Nat
-  | .num n =>
-    if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
-  | _ => none
-
-private def jsonToInt? : Json → Option Int
-  | .num n =>
-    if n.exponent == 0 then some n.mantissa else none
-  | _ => none
-
-private def getNat? (j : Json) (k : String) : Option Nat :=
-  (getField? j k).bind jsonToNat?
-
-private def getInt? (j : Json) (k : String) : Option Int :=
-  (getField? j k).bind jsonToInt?
-
 private def parseDim3 (j : Json) (k : String) : Except String (Nat × Nat × Nat) :=
-  match getField? j k with
+  match jGet? j k with
   | none => .ok (1, 1, 1)
   | some (.arr arr) =>
     let xs := arr.toList
     match xs with
     | [] => .ok (1, 1, 1)
     | [a] =>
-      match jsonToNat? a with
+      match asNat? a with
       | some x => .ok (x, 1, 1)
       | none => .error s!"{k}: expected non-negative integer"
     | [a, b] =>
-      match jsonToNat? a, jsonToNat? b with
+      match asNat? a, asNat? b with
       | some x, some y => .ok (x, y, 1)
       | _, _ => .error s!"{k}: expected non-negative integers"
     | [a, b, c] =>
-      match jsonToNat? a, jsonToNat? b, jsonToNat? c with
+      match asNat? a, asNat? b, asNat? c with
       | some x, some y, some z => .ok (x, y, z)
       | _, _, _ => .error s!"{k}: expected non-negative integers"
     | _ => .error s!"{k}: expected at most 3 dimensions"
@@ -216,11 +187,8 @@ private def dispatchKnownKeys : List String :=
     "pid", "epoch", "resources", "pointer_fixups", "nil_buffers", "fmt" ]
 
 private def extractExtra (j : Json) (known : List String) : List (String × String) :=
-  match j with
-  | .obj kv =>
-    kv.toList.filterMap fun (k, v) =>
-      if known.contains k then none else some (k, v.compress)
-  | _ => []
+  (jObjEntries j).filterMap fun (k, v) =>
+    if known.contains k then none else some (k, v.compress)
 
 private def parseJsonOrNull (s : String) : Json :=
   match AIRLean.Verdict.JsonLax.parse s with
@@ -237,43 +205,42 @@ private def parseJsonOrObj (s : String) : Json :=
 def BufferBinding.fromJson (j : Json) : Except String BufferBinding := do
   match j with
   | .obj _ =>
-    let idx ← match getInt? j "index" with
+    let idx ← match jInt? j "index" with
       | some i => pure i
       | none => .error "buffer binding missing integer 'index'"
-    let len ← match getNat? j "length" with
+    let len ← match jNat? j "length" with
       | some n => pure n
       | none => .error "buffer binding missing non-negative integer 'length'"
     let extent? : Option (Nat × Nat) :=
-      match getField? j "extent" with
+      match jGet? j "extent" with
       | some (.arr #[a, b]) =>
-        match jsonToNat? a, jsonToNat? b with
+        match asNat? a, asNat? b with
         | some lo, some hi => some (lo, hi)
         | _, _ => none
       | _ => none
     let (blobId?, blobStart, blobLen) : Option String × Nat × Nat :=
-      match getField? j "blob" with
-      | some (.obj _) =>
-        let bObj := (getField? j "blob").getD .null
-        (getStr? bObj "id", (getNat? bObj "start").getD 0, (getNat? bObj "len").getD 0)
+      match jGet? j "blob" with
+      | some bObj@(.obj _) =>
+        (jStr? bObj "id", jNat bObj "start", jNat bObj "len")
       | some (.str s) => (some s, 0, len)
       | _ => (none, 0, 0)
     .ok {
       index := idx
       length := len
-      offset := (getNat? j "offset").getD 0
-      bufferId := (getStr? j "buffer_id").getD ""
-      allocLength := getNat? j "alloc_length"
-      dataB64 := getStr? j "data"
-      dataValid := (getBool? j "data_valid").getD false
-      logicalLength := getNat? j "logical_length"
-      gpuAddress := getNat? j "gpu_address"
-      dataBeforeB64 := getStr? j "data_before"
+      offset := jNat j "offset"
+      bufferId := jStr j "buffer_id"
+      allocLength := jNat? j "alloc_length"
+      dataB64 := jStr? j "data"
+      dataValid := jBool j "data_valid"
+      logicalLength := jNat? j "logical_length"
+      gpuAddress := jNat? j "gpu_address"
+      dataBeforeB64 := jStr? j "data_before"
       extent := extent?
-      extentSrc := getStr? j "extent_src"
+      extentSrc := jStr? j "extent_src"
       blobId := blobId?
       blobStart := blobStart
       blobLen := blobLen
-      snap := getStr? j "snap"
+      snap := jStr? j "snap"
       extra := extractExtra j bindingKnownKeys
     }
   | _ => .error "buffer binding must be a JSON object"
@@ -284,23 +251,19 @@ def BufferBinding.toJson (b : BufferBinding) : Json :=
     ("length", Json.num b.length),
     ("offset", Json.num b.offset),
     ("buffer_id", .str b.bufferId),
-    ("alloc_length", match b.allocLength with | some n => Json.num n | none => .null),
-    ("data", match b.dataB64 with | some s => .str s | none => .null),
+    ("alloc_length", jOptNat b.allocLength),
+    ("data", jOptStr b.dataB64),
     ("data_valid", .bool b.dataValid),
-    ("logical_length", match b.logicalLength with | some n => Json.num n | none => .null),
-    ("gpu_address", match b.gpuAddress with | some n => Json.num n | none => .null),
-    ("data_before", match b.dataBeforeB64 with | some s => .str s | none => .null),
-    ("extent", match b.extent with | some (lo, hi) => .arr #[Json.num lo, Json.num hi] | none => .null),
-    ("extent_src", match b.extentSrc with | some s => .str s | none => .null)
+    ("logical_length", jOptNat b.logicalLength),
+    ("gpu_address", jOptNat b.gpuAddress),
+    ("data_before", jOptStr b.dataBeforeB64),
+    ("extent", jOpt (fun (lo, hi) => .arr #[Json.num lo, Json.num hi]) b.extent),
+    ("extent_src", jOptStr b.extentSrc)
   ]
-  let blobFields : List (String × Json) :=
-    match b.blobId with
-    | some bid => [("blob", Json.mkObj [("id", .str bid), ("start", Json.num b.blobStart), ("len", Json.num b.blobLen)])]
-    | none => []
-  let snapFields : List (String × Json) :=
-    match b.snap with
-    | some s => [("snap", .str s)]
-    | none => []
+  let blobFields := jOptField "blob"
+    (fun bid => Json.mkObj [("id", .str bid), ("start", Json.num b.blobStart), ("len", Json.num b.blobLen)])
+    b.blobId
+  let snapFields := jOptField "snap" .str b.snap
   let extraFields : List (String × Json) :=
     b.extra.map fun (k, v) => (k, parseJsonOrNull v)
   Json.mkObj (base ++ blobFields ++ snapFields ++ extraFields)
@@ -308,16 +271,16 @@ def BufferBinding.toJson (b : BufferBinding) : Json :=
 def BytesArg.fromJson (j : Json) : Except String BytesArg := do
   match j with
   | .obj _ =>
-    let idx ← match getNat? j "index" with
+    let idx ← match jNat? j "index" with
       | some n => pure n
       | none => .error "bytes_args entry missing non-negative integer 'index'"
-    let data ← match getStr? j "data" with
+    let data ← match jStr? j "data" with
       | some s => pure s
       | none => .error "bytes_args entry missing string 'data'"
     .ok {
       index := idx
       dataB64 := data
-      attributeStride := getNat? j "attribute_stride"
+      attributeStride := jNat? j "attribute_stride"
     }
   | _ => .error "bytes_args entry must be a JSON object"
 
@@ -326,47 +289,33 @@ def BytesArg.toJson (b : BytesArg) : Json :=
     ("index", Json.num b.index),
     ("data", .str b.dataB64)
   ]
-  let strideField : List (String × Json) :=
-    match b.attributeStride with
-    | some s => [("attribute_stride", Json.num s)]
-    | none => []
-  Json.mkObj (base ++ strideField)
+  Json.mkObj (base ++ jOptField "attribute_stride" (fun n => Json.num n) b.attributeStride)
 
 /-! ## DispatchRec JSON Codec (compatible with `airlean.dispatch.Dispatch`) -/
 
 private def parseBindingsArray (j : Json) (k : String) : Except String (List BufferBinding) :=
-  match getField? j k with
-  | none | some .null => .ok []
+  match jFirst? j [k] with
+  | none => .ok []
   | some (.arr arr) => arr.toList.mapM BufferBinding.fromJson
   | some _ => .error s!"{k}: expected JSON array"
 
 private def parseBytesArgsArray (j : Json) : Except String (List BytesArg) :=
-  match getField? j "bytes_args" with
-  | none | some .null => .ok []
+  match jFirst? j ["bytes_args"] with
+  | none => .ok []
   | some (.arr arr) => arr.toList.mapM BytesArg.fromJson
   | some _ => .error "bytes_args: expected JSON array"
 
 private def parseTgMem (j : Json) : List (String × Nat) :=
-  match getField? j "threadgroup_memory" with
-  | some (.obj kv) =>
-    kv.toList.filterMap fun (k, v) => (jsonToNat? v).map fun n => (k, n)
-  | _ => []
-
-private def parseNilBuffers (j : Json) : List Nat :=
-  match getField? j "nil_buffers" with
-  | some (.arr arr) => arr.toList.filterMap jsonToNat?
-  | _ => []
+  (jObjEntries (jGet j "threadgroup_memory")).filterMap fun (k, v) => (asNat? v).map fun n => (k, n)
 
 private def parsePointerFixups (j : Json) : List String :=
-  match getField? j "pointer_fixups" with
-  | some (.arr arr) => arr.toList.map Json.compress
-  | _ => []
+  (jArr j "pointer_fixups").map Json.compress
 
 /-- Deserialize a `DispatchRec` from a `Lean.Json` object (full `airlean.dispatch.Dispatch` schema). -/
 def DispatchRec.fromJson (j : Json) : Except String DispatchRec := do
   match j with
   | .obj _ =>
-    let kernel ← match getStr? j "kernel" with
+    let kernel ← match jStr? j "kernel" with
       | some k => pure k
       | none => .error "dispatch missing string 'kernel'"
     let grid ← parseDim3 j "grid"
@@ -374,37 +323,37 @@ def DispatchRec.fromJson (j : Json) : Except String DispatchRec := do
     let bufs ← parseBindingsArray j "buffers"
     let ress ← parseBindingsArray j "resources"
     let bargs ← parseBytesArgsArray j
-    let origin := (getStr? j "origin").getD ""
-    let pid := (getNat? j "pid").getD (pidOfOrigin origin)
-    let compOpts := match getField? j "compile_options" with
+    let origin := jStr j "origin"
+    let pid := jNat j "pid" (pidOfOrigin origin)
+    let compOpts := match jGet? j "compile_options" with
       | some v => v.compress
       | none => "{}"
-    let funcConsts := match getField? j "function_constants" with
+    let funcConsts := match jGet? j "function_constants" with
       | some v => v.compress
       | none => "{}"
     .ok {
       kernel := kernel
-      libraryKind := (getStr? j "library_kind").getD "unknown"
-      libraryPath := getStr? j "library_path"
-      source := getStr? j "source"
-      sourceBlob := getStr? j "source_blob"
+      libraryKind := jStr j "library_kind" "unknown"
+      libraryPath := jStr? j "library_path"
+      source := jStr? j "source"
+      sourceBlob := jStr? j "source_blob"
       compileOptionsJson := compOpts
       functionConstantsJson := funcConsts
-      dispatchKind := (getStr? j "dispatch_kind").getD "threadgroups"
+      dispatchKind := jStr j "dispatch_kind" "threadgroups"
       grid := grid
       threadsPerThreadgroup := tpt
       threadgroupMemory := parseTgMem j
       buffers := bufs
       bytesArgs := bargs
       origin := origin
-      seq := (getNat? j "seq").getD 0
-      commandBuffer := (getNat? j "command_buffer").getD 0
+      seq := jNat j "seq"
+      commandBuffer := jNat j "command_buffer"
       pid := pid
-      epoch := (getNat? j "epoch").getD 0
+      epoch := jNat j "epoch"
       resources := ress
       pointerFixupsJson := parsePointerFixups j
-      nilBuffers := parseNilBuffers j
-      fmt := getNat? j "fmt"
+      nilBuffers := jNatList j "nil_buffers"
+      fmt := jNat? j "fmt"
       extra := extractExtra j dispatchKnownKeys
     }
   | _ => .error "dispatch must be a JSON object"
@@ -416,8 +365,8 @@ def DispatchRec.toJson (d : DispatchRec) : Json :=
   let base : List (String × Json) := [
     ("kernel", .str d.kernel),
     ("library_kind", .str d.libraryKind),
-    ("library_path", match d.libraryPath with | some s => .str s | none => .null),
-    ("source", match d.source with | some s => .str s | none => .null),
+    ("library_path", jOptStr d.libraryPath),
+    ("source", jOptStr d.source),
     ("compile_options", parseJsonOrObj d.compileOptionsJson),
     ("function_constants", parseJsonOrObj d.functionConstantsJson),
     ("dispatch_kind", .str d.dispatchKind),
@@ -433,16 +382,10 @@ def DispatchRec.toJson (d : DispatchRec) : Json :=
     ("epoch", Json.num d.epoch),
     ("resources", .arr (d.resources.map BufferBinding.toJson).toArray),
     ("pointer_fixups", .arr (d.pointerFixupsJson.map parseJsonOrObj).toArray),
-    ("nil_buffers", .arr (d.nilBuffers.map fun (n : Nat) => (n : Json)).toArray)
+    ("nil_buffers", jNatArr d.nilBuffers)
   ]
-  let srcBlobField : List (String × Json) :=
-    match d.sourceBlob with
-    | some s => [("source_blob", .str s)]
-    | none => []
-  let fmtField : List (String × Json) :=
-    match d.fmt with
-    | some n => [("fmt", Json.num n)]
-    | none => []
+  let srcBlobField := jOptField "source_blob" .str d.sourceBlob
+  let fmtField := jOptField "fmt" (fun n => Json.num n) d.fmt
   let extraFields : List (String × Json) :=
     d.extra.map fun (k, v) => (k, parseJsonOrNull v)
   Json.mkObj (base ++ srcBlobField ++ fmtField ++ extraFields)
@@ -451,28 +394,25 @@ def DispatchRec.toJson (d : DispatchRec) : Json :=
 
 private def parseMarkRec (j : Json) : MarkRec :=
   {
-    label := (getStr? j "label").getD ""
-    seq := (getNat? j "seq").getD 0
-    pid := (getNat? j "pid").getD 0
-    epoch := (getNat? j "epoch").getD 0
-    tsNs := getNat? j "ts_ns"
+    label := jStr j "label"
+    seq := jNat j "seq"
+    pid := jNat j "pid"
+    epoch := jNat j "epoch"
+    tsNs := jNat? j "ts_ns"
   }
 
 private def parseMetaRec (phase : String) (j : Json) : MetaRec :=
-  let reqs := match getField? j "requires" with
-    | some (.arr arr) => arr.toList.filterMap fun x => match x with | .str s => some s | _ => none
-    | _ => []
   {
     phase := phase
-    pid := (getNat? j "pid").getD 0
-    epoch := (getNat? j "epoch").getD 0
-    format := getStr? j "format"
-    formatVersion := getStr? j "format_version"
-    requires := reqs
-    dispatches := getNat? j "dispatches"
-    libraryPath := getStr? j "path"
-    sha256 := getStr? j "sha256"
-    noteWhat := getStr? j "what"
+    pid := jNat j "pid"
+    epoch := jNat j "epoch"
+    format := jStr? j "format"
+    formatVersion := jStr? j "format_version"
+    requires := jStrList j "requires"
+    dispatches := jNat? j "dispatches"
+    libraryPath := jStr? j "path"
+    sha256 := jStr? j "sha256"
+    noteWhat := jStr? j "what"
     rawJson := j.compress
   }
 
@@ -487,34 +427,32 @@ def parseRecordingLine (line : String) : Except String RecordEntry :=
     | .ok j =>
       match j with
       | .obj _ =>
-        match getStr? j "phase" with
+        match jStr? j "phase" with
         | some "mark" => .ok (.mark (parseMarkRec j))
         | some phase => .ok (.metaRec (parseMetaRec phase j))
         | none =>
-          match getStr? j "ev" with
+          match jStr? j "ev" with
           | some ev =>
-            .ok (.event ev ((getNat? j "pid").getD 0) ((getNat? j "epoch").getD 0) ((getNat? j "n").getD 0) j.compress)
+            .ok (.event ev (jNat j "pid") (jNat j "epoch") (jNat j "n") j.compress)
           | none =>
-            match getStr? j "kernel" with
+            match jStr? j "kernel" with
             | some _ => (DispatchRec.fromJson j).map RecordEntry.dispatch
             | none =>
-              match getField? j "blob" with
+              match jGet? j "blob" with
               | some (.str bid) =>
-                .ok (.blob bid ((getNat? j "start").getD 0) ((getNat? j "len").getD 0) j.compress)
-              | some (.obj _) =>
-                let bObj := (getField? j "blob").getD .null
-                let bid := (getStr? bObj "id").getD ""
-                .ok (.blob bid ((getNat? bObj "start").getD 0) ((getNat? bObj "len").getD 0) j.compress)
+                .ok (.blob bid (jNat j "start") (jNat j "len") j.compress)
+              | some bObj@(.obj _) =>
+                .ok (.blob (jStr bObj "id") (jNat bObj "start") (jNat bObj "len") j.compress)
               | _ =>
-                match getStr? j "kind" with
+                match jStr? j "kind" with
                 | some "mark" => .ok (.mark (parseMarkRec j))
-                | some "meta" => .ok (.metaRec (parseMetaRec ((getStr? j "phase").getD "meta") j))
+                | some "meta" => .ok (.metaRec (parseMetaRec (jStr j "phase" "meta") j))
                 | some "event" =>
-                  .ok (.event ((getStr? j "ev").getD "event") ((getNat? j "pid").getD 0)
-                    ((getNat? j "epoch").getD 0) ((getNat? j "n").getD 0) j.compress)
+                  .ok (.event (jStr j "ev" "event") (jNat j "pid")
+                    (jNat j "epoch") (jNat j "n") j.compress)
                 | some "blob" =>
-                  .ok (.blob ((getStr? j "id").getD "") ((getNat? j "start").getD 0)
-                    ((getNat? j "len").getD 0) j.compress)
+                  .ok (.blob (jStr j "id") (jNat j "start")
+                    (jNat j "len") j.compress)
                 | _ => .error "unrecognized recording JSONL entry"
       | _ => .error "recording line is not a JSON object"
 
@@ -562,12 +500,12 @@ def summarizeRecording (ds : List DispatchRec) (metas : List MetaRec)
 def RecordingSummary.toJson (s : RecordingSummary) : Json :=
   Json.mkObj [
     ("dispatch_count", Json.num s.dispatchCount),
-    ("unique_kernels", .arr (s.uniqueKernels.map Json.str).toArray),
-    ("pids", .arr (s.pids.map fun (p : Nat) => (p : Json)).toArray),
-    ("mark_labels", .arr (s.markLabels.map Json.str).toArray),
+    ("unique_kernels", jStrArr s.uniqueKernels),
+    ("pids", jNatArr s.pids),
+    ("mark_labels", jStrArr s.markLabels),
     ("meta_count", Json.num s.metaCount),
     ("warning_count", Json.num s.warningCount),
-    ("format_version", match s.formatVersion with | some v => .str v | none => .null)
+    ("format_version", jOptStr s.formatVersion)
   ]
 
 /-! ## Deterministic Dispatch Filtering -/

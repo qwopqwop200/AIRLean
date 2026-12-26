@@ -1,4 +1,5 @@
 import AIRLean.Symb.Enum
+import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.SymbEnum
 
@@ -22,7 +23,7 @@ part symbcheck queries took), whether it enumerated or asked symbcheck, its time
 nonzero values of the model by the node number of each input.
 -/
 
-open AIRLean.Symb AIRLean.Symb.Search
+open AIRLean.Symb AIRLean.Symb.Search AIRLean.Cmd.JsonRpc
 
 def binOp : String → Option Op
   | "add" => some .add | "sub" => some .sub | "mul" => some .mul | "udiv" => some .udiv
@@ -112,15 +113,12 @@ def main (args : List String) : IO UInt32 := do
       return 2
   let cadical := cad?.getD ((sysroot.map (· ++ "/bin/cadical")).getD "cadical")
   let opts : Opts := { cadical, timeout := 60 }
-  let stdin ← IO.getStdin
-  let stdout ← IO.getStdout
   let mkSolver (conflicts : Nat := CONFLICTS) : Solver :=
     { opts, conflicts, checkTables, extBounds := ext, useSatCache := ext }
-  let mut st : St := { solver := mkSolver CONFLICTS }
-  repeat
-    let line ← stdin.getLine
-    if line.isEmpty then break
-    if line.startsWith "=" || line.startsWith "#" then continue
+  let stRef ← IO.mkRef ({ solver := mkSolver CONFLICTS } : St)
+  runLinesIO fun line => do
+    if line.startsWith "=" || line.startsWith "#" then return none
+    let st ← stRef.get
     let reqNat (s : String) : IO Nat :=
       match s.toNat? with
       | some n => pure n
@@ -130,14 +128,15 @@ def main (args : List String) : IO UInt32 := do
       match st.terms[idx]? with
       | some t => pure t
       | none => throw (IO.userError s!"term index out of bounds: {s}")
-    match (line.trimAscii.toString.splitOn " ").filter (· ≠ "") with
-    | [] => pure ()
-    | ["conflicts", n] => st := { solver := mkSolver (← reqNat n) }
+    match (line.splitOn " ").filter (· ≠ "") with
+    | [] => pure none
+    | ["conflicts", n] => stRef.set { solver := mkSolver (← reqNat n) }; pure none
     | ["push", x] =>
       let t ← reqTerm x
       unless t.w == 1 do throw (IO.userError s!"push expects width 1, got {t.w}")
-      st := { st with solver := st.solver.push t }
-    | ["pop", k] => st := { st with solver := st.solver.pop (← reqNat k) }
+      stRef.set { st with solver := st.solver.push t }
+      pure none
+    | ["pop", k] => stRef.set { st with solver := st.solver.pop (← reqNat k) }; pure none
     | ["check", x] =>
       let s := st.solver
       let tgt ← if x == "-" then pure none else do
@@ -151,11 +150,10 @@ def main (args : List String) : IO UInt32 := do
       let vals := (m.toArray.filter (·.2 != 0)).map (fun (v, x) => (st.line.getD v 0, x))
       let vals := (vals.qsort (·.1 < ·.1)).toList.map fun (k, x) => s!"{k}={x}"
       let extra := if ext then [s!"cachehits={s'.satCacheHits - s.satCacheHits}"] else []
-      stdout.putStrLn (" ".intercalate ([r, s!"work={s'.work - s.work}",
+      stRef.set { st with solver := s' }
+      pure (some (" ".intercalate ([r, s!"work={s'.work - s.work}",
         s!"symbwork={s'.symbWork - s.symbWork}", s!"enum={s'.enumerated - s.enumerated}",
-        s!"symb={s'.symbcheck - s.symbcheck}", s!"ns={t1 - t0}"] ++ extra ++ vals))
-      stdout.flush
-      st := { st with solver := s' }
+        s!"symb={s'.symbcheck - s.symbcheck}", s!"ns={t1 - t0}"] ++ extra ++ vals)))
     | k :: w :: rest =>
       let width ← reqNat w
       match term st.terms k width rest with
@@ -163,8 +161,8 @@ def main (args : List String) : IO UInt32 := do
       | .ok b =>
         let (x, tab) := b.run st.tab
         let line := if k == "var" then st.line.insert (x.node?.getD 0) st.terms.size else st.line
-        st := { st with tab, terms := st.terms.push x, line }
+        stRef.set { st with tab, terms := st.terms.push x, line }
+        pure none
     | _ => throw (IO.userError s!"malformed line: {line}")
-  return 0
 
 end AIRLean.Cmd.SymbEnum

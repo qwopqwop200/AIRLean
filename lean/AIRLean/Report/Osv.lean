@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 
 /-!
 # Pure Lean 4 OSV 1.6.0 Exporter & Offline Version-Range Checker (`AIRLean.Report.Osv`)
@@ -20,7 +20,7 @@ Deterministic, kernel-checked Lean 4 OSV 1.6.0 exporter and version-range checke
 -/
 
 namespace AIRLean.Report.Osv
-open Lean
+open Lean AIRLean.JsonUtil
 
 /-! ## Constants & Ecosystem mapping -/
 
@@ -211,16 +211,10 @@ structure OsvEntry where
   references : List OsvReference
   deriving Repr, BEq, DecidableEq, Inhabited
 
-private def optStrJson : Option String → Json
-  | some s => .str s
-  | none => .null
-
 def OsvEntry.toJson (e : OsvEntry) : Json :=
   let pkgFields :=
     [("ecosystem", .str e.ecosystem.ecosystem), ("name", .str e.ecosystem.packageName)] ++
-    match e.ecosystem.purl with
-    | some p => [("purl", .str p)]
-    | none => []
+    jOptField "purl" .str e.ecosystem.purl
   Json.mkObj [
     ("schema_version", .str e.schemaVersion),
     ("id", .str e.id),
@@ -235,11 +229,11 @@ def OsvEntry.toJson (e : OsvEntry) : Json :=
       ("database_specific", Json.mkObj [
         ("airlean_id", .str e.airleanId),
         ("lib", .str e.lib),
-        ("kernels", .arr (e.kernels.map .str).toArray),
-        ("kinds", .arr (e.kinds.map .str).toArray),
-        ("fixed", .arr (e.fixed.map .str).toArray),
-        ("last_affected", optStrJson e.lastAffected),
-        ("macos", .arr (e.macos.map optStrJson).toArray),
+        ("kernels", jStrArr e.kernels),
+        ("kinds", jStrArr e.kinds),
+        ("fixed", jStrArr e.fixed),
+        ("last_affected", jOptStr e.lastAffected),
+        ("macos", .arr (e.macos.map jOptStr).toArray),
         ("upstream", .str e.upstream)
       ])
     ]]),
@@ -454,10 +448,10 @@ def OsvMatch.toJson (m : OsvMatch) : Json :=
     ("status", .str m.status.toString),
     ("summary", .str m.summary),
     ("upstream", .str m.upstream),
-    ("fixed", .arr (m.fixed.map .str).toArray),
-    ("last_affected", optStrJson m.lastAffected),
-    ("kernels", .arr (m.kernels.map .str).toArray),
-    ("kinds", .arr (m.kinds.map .str).toArray)
+    ("fixed", jStrArr m.fixed),
+    ("last_affected", jOptStr m.lastAffected),
+    ("kernels", jStrArr m.kernels),
+    ("kinds", jStrArr m.kinds)
   ]
 
 structure OsvCheckReport where
@@ -521,106 +515,58 @@ def checkInstalledVersions (installed : List (String × String)) (entries : List
 
 /-! ## JSON Codecs for `ReportCmd` -/
 
-private def jStr (j : Json) (k : String) (d : String := "") : String :=
-  match j.getObjVal? k with
-  | .ok (.str s) => s
-  | _ => d
-
-private def jBool (j : Json) (k : String) (d : Bool := false) : Bool :=
-  match j.getObjVal? k with
-  | .ok (.bool b) => b
-  | _ => d
-
-private def jStrList (j : Json) (k : String) : List String :=
-  match j.getObjVal? k with
-  | .ok (.arr a) => a.toList.filterMap fun v => match v with | .str s => some s | _ => none
-  | _ => []
-
-private def jOptStr (j : Json) (k : String) : Option String :=
-  match j.getObjVal? k with
-  | .ok (.str s) => if s.isEmpty then none else some s
-  | _ => none
-
-private def jOptStrList (j : Json) (k : String) : List (Option String) :=
-  match j.getObjVal? k with
-  | .ok (.arr a) => a.toList.map fun v => match v with | .str s => some s | _ => none
-  | _ => []
-
 def KnownBugRow.ofJson (j : Json) : Except String KnownBugRow := do
   match j with
   | .obj _ => pure ()
   | _ => throw "osv: known_bug row must be a JSON object"
-  let id := jStr j "id" ""
-  let lib := jStr j "lib" ""
+  let id := jStr j "id"
+  let lib := jStr j "lib"
   if id.isEmpty || lib.isEmpty then
     throw "osv: known_bug row requires non-empty 'id' and 'lib'"
   pure {
     id
     lib
-    title := jStr j "title" ""
-    upstream := jStr j "upstream" ""
+    title := jStr j "title"
+    upstream := jStr j "upstream"
     kernels := jStrList j "kernels"
     kinds := jStrList j "kinds"
     fixed := jStrList j "fixed"
-    lastAffected := jOptStr j "last_affected"
-    macos := jOptStrList j "macos"
-    documented := jBool j "documented" false
+    lastAffected := jStrNE? j "last_affected"
+    macos := (jArr j "macos").map asStr?
+    documented := jBool j "documented"
   }
 
 def OsvEntry.ofJson (j : Json) : Except String OsvEntry := do
   match j with
   | .obj _ => pure ()
   | _ => throw "osv: entry must be a JSON object"
-  let id := jStr j "id" ""
-  let summary := jStr j "summary" ""
-  let details := jStr j "details" ""
-  let aff0 := match j.getObjVal? "affected" with
-    | .ok (.arr a) => a.toList.headD (Json.mkObj [])
-    | _ => Json.mkObj []
-  let ds := match aff0.getObjVal? "database_specific" with
-    | .ok v => v
-    | .error _ => Json.mkObj []
-  let pkg := match aff0.getObjVal? "package" with
-    | .ok v => v
-    | .error _ => Json.mkObj []
-  let lib :=
-    let dsLib := jStr ds "lib" ""
-    if !dsLib.isEmpty then dsLib else jStr pkg "name" ""
-  let airleanId :=
-    let aid := jStr ds "airlean_id" ""
-    if !aid.isEmpty then aid else id
-  let eco := lookupEcosystem lib
-  let fixed := jStrList ds "fixed"
-  let lastAffected := jOptStr ds "last_affected"
-  let macos := jOptStrList ds "macos"
-  let kernels := jStrList ds "kernels"
-  let kinds := jStrList ds "kinds"
-  let upstream := jStr ds "upstream" ""
+  let id := jStr j "id"
+  let aff0 := (jArr j "affected").headD (Json.mkObj [])
+  let ds := jGet aff0 "database_specific"
+  let pkg := jGet aff0 "package"
+  let lib := (jStrNE? ds "lib").getD (jStr pkg "name")
+  let upstream := jStr ds "upstream"
   pure {
     schemaVersion := jStr j "schema_version" osvSchemaVersion
     id
-    airleanId
+    airleanId := (jStrNE? ds "airlean_id").getD id
     lib
-    summary
-    details
-    ecosystem := eco
+    summary := jStr j "summary"
+    details := jStr j "details"
+    ecosystem := lookupEcosystem lib
     events := []
-    kernels
-    kinds
-    fixed
-    lastAffected
-    macos
+    kernels := jStrList ds "kernels"
+    kinds := jStrList ds "kinds"
+    fixed := jStrList ds "fixed"
+    lastAffected := jStrNE? ds "last_affected"
+    macos := (jArr ds "macos").map asStr?
     upstream
     references := buildReferences upstream
   }
 
 def parseInstalledJson (j : Json) : Except String (List (String × String)) :=
   match j with
-  | .obj kv =>
-    pure (kv.toList.filterMap fun (k, v) =>
-      match v with
-      | .str s => some (k, s)
-      | _ => none)
+  | .obj kv => pure (kv.toList.filterMap fun (k, v) => (asStr? v).map (k, ·))
   | .null => pure []
   | _ => .error "osv: 'installed' must be a JSON object"
 

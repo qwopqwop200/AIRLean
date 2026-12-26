@@ -3,9 +3,11 @@ import AIRLean.IR.Parse
 import AIRLean.Overflow.Analyze
 import AIRLean.Overflow.Inline
 import AIRLean.Overflow.RunNI
-import AIRLean.Overflow.AccumBounds
+import AIRLean.Overflow.AccumBoundsDefs
 import AIRLean.Overflow.Search
 import AIRLean.Verdict.Seal
+import AIRLean.JsonUtil
+import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.OverflowCheck
 
@@ -40,7 +42,7 @@ is not the exact one. For a recorded launch the threads at the corners of the gr
 -/
 
 open Lean (Json JsonNumber toJson)
-open AIRLean.Overflow AIRLean.IR
+open AIRLean.Overflow AIRLean.IR AIRLean.JsonUtil AIRLean.Cmd.JsonRpc
 
 def jint (i : Int) : Json := toJson i
 
@@ -48,7 +50,7 @@ def avJson : AV → Json
   | some I => Json.arr #[jint I.lo, jint I.hi]
   | none => Json.null
 
-def getA (j : Json) (k : String) : Array Json := ((j.getObjVal? k).toOption.bind (·.getArr?.toOption)).getD #[]
+def getA (j : Json) (k : String) : Array Json := (jArr j k).toArray
 
 def natOf (ctx : String) (v : Json) : Except String Nat :=
   match v.getInt? with
@@ -211,7 +213,7 @@ def handleAccumCheck (j : Json) : Except String Json := do
   let initVal : Int ← match j.getObjVal? "init" with
     | .error _ | .ok .null => pure 0
     | .ok v => v.getInt?
-  let kindStr := ((j.getObjVal? "kind").toOption.bind (·.getStr?.toOption)).getD "custom"
+  let kindStr := jStr j "kind" "custom"
   let (label, spec) ← match kindStr with
     | "i8_mul_i8" | "i8*i8->i32" =>
       pure (AccumStepKind.i8MulI8.label, IntAccumSpec.ofKind .i8MulI8 tripCount initVal)
@@ -369,14 +371,12 @@ def searchKernel (j : Json) (m : Module) (sj : Json) : IO Json := do
   let (leanErr, clean) := if !leanFirst then (some "not asked", {}) else match handleCore j m with
     | .error e => (some e, ({} : Std.HashSet (Nat × String)))
     | .ok a =>
-      let err := (a.getObjVal? "error").toOption.bind (·.getStr?.toOption)
-      let checked := ((a.getObjVal? "checked").toOption.bind (·.getBool?.toOption)).getD false
+      let err := jStr? a "error"
+      let checked := jBool a "checked"
       if !checked then (err, {}) else
       let accs := getA a "accesses"
-      let key (x : Json) : Nat × String :=
-        (((x.getObjVal? "line").toOption.bind (·.getNat?.toOption)).getD 0,
-         ((x.getObjVal? "kind").toOption.bind (·.getStr?.toOption)).getD "")
-      let verdict (x : Json) := ((x.getObjVal? "verdict").toOption.bind (·.getStr?.toOption)).getD ""
+      let key (x : Json) : Nat × String := (jNat x "line", jStr x "kind")
+      let verdict (x : Json) := jStr x "verdict"
       let bad : Std.HashSet (Nat × String) :=
         accs.foldl (fun s x => if verdict x != "clean" then s.insert (key x) else s) {}
       (err, accs.foldl (fun s x => if verdict x == "clean" && !bad.contains (key x) then
@@ -391,16 +391,14 @@ def searchKernel (j : Json) (m : Module) (sj : Json) : IO Json := do
       | .error _ => r) (j.setObjVal! "recorded" (Json.bool true))
     match handleCore rj m with
     | .ok a =>
-      definite := (getA a "accesses").filter fun x =>
-        ((x.getObjVal? "definite").toOption.bind (·.getBool?.toOption)).getD false
+      definite := (getA a "accesses").filter fun x => jBool x "definite"
     | .error e =>
       leanErr := match leanErr with
         | none | some "not asked" => some e
         | some prev => if prev == e then some prev else some s!"{prev}; launch: {e}"
   let defSet : Std.HashSet (Nat × String) := definite.foldl (fun s x =>
-    s.insert (((x.getObjVal? "line").toOption.bind (·.getNat?.toOption)).getD 0,
-              ((x.getObjVal? "kind").toOption.bind (·.getStr?.toOption)).getD "")) {}
-  let trace ← match (sj.getObjVal? "trace").toOption.bind (·.getStr?.toOption) with
+    s.insert (jNat x "line", jStr x "kind")) {}
+  let trace ← match jStr? sj "trace" with
     | some p => some <$> IO.FS.Handle.mk p .append
     | none => pure none
   let defaultCad ← defaultCadical
@@ -411,7 +409,7 @@ def searchKernel (j : Json) (m : Module) (sj : Json) : IO Json := do
     minWork := minWork
     budgetMs := budgetMs
     retries := retries
-    cadical := ((sj.getObjVal? "cadical").toOption.bind (·.getStr?.toOption)).getD defaultCad
+    cadical := jStr sj "cadical" defaultCad
     trace := trace
     recorded := recv
     fcValues := fcv }
@@ -421,17 +419,15 @@ def searchKernel (j : Json) (m : Module) (sj : Json) : IO Json := do
   catch e =>
     return Json.mkObj [("kernel", Json.str kname), ("tool_error", Json.str (toString e))]
 
-/-- The answer to one request line; `last`: the bytes and parse of the previous module. A module
+/-- The answer to one parsed request; `last`: the bytes and parse of the previous module. A module
 the parser rejects is an `error` answer (cannot check), as a malformed request is. -/
-def answer (last : IO.Ref (Option (ByteArray × Module))) (line : String) : IO Json := do
-  let err (e : String) := Json.mkObj [("error", Json.str e)]
+def answer (last : IO.Ref (Option (ByteArray × Module))) (j : Json) : IO Json := do
   try
-    let j ← IO.ofExcept (Json.parse line)
     if let .ok ac := j.getObjVal? "accum_check" then
       if ac != .null then
         return match handleAccumCheck ac with
           | .ok a => a
-          | .error e => err e
+          | .error e => bareErrJson e
     let b ← IO.ofExcept (← airBytes j)
     let m ← match ← last.get with
       | some (b', m) => if b' == b then pure m else parse b
@@ -441,8 +437,8 @@ def answer (last : IO.Ref (Option (ByteArray × Module))) (line : String) : IO J
         return ← searchKernel j m sj
     return match handle j m with
       | .ok a => a
-      | .error e => err e
-  catch e => return err (toString e)
+      | .error e => bareErrJson e
+  catch e => return bareErrJson (toString e)
 where
   parse (b : ByteArray) : IO Module := do
     last.set none
@@ -451,10 +447,10 @@ where
     | .error e => throw (IO.userError s!"parse error at line {e.line}: {e.msg}")
 
 def sealAnswer (ans : Json) : IO Unit := do
-  let kname := (ans.getObjValAs? String "kernel").toOption.getD ""
+  let kname := jStr ans "kernel"
   let sealList (key : String) : IO Unit := do
-    for acc in (ans.getObjValD key).getArr?.toOption.getD #[] do
-      if (acc.getObjValAs? Bool "definite").toOption == some true then
+    for acc in jArr ans key do
+      if jBool? acc "definite" == some true then
         let ln := AIRLean.Verdict.Seal.optNat (acc.getObjValD "line")
         AIRLean.Verdict.Seal.appendRecord
           { decider := "overflowcheck", source := "overflow", kind := "integer-overflow",
@@ -462,18 +458,11 @@ def sealAnswer (ans : Json) : IO Unit := do
   sealList "accesses"
   sealList "lean_definite"
 
-partial def loop (last : IO.Ref (Option (ByteArray × Module))) (stdin : IO.FS.Stream)
-    (stdout : IO.FS.Stream) : IO Unit := do
-  let line ← stdin.getLine
-  if line.isEmpty then return
-  if line.trimAscii.isEmpty then loop last stdin stdout else
-  let ans ← answer last line
-  sealAnswer ans
-  stdout.putStrLn ans.compress
-  stdout.flush
-  loop last stdin stdout
-
 def main : IO Unit := do
-  loop (← IO.mkRef none) (← IO.getStdin) (← IO.getStdout)
+  let last ← IO.mkRef (none : Option (ByteArray × Module))
+  runJsonLoopUnitIO (lax := false) (onParseErr := bareErrJson) fun j => do
+    let ans ← answer last j
+    sealAnswer ans
+    pure ans
 
 end AIRLean.Cmd.OverflowCheck

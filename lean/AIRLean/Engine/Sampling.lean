@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 
 /-!
 # Pure Lean 4 Deterministic Grid/Threadgroup Representative Sampling (`AIRLean.Engine.Sampling`)
@@ -25,6 +25,7 @@ All definitions are total (zero `sorry`, zero `partial def`, standard 3 axioms o
 namespace AIRLean.Engine.Sampling
 
 open Lean
+open AIRLean.JsonUtil
 
 /-! ## 3D dimensions and bounds -/
 
@@ -409,26 +410,17 @@ theorem sampleTgs_includes_last_corner (grid tg : Dim3) (budget : Nat)
 /-! ## JSON codecs for `EngineCmd` -/
 
 def Dim3.toJson (d : Dim3) : Json :=
-  Json.arr #[.num d.x, .num d.y, .num d.z]
+  jNatArr [d.x, d.y, d.z]
 
 def Dim3.fromJson (j : Json) : Except String Dim3 :=
   match j with
   | .arr a =>
-    let vals := a.toList.map fun x =>
-      match x with
-      | .num ⟨m, 0⟩ => if m ≥ 0 then some m.toNat else none
-      | _ => none
-    match vals with
+    match a.toList.map asNat? with
     | [some x] => .ok ⟨x, 1, 1⟩
     | [some x, some y] => .ok ⟨x, y, 1⟩
     | [some x, some y, some z] => .ok ⟨x, y, z⟩
     | _ => .error s!"expected 1-3 non-negative integers for Dim3, got {j.compress}"
-  | .obj _ =>
-    let getNat (k : String) (dflt : Nat) : Nat :=
-      match (j.getObjVal? k).toOption with
-      | some (.num ⟨m, 0⟩) => if m ≥ 0 then m.toNat else dflt
-      | _ => dflt
-    .ok ⟨getNat "x" 1, getNat "y" 1, getNat "z" 1⟩
+  | .obj _ => .ok ⟨jNat j "x" 1, jNat j "y" 1, jNat j "z" 1⟩
   | other => .error s!"expected array or object for Dim3, got {other.compress}"
 
 end AIRLean.Engine.Sampling

@@ -2,6 +2,8 @@ import AIRLean.Sem.Finder
 import AIRLean.Sem.MonitorSound
 import AIRLean.Sem.MemShadowSound
 import AIRLean.Sem.FinderSoundFnext
+import AIRLean.Sem.Int
+import AIRLean.Sem.Mem
 
 /-!
 # Soundness of the finder's tiers, access sets, and run loop

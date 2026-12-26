@@ -1,4 +1,4 @@
-import AIRLean.Hazard.CmdOrder
+import AIRLean.Hazard.CmdOrderDefs
 import AIRLean.Hazard.HeapAlias
 import AIRLean.Hazard.HazardRules
 

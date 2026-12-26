@@ -1,4 +1,4 @@
-import AIRLean.Overflow.Check
+import AIRLean.Overflow.CheckDefs
 import AIRLean.Overflow.Run
 import AIRLean.Overflow.Lower
 

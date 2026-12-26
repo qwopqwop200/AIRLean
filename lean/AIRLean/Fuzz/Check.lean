@@ -1,5 +1,6 @@
 import Std.Data.HashMap
 import AIRLean.Fuzz.FlushDefs
+import AIRLean.Bounds.ErrorBounds
 
 /-!
 # Fuzz CONFIRMED decided by Lean

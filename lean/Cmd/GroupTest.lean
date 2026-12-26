@@ -1,6 +1,7 @@
 import Std.Data.HashMap
 import AIRLean.Sem.Group
 import AIRLean.Sem.GroupEval
+import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.GroupTest
 
@@ -21,7 +22,7 @@ driven by `tests/lean/test_lean_group.py`.
   inactive lane), space separated; `approx` for an approximate result; `err` for a fault.
 -/
 
-open AIRLean.Sem AIRLean.Sem.Group AIRLean.IR
+open AIRLean.Sem AIRLean.Sem.Group AIRLean.IR AIRLean.Cmd.JsonRpc
 
 /-! ## Stub threads and memory -/
 
@@ -606,20 +607,6 @@ def fcollLine (line : String) : String := Id.run do
   | .ok outs => return " ".intercalate <| (List.range SIMD).map fun l =>
       if (msk >>> l) % 2 == 0 then "-" else hexOf outs[l]!.val
 
-partial def fcollLoop (h : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
-  let line ← h.getLine
-  if line.isEmpty then return
-  out.putStrLn (fcollLine line)
-  out.flush
-  fcollLoop h out
-
-partial def collLoop (h : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
-  let line ← h.getLine
-  if line.isEmpty then return
-  out.putStrLn (collLine line)
-  out.flush
-  collLoop h out
-
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["check"] => return (if ← scenarios then 0 else 1)
@@ -627,8 +614,8 @@ def main (args : List String) : IO UInt32 := do
   | ["table", n] => match (if n.startsWith "eval-" then EvalCase.table (n.drop 5).toString else table n) with
     | some t => IO.print t; return 0
     | none => IO.eprintln s!"unknown table {n}"; return 2
-  | ["coll"] => collLoop (← IO.getStdin) (← IO.getStdout); return 0
-  | ["fcoll"] => fcollLoop (← IO.getStdin) (← IO.getStdout); return 0
+  | ["coll"] => runLinesIO fun line => pure (some (collLine line))
+  | ["fcoll"] => runLinesIO fun line => pure (some (fcollLine line))
   | _ => IO.eprintln "usage: grouptest check | eval | table NAME | coll | fcoll"; return 2
 
 end AIRLean.Cmd.GroupTest

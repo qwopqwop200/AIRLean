@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 
 /-!
 # Verdict seal log (`AIRLEAN_SEAL_LOG`)
@@ -29,7 +29,7 @@ Proved:
 -/
 
 namespace AIRLean.Verdict.Seal
-open Lean
+open Lean AIRLean.JsonUtil
 
 def CONFIRMED : String := "confirmed"
 def DEFINITE : String := "definite"
@@ -97,30 +97,16 @@ def allowed (c : Claim) : List (String × String) :=
     else if c.tier == DEFINITE then
       [("leaneval", "symb"), ("symbcheck", "symb")]
     else []
-  | "lint" => [("verdictcheck", "lint")]
-  | "launch" => [("verdictcheck", "launch")]
-  | "gpu-validation" => [("verdictcheck", "gpu-validation")]
-  | "gpu-nondeterminism" => [("verdictcheck", "gpu-nondeterminism")]
-  | "diffexec" => [("verdictcheck", "diffexec")]
-  | "live-validation" => [("verdictcheck", "live-validation")]
-  | "non-interference" => [("verdictcheck", "non-interference")]
-  | "layout-replay" => [("verdictcheck", "layout-replay")]
-  | "build-fail" => [("verdictcheck", "build-fail")]
-  | "op-cpu-check" => [("verdictcheck", "op-cpu-check")]
-  | "kernel-identity" => [("verdictcheck", "kernel-identity")]
-  | "api-lifetime" => [("apicheck", "api-lifetime")]
-  | "api-concurrent" => [("apicheck", "api-concurrent")]
-  | "api-validation" => [("apicheck", "api-validation")]
-  | "hazard" => [("hazardcheck", "hazard")]
-  | "hazard-launch" => [("hazardcheck", "hazard-launch")]
-  | "hazard-gpu-error" => [("hazardcheck", "hazard-gpu-error")]
-  | "hazard-host" => [("hazardcheck", "hazard-host")]
-  | "hazard-unwritten" => [("hazardcheck", "hazard-unwritten")]
+  | "lint" | "launch" | "gpu-validation" | "gpu-nondeterminism" | "diffexec"
+  | "live-validation" | "non-interference" | "layout-replay" | "build-fail"
+  | "op-cpu-check" | "kernel-identity" | "opt_gate" => [("verdictcheck", c.source)]
+  | "api-lifetime" | "api-concurrent" | "api-validation" => [("apicheck", c.source)]
+  | "hazard" | "hazard-launch" | "hazard-gpu-error" | "hazard-host"
+  | "hazard-unwritten" => [("hazardcheck", c.source)]
   | "fuzz" => [("fuzzcheck", "fuzz"), ("verdictcheck", "observed")]
   | "overflow" => [("overflowcheck", "overflow")]
   | "prove" => [("proveCheck", "prove")]
   | "wavecheck" => [("wavecheck", "wavecheck")]
-  | "opt_gate" => [("verdictcheck", "opt_gate")]
   | "litmus_gate" => [("verdictcheck", "litmus_gate"), ("wavecheck", "litmus_gate")]
   | "observed" | "gpu-error" | "worker-crash" | "metamorphic" | "boundary-rows"
   | "large-stride" | "large-tensor" | "ggml" | "harness" | "call-order"
@@ -360,82 +346,46 @@ theorem verifySeals_confirmed_needs_confirmed {records : List Record} {claims : 
 
 /-! ## JSON codec and log I/O -/
 
-def optNonEmptyStr (j : Json) (k : String) : Option String :=
-  match (j.getObjValAs? String k).toOption with
-  | some s => if s.isEmpty then none else some s
-  | none => none
+def optNonEmptyStr (j : Json) (k : String) : Option String := jStrNE? j k
+
+private def optNEField (k : String) : Option String → List (String × Json)
+  | some s => if s.isEmpty then [] else [(k, .str s)]
+  | none => []
 
 def Record.toJson (r : Record) : Json :=
-  let base : List (String × Json) := [
-    ("decider", .str r.decider),
-    ("source", .str r.source),
-    ("kind", .str r.kind),
-    ("tier", .str r.tier),
-    ("kernel", .str r.kernel),
-    ("line", match r.line with | some n => .num n | none => .null)
-  ]
-  let base := if r.rule.isEmpty then base else base ++ [("rule", .str r.rule)]
-  let base := if r.observed.isEmpty then base else base ++ [("observed", .str r.observed)]
-  let base := match r.nonce with
-    | some n => if n.isEmpty then base else base ++ [("nonce", .str n)]
-    | none => base
-  let base := match r.dispatchKey with
-    | some dk => if dk.isEmpty then base else base ++ [("dispatch_key", .str dk)]
-    | none => base
-  Json.mkObj base
+  Json.mkObj ([
+    ("decider", .str r.decider), ("source", .str r.source),
+    ("kind", .str r.kind), ("tier", .str r.tier),
+    ("kernel", .str r.kernel), ("line", jOptNat r.line)
+  ] ++ (if r.rule.isEmpty then [] else [("rule", .str r.rule)])
+    ++ (if r.observed.isEmpty then [] else [("observed", .str r.observed)])
+    ++ optNEField "nonce" r.nonce ++ optNEField "dispatch_key" r.dispatchKey)
 
-def optNat (j : Json) : Option Nat :=
-  match j with
-  | .num n => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
-  | _ => none
+def optNat (j : Json) : Option Nat := asNat? j
 
 def Record.ofJson? (j : Json) : Option Record := do
-  let decider ← (j.getObjValAs? String "decider").toOption
-  let source ← (j.getObjValAs? String "source").toOption
-  let kind ← (j.getObjValAs? String "kind").toOption
-  let tier ← (j.getObjValAs? String "tier").toOption
-  let kernel := (j.getObjValAs? String "kernel").toOption.getD ""
-  let line := optNat (j.getObjValD "line")
-  let rule := (j.getObjValAs? String "rule").toOption.getD ""
-  let observed := (j.getObjValAs? String "observed").toOption.getD ""
-  let nonce := optNonEmptyStr j "nonce"
-  let dispatchKey := optNonEmptyStr j "dispatch_key"
-  pure { decider, source, kind, tier, kernel, line, rule, observed, nonce, dispatchKey }
+  let decider ← jStr? j "decider"
+  let source ← jStr? j "source"
+  let kind ← jStr? j "kind"
+  let tier ← jStr? j "tier"
+  pure { decider, source, kind, tier, kernel := jStr j "kernel", line := jNat? j "line",
+         rule := jStr j "rule", observed := jStr j "observed",
+         nonce := jStrNE? j "nonce", dispatchKey := jStrNE? j "dispatch_key" }
 
 def Claim.ofJson (j : Json) : Claim :=
-  let det := j.getObjValD "details"
-  let str (o : Json) (k : String) (d : String := "") : String :=
-    (o.getObjValAs? String k).toOption.getD d
-  let hasThread := match j.getObjValD "thread" with | .arr a => !a.isEmpty | _ => false
-  let nonce := optNonEmptyStr j "nonce" <|> optNonEmptyStr det "nonce"
-  let dispatchKey := optNonEmptyStr j "dispatch_key" <|> optNonEmptyStr det "dispatch_key"
-  { source := str det "source" "sem",
-    kind := str j "kind",
-    tier := str j "tier",
-    kernel := str j "kernel",
-    line := optNat (j.getObjValD "line"),
-    rule := str det "rule",
-    observed := str det "observed",
-    hasThread,
-    nonce,
-    dispatchKey }
+  let det := jGet j "details"
+  let hasThread := !(jArr j "thread").isEmpty
+  { source := jStr det "source" "sem", kind := jStr j "kind", tier := jStr j "tier",
+    kernel := jStr j "kernel", line := jNat? j "line",
+    rule := jStr det "rule", observed := jStr det "observed", hasThread,
+    nonce := jStrNE? j "nonce" <|> jStrNE? det "nonce",
+    dispatchKey := jStrNE? j "dispatch_key" <|> jStrNE? det "dispatch_key" }
 
 def Claim.toJson (c : Claim) : Json :=
-  let base : List (String × Json) := [
-    ("source", .str c.source),
-    ("kind", .str c.kind),
-    ("tier", .str c.tier),
-    ("kernel", .str c.kernel),
-    ("line", match c.line with | some n => .num n | none => .null),
-    ("rule", .str c.rule)
-  ]
-  let base := match c.nonce with
-    | some n => if n.isEmpty then base else base ++ [("nonce", .str n)]
-    | none => base
-  let base := match c.dispatchKey with
-    | some dk => if dk.isEmpty then base else base ++ [("dispatch_key", .str dk)]
-    | none => base
-  Json.mkObj base
+  Json.mkObj ([
+    ("source", .str c.source), ("kind", .str c.kind), ("tier", .str c.tier),
+    ("kernel", .str c.kernel), ("line", jOptNat c.line), ("rule", .str c.rule)
+  ] ++ optNEField "nonce" c.nonce ++ optNEField "dispatch_key" c.dispatchKey)
 
 def envNonEmpty (name : String) : IO (Option String) := do
   match ← IO.getEnv name with
@@ -479,17 +429,11 @@ def readLog (path : String) : IO (List Record) := do
 `AIRLEAN_SEAL_NONCE` environment variables when set (so an active seal session cannot be redirected
 or stripped by the JSON request), falling back to `"seal_log"` / `"nonce"` for standalone checks. -/
 def answer (j : Json) : IO Json := do
-  let reqPath := (j.getObjValAs? String "seal_log").toOption.getD ""
-  let path := match (← IO.getEnv "AIRLEAN_SEAL_LOG") with
-    | some p => p
-    | none => reqPath
+  let path := (← IO.getEnv "AIRLEAN_SEAL_LOG").getD (jStr j "seal_log")
   let records ← readLog path
   let envNonce ← envNonEmpty "AIRLEAN_SEAL_NONCE"
-  let reqNonce := optNonEmptyStr j "nonce"
-  let fs := match j.getObjValD "findings" with
-    | .arr a => a.toList
-    | _ => []
-  let claims := fs.map fun f =>
+  let reqNonce := jStrNE? j "nonce"
+  let claims := (jArr j "findings").map fun f =>
     let c := Claim.ofJson f
     match envNonce with
     | some en => { c with nonce := some en }
