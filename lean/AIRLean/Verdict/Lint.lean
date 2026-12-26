@@ -271,63 +271,36 @@ def Inv (fn : String) (xs : List Instr) (s : St) : Prop :=
 
 theorem look_mem {α : Type} {l : List (String × α)} {n : String} {v : α}
     (h : look l n = some v) : (n, v) ∈ l := by
-  unfold look at h
-  cases hf : l.find? (·.1 == n) with
-  | none => simp [hf] at h
-  | some p =>
-    simp only [hf, Option.map_some, Option.some.injEq] at h
-    have hm := List.mem_of_find?_eq_some hf
-    have hp := List.find?_some hf
-    simp only [beq_iff_eq] at hp
-    subst h hp
-    exact hm
+  obtain ⟨⟨k, w⟩, hf, rfl⟩ := Option.map_eq_some_iff.mp h
+  have hp := List.find?_some hf; simp only [beq_iff_eq] at hp
+  exact hp ▸ List.mem_of_find?_eq_some hf
 
 theorem matchesExpected_ne_self {c : String} {info : CasInfo}
     {other : Value} (h : matchesExpected c info other = true) :
     localName? other ≠ some c := by
-  cases other with
-  | «local» m ty =>
-    intro heq
-    simp only [localName?, Option.some.injEq] at heq
-    subst heq
-    simp [matchesExpected] at h
-  | _ => simp [localName?]
+  cases other <;> simp_all [localName?, matchesExpected]
 
 theorem casMatch_mem {s : St} {p : FCmp} {flags : Flags} {v other : Value} {l : Nat}
     (h : casMatch s p flags v other = some l) :
     ∃ c ty info, v = .local c ty ∧ (c, info) ∈ s.cas ∧ info.line = l ∧
       localName? other ≠ some c := by
-  cases v with
-  | «local» n ty =>
-    unfold casMatch at h
-    cases hl : look s.cas n with
-    | none => simp [hl] at h
-    | some info =>
-      simp only [hl] at h
-      cases hu : safeUniqueCmp p flags info with
-      | true => simp [hu] at h
-      | false =>
-        simp only [hu, Bool.not_false, Bool.true_and] at h
-        cases hm : matchesExpected n info other with
-        | false => simp [hm] at h
-        | true =>
-          simp only [hm, ↓reduceIte, Option.some.injEq] at h
-          exact ⟨n, ty, info, rfl, look_mem hl, h, matchesExpected_ne_self hm⟩
-  | _ => simp [casMatch] at h
+  cases v <;> simp only [casMatch] at h <;> try cases h
+  rename_i n ty
+  cases hl : look s.cas n with
+  | none => simp [hl] at h
+  | some info =>
+    simp only [hl] at h
+    split at h
+    · rename_i hc; simp only [Bool.and_eq_true] at hc
+      exact ⟨n, ty, info, rfl, look_mem hl, Option.some.inj h, matchesExpected_ne_self hc.2⟩
+    · cases h
 
-theorem trackMem_inv {fn : String} {allocas : List String} {xs : List Instr} {s : St} {i : Instr}
-    (h : Inv fn xs s) : Inv fn xs (trackMem allocas s i) := h
-
-theorem Inv.mono {fn : String} {xs ys : List Instr} {s : St} (h : Inv fn xs s)
-    (sub : ∀ i ∈ xs, i ∈ ys) : Inv fn ys s := by
-  obtain ⟨h1, h2, h3⟩ := h
-  refine ⟨fun e he => ?_, fun e he => ?_, fun x hx => ?_⟩
-  · obtain ⟨k, hk, hk'⟩ := h1 e he
-    exact ⟨k, sub k hk, hk'⟩
-  · obtain ⟨hp, a, b, c, ⟨i, hi, hi'⟩, ⟨k, hk, hk'⟩, hab⟩ := h2 e he
-    exact ⟨hp, a, b, c, ⟨i, sub i hi, hi'⟩, ⟨k, sub k hk, hk'⟩, hab⟩
-  · obtain ⟨hf, hp, r, a, b, c, ⟨i, hi, hi'⟩, ⟨j, hj, hj'⟩, ⟨k, hk, hk'⟩, hab⟩ := h3 x hx
-    exact ⟨hf, hp, r, a, b, c, ⟨i, sub i hi, hi'⟩, ⟨j, sub j hj, hj'⟩, ⟨k, sub k hk, hk'⟩, hab⟩
+private theorem foldl_mem_inv {α β : Type} {P : β → Prop} {f : β → α → β} {ys : List α} {s : β}
+    (hstep : ∀ y ∈ ys, ∀ acc, P acc → P (f acc y)) (h0 : P s) : P (ys.foldl f s) := by
+  induction ys generalizing s with
+  | nil => exact h0
+  | cons y rest ih =>
+    exact ih (fun z hz => hstep z (List.mem_cons_of_mem y hz)) (hstep y List.mem_cons_self s h0)
 
 theorem step_inv {fn : String} {allocas : List String} {xs : List Instr} {s : St} {i : Instr}
     (h : Inv fn xs s) (hi : i ∈ xs) : Inv fn xs (step fn allocas s i) := by
@@ -336,100 +309,73 @@ theorem step_inv {fn : String} {allocas : List String} {xs : List Instr} {s : St
   cases hc : casRes i with
   | some r =>
     refine ⟨fun e he => ?_, h2, h3⟩
-    simp only [List.mem_cons] at he
-    rcases he with rfl | he
+    rcases List.mem_cons.mp he with rfl | he
     · exact ⟨i, hi, rfl, hc⟩
     · exact h1 e he
   | none =>
     simp only
-    split
+    split <;> try exact ⟨h1, h2, h3⟩
     · rename_i p a b r hop hres
-      split
-      · rename_i hcond
-        simp only [Bool.and_eq_true] at hcond
-        split
-        · rename_i cl hcl
-          refine ⟨h1, fun e he => ?_, h3⟩
-          simp only [List.mem_cons] at he
-          rcases he with rfl | he
-          · refine ⟨hcond.1.1, a, b, ?_⟩
-            cases ha : casMatch s p i.flags a b with
-            | some l =>
-              rw [ha] at hcl
-              simp only [Option.orElse_some, Option.some.injEq] at hcl
-              subst hcl
-              obtain ⟨c, ty, info, rfl, hm, hline, hne⟩ := casMatch_mem ha
-              obtain ⟨k, hk, hkl, hkc⟩ := h1 _ hm
-              exact ⟨c, ⟨i, hi, rfl, hres, hop⟩, ⟨k, hk, hkl.trans hline, hkc⟩, Or.inl ⟨ty, rfl, hne⟩⟩
-            | none =>
-              rw [ha] at hcl
-              simp only [Option.orElse_none] at hcl
-              obtain ⟨c, ty, info, rfl, hm, hline, hne⟩ := casMatch_mem hcl
-              obtain ⟨k, hk, hkl, hkc⟩ := h1 _ hm
-              exact ⟨c, ⟨i, hi, rfl, hres, hop⟩, ⟨k, hk, hkl.trans hline, hkc⟩, Or.inr ⟨ty, rfl, hne⟩⟩
-          · exact h2 e he
-        · exact ⟨h1, h2, h3⟩
-      · exact ⟨h1, h2, h3⟩
+      split <;> try exact ⟨h1, h2, h3⟩
+      rename_i hcond; simp only [Bool.and_eq_true] at hcond
+      split <;> try exact ⟨h1, h2, h3⟩
+      rename_i cl hcl
+      refine ⟨h1, fun e he => ?_, h3⟩
+      rcases List.mem_cons.mp he with rfl | he
+      · refine ⟨hcond.1.1, a, b, ?_⟩
+        cases ha : casMatch s p i.flags a b with
+        | some l =>
+          simp only [ha, Option.orElse_some, Option.some.injEq] at hcl; subst hcl
+          obtain ⟨c, ty, _, rfl, hm, hline, hne⟩ := casMatch_mem ha
+          obtain ⟨k, hk, hkl, hkc⟩ := h1 _ hm
+          exact ⟨c, ⟨i, hi, rfl, hres, hop⟩, ⟨k, hk, hkl.trans hline, hkc⟩, .inl ⟨ty, rfl, hne⟩⟩
+        | none =>
+          simp only [ha, Option.orElse_none] at hcl
+          obtain ⟨c, ty, _, rfl, hm, hline, hne⟩ := casMatch_mem hcl
+          obtain ⟨k, hk, hkl, hkc⟩ := h1 _ hm
+          exact ⟨c, ⟨i, hi, rfl, hres, hop⟩, ⟨k, hk, hkl.trans hline, hkc⟩, .inr ⟨ty, rfl, hne⟩⟩
+      · exact h2 e he
     · rename_i n ty t e hop
-      split
-      · rename_i l p cl hl
-        refine ⟨h1, h2, fun x hx => ?_⟩
-        simp only [List.mem_cons] at hx
-        rcases hx with rfl | hx
-        · obtain ⟨hp, a, b, c, hfc, hk, hab⟩ := h2 _ (look_mem hl)
-          exact ⟨rfl, hp, n, a, b, c, hfc, ⟨i, hi, ty, t, e, hop⟩, hk, hab⟩
-        · exact h3 x hx
-      · exact ⟨h1, h2, h3⟩
-    · exact trackMem_inv ⟨h1, h2, h3⟩
+      split <;> try exact ⟨h1, h2, h3⟩
+      rename_i l p cl hl
+      refine ⟨h1, h2, fun x hx => ?_⟩
+      rcases List.mem_cons.mp hx with rfl | hx
+      · obtain ⟨hp, a, b, c, hfc, hk, hab⟩ := h2 _ (look_mem hl)
+        exact ⟨rfl, hp, n, a, b, c, hfc, ⟨i, hi, ty, t, e, hop⟩, hk, hab⟩
+      · exact h3 x hx
 
-theorem foldl_inv {fn : String} {allocas : List String} {xs : List Instr} :
-    ∀ (ys : List Instr) (s : St), (∀ i ∈ ys, i ∈ xs) → Inv fn xs s →
-      Inv fn xs (ys.foldl (step fn allocas) s)
-  | [], _, _, h => h
-  | y :: ys, s, sub, h => by
-    simp only [List.foldl_cons]
-    exact foldl_inv ys _ (fun i hi => sub i (List.mem_cons_of_mem _ hi))
-      (step_inv h (sub y List.mem_cons_self))
+theorem foldl_inv {fn : String} {allocas : List String} {xs : List Instr}
+    (ys : List Instr) (s : St) (sub : ∀ i ∈ ys, i ∈ xs) (h : Inv fn xs s) :
+    Inv fn xs (ys.foldl (step fn allocas) s) :=
+  foldl_mem_inv (fun y hy _ hs => step_inv hs (sub y hy)) h
 
 theorem stepBlock_inv {fn : String} {allocas : List String} {xs : List Instr} {s : St} {b : Block}
     (sub : ∀ i ∈ b.instrs.toList, i ∈ xs) (h : Inv fn xs s) :
     Inv fn xs (stepBlock fn allocas s b) :=
   foldl_inv b.instrs.toList { s with stored := [], loadedFrom := [] } sub h
 
-theorem foldlBlocks_inv {fn : String} {allocas : List String} {xs : List Instr} :
-    ∀ (bs : List Block) (s : St),
-      (∀ b ∈ bs, ∀ i ∈ b.instrs.toList, i ∈ xs) → Inv fn xs s →
-      Inv fn xs (bs.foldl (stepBlock fn allocas) s)
-  | [], _, _, h => h
-  | b :: bs, s, sub, h => by
-    simp only [List.foldl_cons]
-    exact foldlBlocks_inv bs _
-      (fun b' hb' i hi => sub b' (List.mem_cons_of_mem _ hb') i hi)
-      (stepBlock_inv (sub b List.mem_cons_self) h)
+theorem foldlBlocks_inv {fn : String} {allocas : List String} {xs : List Instr}
+    (bs : List Block) (s : St)
+    (sub : ∀ b ∈ bs, ∀ i ∈ b.instrs.toList, i ∈ xs) (h : Inv fn xs s) :
+    Inv fn xs (bs.foldl (stepBlock fn allocas) s) :=
+  foldl_mem_inv (fun b hb _ hs => stepBlock_inv (sub b hb) hs) h
 
 theorem ofFunction_sound {f : Function} {x : CasFinding} (h : x ∈ ofFunction f) :
-    x.function = f.name ∧ Holds (instrs f) x := by
-  have hsub : ∀ b ∈ f.blocks.toList, ∀ i ∈ b.instrs.toList, i ∈ instrs f := by
-    intro b hb i hi
-    exact List.mem_flatMap.mpr ⟨b, hb, hi⟩
-  have hinv := foldlBlocks_inv (fn := f.name) (allocas := fnAllocas f) (xs := instrs f)
-    f.blocks.toList {} hsub ⟨by simp, by simp, by simp⟩
-  unfold ofFunction at h
-  exact hinv.2.2 x (List.mem_reverse.mp h)
+    x.function = f.name ∧ Holds (instrs f) x :=
+  (foldlBlocks_inv (fn := f.name) (allocas := fnAllocas f) (xs := instrs f)
+    f.blocks.toList {} (fun b hb i hi => List.mem_flatMap.mpr ⟨b, hb, hi⟩)
+    ⟨by simp, by simp, by simp⟩).2.2 x (List.mem_reverse.mp h)
 
 /-- Every finding of the lint names a function of the module and holds there: an equality
 `fcmp` at its line, tested by a conditional branch, on the result of a CAS call at its CAS line. -/
 theorem findings_sound {m : Module} {x : CasFinding} (h : x ∈ findings m) :
     ∃ f ∈ m.functions, x.function = f.name ∧ Holds (instrs f) x := by
-  unfold findings at h
   obtain ⟨f, hf, hx⟩ := List.mem_flatMap.mp h
   exact ⟨f, hf, ofFunction_sound hx⟩
 
 /-- A finding's predicate is an equality test (`oeq`, `ueq`, `one`, `une`). -/
 theorem findings_eq_pred {m : Module} {x : CasFinding} (h : x ∈ findings m) :
-    eqPred x.pred = true := by
-  obtain ⟨_, _, _, hp, _⟩ := findings_sound h
-  exact hp
+    eqPred x.pred = true := (findings_sound h).choose_spec.2.2.1
 
 /-! ## `verdictcheck` -/
 

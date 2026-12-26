@@ -93,15 +93,6 @@ def fp8UE8M0ToF32 (b : UInt8) : UInt64 :=
   else if v == 0 then 0x00400000 -- 2^-127 (binary32 subnormal)
   else UInt64.ofNat v <<< 23
 
-/-- Encode an IEEE 754 binary32 bit pattern into OCP FP8 UE8M0 scale (`0xFF` = NaN, else exponent). -/
-def f32ToFp8UE8M0 (bits : UInt64) : UInt8 :=
-  let u := bits.toNat &&& 0xFFFFFFFF
-  let exp := (u >>> 23) &&& 0xFF
-  let mant := u &&& 0x7FFFFF
-  if exp == 0xFF && mant != 0 then 0xFF
-  else if exp == 0xFF then 0xFE
-  else UInt8.ofNat exp
-
 /-- Round-to-nearest-even (`rm == 0`) or round-toward-zero (`rm == 1`) helper for a
 non-negative binary32 magnitude split into quotient `q` and remainder bits `rem` of width `rshift`. -/
 @[inline] def roundInc (rm : Nat) (q rem half : Nat) : Nat :=
@@ -111,85 +102,40 @@ non-negative binary32 magnitude split into quotient `q` and remainder bits `rem`
   else
     0
 
-/-- Encode an IEEE 754 binary32 bit pattern into OCP FP8 E4M3FN (`rm`: 0=RNE, 1=RTZ; `sm`: 1=sat). -/
-def f32ToFp8E4M3 (bits : UInt64) (rm : Nat := 0) (_sm : Nat := 1) : UInt8 :=
+@[inline] private def f32ToFp8 (mbits : Nat) (bias eMax : Int) (nanByte clampLim : Nat)
+    (minNorm minSub subOff : Int) (ovf : Nat) (bits : UInt64) (rm : Nat) : UInt8 :=
   let u := bits.toNat &&& 0xFFFFFFFF
   let sign := (u >>> 31) <<< 7
   let exp := (u >>> 23) &&& 0xFF
   let mant := u &&& 0x7FFFFF
-  if exp == 0xFF && mant != 0 then
-    0x7F -- NaN
-  else if exp == 0xFF then
-    UInt8.ofNat (sign ||| 0x7E) -- ±Inf saturates to ±448.0
-  else if exp == 0 && mant == 0 then
-    UInt8.ofNat sign -- ±0.0
+  if exp == 0xFF && mant != 0 then UInt8.ofNat nanByte
+  else if exp == 0xFF then UInt8.ofNat (sign ||| ovf)
+  else if exp == 0 && mant == 0 then UInt8.ofNat sign
   else
-    -- Normal or subnormal f32.
-    -- Minimum representable E4M3 normal is 2^-6 (f32 exp 121).
-    -- Minimum subnormal is 2^-9 (f32 exp 118).
-    -- Half of min subnormal is 2^-10 (f32 exp 117, mant 0).
     let sig := if exp == 0 then mant else (1 <<< 23) ||| mant
     let effExp : Int := if exp == 0 then -126 else (exp : Int) - 127
-    if effExp > 8 then
-      UInt8.ofNat (sign ||| 0x7E) -- > 448 saturates
-    else if effExp ≥ -6 then
-      -- Normal E4M3 region: e4 = effExp + 7 in [1..15], keep top 3 mantissa bits (shift right by 20)
-      let e4 := (effExp + 7).toNat
-      let q := (sig >>> 20) &&& 0x7
-      let rem := sig &&& ((1 <<< 20) - 1)
-      let inc := roundInc rm q rem (1 <<< 19)
-      let raw := (e4 <<< 3) + q + inc
-      -- Max finite E4M3 magnitude is 0x7E (exp=15, mant=6 -> 448.0)
-      if raw ≥ 0x7F then UInt8.ofNat (sign ||| 0x7E)
-      else UInt8.ofNat (sign ||| raw)
-    else if effExp ≥ -10 then
-      -- Subnormal E4M3 region: unit is 2^-9, so shift sig (representing sig * 2^(effExp - 23))
-      -- right by (-9) - (effExp - 23) = 14 - effExp in [21..24]
-      let sh := (14 - effExp).toNat
+    if effExp > eMax then UInt8.ofNat (sign ||| ovf)
+    else if effExp ≥ minNorm then
+      let rsh := 23 - mbits
+      let e := (effExp + bias).toNat
+      let q := (sig >>> rsh) &&& ((1 <<< mbits) - 1)
+      let rem := sig &&& ((1 <<< rsh) - 1)
+      let raw := (e <<< mbits) + q + roundInc rm q rem (1 <<< (rsh - 1))
+      UInt8.ofNat (sign ||| (if raw ≥ clampLim then ovf else raw))
+    else if effExp ≥ minSub then
+      let sh := (subOff - effExp).toNat
       let q := sig >>> sh
       let rem := sig &&& ((1 <<< sh) - 1)
-      let inc := roundInc rm q rem (1 <<< (sh - 1))
-      let raw := q + inc
-      UInt8.ofNat (sign ||| raw)
-    else
-      UInt8.ofNat sign
+      UInt8.ofNat (sign ||| (q + roundInc rm q rem (1 <<< (sh - 1))))
+    else UInt8.ofNat sign
+
+/-- Encode an IEEE 754 binary32 bit pattern into OCP FP8 E4M3FN (`rm`: 0=RNE, 1=RTZ; `sm`: 1=sat). -/
+def f32ToFp8E4M3 (bits : UInt64) (rm : Nat := 0) (_sm : Nat := 1) : UInt8 :=
+  f32ToFp8 3 7 8 0x7F 0x7F (-6) (-10) 14 0x7E bits rm
 
 /-- Encode an IEEE 754 binary32 bit pattern into OCP FP8 E5M2 (`rm`: 0=RNE, 1=RTZ; `sm`: 0=none, 1=sat). -/
 def f32ToFp8E5M2 (bits : UInt64) (rm : Nat := 0) (sm : Nat := 0) : UInt8 :=
-  let u := bits.toNat &&& 0xFFFFFFFF
-  let sign := (u >>> 31) <<< 7
-  let exp := (u >>> 23) &&& 0xFF
-  let mant := u &&& 0x7FFFFF
-  let ovf := if sm != 0 then 0x7B else 0x7C
-  if exp == 0xFF && mant != 0 then
-    0x7E -- canonical Metal FP8 E5M2 NaN
-  else if exp == 0xFF then
-    UInt8.ofNat (sign ||| ovf)
-  else if exp == 0 && mant == 0 then
-    UInt8.ofNat sign
-  else
-    let sig := if exp == 0 then mant else (1 <<< 23) ||| mant
-    let effExp : Int := if exp == 0 then -126 else (exp : Int) - 127
-    if effExp > 15 then
-      UInt8.ofNat (sign ||| ovf)
-    else if effExp ≥ -14 then
-      let e5 := (effExp + 15).toNat
-      let q := (sig >>> 21) &&& 0x3
-      let rem := sig &&& ((1 <<< 21) - 1)
-      let inc := roundInc rm q rem (1 <<< 20)
-      let raw := (e5 <<< 2) + q + inc
-      if raw ≥ 0x7C then UInt8.ofNat (sign ||| ovf)
-      else UInt8.ofNat (sign ||| raw)
-    else if effExp ≥ -17 then
-      -- Subnormal E5M2 region: unit is 2^-16, shift by (-16) - (effExp - 23) = 7 - effExp in [22..24]
-      let sh := (7 - effExp).toNat
-      let q := sig >>> sh
-      let rem := sig &&& ((1 <<< sh) - 1)
-      let inc := roundInc rm q rem (1 <<< (sh - 1))
-      let raw := q + inc
-      UInt8.ofNat (sign ||| raw)
-    else
-      UInt8.ofNat sign
+  f32ToFp8 2 15 15 0x7E 0x7C (-14) (-17) 7 (if sm != 0 then 0x7B else 0x7C) bits rm
 
 /-- Encode an IEEE 754 binary32 bit pattern into a 4-bit OCP FP4 E2M1 nibble (`0..15`). -/
 def f32ToFp4E2M1 (bits : UInt64) (rm : Nat := 0) (_sm : Nat := 1) : UInt8 :=
@@ -268,23 +214,28 @@ def packedOpInfo? (name : String) : Option (Bool × Nat × PackedFmt) :=
     else none
   | _ => none
 
+/-- Extract bytes from an integer vector (`<K x i8>`). -/
+def bytesOfVal? : Val → Option (Array UInt8)
+  | .vec xs =>
+    xs.foldlM (fun acc v => match v with
+      | .int 8 b => some (acc.push (UInt8.ofNat (b.toNat &&& 0xFF)))
+      | _ => none) #[]
+  | _ => none
+
+private def decodePackedBytes (fmt : PackedFmt) (conv : UInt64 → Val) (bs : Array UInt8) : Array Val :=
+  match fmt with
+  | .e4m3 => bs.map fun b => conv (fp8E4M3ToF32 b)
+  | .e5m2 => bs.map fun b => conv (fp8E5M2ToF32 b)
+  | .ue8m0 => bs.map fun b => conv (fp8UE8M0ToF32 b)
+  | .e2m1 => bs.foldl (fun acc b =>
+      acc.push (conv (fp4E2M1ToF32 (b &&& 0xF))) |>.push (conv (fp4E2M1ToF32 (b >>> 4)))) #[]
+
 /-- Decode packed FP8/FP4 bytes (as `<K x i8>`) into binary32 `Val.flt .float` lanes. -/
 def decodePackedVal? (fmt : PackedFmt) (v : Val) : Option (Array Val) := do
   let bs ← match v with
-    | .vec xs =>
-      xs.foldlM (fun acc x => match x with
-        | .int 8 b => some (acc.push (UInt8.ofNat (b.toNat &&& 0xFF)))
-        | _ => none) #[]
     | .int 8 b => some #[UInt8.ofNat (b.toNat &&& 0xFF)]
-    | _ => none
-  match fmt with
-  | .e4m3 => some (bs.map fun b => .flt .float (fp8E4M3ToF32 b))
-  | .e5m2 => some (bs.map fun b => .flt .float (fp8E5M2ToF32 b))
-  | .ue8m0 => some (bs.map fun b => .flt .float (fp8UE8M0ToF32 b))
-  | .e2m1 =>
-    some (bs.foldl (fun acc b =>
-      acc.push (.flt .float (fp4E2M1ToF32 (b &&& 0xF)))
-        |>.push (.flt .float (fp4E2M1ToF32 (b >>> 4)))) #[])
+    | _ => bytesOfVal? v
+  some (decodePackedBytes fmt (.flt .float) bs)
 
 /-- Parse destination/source float kind from suffix like `v4f32`, `v8f16`, `v4bf16`. -/
 def parseFKindSuffix (tok : String) : Option FKind :=
@@ -306,45 +257,17 @@ def parseFKindSuffix (tok : String) : Option FKind :=
   | .flt k b => some (Float.cvtR k .float (Float.roundE .float) b)
   | _ => none
 
-/-- Extract bytes from an integer vector (`<K x i8>`). -/
-def bytesOfVal? : Val → Option (Array UInt8)
-  | .vec xs =>
-    xs.foldlM (fun acc v => match v with
-      | .int 8 b => some (acc.push (UInt8.ofNat (b.toNat &&& 0xFF)))
-      | _ => none) #[]
-  | _ => none
-
 /-- Evaluate `air.unpack.f.pn<N><fmt>.f.<vNfK>` and `air.pack.f.pn<N><fmt>.f.<vNfK>`.
 Returns `none` if the call is not one of the modeled packed numeric intrinsics. -/
 def evalPackUnpack (name : String) (args : Array Val) (shs : Array Sh) : Option (Val × Sh) := do
-  let parts := name.splitOn "."
-  match parts with
+  match name.splitOn "." with
   | ["air", "unpack", "f", ptok, "f", ftok] =>
     if args.size != 1 then none
     let (n, fmt) ← parsePackedToken ptok
     let fk ← parseFKindSuffix ftok
     let bs ← bytesOfVal? args[0]!
-    let sh := shs.getD 0 {}
-    let vals : Option (Array Val) := match fmt with
-      | .e4m3 =>
-        if bs.size != n then none
-        else some (bs.map fun b => fromF32 fk (fp8E4M3ToF32 b))
-      | .e5m2 =>
-        if bs.size != n then none
-        else some (bs.map fun b => fromF32 fk (fp8E5M2ToF32 b))
-      | .ue8m0 =>
-        if bs.size != n then none
-        else some (bs.map fun b => fromF32 fk (fp8UE8M0ToF32 b))
-      | .e2m1 =>
-        if bs.size * 2 != n then none
-        else
-          let out := bs.foldl (fun acc b =>
-            let lo := fp4E2M1ToF32 (b &&& 0xF)
-            let hi := fp4E2M1ToF32 (b >>> 4)
-            acc.push (fromF32 fk lo) |>.push (fromF32 fk hi)) #[]
-          some out
-    let vs ← vals
-    some (.vec vs, sh)
+    if bs.size * (if fmt == .e2m1 then 2 else 1) != n then none
+    some (.vec (decodePackedBytes fmt (fromF32 fk) bs), shs.getD 0 {})
   | ["air", "pack", "f", ptok, "f", _ftok] =>
     if args.size != 3 then none
     let (n, fmt) ← parsePackedToken ptok
@@ -389,111 +312,81 @@ private def checkTree : Nat → Nat → (Nat → Bool) → Bool
 
 private theorem checkTree_spec : ∀ {d base : Nat} {p : Nat → Bool},
     checkTree d base p = true → ∀ k, base ≤ k → k < base + 2 ^ d → p k = true
-  | 0, base, p, h, k, hlo, hhi => by
-    have hk : k = base := by omega
-    subst hk; exact h
+  | 0, base, _, h, k, hlo, hhi => by simp only [show k = base by omega]; exact h
   | d + 1, base, p, h, k, hlo, hhi => by
     simp only [checkTree, Bool.and_eq_true] at h
     by_cases hlt : k < base + 2 ^ d
     · exact checkTree_spec h.1 k hlo hlt
-    · have hhi' : k < (base + 2 ^ d) + 2 ^ d := by
-        have : 2 ^ (d + 1) = 2 ^ d + 2 ^ d := by omega
-        omega
-      exact checkTree_spec h.2 k (by omega) hhi'
+    · exact checkTree_spec h.2 k (by omega) (by rw [Nat.pow_succ] at hhi; omega)
+
+private theorem checkTree_fin_imp {n : Nat} (cond q : Nat → Bool) (b : Fin n)
+    (hc : cond b.val = true) (hn : n ≤ 256)
+    (h : checkTree 8 0 (fun k => !cond k || q k) = true) : q b.val = true := by
+  have hb := checkTree_spec h b.val (Nat.zero_le _) (by have := b.isLt; omega)
+  simp only [Bool.or_eq_true, Bool.not_eq_true'] at hb
+  exact hb.resolve_left (by simp [hc])
 
 /-- Every finite FP8 E4M3FN byte (`b & 0x7f != 0x7f`) round-trips exactly through f32 decode + RNE encode. -/
 theorem fp8E4M3_finite_roundtrip :
     ∀ b : Fin 256, (b.val &&& 0x7F) ≠ 0x7F →
-      f32ToFp8E4M3 (fp8E4M3ToF32 (UInt8.ofNat b.val)) 0 1 = UInt8.ofNat b.val := by
-  have hall : checkTree 8 0 (fun k =>
-      decide ((k &&& 0x7F) = 0x7F) || (f32ToFp8E4M3 (fp8E4M3ToF32 (UInt8.ofNat k)) 0 1 == UInt8.ofNat k)) = true := by
-    decide
-  intro b hb
-  have h := checkTree_spec hall b.val (Nat.zero_le _) (by simp [b.isLt])
-  simp only [Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq] at h
-  exact h.resolve_left hb
+      f32ToFp8E4M3 (fp8E4M3ToF32 (UInt8.ofNat b.val)) 0 1 = UInt8.ofNat b.val :=
+  fun b hb => beq_iff_eq.1 (checkTree_fin_imp (fun k => decide ((k &&& 0x7F) ≠ 0x7F))
+    (fun k => f32ToFp8E4M3 (fp8E4M3ToF32 (UInt8.ofNat k)) 0 1 == UInt8.ofNat k) b
+    (decide_eq_true hb) (by omega) (by decide))
 
 /-- Every non-NaN FP8 E5M2 byte round-trips exactly through f32 decode + RNE non-saturating encode. -/
 theorem fp8E5M2_nonnan_roundtrip :
     ∀ b : Fin 256, ((b.val &&& 0x7C) ≠ 0x7C ∨ (b.val &&& 0x03) = 0) →
-      f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat b.val)) 0 0 = UInt8.ofNat b.val := by
-  have hall : checkTree 8 0 (fun k =>
-      !(decide ((k &&& 0x7C) ≠ 0x7C ∨ (k &&& 0x03) = 0)) ||
-        (f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat k)) 0 0 == UInt8.ofNat k)) = true := by
-    decide
-  intro b hb
-  have h := checkTree_spec hall b.val (Nat.zero_le _) (by simp [b.isLt])
-  simp only [Bool.or_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, beq_iff_eq] at h
-  exact h.resolve_left (fun hc => hc hb)
+      f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat b.val)) 0 0 = UInt8.ofNat b.val :=
+  fun b hb => beq_iff_eq.1 (checkTree_fin_imp (fun k => decide ((k &&& 0x7C) ≠ 0x7C ∨ (k &&& 0x03) = 0))
+    (fun k => f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat k)) 0 0 == UInt8.ofNat k) b
+    (decide_eq_true hb) (by omega) (by decide))
 
 /-- Every non-NaN UE8M0 scale byte (`b < 255`) decodes to a non-NaN binary32 value. -/
 theorem fp8UE8M0_nonnan :
-    ∀ b : Fin 255, Float.isNaN .float (fp8UE8M0ToF32 (UInt8.ofNat b.val)) = false := by
-  have hall : checkTree 8 0 (fun k =>
-      decide (k ≥ 255) || !Float.isNaN .float (fp8UE8M0ToF32 (UInt8.ofNat k))) = true := by
-    decide
-  intro b
-  have h := checkTree_spec hall b.val (Nat.zero_le _) (by have := b.isLt; omega)
-  simp only [Bool.or_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h
-  exact h.resolve_left (by have := b.isLt; omega)
+    ∀ b : Fin 255, Float.isNaN .float (fp8UE8M0ToF32 (UInt8.ofNat b.val)) = false :=
+  fun b => (Bool.not_eq_true' _).mp (checkTree_fin_imp (fun k => decide (k < 255))
+    (fun k => !Float.isNaN .float (fp8UE8M0ToF32 (UInt8.ofNat k))) b
+    (decide_eq_true b.isLt) (by omega) (by decide))
 
 /-- Every 4-bit FP4 E2M1 nibble round-trips exactly through f32 decode + RTZ (`rm = 1`) encode. -/
 theorem fp4E2M1_rtz_roundtrip :
-    ∀ n : Fin 16, f32ToFp4E2M1 (fp4E2M1ToF32 (UInt8.ofNat n.val)) 1 1 = UInt8.ofNat n.val := by
-  decide
+    ∀ n : Fin 16, f32ToFp4E2M1 (fp4E2M1ToF32 (UInt8.ofNat n.val)) 1 1 = UInt8.ofNat n.val := by decide
 
 /-- Every finite FP8 E4M3FN byte (`b & 0x7f != 0x7f`) round-trips exactly through f32 decode + RTZ (`rm = 1`) encode. -/
 theorem fp8E4M3_finite_rtz_roundtrip :
     ∀ b : Fin 256, (b.val &&& 0x7F) ≠ 0x7F →
-      f32ToFp8E4M3 (fp8E4M3ToF32 (UInt8.ofNat b.val)) 1 1 = UInt8.ofNat b.val := by
-  have hall : checkTree 8 0 (fun k =>
-      decide ((k &&& 0x7F) = 0x7F) || (f32ToFp8E4M3 (fp8E4M3ToF32 (UInt8.ofNat k)) 1 1 == UInt8.ofNat k)) = true := by
-    decide
-  intro b hb
-  have h := checkTree_spec hall b.val (Nat.zero_le _) (by simp [b.isLt])
-  simp only [Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq] at h
-  exact h.resolve_left hb
+      f32ToFp8E4M3 (fp8E4M3ToF32 (UInt8.ofNat b.val)) 1 1 = UInt8.ofNat b.val :=
+  fun b hb => beq_iff_eq.1 (checkTree_fin_imp (fun k => decide ((k &&& 0x7F) ≠ 0x7F))
+    (fun k => f32ToFp8E4M3 (fp8E4M3ToF32 (UInt8.ofNat k)) 1 1 == UInt8.ofNat k) b
+    (decide_eq_true hb) (by omega) (by decide))
 
 /-- Every non-NaN FP8 E5M2 byte round-trips exactly through f32 decode + RTZ (`rm = 1`, `sm = 0`) encode. -/
 theorem fp8E5M2_nonnan_rtz_roundtrip :
     ∀ b : Fin 256, ((b.val &&& 0x7C) ≠ 0x7C ∨ (b.val &&& 0x03) = 0) →
-      f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat b.val)) 1 0 = UInt8.ofNat b.val := by
-  have hall : checkTree 8 0 (fun k =>
-      !(decide ((k &&& 0x7C) ≠ 0x7C ∨ (k &&& 0x03) = 0)) ||
-        (f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat k)) 1 0 == UInt8.ofNat k)) = true := by
-    decide
-  intro b hb
-  have h := checkTree_spec hall b.val (Nat.zero_le _) (by simp [b.isLt])
-  simp only [Bool.or_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, beq_iff_eq] at h
-  exact h.resolve_left (fun hc => hc hb)
+      f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat b.val)) 1 0 = UInt8.ofNat b.val :=
+  fun b hb => beq_iff_eq.1 (checkTree_fin_imp (fun k => decide ((k &&& 0x7C) ≠ 0x7C ∨ (k &&& 0x03) = 0))
+    (fun k => f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat k)) 1 0 == UInt8.ofNat k) b
+    (decide_eq_true hb) (by omega) (by decide))
 
 /-- Every finite FP8 E5M2 byte (`b & 0x7c != 0x7c`) round-trips exactly under saturating (`sm = 1`)
 encode for both RNE (`rm = 0`) and RTZ (`rm = 1`). -/
 theorem fp8E5M2_finite_sat_roundtrip :
     ∀ (rm : Fin 2) (b : Fin 256), (b.val &&& 0x7C) ≠ 0x7C →
       f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat b.val)) rm.val 1 = UInt8.ofNat b.val := by
-  have h0 : checkTree 8 0 (fun k =>
-      decide ((k &&& 0x7C) = 0x7C) || (f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat k)) 0 1 == UInt8.ofNat k)) = true := by
-    decide
-  have h1 : checkTree 8 0 (fun k =>
-      decide ((k &&& 0x7C) = 0x7C) || (f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat k)) 1 1 == UInt8.ofNat k)) = true := by
-    decide
-  intro rm b hb
-  rcases rm with ⟨v, hv⟩
-  have hcase : v = 0 ∨ v = 1 := by omega
-  rcases hcase with rfl | rfl
-  · have h := checkTree_spec h0 b.val (Nat.zero_le _) (by simp [b.isLt])
-    simp only [Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq] at h
-    exact h.resolve_left hb
-  · have h := checkTree_spec h1 b.val (Nat.zero_le _) (by simp [b.isLt])
-    simp only [Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq] at h
-    exact h.resolve_left hb
+  intro ⟨v, hv⟩ b hb
+  rcases (show v = 0 ∨ v = 1 by omega) with rfl | rfl
+  · exact beq_iff_eq.1 (checkTree_fin_imp (fun k => decide ((k &&& 0x7C) ≠ 0x7C))
+      (fun k => f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat k)) 0 1 == UInt8.ofNat k) b
+      (decide_eq_true hb) (by omega) (by decide))
+  · exact beq_iff_eq.1 (checkTree_fin_imp (fun k => decide ((k &&& 0x7C) ≠ 0x7C))
+      (fun k => f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat k)) 1 1 == UInt8.ofNat k) b
+      (decide_eq_true hb) (by omega) (by decide))
 
 /-- ±Inf in binary32 saturates to ±448.0 (`0x7E` / `0xFE`) in FP8 E4M3FN for any rounding mode. -/
 theorem fp8E4M3_inf_saturates (sign : Bool) (rm : Nat) :
     f32ToFp8E4M3 (if sign then 0xFF800000 else 0x7F800000) rm 1 =
-      UInt8.ofNat ((if sign then 0x80 else 0) ||| 0x7E) := by
-  cases sign <;> rfl
+      UInt8.ofNat ((if sign then 0x80 else 0) ||| 0x7E) := by cases sign <;> rfl
 
 /-- ±Inf in binary32 saturates to max finite ±57344.0 (`0x7B` / `0xFB`) in saturating FP8 E5M2
 (`sm = 1`) and maps to ±Inf (`0x7C` / `0xFC`) in non-saturating FP8 E5M2 (`sm = 0`). -/
@@ -505,8 +398,7 @@ theorem fp8E5M2_inf_saturates (sign : Bool) (rm : Nat) (sat : Bool) :
 /-- ±Inf in binary32 saturates to ±6.0 (`0x7` / `0xF`) in FP4 E2M1 for any rounding mode. -/
 theorem fp4E2M1_inf_saturates (sign : Bool) (rm : Nat) :
     f32ToFp4E2M1 (if sign then 0xFF800000 else 0x7F800000) rm 1 =
-      UInt8.ofNat ((if sign then 0x8 else 0) ||| 0x7) := by
-  cases sign <;> rfl
+      UInt8.ofNat ((if sign then 0x8 else 0) ||| 0x7) := by cases sign <;> rfl
 
 /-- Every valid OCP UE8M0 MX-plane scale byte (`b < 255`) decodes to a strictly positive, finite,
 non-NaN binary32 value (`neg = false`, `isNaN = false`, `isInf = false`, `isZero = false`),
@@ -517,17 +409,13 @@ theorem fp8UE8M0_mx_scale_positive_finite :
       Float.neg .float x = false ∧ Float.isNaN .float x = false ∧
       Float.isInf .float x = false ∧ Float.isZero .float x = false) ∧
     fp8UE8M0ToF32 0xFF = qnan32 := by
-  have hall : checkTree 8 0 (fun k =>
-      decide (k ≥ 255) ||
-        (let x := fp8UE8M0ToF32 (UInt8.ofNat k)
-         !Float.neg .float x && !Float.isNaN .float x &&
-         !Float.isInf .float x && !Float.isZero .float x)) = true := by
-    decide
   refine ⟨fun b => ?_, rfl⟩
-  have h := checkTree_spec hall b.val (Nat.zero_le _) (by have := b.isLt; omega)
-  simp only [Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true'] at h
-  rcases h.resolve_left (by have := b.isLt; omega) with ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩
-  exact ⟨h1, h2, h3, h4⟩
+  have h := checkTree_fin_imp (fun k => decide (k < 255))
+    (fun k => let x := fp8UE8M0ToF32 (UInt8.ofNat k)
+      !Float.neg .float x && !Float.isNaN .float x && !Float.isInf .float x && !Float.isZero .float x)
+    b (decide_eq_true b.isLt) (by omega) (by decide)
+  simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
+  exact ⟨h.1.1.1, h.1.1.2, h.1.2, h.2⟩
 
 /-- Packing any two 4-bit FP4 E2M1 nibbles into an MX-plane byte (`lo | (hi << 4)`) and extracting
 the low and high nibbles (`b &&& 0xF`, `b >>> 4`) recovers both decoded binary32 values exactly. -/

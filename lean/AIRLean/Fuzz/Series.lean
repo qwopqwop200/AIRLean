@@ -61,21 +61,13 @@ theorem gRun_sound {p : Nat} {t0 : Rat} {r : Nat → Rat} {ok : Nat → Bool} {t
     ∀ (fuel k : Nat) (t s : Iv), t.Mem (gt t0 r k) → s.Mem (gs t0 r k) →
       ∀ {k' : Nat} {s' t' : Iv}, gRun p r ok tol fuel k t s = some (k', s', t') →
         ok k' = true ∧ s'.Mem (gs t0 r k') ∧ t'.Mem (gt t0 r (k' + 1)) := by
-  intro fuel
-  induction fuel with
-  | zero =>
-    intro k t s ht hs k' s' t' h
+  intro fuel k t s ht hs k' s' t' h
+  induction fuel generalizing k t s with
+  | zero | succ f ih =>
     simp only [gRun] at h
     split at h
     · rename_i hc; cases h; exact ⟨hc.1, hs, Iv.mem_scale _ ht⟩
-    · cases h
-  | succ f ih =>
-    intro k t s ht hs k' s' t' h
-    simp only [gRun] at h
-    split at h
-    · rename_i hc; cases h; exact ⟨hc.1, hs, Iv.mem_scale _ ht⟩
-    · have ht' : (t.scale p (r k)).Mem (gt t0 r (k + 1)) := Iv.mem_scale _ ht
-      exact ih (k + 1) _ _ ht' (Iv.mem_add hs ht') h
+    · first | cases h | (have ht' := Iv.mem_scale (p := p) (r k) ht; exact ih (k + 1) _ _ ht' (Iv.mem_add hs ht') h)
 
 /-- An enclosure of the limit of `gs t0 r`, on the `2^-p` grid, until the tail is below `tol`. -/
 def gEncl (p : Nat) (t0 : Rat) (r : Nat → Rat) (ok : Nat → Bool) (tol : Rat) (fuel : Nat) : Option Iv :=
@@ -88,17 +80,13 @@ index on lies in `gEncl`, so the limit does. -/
 theorem gEncl_sound {p : Nat} {t0 : Rat} {r : Nat → Rat} {ok : Nat → Bool} {tol : Rat} {fuel : Nat}
     {I : Iv} (hok : ∀ k, ok k = true → ∀ j, k ≤ j → 2 * ab (r j) ≤ 1)
     (h : gEncl p t0 r ok tol fuel = some I) : ∃ n, ∀ m, I.Mem (gs t0 r (n + m)) := by
-  unfold gEncl at h
-  split at h
-  · rename_i k s t hr
-    cases h
-    obtain ⟨hk, hs, ht⟩ := gRun_sound fuel 0 _ _ (Iv.mem_pt t0) (Iv.mem_pt t0) hr
+  unfold gEncl at h; split at h
+  · rename_i k s t hr; cases h
+    obtain ⟨hk, ⟨_, _⟩, ht⟩ := gRun_sound fuel 0 _ _ (Iv.mem_pt t0) (Iv.mem_pt t0) hr
     refine ⟨k, fun m => ?_⟩
-    have e := gtail (t0 := t0) (hok k hk) m
-    have := ab_nonneg (gt t0 r (k + m + 1))
+    have := gtail (t0 := t0) (hok k hk) m; have := ab_nonneg (gt t0 r (k + m + 1))
     have := Iv.ab_le_mag ht
     have := le_ab (gs t0 r (k + m) - gs t0 r k); have := neg_le_ab (gs t0 r (k + m) - gs t0 r k)
-    obtain ⟨_, _⟩ := hs
     constructor <;> grind
   · cases h
 
@@ -116,21 +104,13 @@ def trOk (c : Rat) (a k : Nat) : Bool := decide (2 * ab c ≤ (trD a k : Rat))
 theorem trOk_sound {c : Rat} {a k : Nat} (h : trOk c a k = true) : ∀ j, k ≤ j → 2 * ab (tr c a j) ≤ 1 := by
   intro j hj
   have hk : 2 * ab c ≤ (trD a k : Rat) := by simpa [trOk] using h
-  have hle : trD a k ≤ trD a j := Nat.mul_le_mul (by omega) (by omega)
-  obtain ⟨e, he⟩ := Nat.exists_eq_add_of_le hle
-  have hc : (trD a j : Rat) = (trD a k : Rat) + (e : Rat) := by rw [he]; push_cast; rfl
-  have he0 := Rat.natCast_nonneg (a := e)
+  have hle : (trD a k : Rat) ≤ (trD a j : Rat) := by
+    exact_mod_cast (Nat.mul_le_mul (by omega) (by omega) : trD a k ≤ trD a j)
   have hpos : (0 : Rat) < (trD a j : Rat) := by
-    have : 0 < trD a j := Nat.mul_pos (by omega) (by omega)
-    have := Rat.natCast_nonneg (a := trD a j - 1)
-    have e2 : ((trD a j : Nat) : Rat) = ((trD a j - 1 : Nat) : Rat) + 1 := by
-      rw [show trD a j = (trD a j - 1) + 1 by omega]; push_cast; grind
-    grind
+    exact_mod_cast (Nat.mul_pos (by omega) (by omega) : 0 < trD a j)
   have ediv : ab (tr c a j) = ab c / (trD a j : Rat) := by
-    unfold tr
-    rw [Rat.div_def, ab_mul, ab_of_nonneg (Rat.le_of_lt (Rat.inv_pos.mpr hpos)), ← Rat.div_def]
-  rw [ediv]
-  exact half_le hpos (by grind)
+    rw [tr, Rat.div_def, ab_mul, ab_of_nonneg (Rat.le_of_lt (Rat.inv_pos.mpr hpos)), ← Rat.div_def]
+  rw [ediv]; exact half_le hpos (by grind)
 
 /-- The grid of the trigonometric enclosures and their tail. -/
 def trigP : Nat := 96

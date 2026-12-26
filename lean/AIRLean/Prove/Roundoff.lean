@@ -1,4 +1,5 @@
 import AIRLean.Prove.RoundoffDefs
+import AIRLean.Prove.ProofUtil
 
 /-!
 # GCD-free dyadic round-off envelopes (`Prove/Roundoff.lean`, T1-2)
@@ -19,193 +20,54 @@ the type level from both `BoundedEquivTier.bitExact` (exact IEEE-754 / `BitVec` 
 * `boundedError_ne_bitExact`, `boundedError_ne_idealReal`
 -/
 
-
 namespace AIRLean.Prove
 open AIRLean.IR
+open AIRLean.Prove.ProofUtil
 
 /-! ## Rational helper lemmas (pure Lean 4, zero Mathlib) -/
 
-
-private theorem two_rat_ne_zero : (2 : Rat) ≠ 0 := by decide
-
-
-private theorem two_zpow_pos (k : Int) : (0 : Rat) < (2 : Rat) ^ k := by
-  cases k with
-  | ofNat n =>
-    change (0 : Rat) < (2 : Rat) ^ n
-    induction n with
-    | zero => decide
-    | succ m ih =>
-      rw [Rat.pow_succ]
-      have h2 : (0 : Rat) < 2 := by decide
-      exact Rat.mul_pos ih h2
-  | negSucc n =>
-    change (0 : Rat) < ((2 : Rat) ^ (n + 1))⁻¹
-    have hpow : (0 : Rat) < (2 : Rat) ^ (n + 1) := by
-      induction n with
-      | zero => decide
-      | succ m ih =>
-        rw [Rat.pow_succ]
-        have h2 : (0 : Rat) < 2 := by decide
-        exact Rat.mul_pos ih h2
-    exact Rat.inv_pos.mpr hpow
-
-
-private theorem two_zpow_nonneg (k : Int) : (0 : Rat) ≤ (2 : Rat) ^ k :=
-  Rat.le_of_lt (two_zpow_pos k)
-
-
-private theorem two_nat_pow_cast {k : Int} (hk : 0 ≤ k) :
+theorem two_nat_pow_cast {k : Int} (hk : 0 ≤ k) :
     (((2 : Nat) ^ k.toNat : Int) : Rat) = (2 : Rat) ^ k := by
   have hk_eq : (k.toNat : Int) = k := Int.toNat_of_nonneg hk
-  rw [← hk_eq]
-  change ((((2 : Nat) ^ k.toNat : Nat) : Int) : Rat) = (2 : Rat) ^ (k.toNat : Int)
-  have hcast : ((((2 : Nat) ^ k.toNat : Nat) : Int) : Rat) = (((2 : Nat) ^ k.toNat : Nat) : Rat) :=
-    rfl
-  rw [hcast, Rat.natCast_pow]
-  rfl
-
-
-private theorem rat_abs_eq_ite (x : Rat) : x.abs = if 0 ≤ x then x else -x := rfl
-
-
-private theorem rat_abs_neg (x : Rat) : (-x).abs = x.abs := by
-  unfold Rat.abs
-  by_cases h : 0 ≤ x
-  · by_cases h0 : x = 0
-    · subst h0; decide
-    · have hneg : ¬ (0 ≤ -x) := by grind
-      simp [h, hneg]
-  · have hneg : 0 ≤ -x := by grind
-    simp [h, hneg]
-
-
-private theorem rat_abs_le_iff (x b : Rat) : x.abs ≤ b ↔ -b ≤ x ∧ x ≤ b := by
-  unfold Rat.abs
-  split <;> grind
-
-
-private theorem rat_le_abs (x : Rat) : x ≤ x.abs := by
-  unfold Rat.abs
-  split <;> grind
-
-
-private theorem rat_neg_le_abs (x : Rat) : -x ≤ x.abs := by
-  unfold Rat.abs
-  split <;> grind
-
-
-private theorem rat_abs_add_le (x y : Rat) : (x + y).abs ≤ x.abs + y.abs := by
-  rw [rat_abs_le_iff]
-  have hx1 := rat_le_abs x
-  have hx2 := rat_neg_le_abs x
-  have hy1 := rat_le_abs y
-  have hy2 := rat_neg_le_abs y
-  grind
-
-
-private theorem rat_abs_sub_le (x y z : Rat) : (x - z).abs ≤ (x - y).abs + (y - z).abs := by
-  have h : x - z = (x - y) + (y - z) := by grind
-  rw [h]
-  exact rat_abs_add_le (x - y) (y - z)
-
-
-private theorem rat_abs_mul (x y : Rat) : (x * y).abs = x.abs * y.abs := by
-  unfold Rat.abs
-  by_cases hx : 0 ≤ x
-  · by_cases hy : 0 ≤ y
-    · have hxy : 0 ≤ x * y := Rat.mul_nonneg hx hy
-      simp [hx, hy, hxy]
-    · have hny : 0 ≤ -y := by grind
-      have hxy_le : x * y ≤ 0 := by
-        have h := Rat.mul_nonneg hx hny
-        have heq : x * (-y) = -(x * y) := by grind
-        grind
-      by_cases hxy0 : x * y = 0
-      · have : x * (-y) = 0 := by grind
-        simp [hx, hy, hxy0, this]
-      · have hnot : ¬ (0 ≤ x * y) := by grind
-        simp only [hx, hy, hnot, ↓reduceIte]
-        grind
-  · have hnx : 0 ≤ -x := by grind
-    by_cases hy : 0 ≤ y
-    · have hxy_le : x * y ≤ 0 := by
-        have h := Rat.mul_nonneg hnx hy
-        have heq : (-x) * y = -(x * y) := by grind
-        grind
-      by_cases hxy0 : x * y = 0
-      · have : (-x) * y = 0 := by grind
-        simp [hx, hy, hxy0, this]
-      · have hnot : ¬ (0 ≤ x * y) := by grind
-        simp only [hx, hy, hnot, ↓reduceIte]
-        grind
-    · have hny : 0 ≤ -y := by grind
-      have hxy : 0 ≤ x * y := by
-        have h := Rat.mul_nonneg hnx hny
-        have heq : (-x) * (-y) = x * y := by grind
-        grind
-      simp only [hx, hy, hxy, ↓reduceIte]
-      grind
-
-
-private theorem rat_abs_of_nonneg {x : Rat} (h : 0 ≤ x) : x.abs = x := by
-  simp [Rat.abs, h]
-
+  rw [← hk_eq]; change (((2 : Nat) ^ k.toNat : Nat) : Rat) = (2 : Rat) ^ k.toNat
+  rw [Rat.natCast_pow]; rfl
 
 private theorem rat_intCast_natAbs (m : Int) : ((m.natAbs : Int) : Rat) = (m : Rat).abs := by
   unfold Rat.abs
   by_cases hm : 0 ≤ m
-  · have hcast : (0 : Rat) ≤ (m : Rat) := by
-      simpa using (Rat.intCast_le_intCast (a := 0) (b := m)).mpr hm
-    simp only [hcast, ↓reduceIte]
-    have habs : (m.natAbs : Int) = m := Int.natAbs_of_nonneg hm
-    rw [habs]
-  · have hm_lt : m < 0 := by omega
-    have hcast : ¬ ((0 : Rat) ≤ (m : Rat)) := by
-      intro hc
-      have := (Rat.intCast_le_intCast (a := 0) (b := m)).mp (by simpa using hc)
-      omega
-    simp only [hcast, ↓reduceIte]
-    have habs : (m.natAbs : Int) = -m := by omega
-    rw [habs, Rat.intCast_neg]
-
+  · have hcast : (0 : Rat) ≤ (m : Rat) := by simpa using (Rat.intCast_le_intCast (a := 0) (b := m)).mpr hm
+    simp only [hcast, ↓reduceIte, Int.natAbs_of_nonneg hm]
+  · have hcast : ¬ ((0 : Rat) ≤ (m : Rat)) := fun hc => by
+      have := (Rat.intCast_le_intCast (a := 0) (b := m)).mp (by simpa using hc); omega
+    simp only [hcast, ↓reduceIte, show (m.natAbs : Int) = -m by omega, Rat.intCast_neg]
 
 /-! ## GCD-free dyadic rationals (`Dy`) -/
-
 
 namespace Dy
 
 /-! ### IEEE-754 and Apple Silicon FTZ rounding parameters -/
 
-
 /-! ### Exact denotation and soundness proofs for `Dy` -/
-
 
 @[simp] theorem zero_toRat : zero.toRat = 0 := by
   simp [toRat, zero]
 
-
 @[simp] theorem one_toRat : one.toRat = 1 := by
   simp [toRat, one]
-
 
 @[simp] theorem pow2_toRat (k : Int) : (pow2 k).toRat = (2 : Rat) ^ k := by
   simp [toRat, pow2]
 
-
 @[simp] theorem ofInt_toRat (n : Int) : (ofInt n).toRat = (n : Rat) := by
   simp [toRat, ofInt]
-
 
 @[simp] theorem neg_toRat (d : Dy) : d.neg.toRat = -d.toRat := by
   simp only [toRat, neg, Rat.intCast_neg]
   grind
 
-
 theorem abs_toRat (d : Dy) : d.abs.toRat = d.toRat.abs := by
   simp only [toRat, abs]
   rw [rat_abs_mul, rat_abs_of_nonneg (two_zpow_nonneg d.e), rat_intCast_natAbs]
-
 
 theorem nonnegB_sound {a : Dy} (h : a.nonnegB = true) : (0 : Rat) ≤ a.toRat := by
   simp only [nonnegB, decide_eq_true_eq] at h
@@ -213,18 +75,14 @@ theorem nonnegB_sound {a : Dy} (h : a.nonnegB = true) : (0 : Rat) ≤ a.toRat :=
     simpa using (Rat.intCast_le_intCast (a := 0) (b := a.m)).mpr h
   exact Rat.mul_nonneg hm (two_zpow_nonneg a.e)
 
-
 theorem unitRoundoff_nonneg (fk : FKind) : (0 : Rat) ≤ (unitRoundoff fk).toRat := by
   cases fk <;> (unfold unitRoundoff; rw [pow2_toRat]; exact two_zpow_nonneg _)
-
 
 theorem subnormalEta_nonneg (fk : FKind) : (0 : Rat) ≤ (subnormalEta fk).toRat := by
   cases fk <;> (unfold subnormalEta; rw [pow2_toRat]; exact two_zpow_nonneg _)
 
-
 theorem ftzTau_nonneg (fk : FKind) : (0 : Rat) ≤ (ftzTau fk).toRat := by
   cases fk <;> (unfold ftzTau; rw [pow2_toRat]; exact two_zpow_nonneg _)
-
 
 theorem roundEta_nonneg (fk : FKind) (ftz : Bool) : (0 : Rat) ≤ (roundEta fk ftz).toRat := by
   unfold roundEta
@@ -232,14 +90,8 @@ theorem roundEta_nonneg (fk : FKind) (ftz : Bool) : (0 : Rat) ≤ (roundEta fk f
   · exact ftzTau_nonneg fk
   · exact subnormalEta_nonneg fk
 
-
 theorem appleRoundEta_bfloat_eq_ftzTau (ftz : Bool) :
     appleRoundEta .bfloat ftz = ftzTau .bfloat := rfl
-
-
-theorem appleRoundEta_half_eq_subnormalEta (ftz : Bool) :
-    appleRoundEta .half ftz = subnormalEta .half := rfl
-
 
 theorem appleRoundEta_nonneg (fk : FKind) (ftz : Bool) :
     (0 : Rat) ≤ (appleRoundEta fk ftz).toRat := by
@@ -248,16 +100,6 @@ theorem appleRoundEta_nonneg (fk : FKind) (ftz : Bool) :
   · exact ftzTau_nonneg .bfloat
   · exact roundEta_nonneg .float ftz
   · exact roundEta_nonneg .double ftz
-
-
-theorem rneOverflow_half_val : (rneOverflow .half).toRat = 65520 := by
-  simp only [rneOverflow, toRat]
-  have h1 : ((2 : Rat) ^ (4 : Int)) = 16 := by
-    change (2 : Rat) ^ (4 : Nat) = 16
-    grind
-  rw [h1]
-  grind
-
 
 /-- Exactness of GCD-free dyadic multiplication. -/
 theorem mul_toRat (a b : Dy) : (a.mul b).toRat = a.toRat * b.toRat := by
@@ -271,261 +113,75 @@ theorem mul_toRat (a b : Dy) : (a.mul b).toRat = a.toRat * b.toRat := by
   · simp only [toRat, Rat.intCast_mul, Rat.zpow_add two_rat_ne_zero]
     grind
 
+private theorem dy_shift_toRat (m : Int) {e1 e2 : Int} (h : e1 ≤ e2) :
+    ((m * ((2 : Nat) ^ (e2 - e1).toNat : Int) : Int) : Rat) * (2 : Rat) ^ e1 = (m : Rat) * (2 : Rat) ^ e2 := by
+  rw [Rat.intCast_mul, two_nat_pow_cast (by omega), Rat.mul_assoc, ← Rat.zpow_add two_rat_ne_zero,
+    show e2 - e1 + e1 = e2 by omega]
+
+private theorem rat_mul_le_mul_iff_of_pos_right {x y z : Rat} (hz : 0 < z) :
+    x * z ≤ y * z ↔ x ≤ y :=
+  ⟨fun h => by
+      have := Rat.mul_le_mul_of_nonneg_right h (Rat.le_of_lt (Rat.inv_pos.mpr hz))
+      rw [Rat.mul_assoc, Rat.mul_assoc, Rat.mul_inv_cancel z (by grind), Rat.mul_one, Rat.mul_one] at this
+      exact this,
+   fun h => Rat.mul_le_mul_of_nonneg_right h (Rat.le_of_lt hz)⟩
 
 /-- Exactness of GCD-free dyadic addition. -/
 theorem add_toRat (a b : Dy) : (a.add b).toRat = a.toRat + b.toRat := by
   unfold add
   split
-  · rename_i ha
-    have ha0 : a.m = 0 := beq_iff_eq.mp ha
-    simp only [toRat, ha0, Rat.intCast_zero, Rat.zero_mul]
-    grind
+  · rename_i ha; simp only [toRat, beq_iff_eq.mp ha, Rat.intCast_zero, Rat.zero_mul]; grind
   · split
-    · rename_i hb
-      have hb0 : b.m = 0 := beq_iff_eq.mp hb
-      simp only [toRat, hb0, Rat.intCast_zero, Rat.zero_mul]
-      grind
+    · rename_i hb; simp only [toRat, beq_iff_eq.mp hb, Rat.intCast_zero, Rat.zero_mul]; grind
     · split
-      · rename_i hab
-        have hnn : 0 ≤ b.e - a.e := by omega
-        simp only [toRat, Rat.intCast_add, Rat.intCast_mul, two_nat_pow_cast hnn]
-        have hpow : (2 : Rat) ^ (b.e - a.e) * (2 : Rat) ^ a.e = (2 : Rat) ^ b.e := by
-          rw [← Rat.zpow_add two_rat_ne_zero]
-          congr 1; omega
-        calc ((a.m : Rat) + (b.m : Rat) * (2 : Rat) ^ (b.e - a.e)) * (2 : Rat) ^ a.e
-            = (a.m : Rat) * (2 : Rat) ^ a.e +
-              (b.m : Rat) * ((2 : Rat) ^ (b.e - a.e) * (2 : Rat) ^ a.e) := by grind
-          _ = (a.m : Rat) * (2 : Rat) ^ a.e + (b.m : Rat) * (2 : Rat) ^ b.e := by rw [hpow]
-      · rename_i hnot
-        have hnn : 0 ≤ a.e - b.e := by omega
-        simp only [toRat, Rat.intCast_add, Rat.intCast_mul, two_nat_pow_cast hnn]
-        have hpow : (2 : Rat) ^ (a.e - b.e) * (2 : Rat) ^ b.e = (2 : Rat) ^ a.e := by
-          rw [← Rat.zpow_add two_rat_ne_zero]
-          congr 1; omega
-        calc ((a.m : Rat) * (2 : Rat) ^ (a.e - b.e) + (b.m : Rat)) * (2 : Rat) ^ b.e
-            = (a.m : Rat) * ((2 : Rat) ^ (a.e - b.e) * (2 : Rat) ^ b.e) +
-              (b.m : Rat) * (2 : Rat) ^ b.e := by grind
-          _ = (a.m : Rat) * (2 : Rat) ^ a.e + (b.m : Rat) * (2 : Rat) ^ b.e := by rw [hpow]
-
+      · rename_i hab; simp only [toRat, Rat.intCast_add, Rat.add_mul, dy_shift_toRat b.m hab]
+      · rename_i hnot; simp only [toRat, Rat.intCast_add, Rat.add_mul, dy_shift_toRat a.m (by omega : b.e ≤ a.e)]
 
 /-- Exactness of GCD-free dyadic subtraction. -/
 theorem sub_toRat (a b : Dy) : (a.sub b).toRat = a.toRat - b.toRat := by
-  simp only [sub, add_toRat, neg_toRat]
-  grind
+  simp only [sub, add_toRat, neg_toRat]; grind
 
+private theorem leB_iff (a b : Dy) : a.leB b = true ↔ a.toRat ≤ b.toRat := by
+  unfold leB
+  split
+  · rename_i ha
+    simp only [decide_eq_true_eq, toRat, beq_iff_eq.mp ha, Rat.intCast_zero, Rat.zero_mul]
+    rw [← Rat.zero_mul ((2 : Rat) ^ b.e), rat_mul_le_mul_iff_of_pos_right (two_zpow_pos b.e)]
+    simpa using (Rat.intCast_le_intCast (a := 0) (b := b.m)).symm
+  · split
+    · rename_i hb
+      simp only [decide_eq_true_eq, toRat, beq_iff_eq.mp hb, Rat.intCast_zero, Rat.zero_mul]
+      rw [← Rat.zero_mul ((2 : Rat) ^ a.e), rat_mul_le_mul_iff_of_pos_right (two_zpow_pos a.e)]
+      simpa using (Rat.intCast_le_intCast (a := a.m) (b := 0)).symm
+    · split
+      · rename_i hab
+        simp only [decide_eq_true_eq, toRat]
+        rw [← dy_shift_toRat b.m hab, rat_mul_le_mul_iff_of_pos_right (two_zpow_pos a.e)]
+        exact Rat.intCast_le_intCast.symm
+      · rename_i hnot
+        simp only [decide_eq_true_eq, toRat]
+        rw [← dy_shift_toRat a.m (by omega : b.e ≤ a.e), rat_mul_le_mul_iff_of_pos_right (two_zpow_pos b.e)]
+        exact Rat.intCast_le_intCast.symm
 
 /-- Soundness of GCD-free dyadic `≤` comparison. -/
-theorem leB_sound {a b : Dy} (h : a.leB b = true) : a.toRat ≤ b.toRat := by
-  unfold leB at h
-  split at h
-  · rename_i ha
-    have ha0 : a.m = 0 := beq_iff_eq.mp ha
-    simp only [decide_eq_true_eq] at h
-    have hb0 : (0 : Rat) ≤ (b.m : Rat) := by
-      simpa using (Rat.intCast_le_intCast (a := 0) (b := b.m)).mpr h
-    simp only [toRat, ha0, Rat.intCast_zero, Rat.zero_mul]
-    exact Rat.mul_nonneg hb0 (two_zpow_nonneg b.e)
-  · split at h
-    · rename_i hb
-      have hb0 : b.m = 0 := beq_iff_eq.mp hb
-      simp only [decide_eq_true_eq] at h
-      have ha0 : (a.m : Rat) ≤ (0 : Rat) := by
-        simpa using (Rat.intCast_le_intCast (a := a.m) (b := 0)).mpr h
-      simp only [toRat, hb0, Rat.intCast_zero, Rat.zero_mul]
-      have hmul := Rat.mul_le_mul_of_nonneg_right ha0 (two_zpow_nonneg a.e)
-      simpa using hmul
-    · split at h
-      · rename_i hab
-        simp only [decide_eq_true_eq] at h
-        have hnn : 0 ≤ b.e - a.e := by omega
-        have hR : (a.m : Rat) ≤ (b.m : Rat) * (2 : Rat) ^ (b.e - a.e) := by
-          have hc := (Rat.intCast_le_intCast).mpr h
-          rw [Rat.intCast_mul, two_nat_pow_cast hnn] at hc
-          exact hc
-        have hmul := Rat.mul_le_mul_of_nonneg_right hR (two_zpow_nonneg a.e)
-        have hpow : (2 : Rat) ^ (b.e - a.e) * (2 : Rat) ^ a.e = (2 : Rat) ^ b.e := by
-          rw [← Rat.zpow_add two_rat_ne_zero]; congr 1; omega
-        simp only [toRat]
-        calc (a.m : Rat) * (2 : Rat) ^ a.e
-            ≤ (b.m : Rat) * (2 : Rat) ^ (b.e - a.e) * (2 : Rat) ^ a.e := hmul
-          _ = (b.m : Rat) * ((2 : Rat) ^ (b.e - a.e) * (2 : Rat) ^ a.e) := by grind
-          _ = (b.m : Rat) * (2 : Rat) ^ b.e := by rw [hpow]
-      · rename_i hnot
-        simp only [decide_eq_true_eq] at h
-        have hnn : 0 ≤ a.e - b.e := by omega
-        have hR : (a.m : Rat) * (2 : Rat) ^ (a.e - b.e) ≤ (b.m : Rat) := by
-          have hc := (Rat.intCast_le_intCast).mpr h
-          rw [Rat.intCast_mul, two_nat_pow_cast hnn] at hc
-          exact hc
-        have hmul := Rat.mul_le_mul_of_nonneg_right hR (two_zpow_nonneg b.e)
-        have hpow : (2 : Rat) ^ (a.e - b.e) * (2 : Rat) ^ b.e = (2 : Rat) ^ a.e := by
-          rw [← Rat.zpow_add two_rat_ne_zero]; congr 1; omega
-        simp only [toRat]
-        calc (a.m : Rat) * (2 : Rat) ^ a.e
-            = (a.m : Rat) * ((2 : Rat) ^ (a.e - b.e) * (2 : Rat) ^ b.e) := by rw [hpow]
-          _ = (a.m : Rat) * (2 : Rat) ^ (a.e - b.e) * (2 : Rat) ^ b.e := by grind
-          _ ≤ (b.m : Rat) * (2 : Rat) ^ b.e := hmul
-
+theorem leB_sound {a b : Dy} (h : a.leB b = true) : a.toRat ≤ b.toRat :=
+  (leB_iff a b).mp h
 
 /-- Soundness of the negative branch of `leB`: `a.leB b = false → b.toRat ≤ a.toRat`. -/
 theorem leB_false_sound {a b : Dy} (h : a.leB b = false) : b.toRat ≤ a.toRat := by
-  unfold leB at h
-  split at h
-  · rename_i ha
-    have ha0 : a.m = 0 := beq_iff_eq.mp ha
-    simp only [decide_eq_false_iff_not] at h
-    have hb0 : (b.m : Rat) ≤ (0 : Rat) := by
-      have : b.m ≤ 0 := by omega
-      simpa using (Rat.intCast_le_intCast (a := b.m) (b := 0)).mpr this
-    simp only [toRat, ha0, Rat.intCast_zero, Rat.zero_mul]
-    have hmul := Rat.mul_le_mul_of_nonneg_right hb0 (two_zpow_nonneg b.e)
-    simpa using hmul
-  · split at h
-    · rename_i hb
-      have hb0 : b.m = 0 := beq_iff_eq.mp hb
-      simp only [decide_eq_false_iff_not] at h
-      have ha0 : (0 : Rat) ≤ (a.m : Rat) := by
-        have : 0 ≤ a.m := by omega
-        simpa using (Rat.intCast_le_intCast (a := 0) (b := a.m)).mpr this
-      simp only [toRat, hb0, Rat.intCast_zero, Rat.zero_mul]
-      exact Rat.mul_nonneg ha0 (two_zpow_nonneg a.e)
-    · split at h
-      · rename_i hab
-        simp only [decide_eq_false_iff_not] at h
-        have hle : b.m * ((2 : Nat) ^ (b.e - a.e).toNat : Int) ≤ a.m := by omega
-        have hnn : 0 ≤ b.e - a.e := by omega
-        have hR : (b.m : Rat) * (2 : Rat) ^ (b.e - a.e) ≤ (a.m : Rat) := by
-          have hc := (Rat.intCast_le_intCast).mpr hle
-          rw [Rat.intCast_mul, two_nat_pow_cast hnn] at hc
-          exact hc
-        have hmul := Rat.mul_le_mul_of_nonneg_right hR (two_zpow_nonneg a.e)
-        have hpow : (2 : Rat) ^ (b.e - a.e) * (2 : Rat) ^ a.e = (2 : Rat) ^ b.e := by
-          rw [← Rat.zpow_add two_rat_ne_zero]; congr 1; omega
-        simp only [toRat]
-        calc (b.m : Rat) * (2 : Rat) ^ b.e
-            = (b.m : Rat) * ((2 : Rat) ^ (b.e - a.e) * (2 : Rat) ^ a.e) := by rw [hpow]
-          _ = (b.m : Rat) * (2 : Rat) ^ (b.e - a.e) * (2 : Rat) ^ a.e := by grind
-          _ ≤ (a.m : Rat) * (2 : Rat) ^ a.e := hmul
-      · rename_i hnot
-        simp only [decide_eq_false_iff_not] at h
-        have hle : b.m ≤ a.m * ((2 : Nat) ^ (a.e - b.e).toNat : Int) := by omega
-        have hnn : 0 ≤ a.e - b.e := by omega
-        have hR : (b.m : Rat) ≤ (a.m : Rat) * (2 : Rat) ^ (a.e - b.e) := by
-          have hc := (Rat.intCast_le_intCast).mpr hle
-          rw [Rat.intCast_mul, two_nat_pow_cast hnn] at hc
-          exact hc
-        have hmul := Rat.mul_le_mul_of_nonneg_right hR (two_zpow_nonneg b.e)
-        have hpow : (2 : Rat) ^ (a.e - b.e) * (2 : Rat) ^ b.e = (2 : Rat) ^ a.e := by
-          rw [← Rat.zpow_add two_rat_ne_zero]; congr 1; omega
-        simp only [toRat]
-        calc (b.m : Rat) * (2 : Rat) ^ b.e
-            ≤ (a.m : Rat) * (2 : Rat) ^ (a.e - b.e) * (2 : Rat) ^ b.e := hmul
-          _ = (a.m : Rat) * ((2 : Rat) ^ (a.e - b.e) * (2 : Rat) ^ b.e) := by grind
-          _ = (a.m : Rat) * (2 : Rat) ^ a.e := by rw [hpow]
-
-
-private theorem rat_mul_lt_mul_of_pos_right {x y z : Rat} (hxy : x < y) (hz : 0 < z) :
-    x * z < y * z := by
-  have hdiff : 0 < y - x := by grind
-  have hpos : 0 < (y - x) * z := Rat.mul_pos hdiff hz
+  have hnot : ¬ a.toRat ≤ b.toRat := fun hle => by rw [(leB_iff a b).mpr hle] at h; cases h
   grind
-
 
 /-- Soundness of GCD-free dyadic strict `<` comparison: `a.ltB b = true → a.toRat < b.toRat`. -/
 theorem ltB_sound {a b : Dy} (h : a.ltB b = true) : a.toRat < b.toRat := by
-  unfold ltB at h
-  have hf : b.leB a = false := by
-    cases hb : b.leB a <;> simp [hb] at h ⊢
-  unfold leB at hf
-  split at hf
-  · rename_i hb
-    have hb0 : b.m = 0 := beq_iff_eq.mp hb
-    simp only [decide_eq_false_iff_not] at hf
-    have ha_lt : a.m < 0 := by omega
-    have haR : (a.m : Rat) < 0 := by
-      have hc := (Rat.intCast_lt_intCast (a := a.m) (b := 0)).mpr ha_lt
-      simpa using hc
-    simp only [toRat, hb0, Rat.intCast_zero, Rat.zero_mul]
-    have hmul := rat_mul_lt_mul_of_pos_right haR (two_zpow_pos a.e)
-    simpa using hmul
-  · split at hf
-    · rename_i ha
-      have ha0 : a.m = 0 := beq_iff_eq.mp ha
-      simp only [decide_eq_false_iff_not] at hf
-      have hb_gt : 0 < b.m := by omega
-      have hbR : (0 : Rat) < (b.m : Rat) := by
-        have hc := (Rat.intCast_lt_intCast (a := 0) (b := b.m)).mpr hb_gt
-        simpa using hc
-      simp only [toRat, ha0, Rat.intCast_zero, Rat.zero_mul]
-      exact Rat.mul_pos hbR (two_zpow_pos b.e)
-    · split at hf
-      · rename_i hba
-        simp only [decide_eq_false_iff_not] at hf
-        have hlt : a.m * ((2 : Nat) ^ (a.e - b.e).toNat : Int) < b.m := by omega
-        have hnn : 0 ≤ a.e - b.e := by omega
-        have hR : (a.m : Rat) * (2 : Rat) ^ (a.e - b.e) < (b.m : Rat) := by
-          have hc := (Rat.intCast_lt_intCast).mpr hlt
-          rw [Rat.intCast_mul, two_nat_pow_cast hnn] at hc
-          exact hc
-        have hmul := rat_mul_lt_mul_of_pos_right hR (two_zpow_pos b.e)
-        have hpow : (2 : Rat) ^ (a.e - b.e) * (2 : Rat) ^ b.e = (2 : Rat) ^ a.e := by
-          rw [← Rat.zpow_add two_rat_ne_zero]; congr 1; omega
-        simp only [toRat]
-        calc (a.m : Rat) * (2 : Rat) ^ a.e
-            = (a.m : Rat) * ((2 : Rat) ^ (a.e - b.e) * (2 : Rat) ^ b.e) := by rw [hpow]
-          _ = (a.m : Rat) * (2 : Rat) ^ (a.e - b.e) * (2 : Rat) ^ b.e := by grind
-          _ < (b.m : Rat) * (2 : Rat) ^ b.e := hmul
-      · rename_i hnot
-        simp only [decide_eq_false_iff_not] at hf
-        have hlt : a.m < b.m * ((2 : Nat) ^ (b.e - a.e).toNat : Int) := by omega
-        have hnn : 0 ≤ b.e - a.e := by omega
-        have hR : (a.m : Rat) < (b.m : Rat) * (2 : Rat) ^ (b.e - a.e) := by
-          have hc := (Rat.intCast_lt_intCast).mpr hlt
-          rw [Rat.intCast_mul, two_nat_pow_cast hnn] at hc
-          exact hc
-        have hmul := rat_mul_lt_mul_of_pos_right hR (two_zpow_pos a.e)
-        have hpow : (2 : Rat) ^ (b.e - a.e) * (2 : Rat) ^ a.e = (2 : Rat) ^ b.e := by
-          rw [← Rat.zpow_add two_rat_ne_zero]; congr 1; omega
-        simp only [toRat]
-        calc (a.m : Rat) * (2 : Rat) ^ a.e
-            < (b.m : Rat) * (2 : Rat) ^ (b.e - a.e) * (2 : Rat) ^ a.e := hmul
-          _ = (b.m : Rat) * ((2 : Rat) ^ (b.e - a.e) * (2 : Rat) ^ a.e) := by grind
-          _ = (b.m : Rat) * (2 : Rat) ^ b.e := by rw [hpow]
-
+  have hnot : ¬ b.toRat ≤ a.toRat := fun hle => by
+    unfold ltB at h; rw [(leB_iff b a).mpr hle] at h; cases h
+  grind
 
 theorem maxFinite_lt_rneOverflow (fk : FKind) :
     (maxFinite fk).toRat < (rneOverflow fk).toRat := by
   apply ltB_sound
   cases fk <;> decide
-
-
-theorem pow2_emax_lt_rneOverflow (fk : FKind) :
-    (pow2 (emaxBits fk : Int)).toRat < (rneOverflow fk).toRat := by
-  apply ltB_sound
-  cases fk <;> decide
-
-
-/-- Soundness of `intToFloatCanOverflow`: when `intToFloatCanOverflow bits fk = false`, every
-unsigned integer `n < 2^bits` is strictly below `rneOverflow fk` and therefore cannot overflow
-to `±∞` under IEEE-754 RNE. -/
-theorem intToFloatCanOverflow_false_no_overflow {bits : Nat} {fk : FKind} {n : Nat}
-    (hno : intToFloatCanOverflow bits fk = false) (hn : n < 2 ^ bits) :
-    (n : Rat) < (rneOverflow fk).toRat := by
-  unfold intToFloatCanOverflow at hno
-  simp only [decide_eq_false_iff_not, Nat.not_lt] at hno
-  have hpow_le : 2 ^ bits ≤ 2 ^ emaxBits fk := Nat.pow_le_pow_right (by omega) hno
-  have hn_lt : n < 2 ^ emaxBits fk := Nat.lt_of_lt_of_le hn hpow_le
-  have hrat_lt : (n : Rat) < ((2 ^ emaxBits fk : Nat) : Rat) := by
-    have h1 : (n : Int) < ((2 ^ emaxBits fk : Nat) : Int) := by omega
-    have h2 := (Rat.intCast_lt_intCast).mpr h1
-    simpa only [Rat.intCast_natCast] using h2
-  have hpow_eq : ((2 ^ emaxBits fk : Nat) : Rat) = (pow2 (emaxBits fk : Int)).toRat := by
-    rw [pow2_toRat, Rat.natCast_pow]
-    rfl
-  rw [hpow_eq] at hrat_lt
-  have hlt2 := pow2_emax_lt_rneOverflow fk
-  grind
-
 
 theorem max_ge_left (a b : Dy) : a.toRat ≤ (a.max b).toRat := by
   unfold max
@@ -533,13 +189,11 @@ theorem max_ge_left (a b : Dy) : a.toRat ≤ (a.max b).toRat := by
   · simp
   · simp [leB_sound h]
 
-
 theorem max_ge_right (a b : Dy) : b.toRat ≤ (a.max b).toRat := by
   unfold max
   cases h : a.leB b
   · simp [leB_false_sound h]
   · simp
-
 
 theorem min_le_left (a b : Dy) : (a.min b).toRat ≤ a.toRat := by
   unfold min
@@ -547,13 +201,11 @@ theorem min_le_left (a b : Dy) : (a.min b).toRat ≤ a.toRat := by
   · simp [leB_false_sound h]
   · simp
 
-
 theorem min_le_right (a b : Dy) : (a.min b).toRat ≤ b.toRat := by
   unfold min
   cases h : a.leB b
   · simp
   · simp [leB_sound h]
-
 
 /-- Soundness of upward right-shift: `d.toRat ≤ (d.shiftRightRoundUp k).toRat`. -/
 theorem shiftRightRoundUp_sound (d : Dy) (k : Nat) :
@@ -563,52 +215,40 @@ theorem shiftRightRoundUp_sound (d : Dy) (k : Nat) :
   · exact Rat.le_refl
   · dsimp only
     let s : Int := ((2 : Nat) ^ k : Int)
-    have hs_pos : 0 < s := by
-      have : 0 < (2 : Nat) ^ k := Nat.two_pow_pos k
-      omega
+    have hs_pos : 0 < s := by have := Nat.two_pow_pos k; omega
     have hdiv : s * d.m.ediv s + d.m.emod s = d.m := Int.mul_ediv_add_emod d.m s
-    have hrem_nn : 0 ≤ d.m.emod s := Int.emod_nonneg d.m (by omega)
     have hrem_lt : d.m.emod s < s := Int.emod_lt_of_pos d.m hs_pos
     have hceil : d.m ≤ (if (d.m.emod s == 0) = true then d.m.ediv s else d.m.ediv s + 1) * s := by
       split
-      · rename_i hr0
-        have hr : d.m.emod s = 0 := beq_iff_eq.mp hr0
-        have : d.m = d.m.ediv s * s := by
-          have := hdiv
-          rw [hr, Int.add_zero, Int.mul_comm] at this
-          exact this.symm
+      · rename_i hr0; rw [beq_iff_eq.mp hr0, Int.add_zero, Int.mul_comm] at hdiv; omega
+      · have : (d.m.ediv s + 1) * s = s * d.m.ediv s + s := by grind
         omega
-      · have h1 : (d.m.ediv s + 1) * s = s * d.m.ediv s + s := by grind
-        omega
-    have hR : (d.m : Rat) ≤
-        ((if (d.m.emod s == 0) = true then d.m.ediv s else d.m.ediv s + 1 : Int) : Rat) *
-          (s : Rat) := by
-      have hc := (Rat.intCast_le_intCast).mpr hceil
-      rw [Rat.intCast_mul] at hc
-      exact hc
-    have hs_rat : (s : Rat) = (2 : Rat) ^ (k : Int) := by
-      have hnn : (0 : Int) ≤ (k : Int) := Int.natCast_nonneg k
-      have htn : (k : Int).toNat = k := Int.toNat_natCast k
-      have := two_nat_pow_cast hnn
-      simpa [s, htn] using this
-    rw [hs_rat] at hR
-    have hmul := Rat.mul_le_mul_of_nonneg_right hR (two_zpow_nonneg d.e)
-    have hpow : (2 : Rat) ^ (k : Int) * (2 : Rat) ^ d.e = (2 : Rat) ^ (d.e + (k : Int)) := by
-      rw [← Rat.zpow_add two_rat_ne_zero]; congr 1; omega
     simp only [toRat]
-    calc (d.m : Rat) * (2 : Rat) ^ d.e
-        ≤ ((if (d.m.emod s == 0) = true then d.m.ediv s else d.m.ediv s + 1 : Int) : Rat) *
-            (2 : Rat) ^ (k : Int) * (2 : Rat) ^ d.e := hmul
-      _ = ((if (d.m.emod s == 0) = true then d.m.ediv s else d.m.ediv s + 1 : Int) : Rat) *
-            ((2 : Rat) ^ (k : Int) * (2 : Rat) ^ d.e) := by grind
-      _ = ((if (d.m.emod s == 0) = true then d.m.ediv s else d.m.ediv s + 1 : Int) : Rat) *
-            (2 : Rat) ^ (d.e + (k : Int)) := by rw [hpow]
+    rw [← dy_shift_toRat _ (by omega : d.e ≤ d.e + k),
+      show (d.e + (k : Int) - d.e).toNat = k by omega]
+    exact Rat.mul_le_mul_of_nonneg_right (Rat.intCast_le_intCast.mpr hceil) (two_zpow_nonneg d.e)
 
+theorem le_min {x : Rat} {a b : Dy} (ha : x ≤ a.toRat) (hb : x ≤ b.toRat) :
+    x ≤ (a.min b).toRat := by unfold min; split <;> assumption
+
+theorem min_nonneg {a b : Dy} (ha : 0 ≤ a.toRat) (hb : 0 ≤ b.toRat) :
+    0 ≤ (a.min b).toRat := le_min ha hb
+
+theorem pos_of_nonneg_of_m_ne {d : Dy} (hnn : 0 ≤ d.toRat) (hne : d.m ≠ 0) :
+    0 < d.toRat := by
+  have hm_nn : 0 ≤ d.m := by
+    by_cases h : 0 ≤ d.m
+    · exact h
+    · have hmR : (d.m : Rat) < 0 := by simpa using (Rat.intCast_lt_intCast (a := d.m) (b := 0)).mpr (by omega)
+      have := Rat.mul_pos (show 0 < -(d.m : Rat) by grind) (two_zpow_pos d.e)
+      simp only [toRat] at hnn; grind
+  have hm_pos : (0 : Rat) < (d.m : Rat) := by
+    simpa using (Rat.intCast_lt_intCast (a := 0) (b := d.m)).mpr (by omega)
+  exact Rat.mul_pos hm_pos (two_zpow_pos d.e)
 
 end Dy
 
 /-! ## Inductive affine round-off envelope (`DyEst`) -/
-
 
 namespace DyEst
 
@@ -620,12 +260,6 @@ def Holds (e : DyEst) (impl exact : Rat) : Prop :=
   0 ≤ e.absErr.toRat ∧
   0 ≤ e.relErr.toRat ∧
   (impl - exact).abs ≤ e.absErr.toRat + e.relErr.toRat * exact.abs
-
-
-/-- Existential form: `impl` is within `e` of some exact value in `[e.lo, e.hi]`. -/
-def Satisfies (e : DyEst) (impl : Rat) : Prop :=
-  ∃ exact : Rat, e.Holds impl exact
-
 
 theorem abs_le_maxAbs {e : DyEst} {exact : Rat}
     (hlo : e.lo.toRat ≤ exact) (hhi : exact ≤ e.hi.toRat) :
@@ -640,32 +274,26 @@ theorem abs_le_maxAbs {e : DyEst} {exact : Rat}
   unfold Rat.abs
   split <;> grind
 
-
 theorem maxAbs_nonneg (e : DyEst) : (0 : Rat) ≤ e.maxAbs.toRat := by
   unfold maxAbs
   have h1 : (0 : Rat) ≤ e.lo.abs.toRat := by
     rw [Dy.abs_toRat]; exact Rat.abs_nonneg
   exact Rat.le_trans h1 (Dy.max_ge_left _ _)
 
-
 /-! ### Propagation combinators -/
 
-
 /-! ### Soundness theorems for `DyEst` -/
-
 
 theorem const_sound (c : Dy) : (const c).Holds c.toRat c.toRat := by
   refine ⟨Rat.le_refl, Rat.le_refl, by simp [const], by simp [const], ?_⟩
   simp only [const, Dy.zero_toRat, Rat.abs]
   grind
 
-
 theorem var_sound {lo hi : Dy} {x : Rat} (hlo : lo.toRat ≤ x) (hhi : x ≤ hi.toRat) :
     (var lo hi).Holds x x := by
   refine ⟨hlo, hhi, by simp [var], by simp [var], ?_⟩
   simp only [var, Dy.zero_toRat, Rat.abs]
   grind
-
 
 theorem neg_sound {a : DyEst} {impl exact : Rat} (ha : a.Holds impl exact) :
     a.neg.Holds (-impl) (-exact) := by
@@ -678,7 +306,6 @@ theorem neg_sound {a : DyEst} {impl exact : Rat} (ha : a.Holds impl exact) :
       rw [this, rat_abs_neg]
     rw [h1, rat_abs_neg]
     exact herr
-
 
 /-- **Soundness of `DyEst.add`**: adding two sound envelopes yields a sound envelope for
 `(impl₁ + impl₂, exact₁ + exact₂)`. -/
@@ -742,7 +369,6 @@ theorem add_sound {a b : DyEst} {impl1 exact1 impl2 exact2 : Rat}
     simp only [Dy.add_toRat, Dy.mul_toRat, Dy.zero_toRat]
     grind
 
-
 /-- Soundness of `DyEst.sub`. -/
 theorem sub_sound {a b : DyEst} {impl1 exact1 impl2 exact2 : Rat}
     (ha : a.Holds impl1 exact1) (hb : b.Holds impl2 exact2) :
@@ -752,6 +378,17 @@ theorem sub_sound {a b : DyEst} {impl1 exact1 impl2 exact2 : Rat}
   have h2 : exact1 + -exact2 = exact1 - exact2 := by grind
   simpa [sub, h1, h2] using h
 
+private theorem mul_mem_interval {u v1 v2 v lo hi : Rat}
+    (hv1 : v1 ≤ v) (hv2 : v ≤ v2)
+    (hl1 : lo ≤ u * v1) (hl2 : lo ≤ u * v2) (hh1 : u * v1 ≤ hi) (hh2 : u * v2 ≤ hi) :
+    lo ≤ u * v ∧ u * v ≤ hi := by
+  by_cases hu : 0 ≤ u
+  · exact ⟨Rat.le_trans hl1 (Rat.mul_le_mul_of_nonneg_left hv1 hu),
+      Rat.le_trans (Rat.mul_le_mul_of_nonneg_left hv2 hu) hh2⟩
+  · have hnu : 0 ≤ -u := by grind
+    have h1 := Rat.mul_le_mul_of_nonneg_left hv1 hnu
+    have h2 := Rat.mul_le_mul_of_nonneg_left hv2 hnu
+    exact ⟨Rat.le_trans hl2 (by grind), Rat.le_trans (by grind) hh1⟩
 
 private theorem interval_mul_bounds {a1 a2 b1 b2 x y : Rat}
     (hx1 : a1 ≤ x) (hx2 : x ≤ a2) (hy1 : b1 ≤ y) (hy2 : y ≤ b2)
@@ -759,32 +396,11 @@ private theorem interval_mul_bounds {a1 a2 b1 b2 x y : Rat}
     (hlo1 : lo ≤ a1 * b1) (hlo2 : lo ≤ a1 * b2) (hlo3 : lo ≤ a2 * b1) (hlo4 : lo ≤ a2 * b2)
     (hhi1 : a1 * b1 ≤ hi) (hhi2 : a1 * b2 ≤ hi) (hhi3 : a2 * b1 ≤ hi) (hhi4 : a2 * b2 ≤ hi) :
     lo ≤ x * y ∧ x * y ≤ hi := by
-  have hstep : ∀ (u : Rat), (lo ≤ u * b1 ∧ lo ≤ u * b2 ∧ u * b1 ≤ hi ∧ u * b2 ≤ hi) →
-      lo ≤ u * y ∧ u * y ≤ hi := by
-    intro u ⟨hl1, hl2, hh1, hh2⟩
-    by_cases hu : 0 ≤ u
-    · have h1 := Rat.mul_le_mul_of_nonneg_left hy1 hu
-      have h2 := Rat.mul_le_mul_of_nonneg_left hy2 hu
-      exact ⟨Rat.le_trans hl1 h1, Rat.le_trans h2 hh2⟩
-    · have hnu : 0 ≤ -u := by grind
-      have h1 := Rat.mul_le_mul_of_nonneg_left hy1 hnu
-      have h2 := Rat.mul_le_mul_of_nonneg_left hy2 hnu
-      have h1' : u * y ≤ u * b1 := by grind
-      have h2' : u * b2 ≤ u * y := by grind
-      exact ⟨Rat.le_trans hl2 h2', Rat.le_trans h1' hh1⟩
-  have ha1 := hstep a1 ⟨hlo1, hlo2, hhi1, hhi2⟩
-  have ha2 := hstep a2 ⟨hlo3, hlo4, hhi3, hhi4⟩
-  by_cases hy : 0 ≤ y
-  · have h1 := Rat.mul_le_mul_of_nonneg_right hx1 hy
-    have h2 := Rat.mul_le_mul_of_nonneg_right hx2 hy
-    exact ⟨Rat.le_trans ha1.1 h1, Rat.le_trans h2 ha2.2⟩
-  · have hny : 0 ≤ -y := by grind
-    have h1 := Rat.mul_le_mul_of_nonneg_right hx1 hny
-    have h2 := Rat.mul_le_mul_of_nonneg_right hx2 hny
-    have h1' : x * y ≤ a1 * y := by grind
-    have h2' : a2 * y ≤ x * y := by grind
-    exact ⟨Rat.le_trans ha2.1 h2', Rat.le_trans h1' ha1.2⟩
-
+  have ha1 := mul_mem_interval hy1 hy2 hlo1 hlo2 hhi1 hhi2
+  have ha2 := mul_mem_interval hy1 hy2 hlo3 hlo4 hhi3 hhi4
+  simpa [Rat.mul_comm] using mul_mem_interval hx1 hx2
+    (by rw [Rat.mul_comm]; exact ha1.1) (by rw [Rat.mul_comm]; exact ha2.1)
+    (by rw [Rat.mul_comm]; exact ha1.2) (by rw [Rat.mul_comm]; exact ha2.2)
 
 /-- **Soundness of `DyEst.mul`**: multiplying two sound envelopes yields a sound envelope for
 `(impl₁ * impl₂, exact₁ * exact₂)`. -/
@@ -793,37 +409,17 @@ theorem mul_sound {a b : DyEst} {impl1 exact1 impl2 exact2 : Rat}
     (a.mul b).Holds (impl1 * impl2) (exact1 * exact2) := by
   rcases ha with ⟨haLo, haHi, haAbs, haRel, haErr⟩
   rcases hb with ⟨hbLo, hbHi, hbAbs, hbRel, hbErr⟩
-  let p1 := a.lo.mul b.lo
-  let p2 := a.lo.mul b.hi
-  let p3 := a.hi.mul b.lo
-  let p4 := a.hi.mul b.hi
-  let lo := (p1.min p2).min (p3.min p4)
-  let hi := (p1.max p2).max (p3.max p4)
-  have hlo1 : lo.toRat ≤ a.lo.toRat * b.lo.toRat := by
-    rw [← Dy.mul_toRat]
-    exact Rat.le_trans (Dy.min_le_left _ _) (Dy.min_le_left _ _)
-  have hlo2 : lo.toRat ≤ a.lo.toRat * b.hi.toRat := by
-    rw [← Dy.mul_toRat]
-    exact Rat.le_trans (Dy.min_le_left _ _) (Dy.min_le_right _ _)
-  have hlo3 : lo.toRat ≤ a.hi.toRat * b.lo.toRat := by
-    rw [← Dy.mul_toRat]
-    exact Rat.le_trans (Dy.min_le_right _ _) (Dy.min_le_left _ _)
-  have hlo4 : lo.toRat ≤ a.hi.toRat * b.hi.toRat := by
-    rw [← Dy.mul_toRat]
-    exact Rat.le_trans (Dy.min_le_right _ _) (Dy.min_le_right _ _)
-  have hhi1 : a.lo.toRat * b.lo.toRat ≤ hi.toRat := by
-    rw [← Dy.mul_toRat]
-    exact Rat.le_trans (Dy.max_ge_left _ _) (Dy.max_ge_left _ _)
-  have hhi2 : a.lo.toRat * b.hi.toRat ≤ hi.toRat := by
-    rw [← Dy.mul_toRat]
-    exact Rat.le_trans (Dy.max_ge_right _ _) (Dy.max_ge_left _ _)
-  have hhi3 : a.hi.toRat * b.lo.toRat ≤ hi.toRat := by
-    rw [← Dy.mul_toRat]
-    exact Rat.le_trans (Dy.max_ge_left _ _) (Dy.max_ge_right _ _)
-  have hhi4 : a.hi.toRat * b.hi.toRat ≤ hi.toRat := by
-    rw [← Dy.mul_toRat]
-    exact Rat.le_trans (Dy.max_ge_right _ _) (Dy.max_ge_right _ _)
-  have hbounds := interval_mul_bounds haLo haHi hbLo hbHi hlo1 hlo2 hlo3 hlo4 hhi1 hhi2 hhi3 hhi4
+  let p1 := a.lo.mul b.lo; let p2 := a.lo.mul b.hi; let p3 := a.hi.mul b.lo; let p4 := a.hi.mul b.hi
+  let lo := (p1.min p2).min (p3.min p4); let hi := (p1.max p2).max (p3.max p4)
+  have hbounds := interval_mul_bounds haLo haHi hbLo hbHi (lo := lo.toRat) (hi := hi.toRat)
+    (by rw [← Dy.mul_toRat]; exact Rat.le_trans (Dy.min_le_left _ _) (Dy.min_le_left _ _))
+    (by rw [← Dy.mul_toRat]; exact Rat.le_trans (Dy.min_le_left _ _) (Dy.min_le_right _ _))
+    (by rw [← Dy.mul_toRat]; exact Rat.le_trans (Dy.min_le_right _ _) (Dy.min_le_left _ _))
+    (by rw [← Dy.mul_toRat]; exact Rat.le_trans (Dy.min_le_right _ _) (Dy.min_le_right _ _))
+    (by rw [← Dy.mul_toRat]; exact Rat.le_trans (Dy.max_ge_left _ _) (Dy.max_ge_left _ _))
+    (by rw [← Dy.mul_toRat]; exact Rat.le_trans (Dy.max_ge_right _ _) (Dy.max_ge_left _ _))
+    (by rw [← Dy.mul_toRat]; exact Rat.le_trans (Dy.max_ge_left _ _) (Dy.max_ge_right _ _))
+    (by rw [← Dy.mul_toRat]; exact Rat.le_trans (Dy.max_ge_right _ _) (Dy.max_ge_right _ _))
   let d1 := impl1 - exact1
   let d2 := impl2 - exact2
   have hdecomp : impl1 * impl2 - exact1 * exact2 = d1 * exact2 + exact1 * d2 + d1 * d2 := by
@@ -876,13 +472,11 @@ theorem mul_sound {a b : DyEst} {impl1 exact1 impl2 exact2 : Rat}
   rw [hdecomp]
   grind
 
-
 /-- Soundness of unrounded `DyEst.fma`. -/
 theorem fma_sound {a b c : DyEst} {implA exactA implB exactB implC exactC : Rat}
     (ha : a.Holds implA exactA) (hb : b.Holds implB exactB) (hc : c.Holds implC exactC) :
     (fma a b c).Holds (implA * implB + implC) (exactA * exactB + exactC) :=
   add_sound (mul_sound ha hb) hc
-
 
 /-- **Soundness of `DyEst.round`**: any rounding step satisfying the standard/FTZ model
 `|impl' - impl| ≤ u * |impl| + eta` preserves the `DyEst` envelope. -/
@@ -916,7 +510,6 @@ theorem round_sound {e : DyEst} {u eta : Dy} {impl impl' exact : Rat}
   simp only [round, Dy.add_toRat, Dy.mul_toRat, Dy.one_toRat]
   grind
 
-
 /-- Soundness of upward mantissa compression (`compressErr`). -/
 theorem compressErr_sound {e : DyEst} {impl exact : Rat} (k : Nat)
     (he : e.Holds impl exact) : (e.compressErr k).Holds impl exact := by
@@ -927,7 +520,6 @@ theorem compressErr_sound {e : DyEst} {impl exact : Rat} (k : Nat)
   have hm := Rat.mul_le_mul_of_nonneg_right hR (Rat.abs_nonneg (x := exact))
   simp only [compressErr]
   grind
-
 
 /-- **Soundness of `DyEst.withinTolB`**: when `withinTolB e atol rtol = true`, every `(impl, exact)`
 witnessed by `e.Holds` satisfies the allclose bound `|impl - exact| ≤ atol + rtol * |exact|`. -/
@@ -957,9 +549,7 @@ theorem withinTolB_sound {e : DyEst} {atol rtol : Dy} {impl exact : Rat}
     have hm2 := Rat.mul_nonneg hRnn' (Rat.abs_nonneg (x := exact))
     grind
 
-
 /-! ### Soundness of overflow gating, Apple `viaF32` FMA, FTZ input flushing, `select`, and Sterbenz -/
-
 
 theorem err_le_totalErr {e : DyEst} {impl exact : Rat} (he : e.Holds impl exact) :
     (impl - exact).abs ≤ e.totalErr.toRat := by
@@ -969,11 +559,9 @@ theorem err_le_totalErr {e : DyEst} {impl exact : Rat} (he : e.Holds impl exact)
   simp only [totalErr, Dy.add_toRat, Dy.mul_toRat]
   grind
 
-
 theorem totalErr_nonneg {e : DyEst} {impl exact : Rat} (he : e.Holds impl exact) :
     (0 : Rat) ≤ e.totalErr.toRat :=
   Rat.le_trans Rat.abs_nonneg (err_le_totalErr he)
-
 
 theorem impl_bounds {e : DyEst} {impl exact : Rat} (he : e.Holds impl exact) :
     e.implLo.toRat ≤ impl ∧ impl ≤ e.implHi.toRat := by
@@ -982,7 +570,6 @@ theorem impl_bounds {e : DyEst} {impl exact : Rat} (he : e.Holds impl exact) :
   rcases he with ⟨hlo, hhi, _, _, _⟩
   simp only [implLo, implHi, Dy.sub_toRat, Dy.add_toRat]
   grind
-
 
 /-- Soundness of `DyEst.implMaxAbs`: `|impl| ≤ e.implMaxAbs.toRat`. -/
 theorem implMaxAbs_sound {e : DyEst} {impl exact : Rat} (he : e.Holds impl exact) :
@@ -998,7 +585,6 @@ theorem implMaxAbs_sound {e : DyEst} {impl exact : Rat} (he : e.Holds impl exact
   simp only [implMaxAbs, Dy.add_toRat, Dy.mul_toRat]
   simp only [totalErr, Dy.add_toRat, Dy.mul_toRat] at herr
   grind
-
 
 /-- **Soundness of `DyEst.roundFmtChecked?`**: when `roundFmtChecked?` succeeds with `some e'`,
 `impl` is strictly below `Dy.rneOverflow fk` (cannot overflow to `±∞`) and every rounded `impl'`
@@ -1020,7 +606,6 @@ theorem roundFmtChecked?_sound {e e' : DyEst} {fk : FKind} {ftz : Bool} {impl ex
     exact round_sound he (Dy.unitRoundoff_nonneg fk) (Dy.appleRoundEta_nonneg fk ftz) hrnd
   · cases hchk
 
-
 /-- Apple Silicon FMA rounding relation:
 * for `.bfloat`: two-step `viaF32` double-rounding (fp32 FTZ then bf16 FTZ);
 * for all other formats: single Apple rounding step. -/
@@ -1033,7 +618,6 @@ def AppleFmaRoundStep (fk : FKind) (ftz : Bool) (impl impl' : Rat) : Prop :=
   | _ =>
     (impl' - impl).abs ≤ (Dy.unitRoundoff fk).toRat * impl.abs + (Dy.appleRoundEta fk ftz).toRat
 
-
 /-- **Soundness of `DyEst.fmaRoundFmt`** (including Apple `.bfloat` `viaF32` double-rounding). -/
 theorem fmaRoundFmt_sound {e : DyEst} {fk : FKind} {ftz : Bool} {impl impl' exact : Rat}
     (he : e.Holds impl exact) (hstep : AppleFmaRoundStep fk ftz impl impl') :
@@ -1041,18 +625,10 @@ theorem fmaRoundFmt_sound {e : DyEst} {fk : FKind} {ftz : Bool} {impl impl' exac
   cases fk with
   | bfloat =>
     rcases hstep with ⟨impl32, h32, hbf⟩
-    have he32 : (e.roundFmt .float true).Holds impl32 exact :=
-      round_sound he (Dy.unitRoundoff_nonneg .float) (Dy.roundEta_nonneg .float true) (by
-        simpa [Dy.roundEta] using h32)
-    exact round_sound he32 (Dy.unitRoundoff_nonneg .bfloat) (Dy.roundEta_nonneg .bfloat true) (by
-      simpa [Dy.roundEta] using hbf)
-  | half =>
-    exact round_sound he (Dy.unitRoundoff_nonneg .half) (Dy.appleRoundEta_nonneg .half ftz) hstep
-  | float =>
-    exact round_sound he (Dy.unitRoundoff_nonneg .float) (Dy.appleRoundEta_nonneg .float ftz) hstep
-  | double =>
-    exact round_sound he (Dy.unitRoundoff_nonneg .double) (Dy.appleRoundEta_nonneg .double ftz) hstep
-
+    have he32 := round_sound he (Dy.unitRoundoff_nonneg .float) (Dy.roundEta_nonneg .float true) (by simpa [Dy.roundEta] using h32)
+    exact round_sound he32 (Dy.unitRoundoff_nonneg .bfloat) (Dy.roundEta_nonneg .bfloat true) (by simpa [Dy.roundEta] using hbf)
+  | half | float | double =>
+    exact round_sound he (Dy.unitRoundoff_nonneg _) (Dy.appleRoundEta_nonneg _ ftz) hstep
 
 /-- **Soundness of `DyEst.fmaRoundFmtChecked?`**: proves no-overflow at every rounding stage
 (including both fp32 and bf16 stages for `.bfloat` `viaF32`) and envelope preservation. -/
@@ -1065,30 +641,18 @@ theorem fmaRoundFmtChecked?_sound {e e' : DyEst} {fk : FKind} {ftz : Bool} {impl
     (fk ≠ .bfloat → impl.abs < (Dy.rneOverflow fk).toRat) := by
   cases fk with
   | bfloat =>
-    unfold fmaRoundFmtChecked? at hchk
-    dsimp only at hchk
+    unfold fmaRoundFmtChecked? at hchk; dsimp only at hchk
     split at hchk
     · rename_i hlt32
       split at hchk
-      · simp only [Option.some.injEq] at hchk
-        subst hchk
-        have hholds : ((e.roundFmt .float true).roundFmt .bfloat true).Holds impl' exact :=
-          fmaRoundFmt_sound (fk := .bfloat) (ftz := ftz) he hstep
-        have hlt32R := Dy.ltB_sound hlt32
-        have himpl := implMaxAbs_sound he
-        exact ⟨hholds, (fun _ => by grind), (fun hne => absurd rfl hne)⟩
+      · simp only [Option.some.injEq] at hchk; subst hchk
+        have hlt32R := Dy.ltB_sound hlt32; have himpl := implMaxAbs_sound he
+        exact ⟨fmaRoundFmt_sound (fk := .bfloat) (ftz := ftz) he hstep, fun _ => by grind, fun hne => absurd rfl hne⟩
       · cases hchk
     · cases hchk
-  | half =>
+  | half | float | double =>
     have ⟨hovf, hholds⟩ := roundFmtChecked?_sound he hchk
     exact ⟨hholds impl' hstep, (fun h => by cases h), (fun _ => hovf)⟩
-  | float =>
-    have ⟨hovf, hholds⟩ := roundFmtChecked?_sound he hchk
-    exact ⟨hholds impl' hstep, (fun h => by cases h), (fun _ => hovf)⟩
-  | double =>
-    have ⟨hovf, hholds⟩ := roundFmtChecked?_sound he hchk
-    exact ⟨hholds impl' hstep, (fun h => by cases h), (fun _ => hovf)⟩
-
 
 /-- **Soundness of `DyEst.flushInput`**: models FTZ input-flushing (`|impl| < τ → impl' = 0`,
 else `impl' = impl`) on `.float`/`.bfloat` when `ftz = true`, preserving zero extra error when
@@ -1102,85 +666,46 @@ theorem flushInput_sound {e : DyEst} {fk : FKind} {ftz : Bool} {impl impl' exact
       else impl' = impl) :
     (e.flushInput fk ftz).Holds impl' exact := by
   have hcases : (ftz && (fk == .float || fk == .bfloat)) = false ∨
-      (ftz = true ∧ (fk = .float ∨ fk = .bfloat)) := by
-    cases ftz <;> cases fk <;> decide
+      (ftz = true ∧ (fk = .float ∨ fk = .bfloat)) := by cases ftz <;> cases fk <;> decide
   rcases hcases with hno | ⟨rfl, hfk⟩
   · have heq : impl' = impl := by simpa [hno] using hflush
     subst heq
     have hcond : (!ftz || fk == .half || fk == .double || e.subnormalFreeB fk) = true := by
-      cases ftz <;> cases fk
-      · simp
-      · simp
-      · simp
-      · simp
-      · change (false || true || false || e.subnormalFreeB .half) = true; simp
-      · exfalso; revert hno; decide
-      · exfalso; revert hno; decide
-      · change (false || false || true || e.subnormalFreeB .double) = true; simp
+      cases ftz <;> cases fk <;>
+        (try (exfalso; revert hno; decide)) <;>
+        simp [show (FKind.half == FKind.half) = true by decide,
+              show (FKind.double == FKind.double) = true by decide]
     simpa [flushInput, hcond] using he
   · have hfl : (impl.abs < (Dy.ftzTau fk).toRat → impl' = 0) ∧
         (¬ (impl.abs < (Dy.ftzTau fk).toRat) → impl' = impl) := by
-      have ht : (true && (fk == .float || fk == .bfloat)) = true := by
-        rcases hfk with rfl | rfl <;> decide
+      have ht : (true && (fk == .float || fk == .bfloat)) = true := by rcases hfk with rfl | rfl <;> decide
       simpa [ht] using hflush
     unfold flushInput
-    by_cases hsf : e.subnormalFreeB fk = true
-    · have hcond : (!true || fk == .half || fk == .double || e.subnormalFreeB fk) = true := by
-        simp [hsf]
-      simp only [hcond, ↓reduceIte]
-      have ⟨hilo, hihi⟩ := impl_bounds he
-      unfold subnormalFreeB at hsf
-      simp only [Bool.or_eq_true, Bool.and_eq_true] at hsf
-      have heq : impl' = impl := by
-        rcases hsf with (hpos | hneg) | ⟨hge0, hle0⟩
-        · have htau := Dy.leB_sound hpos
-          have hnn := Dy.ftzTau_nonneg fk
-          have habs : (Dy.ftzTau fk).toRat ≤ impl.abs := by
-            have hle : (Dy.ftzTau fk).toRat ≤ impl := Rat.le_trans htau hilo
-            have h0 : 0 ≤ impl := Rat.le_trans hnn hle
-            rw [rat_abs_of_nonneg h0]; exact hle
-          exact hfl.2 (by grind)
-        · have htau := Dy.leB_sound hneg
-          rw [Dy.neg_toRat] at htau
-          have hnn := Dy.ftzTau_nonneg fk
-          have hle : impl ≤ -(Dy.ftzTau fk).toRat := Rat.le_trans hihi htau
-          have habs : (Dy.ftzTau fk).toRat ≤ impl.abs := by
-            have h1 := rat_neg_le_abs impl
-            grind
-          exact hfl.2 (by grind)
-        · have h0a := Rat.le_trans (Dy.nonnegB_sound hge0) hilo
-          have h0b := Rat.le_trans hihi (by simpa using Dy.leB_sound hle0)
-          have hzero : impl = 0 := by grind
-          by_cases hlt : impl.abs < (Dy.ftzTau fk).toRat
-          · rw [hfl.1 hlt, hzero]
-          · exact hfl.2 hlt
-      simpa [heq] using he
-    · have hsfF : e.subnormalFreeB fk = false := by
-        cases hb : e.subnormalFreeB fk
-        · rfl
-        · exact absurd hb hsf
-      have hcond : (!true || fk == .half || fk == .double || e.subnormalFreeB fk) = false := by
-        rcases hfk with rfl | rfl <;> simp [hsfF] <;> decide
+    cases hsf : e.subnormalFreeB fk
+    · have hcond : (!true || fk == .half || fk == .double || false) = false := by rcases hfk with rfl | rfl <;> decide
       simp only [hcond, Bool.false_eq_true, ↓reduceIte]
       rcases he with ⟨hlo, hhi, habs, hrel, herr⟩
       have htauNN := Dy.ftzTau_nonneg fk
-      have hAbsNN : 0 ≤ (e.absErr.add (Dy.ftzTau fk)).toRat := by
-        rw [Dy.add_toRat]; grind
-      refine ⟨hlo, hhi, hAbsNN, hrel, ?_⟩
+      refine ⟨hlo, hhi, by rw [Dy.add_toRat]; grind, hrel, ?_⟩
       have hdiff : (impl' - impl).abs ≤ (Dy.ftzTau fk).toRat := by
         by_cases hlt : impl.abs < (Dy.ftzTau fk).toRat
-        · rw [hfl.1 hlt]
-          have : (0 - impl).abs = impl.abs := by
-            have h1 : (0 : Rat) - impl = -impl := by grind
-            rw [h1, rat_abs_neg]
-          rw [this]; exact Rat.le_of_lt hlt
-        · rw [hfl.2 hlt]
-          have h0 : (impl - impl).abs = 0 := by simp only [Rat.abs]; grind
-          rw [h0]; exact htauNN
+        · rw [hfl.1 hlt, show (0 : Rat) - impl = -impl by grind, rat_abs_neg]; exact Rat.le_of_lt hlt
+        · rw [hfl.2 hlt]; simp only [Rat.abs]; grind
       have htri := rat_abs_sub_le impl' impl exact
-      rw [Dy.add_toRat]
-      grind
-
+      rw [Dy.add_toRat]; grind
+    · simp only [Bool.or_true, ↓reduceIte]
+      have ⟨hilo, hihi⟩ := impl_bounds he
+      unfold subnormalFreeB at hsf; simp only [Bool.or_eq_true, Bool.and_eq_true] at hsf
+      have heq : impl' = impl := by
+        rcases hsf with (hpos | hneg) | ⟨hge0, hle0⟩
+        · have := Dy.leB_sound hpos; have := rat_le_abs impl; exact hfl.2 (by grind)
+        · have := Dy.leB_sound hneg; rw [Dy.neg_toRat] at this; have := rat_neg_le_abs impl; exact hfl.2 (by grind)
+        · have := Rat.le_trans (Dy.nonnegB_sound hge0) hilo
+          have := Rat.le_trans hihi (by simpa using Dy.leB_sound hle0)
+          by_cases hlt : impl.abs < (Dy.ftzTau fk).toRat
+          · rw [hfl.1 hlt]; grind
+          · exact hfl.2 hlt
+      simpa [heq] using he
 
 /-- **Soundness of `DyEst.roundAddFmt`**: IEEE `ftz = false` add/sub (and `.half`) needs `eta = 0`;
 FTZ add/sub and `.bfloat` use `Dy.appleRoundEta`. -/
@@ -1195,7 +720,6 @@ theorem roundAddFmt_sound {e : DyEst} {fk : FKind} {ftz : Bool} {impl impl' exac
     · simp
     · exact Dy.appleRoundEta_nonneg fk ftz
   exact round_sound he (Dy.unitRoundoff_nonneg fk) hetaNN hrnd
-
 
 /-- **Soundness of `DyEst.select` (stable test)**: when `impl` and `exact` take the same branch,
 the stable hull preserves `Holds`. -/
@@ -1218,49 +742,35 @@ theorem select_stable_sound {a b : DyEst} {implA exactA implB exactB : Rat}
     have h2 := Rat.mul_le_mul_of_nonneg_right (Dy.max_ge_left a.relErr b.relErr) (Rat.abs_nonneg (x := exactA))
     grind
 
+private theorem min_le_ite {a b : Dy} {x y : Rat} (hx : a.toRat ≤ x) (hy : b.toRat ≤ y) (c : Bool) :
+    (a.min b).toRat ≤ if c then x else y := by
+  cases c
+  · exact Rat.le_trans (Dy.min_le_right _ _) hy
+  · exact Rat.le_trans (Dy.min_le_left _ _) hx
+
+private theorem ite_le_max {a b : Dy} {x y : Rat} (hx : x ≤ a.toRat) (hy : y ≤ b.toRat) (c : Bool) :
+    (if c then x else y) ≤ (a.max b).toRat := by
+  cases c
+  · exact Rat.le_trans hy (Dy.max_ge_right _ _)
+  · exact Rat.le_trans hx (Dy.max_ge_left _ _)
 
 /-- **Soundness of `DyEst.select` (unstable test)**: avoids Daisy's `IfExpr` bug by soundly
 bounding cross-branch divergence for EVERY pair `(cImpl, cExact)` of branch choices! -/
 theorem select_unstable_sound {a b : DyEst} {implA exactA implB exactB : Rat}
     (ha : a.Holds implA exactA) (hb : b.Holds implB exactB) (cImpl cExact : Bool) :
     (select a b false).Holds (if cImpl then implA else implB) (if cExact then exactA else exactB) := by
-  have ⟨hiALo, hiAHi⟩ := impl_bounds ha
-  have ⟨hiBLo, hiBHi⟩ := impl_bounds hb
-  rcases ha with ⟨haLo, haHi, _, _, _⟩
-  rcases hb with ⟨hbLo, hbHi, _, _, _⟩
-  let eLo := a.lo.min b.lo
-  let eHi := a.hi.max b.hi
-  let iLo := a.implLo.min b.implLo
-  let iHi := a.implHi.max b.implHi
-  have heLo : eLo.toRat ≤ (if cExact then exactA else exactB) := by
-    cases cExact
-    · exact Rat.le_trans (Dy.min_le_right _ _) hbLo
-    · exact Rat.le_trans (Dy.min_le_left _ _) haLo
-  have heHi : (if cExact then exactA else exactB) ≤ eHi.toRat := by
-    cases cExact
-    · exact Rat.le_trans hbHi (Dy.max_ge_right _ _)
-    · exact Rat.le_trans haHi (Dy.max_ge_left _ _)
-  have hiLo : iLo.toRat ≤ (if cImpl then implA else implB) := by
-    cases cImpl
-    · exact Rat.le_trans (Dy.min_le_right _ _) hiBLo
-    · exact Rat.le_trans (Dy.min_le_left _ _) hiALo
-  have hiHi : (if cImpl then implA else implB) ≤ iHi.toRat := by
-    cases cImpl
-    · exact Rat.le_trans hiBHi (Dy.max_ge_right _ _)
-    · exact Rat.le_trans hiAHi (Dy.max_ge_left _ _)
-  have h1 : (iHi.sub eLo).toRat ≤ ((iHi.sub eLo).max (eHi.sub iLo)).toRat := Dy.max_ge_left _ _
-  have h2 : (eHi.sub iLo).toRat ≤ ((iHi.sub eLo).max (eHi.sub iLo)).toRat := Dy.max_ge_right _ _
+  have ⟨hiALo, hiAHi⟩ := impl_bounds ha; have ⟨hiBLo, hiBHi⟩ := impl_bounds hb
+  rcases ha with ⟨haLo, haHi, _, _, _⟩; rcases hb with ⟨hbLo, hbHi, _, _, _⟩
+  have heLo := min_le_ite haLo hbLo cExact; have heHi := ite_le_max haHi hbHi cExact
+  have hiLo := min_le_ite hiALo hiBLo cImpl; have hiHi := ite_le_max hiAHi hiBHi cImpl
+  have h1 := Dy.max_ge_left ((a.implHi.max b.implHi).sub (a.lo.min b.lo)) ((a.hi.max b.hi).sub (a.implLo.min b.implLo))
+  have h2 := Dy.max_ge_right ((a.implHi.max b.implHi).sub (a.lo.min b.lo)) ((a.hi.max b.hi).sub (a.implLo.min b.implLo))
   rw [Dy.sub_toRat] at h1 h2
   have hdiff : ((if cImpl then implA else implB) - (if cExact then exactA else exactB)).abs ≤
-      ((iHi.sub eLo).max (eHi.sub iLo)).toRat := by
-    rw [rat_abs_le_iff]
-    grind
-  have hDiscNN : 0 ≤ ((iHi.sub eLo).max (eHi.sub iLo)).toRat :=
-    Rat.le_trans Rat.abs_nonneg hdiff
-  refine ⟨heLo, heHi, hDiscNN, by simp [select], ?_⟩
-  simp only [select, Bool.false_eq_true, ↓reduceIte, Dy.zero_toRat]
-  grind
-
+      (((a.implHi.max b.implHi).sub (a.lo.min b.lo)).max ((a.hi.max b.hi).sub (a.implLo.min b.implLo))).toRat := by
+    rw [rat_abs_le_iff]; grind
+  refine ⟨heLo, heHi, Rat.le_trans Rat.abs_nonneg hdiff, by simp [select], ?_⟩
+  simp only [select, Bool.false_eq_true, ↓reduceIte, Dy.zero_toRat]; grind
 
 /-- **Soundness of `DyEst.sterbenzExactB`**: when `sterbenzExactB a b fk ftz = true`, FTZ is off
 (or `fk = .half`) and the implemented values `(impl1, impl2)` satisfy Sterbenz's exact-subtraction
@@ -1272,41 +782,20 @@ theorem sterbenzExactB_sound {a b : DyEst} {fk : FKind} {ftz : Bool}
     (fk = .half ∨ (ftz = false ∧ fk ≠ .bfloat)) ∧
     ((0 ≤ impl1 ∧ 0 ≤ impl2 ∧ impl2 ≤ 2 * impl1 ∧ impl1 ≤ 2 * impl2) ∨
      (impl1 ≤ 0 ∧ impl2 ≤ 0 ∧ 2 * impl1 ≤ impl2 ∧ 2 * impl2 ≤ impl1)) := by
-  have ⟨haLo, haHi⟩ := impl_bounds ha
-  have ⟨hbLo, hbHi⟩ := impl_bounds hb
-  have hnoFtzProp : (fk == .half || (!ftz && fk != .bfloat)) = true →
-      (fk = .half ∨ (ftz = false ∧ fk ≠ .bfloat)) := by
-    cases fk <;> cases ftz <;> decide
-  unfold sterbenzExactB at hs
-  simp only [Bool.and_eq_true, Bool.or_eq_true] at hs
-  rcases hs with ⟨hnoFtz, hpos | hneg⟩
-  · have hnf : fk = .half ∨ (ftz = false ∧ fk ≠ .bfloat) := by
-      apply hnoFtzProp
-      rcases hnoFtz with h | ⟨h1, h2⟩
-      · simp [h]
-      · simp [h1, h2]
-    refine ⟨hnf, .inl ?_⟩
-    rcases hpos with ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩
-    have h1' := Rat.le_trans (Dy.nonnegB_sound h1) haLo
-    have h2' := Rat.le_trans (Dy.nonnegB_sound h2) hbLo
-    have h3' := Dy.leB_sound h3
-    have h4' := Dy.leB_sound h4
-    simp only [Dy.mul_toRat, Dy.ofInt_toRat] at h3' h4'
-    exact ⟨h1', h2', by grind, by grind⟩
-  · have hnf : fk = .half ∨ (ftz = false ∧ fk ≠ .bfloat) := by
-      apply hnoFtzProp
-      rcases hnoFtz with h | ⟨h1, h2⟩
-      · simp [h]
-      · simp [h1, h2]
-    refine ⟨hnf, .inr ?_⟩
-    rcases hneg with ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩
-    have h1' := Rat.le_trans haHi (by simpa using Dy.leB_sound h1)
-    have h2' := Rat.le_trans hbHi (by simpa using Dy.leB_sound h2)
-    have h3' := Dy.leB_sound h3
-    have h4' := Dy.leB_sound h4
-    simp only [Dy.mul_toRat, Dy.ofInt_toRat] at h3' h4'
-    exact ⟨h1', h2', by grind, by grind⟩
-
+  have ⟨haLo, haHi⟩ := impl_bounds ha; have ⟨hbLo, hbHi⟩ := impl_bounds hb
+  unfold sterbenzExactB at hs; simp only [Bool.and_eq_true, Bool.or_eq_true] at hs
+  rcases hs with ⟨hnoFtz, hbranch⟩
+  have hnf : fk = .half ∨ (ftz = false ∧ fk ≠ .bfloat) := by
+    revert hnoFtz; cases fk <;> cases ftz <;> decide
+  refine ⟨hnf, ?_⟩
+  rcases hbranch with ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ | ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩
+  · have := Dy.leB_sound h3; have := Dy.leB_sound h4
+    simp only [Dy.mul_toRat, Dy.ofInt_toRat] at *
+    exact .inl ⟨Rat.le_trans (Dy.nonnegB_sound h1) haLo, Rat.le_trans (Dy.nonnegB_sound h2) hbLo, by grind, by grind⟩
+  · have := Dy.leB_sound h3; have := Dy.leB_sound h4
+    simp only [Dy.mul_toRat, Dy.ofInt_toRat] at *
+    exact .inr ⟨Rat.le_trans haHi (by simpa using Dy.leB_sound h1),
+      Rat.le_trans hbHi (by simpa using Dy.leB_sound h2), by grind, by grind⟩
 
 /-- **Soundness of `DyEst.subRoundFmt`**: combines guarded Sterbenz exact subtraction with
 `roundAddFmt`. -/
@@ -1332,11 +821,9 @@ theorem subRoundFmt_sound {a b : DyEst} {fk : FKind} {ftz : Bool}
       simpa [hs] using hstep
     exact roundAddFmt_sound (sub_sound ha hb) hrnd
 
-
 end DyEst
 
 /-! ## Bounded equivalence tier separation -/
-
 
 /-- Type-level separation: bounded numerical equivalence is NEVER bit-exact IEEE-754 equivalence. -/
 theorem boundedError_ne_bitExact (atol rtol : Rat) :
@@ -1344,24 +831,20 @@ theorem boundedError_ne_bitExact (atol rtol : Rat) :
   intro h
   cases h
 
-
 /-- Type-level separation: bounded numerical equivalence is NEVER unrounded ideal-real equivalence. -/
 theorem boundedError_ne_idealReal (atol rtol : Rat) :
     BoundedEquivTier.boundedError atol rtol ≠ BoundedEquivTier.idealReal := by
   intro h
   cases h
 
-
 /-- Label separation between `boundedError` and `bitExact`. -/
 theorem boundedError_label_ne_bitExact (atol rtol : Rat) :
     (BoundedEquivTier.boundedError atol rtol).label ≠ BoundedEquivTier.bitExact.label := by
   simp [BoundedEquivTier.label]
 
-
 /-- Label separation between `boundedError` and `idealReal`. -/
 theorem boundedError_label_ne_idealReal (atol rtol : Rat) :
     (BoundedEquivTier.boundedError atol rtol).label ≠ BoundedEquivTier.idealReal.label := by
   simp [BoundedEquivTier.label]
-
 
 end AIRLean.Prove

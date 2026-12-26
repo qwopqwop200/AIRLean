@@ -216,36 +216,34 @@ theorem reach_sync {pc : ι → Nat} (h : ReflTransGen (SStep prog) start pc) : 
   | refl => exact sync_start
   | tail _ hs ih => exact sync_step ih hs
 
+private theorem stuck_no_op {R : (ι → Nat) → (ι → Nat) → Prop} {pc : ι → Nat}
+    (hop : ∀ i, cur prog pc i = some .op → R pc (upd pc i (pc i + 1))) (hst : Stuck R pc) :
+    ∀ i, cur prog pc i = none ∨ ∃ t, cur prog pc i = some (.bar t) := fun i => by
+  cases hc : cur prog pc i with
+  | none => exact Or.inl rfl
+  | some x => cases x with | op => exact absurd (hop i hc) (hst _) | bar t => exact Or.inr ⟨t, rfl⟩
+
+private theorem sync_bar_none_absurd
+    (huni : ∀ i j, (sites (prog i)).length = (sites (prog j)).length)
+    {pc : ι → Nat} (hs : Sync prog pc) {i j : ι} {t : T}
+    (hi : cur prog pc i = some (.bar t)) (hj : cur prog pc j = none) : False := by
+  have := nb_lt_of_bar (l := prog i) (k := pc i) hi
+  have := nb_of_none (l := prog j) (k := pc j) hj
+  have := hs i j; have := huni i j; omega
+
 /-- A stuck state: no thread is at an `op`, and some thread has returned (otherwise the
 barrier would fire). -/
 theorem stuck_shape {pc : ι → Nat} (hst : Stuck (SStep prog) pc) :
     (∀ i, cur prog pc i = none ∨ ∃ t, cur prog pc i = some (.bar t)) ∧
       ∃ j, cur prog pc j = none := by
-  have h1 : ∀ i, cur prog pc i = none ∨ ∃ t, cur prog pc i = some (.bar t) := by
-    intro i
-    cases hc : cur prog pc i with
-    | none => exact Or.inl rfl
-    | some x =>
-      cases x with
-      | op => exact absurd (SStep.op hc) (hst _)
-      | bar t => exact Or.inr ⟨t, rfl⟩
-  refine ⟨h1, ?_⟩
-  refine Classical.byContradiction fun hn => ?_
-  exact hst _ (SStep.bar (fun i => (h1 i).resolve_left (fun h => hn ⟨i, h⟩)))
+  have h1 := stuck_no_op (fun _ => SStep.op) hst
+  exact ⟨h1, Classical.byContradiction fun hn => hst _ (SStep.bar fun i => (h1 i).resolve_left fun h => hn ⟨i, h⟩)⟩
 
 theorem uniform_stuck_done
     (huni : ∀ i j, (sites (prog i)).length = (sites (prog j)).length)
     {pc : ι → Nat} (hs : Sync prog pc) (hst : Stuck (SStep prog) pc) : Done prog pc := by
   obtain ⟨h1, j, hj⟩ := stuck_shape hst
-  intro i
-  rcases h1 i with h | ⟨t, h⟩
-  · exact h
-  · exfalso
-    have a := nb_lt_of_bar (l := prog i) (k := pc i) h
-    have b := nb_of_none (l := prog j) (k := pc j) hj
-    have c := hs i j
-    have d := huni i j
-    omega
+  exact fun i => (h1 i).resolve_right fun ⟨_, h⟩ => sync_bar_none_absurd huni hs h hj
 
 /-- **Progress.** If every thread executes the same number of barriers, then under the
 specification scheduler (1) there is no infinite execution, (2) every execution that cannot be
@@ -312,18 +310,8 @@ theorem same_sites_no_report (hsame : ∀ i j, sites (prog i) = sites (prog j))
 
 /-- Under the Apple scheduler nothing deadlocks: a stuck state has all threads returned. -/
 theorem apple_no_deadlock {pc : ι → Nat} (hst : Stuck (AStep prog) pc) : Done prog pc := by
-  have h1 : ∀ i, cur prog pc i = none ∨ ∃ t, cur prog pc i = some (.bar t) := by
-    intro i
-    cases hc : cur prog pc i with
-    | none => exact Or.inl rfl
-    | some x =>
-      cases x with
-      | op => exact absurd (AStep.op hc) (hst _)
-      | bar t => exact Or.inr ⟨t, rfl⟩
-  intro i
-  rcases h1 i with h | ⟨t, h⟩
-  · exact h
-  · exact absurd (AStep.bar ⟨i, t, h⟩ h1) (hst _)
+  have h1 := stuck_no_op (fun _ => AStep.op) hst
+  exact fun i => (h1 i).resolve_right fun ⟨t, h⟩ => hst _ (AStep.bar ⟨i, t, h⟩ h1)
 
 theorem apple_terminates : ¬ ∃ f : Nat → (ι → Nat), ∀ n, AStep prog (f n) (f (n + 1)) :=
   no_infinite (remaining prog) (fun _ _ h => astep_measure (prog := prog) h)
@@ -334,13 +322,9 @@ theorem astep_of_sstep [Nonempty ι] {pc pc' : ι → Nat} (h : SStep prog pc pc
   cases h with
   | op hi => exact AStep.op hi
   | bar hall =>
-    have e : (fun i => pc i + 1) =
-        (fun i => if cur prog pc i = none then pc i else pc i + 1) := by
-      funext i
-      obtain ⟨t, h⟩ := hall i
-      simp [h]
-    rw [e]
-    exact AStep.bar ⟨Classical.ofNonempty, hall _⟩ (fun i => Or.inr (hall i))
+    have e : (fun i => pc i + 1) = (fun i => if cur prog pc i = none then pc i else pc i + 1) :=
+      funext fun i => let ⟨_, h⟩ := hall i; by simp [h]
+    rw [e]; exact AStep.bar ⟨Classical.ofNonempty, hall _⟩ (fun i => Or.inr (hall i))
 
 /-- With uniform barrier counts, an Apple step from a reachable state is a specification
 step: the barrier never fires while some thread has returned. -/
@@ -351,21 +335,11 @@ theorem sstep_of_astep_uniform
   | op hi => exact SStep.op hi
   | bar hex hall =>
     obtain ⟨i, t, hi⟩ := hex
-    have hb : ∀ k, ∃ t, cur prog pc k = some (.bar t) := by
-      intro k
-      refine (hall k).resolve_left (fun hk => ?_)
-      have a := nb_lt_of_bar (l := prog i) (k := pc i) hi
-      have b := nb_of_none (l := prog k) (k := pc k) hk
-      have c := hs i k
-      have d := huni i k
-      omega
-    have e : (fun k => if cur prog pc k = none then pc k else pc k + 1) =
-        (fun k => pc k + 1) := by
-      funext k
-      obtain ⟨t, h⟩ := hb k
-      simp [h]
-    rw [e]
-    exact SStep.bar hb
+    have hb : ∀ k, ∃ t, cur prog pc k = some (.bar t) :=
+      fun k => (hall k).resolve_left fun hk => sync_bar_none_absurd huni hs hi hk
+    have e : (fun k => if cur prog pc k = none then pc k else pc k + 1) = (fun k => pc k + 1) :=
+      funext fun k => let ⟨_, h⟩ := hb k; by simp [h]
+    rw [e]; exact SStep.bar hb
 
 /-- With uniform barrier counts the interpreter's (Apple) executions are exactly the
 specification's executions. -/

@@ -77,22 +77,19 @@ theorem div_fin0 {f : Format} {x y : UF} (hx : Fin0 x) (hy : Fin0 y) (hz : ¬ Is
   cases x <;> cases y <;> simp only [Fin0, IsZero] at hx hy hz <;> simp only [div]
   all_goals first | trivial | exact rwa_fin0 ..
 
+private theorem fin0_contra {P : Prop} {u : UF} (hfin : ¬ P → Fin0 u) (hn : ¬ Fin0 u) : P :=
+  Classical.byContradiction fun h => hn (hfin h)
+
 /-- `0 / 0` is the only NaN quotient of zero or finite operands. -/
 theorem div_nan {f : Format} {x y : UF} (hx : Fin0 x) (hy : Fin0 y)
     (h : div f x y = .notANumber) : IsZero x ∧ IsZero y := by
-  by_cases hz : IsZero y
-  · refine ⟨?_, hz⟩
-    cases x <;> cases y <;> simp_all [Fin0, IsZero, div]
-  · have := div_fin0 (f := f) hx hy hz
-    rw [h] at this; exact this.elim
+  have hz : IsZero y := fin0_contra (div_fin0 hx hy) (by rw [h]; exact id)
+  exact ⟨by cases x <;> cases y <;> simp_all [Fin0, IsZero, div], hz⟩
 
 /-- An infinite quotient of zero or finite operands has a zero divisor. -/
 theorem div_inf {f : Format} {x y : UF} {s : Sign} (hx : Fin0 x) (hy : Fin0 y)
-    (h : div f x y = .infinity s) : IsZero y := by
-  by_cases hz : IsZero y
-  · exact hz
-  · have := div_fin0 (f := f) hx hy hz
-    rw [h] at this; exact this.elim
+    (h : div f x y = .infinity s) : IsZero y :=
+  fin0_contra (div_fin0 hx hy) (by rw [h]; exact id)
 
 theorem rem_fin0 {f : Format} {x y : UF} (hx : Fin0 x) (hy : Fin0 y) (hz : ¬ IsZero y) :
     Fin0 (remU f x y) := by
@@ -101,11 +98,8 @@ theorem rem_fin0 {f : Format} {x y : UF} (hx : Fin0 x) (hy : Fin0 y) (hz : ¬ Is
 
 /-- `frem` of zero or finite operands is NaN only for a zero divisor. -/
 theorem rem_nan {f : Format} {x y : UF} (hx : Fin0 x) (hy : Fin0 y)
-    (h : remU f x y = .notANumber) : IsZero y := by
-  by_cases hz : IsZero y
-  · exact hz
-  · have := rem_fin0 (f := f) hx hy hz
-    rw [h] at this; exact this.elim
+    (h : remU f x y = .notANumber) : IsZero y :=
+  fin0_contra (rem_fin0 hx hy) (by rw [h]; exact id)
 
 /-- Negative and finite. -/
 def NegFin : UF → Prop
@@ -119,16 +113,11 @@ theorem sqrt_fin0 {f : Format} {x : UF} (hx : Fin0 x) (hn : ¬ NegFin x) : Fin0 
   | .finite .negative _ _ _, _, hn => exact absurd trivial hn
 
 /-- A square root of a zero or finite value is NaN only of a negative one. -/
-theorem sqrt_nan {f : Format} {x : UF} (hx : Fin0 x) (h : sqrt f x = .notANumber) : NegFin x := by
-  by_cases hn : NegFin x
-  · exact hn
-  · have := sqrt_fin0 (f := f) hx hn
-    rw [h] at this; exact this.elim
+theorem sqrt_nan {f : Format} {x : UF} (hx : Fin0 x) (h : sqrt f x = .notANumber) : NegFin x :=
+  fin0_contra (sqrt_fin0 hx) (by rw [h]; exact id)
 
 theorem roundTo_fin0 {f : Format} {x : UF} (hx : Fin0 x) : Fin0 (roundTo f x) := by
-  cases x <;> simp only [Fin0] at hx <;> simp only [roundTo]
-  · trivial
-  · exact round_fin0 ..
+  cases x <;> simp only [Fin0] at hx <;> simp only [roundTo] <;> first | trivial | exact round_fin0 ..
 
 theorem ofInt_fin0 (f : Format) (n : Int) : Fin0 (ofInt f n) := by
   simp only [ofInt]; exact normalize_fin0 ..
@@ -137,47 +126,29 @@ theorem ofInt_fin0 (f : Format) (n : Int) : Fin0 (ofInt f n) := by
 
 theorem unpack_nan {f : Format} {b : BitVec f.numBits} (h : unpack f b = .notANumber) :
     unpackExponent b = -1#_ ∧ unpackMantissa b ≠ 0#_ := by
-  simp only [unpack] at h
-  split at h
-  · split at h
-    · cases h
-    · exact ⟨by assumption, by assumption⟩
-  · split at h
-    · split at h <;> cases h
-    · cases h
+  simp only [unpack] at h; repeat' (first | cases h | split at h)
+  exact ⟨‹_›, ‹_›⟩
 
 /-- `pack` writes the NaN bit pattern only for NaN: overflow gives an infinity. -/
 theorem pack_nan {f : Format} {u : UF} (h : unpack f (pack f u) = .notANumber) :
     u = .notANumber := by
   have ⟨he, hm⟩ := unpack_nan h
-  have h4 : 4 ≤ 2 ^ f.exponentBits := by
-    have := Nat.pow_le_pow_right (by decide : 0 < 2) f.he; simpa using this
+  have h4 : 4 ≤ 2 ^ f.exponentBits := by simpa using Nat.pow_le_pow_right (by decide : 0 < 2) f.he
   have hm1 : (-1#f.exponentBits).toNat = 2 ^ f.exponentBits - 1 := by
     rw [BitVec.neg_one_eq_allOnes, BitVec.toNat_allOnes]
-  have hne0 : (0#f.exponentBits) ≠ -1#_ := by
-    intro h0
-    have := congrArg BitVec.toNat h0
-    rw [hm1, BitVec.toNat_zero] at this
-    omega
+  have hne0 : (0#f.exponentBits) ≠ -1#_ := fun h0 => by
+    have := congrArg BitVec.toNat h0; rw [hm1, BitVec.toNat_zero] at this; omega
   revert he hm
   fun_cases pack with
   | case1 => intros; rfl
-  | case2 s => intro _ hm; simp [packedInfinity] at hm
-  | case3 s =>
-    intro he _
-    simp only [packedZero, unpackExponent_packComponents] at he
-    exact absurd he hne0
-  | case4 s m e hm' be hb => intro _ hm; simp [packedInfinity] at hm
+  | case2 _ => intro _ hm; simp [packedInfinity] at hm
+  | case3 _ => intro he _; simp only [packedZero, unpackExponent_packComponents] at he; exact absurd he hne0
+  | case4 _ _ _ _ _ _ => intro _ hm; simp [packedInfinity] at hm
   | case5 s m e hm' amb be h₁ h₂ =>
-    intro he _
-    simp only [unpackExponent_packComponents] at he
+    intro he _; simp only [unpackExponent_packComponents] at he
     have := congrArg BitVec.toNat he
-    rw [BitVec.toNat_ofNat, hm1, Nat.mod_eq_of_lt (by omega)] at this
-    omega
-  | case6 s m e hm' amb be h₁ h₂ =>
-    intro he _
-    simp only [unpackExponent_packComponents] at he
-    exact absurd he hne0
+    rw [BitVec.toNat_ofNat, hm1, Nat.mod_eq_of_lt (by omega)] at this; omega
+  | case6 _ _ _ _ _ _ _ _ => intro he _; simp only [unpackExponent_packComponents] at he; exact absurd he hne0
 
 theorem numBits_le (k : FKind) : (fmt k).numBits ≤ 64 := by cases k <;> decide
 
@@ -192,11 +163,6 @@ theorem unpack_pack (k : FKind) (u : UF) :
   simp only [BitVec.toNat_ofNat]
   simp [Nat.toUInt64_eq, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le h1 h2),
     Nat.mod_eq_of_lt h1]
-
-/-- The bits of an operation whose value is not NaN are not NaN. -/
-theorem bits_not_nan {k : FKind} {u : UF} (h : u ≠ .notANumber) :
-    Sem.FloatSpec.unpack k (Sem.FloatSpec.pack k u) ≠ .notANumber := by
-  rw [unpack_pack]; exact fun h' => h (pack_nan h')
 
 /-- NaN is packed as a NaN. -/
 theorem unpack_pack_nan (f : Format) : unpack f (pack f .notANumber) = .notANumber := by

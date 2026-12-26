@@ -117,12 +117,8 @@ theorem truncBlockDotB_sound {u tau v s S_hat : Rat} {C K b : Nat}
 theorem elemLibBound_nonneg {op : String} {u tau ulpY z yMag B : Rat}
     (hu : 0 ≤ u) (htau : 0 ≤ tau) (hulp : 0 ≤ ulpY) (hy : 0 ≤ yMag)
     (h : elemLibBound op u tau ulpY z yMag = some B) : 0 ≤ B := by
-  have hz := ab_nonneg z
-  have h128 : 0 ≤ 128 * ulpY := nn (by grind) hulp
-  have h64 : 0 ≤ 64 * ulpY := nn (by grind) hulp
-  have h16 : 0 ≤ 16 * ulpY := nn (by grind) hulp
-  have h8z : 0 ≤ 8 * u * ab z := nn (nn (by grind) hu) hz
-  have h8y : 0 ≤ 8 * u * yMag := nn (nn (by grind) hu) hy
+  have _ : 0 ≤ u * yMag := nn hu hy
+  have _ : 0 ≤ u * ab z := nn hu (ab_nonneg z)
   unfold elemLibBound at h
   generalize pow2 (-96) = f96 at h
   split at h <;> cases h <;> grind
@@ -130,41 +126,28 @@ theorem elemLibBound_nonneg {op : String} {u tau ulpY z yMag B : Rat}
 theorem elemLibBound_exp_ge_base {u tau ulpY z yMag B : Rat}
     (h : elemLibBound "exp" u tau ulpY z yMag = some B) :
     128 * ulpY + tau ≤ B ∧ (4 + 4 * ab z) * u * yMag + pow2 (-96) ≤ B := by
-  unfold elemLibBound at h
-  generalize pow2 (-96) = f96 at h ⊢
-  simp only [Option.some.injEq] at h
-  subst h
-  grind
+  unfold elemLibBound at h; generalize pow2 (-96) = f96 at h ⊢
+  simp only [Option.some.injEq] at h; subst h; grind
 
 theorem elemLibBound_gelu_ge_mag {u tau ulpY z yMag B : Rat}
     (hu : 0 ≤ u) (hy : 0 ≤ yMag)
     (h : elemLibBound "gelu" u tau ulpY z yMag = some B) :
     8 * u * ab z + tau ≤ B := by
-  simp only [elemLibBound, Option.some.injEq] at h
-  subst h
-  have := nn (nn (show (0 : Rat) ≤ 8 by grind) hu) hy
-  grind
+  simp only [elemLibBound, Option.some.injEq] at h; subst h
+  have := nn (nn (show (0 : Rat) ≤ 8 by grind) hu) hy; grind
 
 theorem elemLibBound_mono_z {op : String} {u tau ulpY z₁ z₂ yMag B₁ B₂ : Rat}
     (hu : 0 ≤ u) (hy : 0 ≤ yMag) (hz : ab z₁ ≤ ab z₂)
     (h1 : elemLibBound op u tau ulpY z₁ yMag = some B₁)
     (h2 : elemLibBound op u tau ulpY z₂ yMag = some B₂) :
     B₁ ≤ B₂ := by
-  unfold elemLibBound at h1 h2
-  generalize pow2 (-96) = f96 at h1 h2
+  unfold elemLibBound at h1 h2; generalize pow2 (-96) = f96 at h1 h2
   have huy : 0 ≤ u * yMag := nn hu hy
-  have h4 := mul_le_l (show 4 + 4 * ab z₁ ≤ 4 + 4 * ab z₂ by grind) huy
-  have h2z := mul_le_l (show 4 + 2 * ab z₁ ≤ 4 + 2 * ab z₂ by grind) huy
-  have h8 := mul_le_l hz (nn (show (0 : Rat) ≤ 8 by grind) hu)
-  have heq4a : (4 + 4 * ab z₁) * u * yMag = u * yMag * (4 + 4 * ab z₁) := by grind
-  have heq4b : (4 + 4 * ab z₂) * u * yMag = u * yMag * (4 + 4 * ab z₂) := by grind
-  have heq2a : (4 + 2 * ab z₁) * u * yMag = u * yMag * (4 + 2 * ab z₁) := by grind
-  have heq2b : (4 + 2 * ab z₂) * u * yMag = u * yMag * (4 + 2 * ab z₂) := by grind
+  have _ := mul_le_l (show 4 + 4 * ab z₁ ≤ 4 + 4 * ab z₂ by grind) huy
+  have _ := mul_le_l (show 4 + 2 * ab z₁ ≤ 4 + 2 * ab z₂ by grind) huy
+  have _ := mul_le_l hz (nn (show (0 : Rat) ≤ 8 by grind) hu)
   split at h1
-  · simp only [Option.some.injEq] at h1 h2; subst h1; subst h2; grind
-  · simp only [Option.some.injEq] at h1 h2; subst h1; subst h2; grind
-  · simp only [Option.some.injEq] at h1 h2; subst h1; subst h2; grind
-  · simp only [Option.some.injEq] at h1 h2; subst h1; subst h2; grind
-  · cases h1
+  all_goals try cases h1
+  all_goals (simp only [Option.some.injEq] at h2; subst h2; grind)
 
 end AIRLean.Fuzz

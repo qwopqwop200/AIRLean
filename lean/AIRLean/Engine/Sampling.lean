@@ -255,44 +255,6 @@ def sampleTgs (grid tg : Dim3) (budget : Nat) : List Dim3 :=
 
 /-! ## Analytical affine overlap pairs (`Cmd.EngineCmd`) -/
 
-/-- Deterministically find colliding threadgroup pairs `(tgA, tgB)` for affine per-TG access
-    `[base + strideBytes * g, base + strideBytes * g + spanBytes)`.
-    Returns `[]` when intervals are provably pairwise disjoint (`strideBytes > 0 ∧ spanBytes ≤ strideBytes`). -/
-def affineOverlapPairs (dims : Dim3) (strideBytes spanBytes maxPairs : Nat) :
-    List (Dim3 × Dim3) :=
-  let total := dims.x * dims.y * dims.z
-  if dims.x == 0 || dims.y == 0 || dims.z == 0 || total ≤ 1 || spanBytes == 0 || maxPairs == 0 then
-    []
-  else if strideBytes > 0 && spanBytes ≤ strideBytes then
-    []
-  else
-    let maxDelta := if strideBytes == 0 then total - 1 else min (total - 1) ((spanBytes - 1) / strideBytes)
-    if maxDelta < 1 then []
-    else
-      let cap := 4096
-      let candPairs : List (Nat × Nat) :=
-        [(0, 1), (total - 2, total - 1)] ++
-        (if total > cap then [(cap - 1, cap), (cap, cap + 1)] else []) ++
-        (if maxDelta > 1 then
-          [(total - 1 - maxDelta, total - 1), (0, maxDelta)] ++
-          (if total > cap then [(cap, cap + maxDelta), (cap - 1, cap - 1 + maxDelta)] else [])
-        else []) ++
-        (if strideBytes == 0 then [(0, total - 1)] else []) ++
-        (if dims.y > 1 then [(total - dims.x - 1, total - dims.x), (dims.x - 1, dims.x)] else []) ++
-        (if dims.z > 1 then
-          let plane := dims.x * dims.y
-          [(total - plane - 1, total - plane), (plane - 1, plane)]
-        else []) ++
-        [((3 * total) / 4, (3 * total) / 4 + 1), (total / 2, total / 2 + 1), (total / 4, total / 4 + 1)]
-      let accepted := candPairs.filterMap fun (a, b) =>
-        let g1 := min a b
-        let g2 := max a b
-        if g1 < g2 && g2 < total && (g2 - g1) * strideBytes < spanBytes then
-          some (g1, g2)
-        else none
-      let deduped := accepted.eraseDups.take maxPairs
-      deduped.map fun (g1, g2) => (linToTg g1 dims, linToTg g2 dims)
-
 /-! ## Proved theorems -/
 
 /-- **Headline Theorem 1**: Every threadgroup returned by `sampleTgs` lies strictly inside

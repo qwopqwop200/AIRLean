@@ -57,17 +57,12 @@ theorem scan_origin {st st' : St} {ls : List Launch} {s : Nat} {j : Judge}
       | ok j' =>
         simp only [hj, bind, Except.bind] at h
         split at h
-        · rename_i ho
-          exact firstQual_cons (fun ⟨_, j'', h1, h2, _⟩ => by simp_all) (ih h)
+        · exact firstQual_cons (fun ⟨_, _, h1, _⟩ => by simp_all) (ih h)
         · split at h
-          · rename_i ho hc
-            refine firstQual_cons (fun ⟨_, j'', h1, _, h3, h4⟩ => ?_) (ih h)
-            simp only [hj, Except.ok.injEq] at h1; subst h1
-            simp_all
+          · exact firstQual_cons (fun ⟨_, _, h1, _⟩ => by simp_all) (ih h)
           · simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
             obtain ⟨-, rfl, rfl⟩ := h
-            rename_i ho hc
-            exact ⟨[], l, ls, rfl, by simp, rfl, hs, hj, by simpa using ho, by simp_all, by simp_all⟩
+            exact ⟨[], l, ls, rfl, by simp, rfl, hs, hj, by simp_all, by simp_all, by simp_all⟩
 
 /-- **origin.** The launch named the origin is the first in recording order that the rule
 accepts: no earlier launch is judged with a NaN/Inf output and clean inputs. -/
@@ -121,6 +116,21 @@ theorem judge_clean {bs : List Bind} {j : Judge} (h : judge bs = .ok j) (hb : j.
     · exact clean_one b' hb.1 hn.1
     · exact ih h2 hb.2 hn.2 b' hb'
 
+private theorem witness_branch_inv {b : Bind} {x : Out} {o : List (Nat × String × Nat × Nat × String)}
+    {elem e : Nat × String × Nat × Nat × String} {msg : String} {ok : Bool}
+    (h : (if b.acc == .read || x.nan + x.inf == 0 then (pure [] : Except String _)
+          else if ok then pure [elem] else throw msg) = .ok o)
+    (he : e ∈ o) :
+    e = elem ∧ b.acc ≠ .read ∧ x.nan + x.inf > 0 ∧ ok = true := by
+  split at h
+  · simp only [pure, Except.pure, Except.ok.injEq] at h; subst h; simp at he
+  · rename_i hc; split at h
+    · simp only [pure, Except.pure, Except.ok.injEq] at h; subst h
+      simp only [List.mem_singleton] at he
+      simp only [Bool.or_eq_true, beq_iff_eq, not_or] at hc
+      exact ⟨he, hc.1, by omega, ‹_›⟩
+    · cases h
+
 theorem outsOf_mem {b : Bind} {o : List (Nat × String × Nat × Nat × String)} (h : outsOf b = .ok o)
     {e} (he : e ∈ o) : b.index = e.1 ∧ b.acc ≠ .read ∧
       ((∃ k x w, b.elem = .float k ∧
@@ -129,48 +139,22 @@ theorem outsOf_mem {b : Bind} {o : List (Nat × String × Nat × Nat × String)}
        (∃ pk x w, b.elem = .packed pk ∧
         b.out = some x ∧ x.new = some w ∧ x.old ≠ some w ∧ x.nan + x.inf > 0 ∧
         (pk.isNaN w = true ∨ pk.isInf w = true))) := by
-  unfold outsOf at h
-  split at h
+  unfold outsOf at h; split at h
   · rename_i k x hel hout
-    split at h
-    · simp only [pure, Except.pure, Except.ok.injEq] at h; subst h; simp at he
-    · rename_i hc
-      split at h
-      · rename_i hw
-        simp only [pure, Except.pure, Except.ok.injEq] at h; subst h
-        simp only [List.mem_singleton] at he; subst he
-        simp only [witnessOk] at hw
-        split at hw
-        · rename_i w hnew
-          simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, bne_iff_ne, ne_eq] at hw
-          obtain ⟨⟨hlt, hc'⟩, hold⟩ := hw
-          simp only [Bool.or_eq_true, beq_iff_eq, not_or] at hc
-          refine ⟨rfl, hc.1, .inl ⟨k, x, w, hel, hout, hnew, hold, by omega, ?_⟩⟩
-          rcases Sem.FloatProof.classify (Sem.FloatProof.fits k) w hlt with
-            ⟨h, -⟩ | ⟨h, -⟩ | ⟨-, n, i, -⟩ | ⟨-, -, -, -, n, i, -⟩
-          · exact .inl h
-          · exact .inr ⟨_, h⟩
-          · simp_all
-          · simp_all
-        · cases hw
-      · cases h
+    obtain ⟨rfl, hacc, hpos, hw⟩ := witness_branch_inv h he
+    simp only [witnessOk] at hw; split at hw <;> (try cases hw)
+    rename_i w hnew
+    simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, bne_iff_ne, ne_eq] at hw
+    obtain ⟨⟨hlt, hc'⟩, hold⟩ := hw
+    refine ⟨rfl, hacc, .inl ⟨k, x, w, hel, hout, hnew, hold, hpos, ?_⟩⟩
+    rcases Sem.FloatProof.classify (Sem.FloatProof.fits k) w hlt with
+      ⟨h, -⟩ | ⟨h, -⟩ | ⟨-, n, i, -⟩ | ⟨-, -, -, -, n, i, -⟩ <;> simp_all
   · rename_i pk x hel hout
-    split at h
-    · simp only [pure, Except.pure, Except.ok.injEq] at h; subst h; simp at he
-    · rename_i hc
-      split at h
-      · rename_i hw
-        simp only [pure, Except.pure, Except.ok.injEq] at h; subst h
-        simp only [List.mem_singleton] at he; subst he
-        simp only [witnessOkPacked] at hw
-        split at hw
-        · rename_i w hnew
-          simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, bne_iff_ne, ne_eq] at hw
-          obtain ⟨⟨_, hc'⟩, hold⟩ := hw
-          simp only [Bool.or_eq_true, beq_iff_eq, not_or] at hc
-          exact ⟨rfl, hc.1, .inr ⟨pk, x, w, hel, hout, hnew, hold, by omega, hc'⟩⟩
-        · cases hw
-      · cases h
+    obtain ⟨rfl, hacc, hpos, hw⟩ := witness_branch_inv h he
+    simp only [witnessOkPacked] at hw; split at hw <;> (try cases hw)
+    rename_i w hnew
+    simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, bne_iff_ne, ne_eq] at hw
+    exact ⟨rfl, hacc, .inr ⟨pk, x, w, hel, hout, hnew, hw.2, hpos, hw.1.2⟩⟩
   · simp only [pure, Except.pure, Except.ok.injEq] at h; subst h; simp at he
 
 /-- **origin, outputs.** Each output of a judgement is a binding the kernel may write, of a float

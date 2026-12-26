@@ -44,8 +44,6 @@ theorem Sh.join_isExact {a b : Sh} (h : (a.join b).isExact = true) :
         · simp at hc
       exact key _ h
 
-theorem Sh.raise_not_exact (s : Sh) : s.raise.isExact = false := rfl
-
 theorem Sh.approx_not_exact (s : Sh) : s.approx.isExact = false := by
   simp only [Sh.approx, Sh.isExact]; cases s.lvl <;> rfl
 
@@ -79,10 +77,6 @@ def tierOf (p : Path) (s : Sh) : Tier := if !p.high && s.isExact then .definite 
 theorem tierOf_definite {p : Path} {s : Sh} :
     tierOf p s = .definite ↔ p.high = false ∧ s.isExact = true := by
   unfold tierOf; cases p.high <;> cases s.isExact <;> simp
-
-/-- A value written under path taint never decides a DEFINITE fault. -/
-theorem tierOf_raise (p : Path) (s : Sh) : tierOf p s.raise = .suspect := by
-  simp [tierOf, Sh.raise_not_exact]
 
 /-- Out-of-bounds or null access through an address with shadow `addr`. `roundtrip`: the address
 left its object and came back (`gep-roundtrip`), never DEFINITE. -/
@@ -120,26 +114,6 @@ def unreachableTier (p : Path) : Tier := if p.high then .suspect else .definite
 theorem unreachableTier_definite {p : Path} (h : unreachableTier p = .definite) :
     p.high = false := by
   unfold unreachableTier at h; cases hp : p.high <;> simp_all
-
-/-- A shift by at least the width is poison (LLVM `shl`, `lshr`, `ashr`), reported where it is
-used. -/
-def shiftPoison (width : Nat) (amt : UInt64) : Bool := amt.toNat ≥ width
-
-/-- Shadow of a shift result: the operands' join, with an `overflow` value when the amount is
-out of range (`opSh` marks it from the result value; this is the same rule for an evaluator that
-does not build the poison value). -/
-def shiftSh (line width : Nat) (x amt : Sh) (av : UInt64) : Sh :=
-  let j := x.join amt
-  if shiftPoison width av && j.bad.isNone then
-    { j with bad := some { kind := .overflow, line, taint := j.lvl != .exact } }
-  else j
-
-theorem shiftSh_bad {line w : Nat} {x a : Sh} {av : UInt64} (h : shiftPoison w av = true) :
-    (shiftSh line w x a av).bad.isSome := by
-  unfold shiftSh; simp only [h, Bool.true_and]
-  split
-  · rfl
-  · next hn => exact Option.isSome_iff_ne_none.2 (by simpa using hn)
 
 /-- Where a poison-like value is used (`report_bad`'s `use`). -/
 inductive Use where

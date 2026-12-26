@@ -418,9 +418,6 @@ def mco (I : Info) (o : Opnd) (d : Nat := 4) : Bool :=
         if n.startsWith "air.convert.f." then (as[0]?).any (convArms I · (d + 1)) else mcoTailWith I (fun a => mco I a d) o
       | _ => mcoTailWith I (fun a => mco I a d) o
 
-def mcoTail (I : Info) (o : Opnd) (d : Nat) : Bool :=
-  mcoTailWith I (fun a => mco I a (d - 1)) o
-
 /-! ### `compile._nan_tests_only` -/
 
 /-- The users of each register (an instruction index; a phi move: `none`). -/

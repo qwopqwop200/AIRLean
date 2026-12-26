@@ -301,12 +301,6 @@ def classifyTimingDelta (oldNs newNs : Nat) : DiffClass :=
   else if newNs < oldNs then .speedup
   else .unchanged
 
-/-- Thresholded regression classifier with tolerance `tolNs`. -/
-def classifyTimingDeltaTol (oldNs newNs tolNs : Nat) : DiffClass :=
-  if newNs > oldNs + tolNs then .regression
-  else if oldNs > newNs + tolNs then .speedup
-  else .unchanged
-
 def findKernelStats (ks : List KernelTimeStats) (name : String) : Option KernelTimeStats :=
   ks.find? (fun k => k.kernel == name)
 

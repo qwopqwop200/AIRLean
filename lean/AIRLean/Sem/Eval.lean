@@ -764,7 +764,6 @@ update `t`, its frame and its registers in place.) -/
 
 end
 
-
 /-! ## Preparing a module -/
 
 def valTy : Value → Ty
@@ -1150,11 +1149,6 @@ theorem run_hook_irrelevant {σ α β} (ops : Ops σ) (p : Prog) (h₁ : Hook α
       exact ih _ _ _ _
     · rintro ⟨h, rfl, rfl⟩
       simp_all
-
-theorem writeAll_size (r : Array Val) (vs : List (Nat × Val)) : (writeAll r vs).size = r.size := by
-  induction vs generalizing r with
-  | nil => rfl
-  | cons dv vs ih => simp [writeAll, List.foldl] at ih ⊢; rw [ih]; simp
 
 theorem writeAll_other (r : Array Val) (vs : List (Nat × Val)) (d : Nat)
     (h : d ∉ vs.map Prod.fst) : (writeAll r vs)[d]? = r[d]? := by

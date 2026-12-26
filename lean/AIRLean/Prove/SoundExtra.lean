@@ -80,8 +80,8 @@ private theorem sum_map_le {f g : ι → Nat} : ∀ (l : List ι),
   | [], _ => Nat.le_refl _
   | x :: tl, h => by
     simp only [List.map_cons, List.sum_cons]
-    have h1 := h x List.mem_cons_self
-    have h2 := sum_map_le tl (fun j hj => h j (List.mem_cons_of_mem _ hj))
+    have := h x List.mem_cons_self
+    have := sum_map_le tl fun j hj => h j (List.mem_cons_of_mem _ hj)
     omega
 
 omit [DecidableEq ι] in
@@ -90,12 +90,10 @@ private theorem sum_map_lt {f g : ι → Nat} : ∀ (l : List ι),
   | [], _, ⟨_, hi, _⟩ => nomatch hi
   | x :: tl, hle, ⟨i, hi, hlt⟩ => by
     simp only [List.map_cons, List.sum_cons]
-    rcases List.mem_cons.mp hi with rfl | htl
-    · have h2 := sum_map_le tl (fun j hj => hle j (List.mem_cons_of_mem _ hj))
-      omega
-    · have h1 := hle x List.mem_cons_self
-      have h2 := sum_map_lt tl (fun j hj => hle j (List.mem_cons_of_mem _ hj)) ⟨i, htl, hlt⟩
-      omega
+    have htl := fun j hj => hle j (List.mem_cons_of_mem _ hj)
+    rcases List.mem_cons.mp hi with rfl | hmem
+    · have := sum_map_le tl htl; omega
+    · have := hle x List.mem_cons_self; have := sum_map_lt tl htl ⟨i, hmem, hlt⟩; omega
 
 private theorem liftN (x0 : XCfg σ α V T C ι) {k : Nat} {d : Config σ α V ι}
     (h : StarN (WStep K) k (x0.S, x0.m) d) :
@@ -114,26 +112,14 @@ private theorem liftN (x0 : XCfg σ α V T C ι) {k : Nat} {d : Config σ α V �
 private theorem xstep_hist_sum_lt {x y : XCfg σ α V T C ι} (hs : XStep K x y) :
     (K.ids.map (fun i => (x.H i).length)).sum < (K.ids.map (fun i => (y.H i).length)).sum := by
   cases hs with
-  | @rd S m H i a k hi _ =>
-    refine sum_map_lt K.ids (fun j _ => ?_) ⟨i, hi, ?_⟩
-    · by_cases hji : j = i
-      · subst hji; simp [upd_same]
-      · simp [upd, hji]
-    · simp [upd_same]
-  | @wr S m H i a v nx hi _ =>
-    refine sum_map_lt K.ids (fun j _ => ?_) ⟨i, hi, ?_⟩
-    · by_cases hji : j = i
-      · subst hji; simp [upd_same]
-      · simp [upd, hji]
-    · simp [upd_same]
-  | @coll S m H g t hex _ =>
-    obtain ⟨j0, hj0, hg0, c0, k0, hst0⟩ := hex
-    refine sum_map_lt K.ids (fun j _ => ?_) ⟨j0, hj0, ?_⟩
-    · cases hp : part K S g j with
-      | none => simp [fireH_of_none K hp]
-      | some _ => simp [fireH_of_some K hp]
-    · have hp0 : part K S g j0 = some c0 := part_of_coll K hj0 hg0 hst0
-      simp [fireH_of_some K hp0]
+  | @rd _ _ _ i _ _ hi _ | @wr _ _ _ i _ _ _ hi _ =>
+    refine sum_map_lt K.ids (fun j _ => by by_cases hji : j = i <;> simp [upd, hji]) ⟨i, hi, by simp [upd_same]⟩
+  | @coll S _ _ g _ hex _ =>
+    obtain ⟨j0, hj0, hg0, c0, _, hst0⟩ := hex
+    refine sum_map_lt K.ids (fun j _ => ?_) ⟨j0, hj0, by simp [fireH_of_some K (part_of_coll K hj0 hg0 hst0)]⟩
+    cases hp : part K S g j with
+    | none => simp [fireH_of_none K hp]
+    | some _ => simp [fireH_of_some K hp]
 
 private theorem xstarN_hist_sum {S0 : ι → σ} {m0 : α → V} {k : Nat} {y : XCfg σ α V T C ι}
     (h : StarN (XStep K) k (XCfg.start S0 m0) y) :
@@ -223,15 +209,8 @@ theorem epoch_progress {S0 : ι → σ} {m0 : α → V} {c : XCfg σ α V T C ι
       · exact ⟨_, WStep.rd hi hstep⟩
       · exact ⟨_, WStep.wr hi hstep⟩
     · -- No thread is at `.rd` or `.wr`; pick a non-stopped thread `i` (must be at `.coll`)
-      have hnot_all : ∃ i ∈ K.ids, ¬ (K.step (y.S i) = .halt ∨ ∃ t n, K.step (y.S i) = .bar t n) := by
-        apply Classical.byContradiction
-        intro hno
-        apply hst
-        intro i hi
-        apply Classical.byContradiction
-        intro hni
-        exact hno ⟨i, hi, hni⟩
-      obtain ⟨i, hi, hni⟩ := hnot_all
+      obtain ⟨i, hi, hni⟩ : ∃ i, ∃ (_ : i ∈ K.ids), ¬ (K.step (y.S i) = .halt ∨ ∃ t n, K.step (y.S i) = .bar t n) := by
+        simpa only [Stopped, Classical.not_forall] using hst
       have hcoll_i : ∃ t ci ki, K.step (y.S i) = .coll t ci ki := by
         cases hsi : K.step (y.S i) with
         | rd a k => exact absurd ⟨i, hi, .inl ⟨a, k, hsi⟩⟩ hmem_op
@@ -243,6 +222,15 @@ theorem epoch_progress {S0 : ι → σ} {m0 : α → V} {c : XCfg σ α V T C ι
       let g := K.gid i
       obtain ⟨Ly, hLy, _⟩ := hGy g
       obtain ⟨Lc, hLc, _⟩ := hGc g
+      have hL_eq : ∀ {L : List (T × (ι → Option C))} {S : ι → σ} {H : ι → List (Ev V T C ι)},
+          (∀ j ∈ K.ids, K.gid j = g → ∃ pre, L = pre ++ colls (H j) ∧
+            (pre = [] ∨ K.step (S j) = .halt) ∧ ∀ fr ∈ pre, fr.2 j = none) →
+          ∀ j ∈ K.ids, K.gid j = g → K.step (S j) ≠ .halt → L = colls (H j) := by
+        intro L S H hL j hj hg hnh
+        obtain ⟨pre, hpre, hor, _⟩ := hL j hj hg
+        rcases hor with rfl | h
+        · simpa using hpre
+        · exact absurd h hnh
       have hnext_coll : ∀ j ∈ K.ids, K.gid j = g → ∀ tj cj kj, K.step (y.S j) = .coll tj cj kj →
           ∃ fr A, fr.1 = tj ∧ Lc = A ++ fr :: Ly := by
         intro j hj hg tj cj kj hstj
@@ -250,17 +238,10 @@ theorem epoch_progress {S0 : ι → σ} {m0 : α → V} {c : XCfg σ α V T C ι
         obtain ⟨q, e, z, hce, hr⟩ := next_ev K hWc hcs hj (hsuf j hj) hrep (by simp [hstj])
         obtain ⟨fr, rfl, _⟩ := rstep_coll K hstj hr
         obtain ⟨s, mj', c'', k'', hrep', hst', _⟩ := (hWc j hj).2 q fr (y.H j) hce
-        rw [hrep] at hrep'; cases hrep'
-        rw [hstj] at hst'; cases hst'
-        obtain ⟨pre, hpre, hor, _⟩ := hLy j hj hg
-        have hpre_nil : pre = [] := by
-          rcases hor with h | h
-          · exact h
-          · rw [hstj] at h; cases h
-        subst hpre_nil
+        rw [hrep] at hrep'; cases hrep'; rw [hstj] at hst'; cases hst'
+        have hLyj := hL_eq hLy j hj hg (by simp [hstj])
         obtain ⟨prc, hprc, _, _⟩ := hLc j hj hg
-        refine ⟨fr, prc ++ colls q, rfl, ?_⟩
-        rw [hprc, hce]; simp [hpre]
+        exact ⟨fr, prc ++ colls q, rfl, by rw [hprc, hce]; simp [hLyj]⟩
       obtain ⟨fri, Ai, hfri_t, hAi⟩ := hnext_coll i hi rfl t ci ki hsti
       refine ⟨_, WStep.coll (g := g) (t := t) ⟨i, hi, rfl, ci, ki, hsti⟩ (fun j hj hg => ?_)⟩
       cases hstj : K.step (y.S j) with
@@ -272,35 +253,16 @@ theorem epoch_progress {S0 : ι → σ} {m0 : α → V} {c : XCfg σ α V T C ι
         obtain ⟨⟨mj, hrep⟩, _⟩ := hWy j hj
         obtain ⟨⟨mc, hrc⟩, _⟩ := hWc j hj
         have hcj : c.H j = y.H j := stopped_eq K hWc hj (hsuf j hj) hrep (.inr ⟨tb, nb, hstj⟩)
-        have hSj : c.S j = y.S j := by
-          rw [hcj, hrep] at hrc
-          exact (Prod.mk.inj (Option.some.inj hrc)).1.symm
-        obtain ⟨pre, hpre, hor, _⟩ := hLy j hj hg
-        have hpre_nil : pre = [] := by
-          rcases hor with h | h
-          · exact h
-          · rw [hstj] at h; cases h
-        subst hpre_nil
-        obtain ⟨prc, hprc, horc, _⟩ := hLc j hj hg
-        have hprc_nil : prc = [] := by
-          rcases horc with h | h
-          · exact h
-          · rw [hSj, hstj] at h; cases h
-        subst hprc_nil
+        have hSj : c.S j = y.S j := by rw [hcj, hrep] at hrc; exact (Prod.mk.inj (Option.some.inj hrc)).1.symm
+        have hLyj := hL_eq hLy j hj hg (by simp [hstj])
+        have hLcj := hL_eq hLc j hj hg (by simp [hSj, hstj])
         have hlen := congrArg List.length hAi
-        simp only [List.length_append, List.length_cons] at hlen
-        have heq_L : Lc = Ly := by
-          simp only [List.nil_append] at hpre hprc
-          rw [hprc, hcj, ← hpre]
-        rw [heq_L] at hlen
-        omega
+        rw [hLcj, hcj, ← hLyj] at hlen; simp at hlen; omega
       | coll tj cj kj =>
         obtain ⟨frj, Aj, hfrj_t, hAj⟩ := hnext_coll j hj hg tj cj kj hstj
         rw [hAi] at hAj
-        have hfr_eq : fri = frj := append_cons_cancel hAj
-        have ht_eq : tj = t := by rw [← hfrj_t, ← hfr_eq, hfri_t]
-        subst ht_eq
-        exact .inr ⟨cj, kj, rfl⟩
+        have ht_eq : tj = t := by rw [← hfrj_t, ← append_cons_cancel hAj, hfri_t]
+        subst ht_eq; exact .inr ⟨cj, kj, rfl⟩
 
 /-- **Whole-kernel progress (deadlock-freedom under every schedule).** For any checked
 `Phases.Run K S0 m0 fin` (`K.ids ≠ []`), every reachable state `d` either has all threads halted
@@ -372,31 +334,6 @@ end PhasesTerm
 
 /-! ## Section 3: Total correctness of `airlean prove` (eliminating `hrun` / `OrderExec` / `GStep`) -/
 
-private theorem prove_sound_core_of_ok {c : Ctx} {s : Sym}
-    (hs : symGoal c = .ok s)
-    (hok : (∃ proof, proveOKSym s proof = true) ∨ (∃ proofs, proveOKSliced s proofs = true))
-    (M : Type) [Inhabited M] (m0 : Loc → UInt8) (hfix : c.Fixed m0) (hreq : Requires s m0) :
-    ∃ (ms' : Nat → Loc → UInt8) (Rg Wg : Nat → Loc → Prop),
-      ms' 0 = m0 ∧ Ensures s m0 (ms' c.groups.size) ∧
-      (∀ k l, s.specDag.outputs.get? k = some l → c.isTg l = false) ∧
-      (∀ g h, g < c.groups.size → h < c.groups.size → g ≠ h → ∀ a,
-        c.isTg a = false → Wg g a → ¬ Rg h a ∧ ¬ Wg h a) ∧
-      (∀ g < c.groups.size, ∃ fin, fin.2 = ms' (g + 1) ∧
-        RunFp (InB { sizes := c.sizes, cap := c.cap }) (Rg g) (Wg g)
-          (c.kernelOf M g) (c.start M g) (ms' g) fin ∧
-        ∀ j < groupSize c.groups[g]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩) ∧
-      (∀ g < c.groups.size, ∀ tm : Loc → UInt8,
-        ∃ fin, (∀ a, c.isTg a = false → fin.2 a = ms' (g + 1) a) ∧
-        RunFp (InB { sizes := c.sizes, cap := c.cap }) (Rg g) (Wg g)
-          (c.kernelOf M g) (c.start M g)
-          (fun l => if c.isTg l then tm l else ms' g l) fin ∧
-        ∀ j < groupSize c.groups[g]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩) := by
-  rcases hok with ⟨proof, hp⟩ | ⟨proofs, hp⟩
-  · obtain ⟨hwf, hty, hv⟩ := proveOKSym_valid hs hp
-    exact prove_sound_core hs hwf hty hv M m0 hfix hreq
-  · obtain ⟨hwf, hty, hv⟩ := proveOKSliced_valid hs hp
-    exact prove_sound_core hs hwf hty hv M m0 hfix hreq
-
 /-- **Total sequential soundness of `airlean prove` (no `hrun` assumption).** For every valid
 initial memory `m0` (`c.Fixed m0` and `Requires s m0`), there EXISTS a terminating sequential
 execution `ms` (`ms 0 = m0`) across all threadgroups where:
@@ -420,16 +357,14 @@ theorem prove_sound_terminates_seq {c : Ctx} {s : Sym}
               (∀ d, Star (PStep (c.kernelOf M g)) (c.start M g, ms g) d →
                 ∃ m ≤ B, StarN (PStep (c.kernelOf M g)) m d fin)) := by
   obtain ⟨ms', _, _, h0', hens', -, -, hgr, -⟩ :=
-    prove_sound_core_of_ok hs hok M m0 hfix hreq
+    prove_sound_core_any hs hok M m0 hfix hreq
   refine ⟨ms', h0', hens', fun g hg => ?_⟩
   obtain ⟨fin, hf2, hrf, hdn⟩ := hgr g hg
   refine ⟨fin, hf2, hrf.toRunIn, run_to_pstep hrf.run, hdn, fun hpos => ?_⟩
-  have hne : (c.kernelOf M g).ids ≠ [] := by
-    intro he
+  have hne : (c.kernelOf M g).ids ≠ [] := fun he => by
     have hlen : (c.kernelOf M g).ids.length = 0 := by rw [he]; rfl
     have hids : (c.kernelOf M g).ids = List.range (groupSize c.groups[g]!) := rfl
-    rw [hids, List.length_range] at hlen
-    omega
+    rw [hids, List.length_range] at hlen; omega
   obtain ⟨B, hB, hreach, _⟩ := run_terminates_all (c.kernelOf M g) hne hrf.run
   exact ⟨B, hB, hreach⟩
 
@@ -444,30 +379,7 @@ theorem prove_sound_terminates_order {c : Ctx} {s : Sym}
     (hmem : ∀ g, g ∈ order ↔ g < c.groups.size) :
     ∃ mf, OrderExec c M order m0 mf ∧ Ensures s m0 mf := by
   obtain ⟨ms', Rg, Wg, h0', hens', hout, hdisj, -, hgrTm⟩ :=
-    prove_sound_core_of_ok hs hok M m0 hfix hreq
-  have hgr0 : ∀ g < c.groups.size, ∃ fin, (∀ a, c.isTg a = false → fin.2 a = ms' (g + 1) a) ∧
-      RunFp (InB { sizes := c.sizes, cap := c.cap }) (Rg g) (Wg g)
-        (c.kernelOf M g) (c.start M g) (ms' g) fin ∧
-      ∀ j < groupSize c.groups[g]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩ := by
-    intro g hg
-    obtain ⟨fin, hf2, hrf, hdn⟩ := hgrTm g hg (ms' g)
-    have hmeq : (fun l => if c.isTg l then ms' g l else ms' g l) = ms' g := funext fun l => by simp
-    rw [hmeq] at hrf
-    exact ⟨fin, hf2, hrf, hdn⟩
-  have hstep_unchanged : ∀ g (hg : g < c.groups.size) a, c.isTg a = false → ¬ Wg g a →
-      ms' (g + 1) a = ms' g a := by
-    intro g hg a hnt hnw
-    obtain ⟨fin, hf2, hrf, -⟩ := hgr0 g hg
-    rw [← hf2 a hnt]; exact runFp_unchanged hrf hnw
-  have hprefix : ∀ k ≤ c.groups.size, ∀ a, c.isTg a = false → (∀ h < k, ¬ Wg h a) →
-      ms' k a = m0 a := by
-    intro k
-    induction k with
-    | zero => intro _ _ _ _; exact congrFun h0' _
-    | succ k ih =>
-      intro hk a hnt hnw
-      rw [hstep_unchanged k (by omega) a hnt (hnw k (by omega))]
-      exact ih (by omega) a hnt (fun h hh => hnw h (by omega))
+    prove_sound_core_any hs hok M m0 hfix hreq
   have hbuild : ∀ (rest done : List Nat) (mCur : Loc → UInt8),
       rest.Nodup → (∀ g ∈ rest, g < c.groups.size) → (∀ g ∈ done, g < c.groups.size) →
       (∀ g ∈ rest, g ∉ done) →
@@ -482,61 +394,21 @@ theorem prove_sound_terminates_order {c : Ctx} {s : Sym}
       intro done mCur hnd' hlt' hdlt hdisj_done hinv
       have hg : g < c.groups.size := hlt' g List.mem_cons_self
       obtain ⟨hg_not_gs, hnd_gs⟩ := List.nodup_cons.mp hnd'
-      obtain ⟨fin, hf2, hrf, hdn⟩ := hgrTm g hg mCur
-      have hag : ∀ a, Rg g a ∨ Wg g a → mCur a = (if c.isTg a then mCur a else ms' g a) := by
-        intro a ha
-        cases ht : c.isTg a with
-        | true => simp
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte]
-          have hnw_done : ∀ h ∈ done, ¬ Wg h a := by
-            intro h hh hwh
-            have hhg : h ≠ g := fun he => hdisj_done g List.mem_cons_self (he ▸ hh)
-            rcases ha with hr | hw
-            · exact (hdisj h g (hdlt h hh) hg hhg a ht hwh).1 hr
-            · exact (hdisj h g (hdlt h hh) hg hhg a ht hwh).2 hw
-          have hnw_pre : ∀ h < g, ¬ Wg h a := by
-            intro h hh hwh
-            rcases ha with hr | hw
-            · exact (hdisj h g (by omega) hg (by omega) a ht hwh).1 hr
-            · exact (hdisj h g (by omega) hg (by omega) a ht hwh).2 hw
-          rw [(hinv a ht).2 hnw_done, hprefix g (by omega) a ht hnw_pre]
-      obtain ⟨m2', hrf', hm2'⟩ := runFp_frame hrf hag
-      have hhalt : ∀ j ∈ (c.kernelOf M g).ids, (c.kernelOf M g).step (fin.1 j) = .halt := by
-        intro j hj
-        obtain ⟨th', hth'⟩ := hdn j (List.mem_range.mp hj)
-        rw [hth']; rfl
-      have hinv' : ∀ a, c.isTg a = false →
-          (∀ h ∈ g :: done, Wg h a → m2' a = ms' (h + 1) a) ∧
-          ((∀ h ∈ g :: done, ¬ Wg h a) → m2' a = m0 a) := by
-        intro a ht
-        refine ⟨fun h hh hwh => ?_, fun hnw => ?_⟩
-        · rcases List.mem_cons.mp hh with rfl | hh'
-          · rw [(hm2' a).1 hwh, hf2 a ht]
-          · have hhg : h ≠ g := fun he => hdisj_done g List.mem_cons_self (he ▸ hh')
-            have hnwg : ¬ Wg g a := (hdisj h g (hdlt h hh') hg hhg a ht hwh).2
-            rw [((hm2' a).2 hnwg).1]
-            exact (hinv a ht).1 h hh' hwh
-        · have hnwg : ¬ Wg g a := hnw g List.mem_cons_self
-          rw [((hm2' a).2 hnwg).1]
-          exact (hinv a ht).2 (fun h hh => hnw h (List.mem_cons_of_mem _ hh))
+      obtain ⟨fin, m2', hrf', hdn, hinv'⟩ := order_step_frame M h0' hdisj hgrTm hg hdlt
+        (hdisj_done g List.mem_cons_self) (fun _ _ => rfl) hinv
+      have hhalt : ∀ j ∈ (c.kernelOf M g).ids, (c.kernelOf M g).step (fin.1 j) = .halt := fun j hj => by
+        obtain ⟨th', hth'⟩ := hdn j (List.mem_range.mp hj); rw [hth']; rfl
       obtain ⟨mf, hrest⟩ := ih (g :: done) m2' hnd_gs
         (fun h hh => hlt' h (List.mem_cons_of_mem _ hh))
-        (fun h hh => by
-          rcases List.mem_cons.mp hh with rfl | hh'
-          · exact hg
-          · exact hdlt h hh')
-        (fun h hh hm => by
-          rcases List.mem_cons.mp hm with rfl | hh'
-          · exact hg_not_gs hh
-          · exact hdisj_done h (List.mem_cons_of_mem _ hh) hh')
+        (fun h hh => (List.mem_cons.mp hh).elim (· ▸ hg) (hdlt h))
+        (fun h hh hm => (List.mem_cons.mp hm).elim (fun e => hg_not_gs (e ▸ hh))
+          (hdisj_done h (List.mem_cons_of_mem _ hh)))
         hinv'
       exact ⟨mf, OrderExec.cons (fun _ _ => rfl) (run_to_pstep hrf'.run) hhalt hrest⟩
   obtain ⟨mf, hex⟩ := hbuild order [] m0 hnd (fun g hg => (hmem g).1 hg)
     (fun _ hm => nomatch hm) (fun _ _ hm => nomatch hm)
-    (fun _ _ => ⟨(fun _ hm => nomatch hm), fun _ => rfl⟩)
-  have hdev := order_exec_det M h0' hdisj hgrTm hnd hmem hex
-  exact ⟨mf, hex, ensures_of_dev_eq hout hdev hens'⟩
+    (fun _ _ => ⟨fun _ hm => (nomatch hm), fun _ => rfl⟩)
+  exact ⟨mf, hex, ensures_of_dev_eq hout (order_exec_det M h0' hdisj hgrTm hnd hmem hex) hens'⟩
 
 /-- **Total grid-level soundness of `airlean prove` (no `Grid.GStep` existence assumption).**
 For every valid initial memory `m0`, non-empty threadgroups `hpos`, and arbitrary per-threadgroup
@@ -555,69 +427,9 @@ theorem prove_sound_terminates_grid {c : Ctx} {s : Sym}
       (∀ g < c.groups.size, ∀ j < groupSize c.groups[g]!,
         ∃ th', (d.1 g).1 j = ⟨.done th', 0, #[]⟩) ∧
       ∀ tmF : TgLoc c.isTg → UInt8, Ensures s m0 (remerge c.isTg tmF d.2) := by
-  obtain ⟨ms', Rg, Wg, h0', hens', hout, hdisj, -, hgrTm⟩ :=
-    prove_sound_core_of_ok hs hok M m0 hfix hreq
-  let K := fun g => liftKernel c.isTg (c.kernelOf M g)
-  let tgs := List.range c.groups.size
-  have hgr_remerge : ∀ g < c.groups.size,
-      ∃ fin, (∀ a, c.isTg a = false → fin.2 a = ms' (g + 1) a) ∧
-      RunFp (InB { sizes := c.sizes, cap := c.cap }) (Rg g) (Wg g)
-        (c.kernelOf M g) (c.start M g)
-        (remerge c.isTg (tm0 g) (fun a => ms' g a.1)) fin ∧
-      ∀ j < groupSize c.groups[g]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩ := by
-    intro g hg
-    let tmExt : Loc → UInt8 := fun l => if h : c.isTg l = true then tm0 g ⟨l, h⟩ else 0
-    obtain ⟨fin, hf2, hrf, hdn⟩ := hgrTm g hg tmExt
-    have hmeq : (fun l => if c.isTg l then tmExt l else ms' g l) =
-        remerge c.isTg (tm0 g) (fun a => ms' g a.1) := by
-      funext l; unfold remerge splitLoc tmExt
-      by_cases ht : c.isTg l = true <;> simp [ht, Grid.merge]
-    rw [hmeq] at hrf
-    exact ⟨fin, hf2, hrf, hdn⟩
-  have hrem : ∀ n k, k + n = c.groups.size →
-      ∀ (S : Nat → (Nat → MTh CTh M) × (TgLoc c.isTg → UInt8)),
-      (∀ g, k ≤ g → g < c.groups.size → S g = (c.start M g, tm0 g)) →
-      ∃ fin, SeqRun (c.gridOf M) ((List.range c.groups.size).drop k) (S, fun a => ms' k a.1) fin := by
-    intro n
-    induction n with
-    | zero =>
-      intro k hk S _
-      have hke : k = c.groups.size := by omega
-      subst hke
-      rw [List.drop_eq_nil_of_le (by simp)]
-      exact ⟨(S, fun a => ms' c.groups.size a.1), .nil _⟩
-    | succ n ih =>
-      intro k hk S hS
-      have hdrop : (List.range c.groups.size).drop k = k :: (List.range c.groups.size).drop (k + 1) := by
-        have hklt : k < (List.range c.groups.size).length := by simp; omega
-        rw [List.drop_eq_getElem_cons hklt]; simp
-      rw [hdrop]
-      obtain ⟨fink, hf2k, hrfk, hdnk⟩ := hgr_remerge k (by omega)
-      have hpstep : Star (PStep (c.kernelOf M k))
-          (c.start M k, remerge c.isTg (tm0 k) (fun a => ms' k a.1)) fink :=
-        run_to_pstep hrfk.run
-      have hsolo_k : Star (Solo (c.gridOf M) k) (S k, fun a => ms' k a.1)
-          ((fink.1, fun b => fink.2 b.1), fun a => ms' (k + 1) a.1) := by
-        rw [hS k (Nat.le_refl _) (by omega)]
-        have h1 := solo_single_to_dispatch K tgs k (pstep_to_solo c.isTg (c.kernelOf M k) hpstep)
-        have hdv : (fun a : DevLoc c.isTg => fink.2 a.1) = fun a => ms' (k + 1) a.1 :=
-          funext fun a => hf2k a.1 a.2
-        rwa [hdv] at h1
-      have hdone_k : TGDone (K k) (fink.1, fun b => fink.2 b.1) := by
-        intro j hj
-        obtain ⟨th', hth'⟩ := hdnk j (List.mem_range.mp hj)
-        have hst : (c.kernelOf M k).step (fink.1 j) = .halt := by rw [hth']; rfl
-        simp [K, liftKernel, hst, liftAct]
-      let S' := upd S k (fink.1, fun b => fink.2 b.1)
-      obtain ⟨fin, hsr⟩ := ih (k + 1) (by omega) S' (fun g h1 h2 => by
-        simp only [S', upd, show g ≠ k by omega, ↓reduceIte]
-        exact hS g (by omega) h2)
-      exact ⟨fin, SeqRun.cons hsolo_k hdone_k hsr⟩
-  obtain ⟨fin, hseq⟩ := hrem c.groups.size 0 (by omega) (fun g => (c.start M g, tm0 g))
-    (fun _ _ _ => rfl)
-  simp only [List.drop_zero, h0'] at hseq
-  have hd : Star (Grid.GStep (c.gridOf M))
-      (fun g => (c.start M g, tm0 g), fun a => m0 a.1) fin :=
+  obtain ⟨ms', Rg, Wg, h0', -, -, -, -, hgrTm⟩ := prove_sound_core_any hs hok M m0 hfix hreq
+  obtain ⟨fin, hseq, -, -⟩ := ctx_range_seqRun M h0' tm0 (remerge_runFp M tm0 hgrTm)
+  have hd : Star (Grid.GStep (c.gridOf M)) (fun g => (c.start M g, tm0 g), fun a => m0 a.1) fin :=
     Grid.seq_reach (c.gridOf M) (fun _ h => h) hseq
   have hdd : ∀ g < c.groups.size, TGDone (liftKernel c.isTg (c.kernelOf M g)) (fin.1 g) :=
     fun g hg => Grid.seq_done (c.gridOf M) List.nodup_range hseq g (List.mem_range.mpr hg)

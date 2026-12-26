@@ -1633,8 +1633,6 @@ def convKindsFor (mode : LayoutMode) (O W H N nsg : Nat) : List String := Id.run
     kinds := kinds ++ [if i && o then "mixed" else if i then "in" else "out"]
   return kinds
 
-def convKinds (O W H N nsg : Nat) : List String := convKindsFor .tile8 O W H N nsg
-
 section
 variable (P : PPort)
 

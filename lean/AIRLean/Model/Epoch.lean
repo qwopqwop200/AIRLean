@@ -141,48 +141,28 @@ theorem inv_step (hdrf : DRF step ids init m0) {c d : Config σ α V ι}
   cases hs with
   | @rd S m i a k hi hst =>
     obtain ⟨ki, mi, hki, hagree⟩ := hloc i hi
-    have hra : Reads step (init i, m0) a := ⟨ki, S i, mi, k, hki, hst⟩
-    have hval : m a = mi a := hagree a (Or.inl hra)
-    refine ⟨?_, hfree⟩
-    intro j hj
+    have hval : m a = mi a := hagree a (Or.inl ⟨ki, S i, mi, k, hki, hst⟩)
+    refine ⟨fun j hj => ?_, hfree⟩
     by_cases hji : j = i
-    · subst hji
-      refine ⟨ki + 1, mi, ?_, hagree⟩
-      simp [soloN, hki, soloStep, hst, hval]
-    · obtain ⟨kj, mj, hkj, hagj⟩ := hloc j hj
-      refine ⟨kj, mj, ?_, hagj⟩
-      simpa [upd, hji] using hkj
+    · subst hji; exact ⟨ki + 1, mi, by simp [soloN, hki, soloStep, hst, hval], hagree⟩
+    · obtain ⟨kj, mj, hkj, hagj⟩ := hloc j hj; exact ⟨kj, mj, by simpa [upd, hji] using hkj, hagj⟩
   | @wr S m i a v n hi hst =>
     obtain ⟨ki, mi, hki, hagree⟩ := hloc i hi
     have hwa : Writes step (init i, m0) a := ⟨ki, S i, mi, v, n, hki, hst⟩
-    refine ⟨?_, ?_⟩
-    · intro j hj
-      by_cases hji : j = i
-      · subst hji
-        refine ⟨ki + 1, upd mi a v, ?_, ?_⟩
-        · simp [soloN, hki, soloStep, hst]
-        · intro b hb
-          by_cases hba : b = a
-          · subst hba; simp
-          · show upd m a v b = upd mi a v b
-            rw [upd_other _ _ hba, upd_other _ _ hba]; exact hagree b hb
+    refine ⟨fun j hj => ?_, fun b hb => ?_⟩
+    · by_cases hji : j = i
+      · subst hji; refine ⟨ki + 1, upd mi a v, by simp [soloN, hki, soloStep, hst], fun b hb => ?_⟩
+        by_cases hba : b = a
+        · subst hba; simp
+        · show upd m a v b = upd mi a v b; rw [upd_other _ _ hba, upd_other _ _ hba]; exact hagree b hb
       · obtain ⟨kj, mj, hkj, hagj⟩ := hloc j hj
-        refine ⟨kj, mj, ?_, ?_⟩
-        · simpa [upd, hji] using hkj
-        · intro b hb
-          by_cases hba : b = a
-          · subst hba
-            obtain ⟨hnr, hnw⟩ := hdrf i hi j hj (Ne.symm hji) b hwa
-            cases hb with
-            | inl h => exact absurd h hnr
-            | inr h => exact absurd h hnw
-          · show upd m a v b = mj b
-            rw [upd_other _ _ hba]; exact hagj b hb
-    · intro b hb
-      by_cases hba : b = a
+        refine ⟨kj, mj, by simpa [upd, hji] using hkj, fun b hb => ?_⟩
+        by_cases hba : b = a
+        · subst hba; obtain ⟨hnr, hnw⟩ := hdrf i hi j hj (Ne.symm hji) b hwa; exact False.elim (hb.elim hnr hnw)
+        · show upd m a v b = mj b; rw [upd_other _ _ hba]; exact hagj b hb
+    · by_cases hba : b = a
       · subst hba; exact absurd hwa (hb i hi)
-      · show upd m a v b = m0 b
-        rw [upd_other _ _ hba]; exact hfree b hb
+      · show upd m a v b = m0 b; rw [upd_other _ _ hba]; exact hfree b hb
 
 theorem inv_reach (hdrf : DRF step ids init m0) {c : Config σ α V ι}
     (h : Reach step ids (init, m0) c) : Inv step ids init m0 c := by

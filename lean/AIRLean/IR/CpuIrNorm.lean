@@ -26,350 +26,210 @@ namespace AIRLean.IR.CpuIrNorm
 
 theorem normalizeWsChar_idem (c : Char) :
     normalizeWsChar (normalizeWsChar c) = normalizeWsChar c := by
-  unfold normalizeWsChar
-  split <;> simp
+  unfold normalizeWsChar; split <;> simp
 
 theorem normalizeWsChar_no_tab_cr (c : Char) :
     normalizeWsChar c ≠ '\t' ∧ normalizeWsChar c ≠ '\r' := by
-  unfold normalizeWsChar
-  split <;> simp_all
+  unfold normalizeWsChar; split <;> simp_all
 
 theorem normalizeWs_of_clean (cs : List Char)
     (h : ∀ c ∈ cs, c ≠ '\t' ∧ c ≠ '\r') : normalizeWs cs = cs := by
   induction cs with
   | nil => rfl
   | cons c rest ih =>
-    have hc := h c (by simp)
-    have hrest : ∀ x ∈ rest, x ≠ '\t' ∧ x ≠ '\r' := fun x hx => h x (by simp [hx])
-    simp only [normalizeWs, List.map_cons, normalizeWsChar]
-    have h1 : (c == '\t' || c == '\r') = false := by
-      cases htc : (c == '\t') <;> cases hrc : (c == '\r') <;> simp_all
-    rw [h1]
-    simp [normalizeWs] at ih
-    simp [ih hrest]
+    have ⟨ht, hr⟩ := h c List.mem_cons_self
+    have hih := ih fun x hx => h x (List.mem_cons_of_mem c hx)
+    simp only [normalizeWs] at hih ⊢
+    simp [normalizeWsChar, beq_false_of_ne ht, beq_false_of_ne hr, hih]
 
-theorem matchChars_sub : ∀ (pat cs rest : List Char),
-    matchChars pat cs = some rest → ∀ x ∈ rest, x ∈ cs
-  | [], cs, rest, h => by
-    simp [matchChars] at h; subst h; intro x hx; exact hx
-  | _ :: _, [], _, h => by
-    simp [matchChars] at h
-  | p :: ps, c :: cs, rest, h => by
+private theorem matchChars_sublist : ∀ (pat cs rest : List Char),
+    matchChars pat cs = some rest → rest.Sublist cs
+  | [], _, _, h => by simp [matchChars] at h; exact h ▸ List.Sublist.refl _
+  | _ :: _, [], _, h => by simp [matchChars] at h
+  | _ :: ps, c :: cs, rest, h => by
     simp only [matchChars] at h
     split at h
-    · intro x hx
-      exact List.mem_cons_of_mem c (matchChars_sub ps cs rest h x hx)
+    · exact (matchChars_sublist ps cs rest h).cons c
     · cases h
 
-theorem dropParenSpan_sub : ∀ (cs rest : List Char) (d : Nat),
-    dropParenSpan cs d = some rest → ∀ x ∈ rest, x ∈ cs
+private theorem dropParenSpan_sublist : ∀ (cs rest : List Char) (d : Nat),
+    dropParenSpan cs d = some rest → rest.Sublist cs
   | [], _, _, h => by simp [dropParenSpan] at h
   | c :: cs, rest, d, h => by
     simp only [dropParenSpan] at h
     split at h
-    · intro x hx; exact List.mem_cons_of_mem c (dropParenSpan_sub cs rest (d + 1) h x hx)
+    · exact (dropParenSpan_sublist cs rest (d + 1) h).cons c
     · split at h
       · split at h
-        · simp at h; subst h; intro x hx; exact List.mem_cons_of_mem c hx
-        · intro x hx; exact List.mem_cons_of_mem c (dropParenSpan_sub cs rest (d - 1) h x hx)
-      · intro x hx; exact List.mem_cons_of_mem c (dropParenSpan_sub cs rest d h x hx)
+        · simp at h; subst h; exact (List.Sublist.refl cs).cons c
+        · exact (dropParenSpan_sublist cs rest (d - 1) h).cons c
+      · exact (dropParenSpan_sublist cs rest d h).cons c
 
-theorem dropDigits_sub : ∀ (cs : List Char), ∀ x ∈ dropDigits cs, x ∈ cs
-  | [] => by simp [dropDigits]
+private theorem dropDigits_sublist : ∀ (cs : List Char), (dropDigits cs).Sublist cs
+  | [] => .slnil
   | c :: cs => by
-    simp only [dropDigits]
-    split
-    · intro x hx; exact List.mem_cons_of_mem c (dropDigits_sub cs x hx)
-    · intro x hx; exact hx
+    simp only [dropDigits]; split
+    · exact (dropDigits_sublist cs).cons c
+    · exact List.Sublist.refl _
 
-theorem matchParamAttr_sub : ∀ (nms : List String) (cs rest : List Char),
-    matchParamAttr nms cs = some rest → ∀ x ∈ rest, x ∈ cs
+private theorem matchParamAttr_sublist : ∀ (nms : List String) (cs rest : List Char),
+    matchParamAttr nms cs = some rest → rest.Sublist cs
   | [], _, _, h => by simp [matchParamAttr] at h
   | nm :: nms, cs, rest, h => by
     unfold matchParamAttr at h
     cases hm : matchChars (nm.toList ++ ['(']) cs with
-    | none =>
-      rw [hm] at h; dsimp only at h
-      exact matchParamAttr_sub nms cs rest h
+    | none => simp only [hm] at h; exact matchParamAttr_sublist nms cs rest h
     | some afterOpen =>
-      rw [hm] at h; dsimp only at h
+      simp only [hm] at h
       cases hd : dropParenSpan afterOpen 1 with
-      | none =>
-        rw [hd] at h; dsimp only at h
-        exact matchParamAttr_sub nms cs rest h
+      | none => simp only [hd] at h; exact matchParamAttr_sublist nms cs rest h
       | some r =>
-        rw [hd] at h; dsimp only at h
-        cases h
-        intro x hx
-        exact matchChars_sub _ cs afterOpen hm x (dropParenSpan_sub afterOpen rest 1 hd x hx)
+        simp only [hd, Option.some.injEq] at h; subst h
+        exact (dropParenSpan_sublist afterOpen r 1 hd).trans (matchChars_sublist _ cs afterOpen hm)
 
-theorem matchWordAttr_sub : ∀ (nms : List String) (cs rest : List Char),
-    matchWordAttr nms cs = some rest → ∀ x ∈ rest, x ∈ cs
+private theorem matchWordAttr_sublist : ∀ (nms : List String) (cs rest : List Char),
+    matchWordAttr nms cs = some rest → rest.Sublist cs
   | [], _, _, h => by simp [matchWordAttr] at h
   | nm :: nms, cs, rest, h => by
     unfold matchWordAttr at h
     split at h
-    · exact matchWordAttr_sub nms cs rest h
+    · exact matchWordAttr_sublist nms cs rest h
     · cases hm : matchChars nm.toList cs with
-      | none =>
-        rw [hm] at h; dsimp only at h
-        exact matchWordAttr_sub nms cs rest h
+      | none => simp only [hm] at h; exact matchWordAttr_sublist nms cs rest h
       | some r =>
-        rw [hm] at h; dsimp only at h
-        split at h
-        · cases h
-          exact matchChars_sub nm.toList cs rest hm
-        · exact matchWordAttr_sub nms cs rest h
+        simp only [hm] at h; split at h
+        · cases h; exact matchChars_sublist nm.toList cs rest hm
+        · exact matchWordAttr_sublist nms cs rest h
 
-theorem matchAlignAttr_sub (cs rest : List Char)
-    (h : matchAlignAttr cs = some rest) : ∀ x ∈ rest, x ∈ cs := by
+private theorem matchAlignAttr_sublist (cs rest : List Char)
+    (h : matchAlignAttr cs = some rest) : rest.Sublist cs := by
   unfold matchAlignAttr at h
   cases hm : matchChars ['a', 'l', 'i', 'g', 'n', ' '] cs with
-  | none => rw [hm] at h; cases h
+  | none => simp [hm] at h
   | some xs =>
-    rw [hm] at h
+    simp only [hm] at h
     cases xs with
     | nil => cases h
     | cons d ds =>
-      dsimp at h
-      split at h
+      dsimp at h; split at h
       · split at h
-        · cases h
-          intro x hx
-          exact matchChars_sub _ cs (d :: ds) hm x (List.mem_cons_of_mem d (dropDigits_sub ds x hx))
+        · cases h; exact ((dropDigits_sublist ds).cons d).trans (matchChars_sublist _ cs _ hm)
         · cases h
       · cases h
 
-theorem matchGroupAttr_sub (cs rest : List Char)
-    (h : matchGroupAttr cs = some rest) : ∀ x ∈ rest, x ∈ cs := by
+private theorem matchGroupAttr_sublist (cs rest : List Char)
+    (h : matchGroupAttr cs = some rest) : rest.Sublist cs := by
   cases cs with
   | nil => simp [matchGroupAttr] at h
   | cons c cs' =>
     cases cs' with
     | nil => simp [matchGroupAttr] at h
     | cons d ds =>
-      by_cases hc : c = '#'
-      · subst hc
-        simp only [matchGroupAttr] at h
+      unfold matchGroupAttr at h
+      split at h
+      · rename_i _ _ heq; cases heq
         split at h
-        · split at h
-          · cases h
-            intro x hx
-            exact List.mem_cons_of_mem '#' (List.mem_cons_of_mem d (dropDigits_sub ds x hx))
+        · dsimp only at h; split at h
+          · cases h; exact ((dropDigits_sublist ds).cons d).cons '#'
           · cases h
         · cases h
-      · unfold matchGroupAttr at h
-        split at h
-        · rename_i _ _ heq; cases heq; exact absurd rfl hc
-        · cases h
+      · cases h
 
-theorem matchAlignOrGroupAttr_sub (cs rest : List Char)
-    (h : matchAlignOrGroupAttr cs = some rest) : ∀ x ∈ rest, x ∈ cs := by
+private theorem matchAlignOrGroupAttr_sublist (cs rest : List Char)
+    (h : matchAlignOrGroupAttr cs = some rest) : rest.Sublist cs := by
   unfold matchAlignOrGroupAttr at h
   cases h1 : matchAlignAttr cs with
-  | some r => rw [h1] at h; cases h; exact matchAlignAttr_sub cs rest h1
-  | none => rw [h1] at h; exact matchGroupAttr_sub cs rest h
+  | some r => simp only [h1, Option.some.injEq] at h; exact h ▸ matchAlignAttr_sublist cs r h1
+  | none => simp only [h1] at h; exact matchGroupAttr_sublist cs rest h
 
-theorem matchHostAttrAt_sub (cs rest : List Char)
-    (h : matchHostAttrAt cs = some rest) : ∀ x ∈ rest, x ∈ cs := by
+private theorem matchHostAttrAt_sublist (cs rest : List Char)
+    (h : matchHostAttrAt cs = some rest) : rest.Sublist cs := by
   unfold matchHostAttrAt at h
   cases h1 : matchParamAttr hostParamAttrNames cs with
-  | some r =>
-    rw [h1] at h; simp at h; subst h
-    exact matchParamAttr_sub hostParamAttrNames cs r h1
+  | some r => simp only [h1, Option.some.injEq] at h; exact h ▸ matchParamAttr_sublist _ cs r h1
   | none =>
-    rw [h1] at h
+    simp only [h1] at h
     cases h2 : matchAlignOrGroupAttr cs with
-    | some r =>
-      rw [h2] at h; simp at h; subst h
-      exact matchAlignOrGroupAttr_sub cs r h2
-    | none =>
-      rw [h2] at h
-      exact matchWordAttr_sub hostAttrWordNames cs rest h
+    | some r => simp only [h2, Option.some.injEq] at h; exact h ▸ matchAlignOrGroupAttr_sublist cs r h2
+    | none => simp only [h2] at h; exact matchWordAttr_sublist _ cs rest h
+
+theorem matchChars_sub (pat cs rest : List Char) (h : matchChars pat cs = some rest) :
+    ∀ x ∈ rest, x ∈ cs := fun _ hx => (matchChars_sublist pat cs rest h).subset hx
+
+theorem dropParenSpan_sub (cs rest : List Char) (d : Nat) (h : dropParenSpan cs d = some rest) :
+    ∀ x ∈ rest, x ∈ cs := fun _ hx => (dropParenSpan_sublist cs rest d h).subset hx
+
+theorem dropDigits_sub (cs : List Char) : ∀ x ∈ dropDigits cs, x ∈ cs :=
+  fun _ hx => (dropDigits_sublist cs).subset hx
+
+theorem matchParamAttr_sub (nms : List String) (cs rest : List Char)
+    (h : matchParamAttr nms cs = some rest) : ∀ x ∈ rest, x ∈ cs :=
+  fun _ hx => (matchParamAttr_sublist nms cs rest h).subset hx
+
+theorem matchWordAttr_sub (nms : List String) (cs rest : List Char)
+    (h : matchWordAttr nms cs = some rest) : ∀ x ∈ rest, x ∈ cs :=
+  fun _ hx => (matchWordAttr_sublist nms cs rest h).subset hx
+
+theorem matchAlignAttr_sub (cs rest : List Char) (h : matchAlignAttr cs = some rest) :
+    ∀ x ∈ rest, x ∈ cs := fun _ hx => (matchAlignAttr_sublist cs rest h).subset hx
+
+theorem matchGroupAttr_sub (cs rest : List Char) (h : matchGroupAttr cs = some rest) :
+    ∀ x ∈ rest, x ∈ cs := fun _ hx => (matchGroupAttr_sublist cs rest h).subset hx
+
+theorem matchAlignOrGroupAttr_sub (cs rest : List Char) (h : matchAlignOrGroupAttr cs = some rest) :
+    ∀ x ∈ rest, x ∈ cs := fun _ hx => (matchAlignOrGroupAttr_sublist cs rest h).subset hx
+
+theorem matchHostAttrAt_sub (cs rest : List Char) (h : matchHostAttrAt cs = some rest) :
+    ∀ x ∈ rest, x ∈ cs := fun _ hx => (matchHostAttrAt_sublist cs rest h).subset hx
+
+private theorem stripHostPassAux_sublist (prevIdent : Bool) (cs : List Char) :
+    (stripHostPassAux prevIdent cs).Sublist cs := by
+  fun_induction stripHostPassAux prevIdent cs with
+  | case1 => exact .slnil
+  | case2 => exact List.nil_sublist _
+  | case3 => exact ‹List.Sublist _ _›.cons _
+  | case4 => exact (eq_of_beq ‹_ == ' '›) ▸ ‹List.Sublist _ _›.cons_cons ' '
+  | case5 => exact ‹List.Sublist _ _›.trans (matchHostAttrAt_sublist _ _ ‹_›)
+  | case6 => exact ‹List.Sublist _ _›.cons_cons _
+  | case7 => exact ‹List.Sublist _ _›.cons_cons _
 
 theorem stripHostPassAux_len_le (prevIdent : Bool) (cs : List Char) :
-    (stripHostPassAux prevIdent cs).length ≤ cs.length := by
-  induction hn : cs.length using Nat.strongRecOn generalizing cs prevIdent with
-  | ind n ih =>
-    cases cs with
-    | nil => simp [stripHostPassAux]
-    | cons c rest =>
-      rw [stripHostPassAux.eq_def]
-      dsimp only
-      split
-      · cases rest with
-        | nil => simp
-        | cons c2 rest2 =>
-          dsimp only
-          have hlt : (c2 :: rest2).length < n := by simp at hn ⊢; omega
-          have hih := ih (c2 :: rest2).length hlt false (c2 :: rest2) rfl
-          split
-          · simp at hn hih ⊢; omega
-          · simp at hn hih ⊢; omega
-      · split
-        · split
-          · rename_i after h
-            have hlt : after.length < n := by
-              have := matchHostAttrAt_len_lt (c :: rest) after h; omega
-            have hih := ih after.length hlt false after rfl
-            omega
-          · have hlt : rest.length < n := by simp at hn ⊢; omega
-            have hih := ih rest.length hlt (isIdentChar c) rest rfl
-            simp; omega
-        · have hlt : rest.length < n := by simp at hn ⊢; omega
-          have hih := ih rest.length hlt (isIdentChar c) rest rfl
-          simp; omega
+    (stripHostPassAux prevIdent cs).length ≤ cs.length :=
+  (stripHostPassAux_sublist prevIdent cs).length_le
 
 theorem stripHostPassAux_eq_of_len_eq (prevIdent : Bool) (cs : List Char)
     (hlen : (stripHostPassAux prevIdent cs).length = cs.length) :
-    stripHostPassAux prevIdent cs = cs := by
-  induction hn : cs.length using Nat.strongRecOn generalizing cs prevIdent with
-  | ind n ih =>
-    cases cs with
-    | nil => simp [stripHostPassAux]
-    | cons c rest =>
-      rw [stripHostPassAux.eq_def] at hlen ⊢
-      dsimp only at hlen ⊢
-      split at hlen
-      · rename_i hc
-        have hceq : c = ' ' := eq_of_beq hc
-        simp only [hc, ↓reduceIte]
-        cases rest with
-        | nil => simp at hlen
-        | cons c2 rest2 =>
-          dsimp only at hlen ⊢
-          split at hlen
-          · have hle := stripHostPassAux_len_le false (c2 :: rest2)
-            simp at hle hlen; omega
-          · rename_i hc2
-            simp only [hc2]
-            simp only [List.length_cons, Nat.add_right_cancel_iff] at hlen
-            have hlt : (c2 :: rest2).length < n := by simp at hn ⊢; omega
-            rw [hceq]
-            exact congrArg (' ' :: ·) (ih (c2 :: rest2).length hlt false (c2 :: rest2) hlen rfl)
-      · rename_i hc
-        rw [ite_eq_right (fun h => absurd h hc)]
-        split at hlen
-        · rename_i hp
-          simp only [hp, ↓reduceIte]
-          split at hlen
-          · rename_i after h
-            have hle := stripHostPassAux_len_le false after
-            have hlt := matchHostAttrAt_len_lt (c :: rest) after h
-            omega
-          · rename_i h
-            simp only [List.length_cons, Nat.add_right_cancel_iff] at hlen
-            have hlt : rest.length < n := by simp at hn ⊢; omega
-            exact congrArg (c :: ·) (ih rest.length hlt (isIdentChar c) rest hlen rfl)
-        · rename_i hp
-          rw [ite_eq_right (fun h => absurd h hp)]
-          simp only [List.length_cons, Nat.add_right_cancel_iff] at hlen
-          have hlt : rest.length < n := by simp at hn ⊢; omega
-          exact congrArg (c :: ·) (ih rest.length hlt (isIdentChar c) rest hlen rfl)
+    stripHostPassAux prevIdent cs = cs :=
+  (stripHostPassAux_sublist prevIdent cs).eq_of_length hlen
 
 theorem stripHostPassAux_sub (prevIdent : Bool) (cs : List Char) :
-    ∀ x ∈ stripHostPassAux prevIdent cs, x ∈ cs := by
-  induction hn : cs.length using Nat.strongRecOn generalizing cs prevIdent with
-  | ind n ih =>
-    cases cs with
-    | nil => simp [stripHostPassAux]
-    | cons c rest =>
-      rw [stripHostPassAux.eq_def]
-      dsimp only
-      split
-      · rename_i hc
-        have hceq : c = ' ' := eq_of_beq hc
-        cases rest with
-        | nil => simp
-        | cons c2 rest2 =>
-          dsimp only
-          have hlt : (c2 :: rest2).length < n := by simp at hn ⊢; omega
-          split
-          · intro x hx
-            exact List.mem_cons_of_mem c (ih (c2 :: rest2).length hlt false (c2 :: rest2) rfl x hx)
-          · intro x hx
-            cases List.mem_cons.mp hx with
-            | inl heq => subst heq; rw [hceq]; exact List.mem_cons_self
-            | inr hmem =>
-              exact List.mem_cons_of_mem c (ih (c2 :: rest2).length hlt false (c2 :: rest2) rfl x hmem)
-      · split
-        · split
-          · rename_i after h
-            intro x hx
-            have hlt : after.length < n := by
-              have := matchHostAttrAt_len_lt (c :: rest) after h; omega
-            exact matchHostAttrAt_sub (c :: rest) after h x (ih after.length hlt false after rfl x hx)
-          · intro x hx
-            cases List.mem_cons.mp hx with
-            | inl heq => subst heq; exact List.mem_cons_self
-            | inr hmem =>
-              have hlt : rest.length < n := by simp at hn ⊢; omega
-              exact List.mem_cons_of_mem c (ih rest.length hlt (isIdentChar c) rest rfl x hmem)
-        · intro x hx
-          cases List.mem_cons.mp hx with
-          | inl heq => subst heq; exact List.mem_cons_self
-          | inr hmem =>
-            have hlt : rest.length < n := by simp at hn ⊢; omega
-            exact List.mem_cons_of_mem c (ih rest.length hlt (isIdentChar c) rest rfl x hmem)
+    ∀ x ∈ stripHostPassAux prevIdent cs, x ∈ cs :=
+  fun _ hx => (stripHostPassAux_sublist prevIdent cs).subset hx
 
-theorem stripHostPass_len_le (cs : List Char) : (stripHostPass cs).length ≤ cs.length := by
-  cases cs with
-  | nil => simp [stripHostPass, stripHostPassAux]
-  | cons c rest =>
-    by_cases hsp : c = ' '
-    · subst hsp
-      simp only [stripHostPass]
-      have := stripHostPassAux_len_le false rest
-      simp; omega
-    · simp only [stripHostPass]
-      split
-      · rename_i r heq; cases heq; exact absurd rfl hsp
-      · exact stripHostPassAux_len_le false (c :: rest)
+private theorem stripHostPass_sublist (cs : List Char) : (stripHostPass cs).Sublist cs := by
+  unfold stripHostPass; split
+  · exact (stripHostPassAux_sublist false _).cons ' '
+  · exact stripHostPassAux_sublist false _
+
+theorem stripHostPass_len_le (cs : List Char) : (stripHostPass cs).length ≤ cs.length :=
+  (stripHostPass_sublist cs).length_le
 
 theorem stripHostPass_len_lt_of_ne (cs : List Char) (hne : stripHostPass cs ≠ cs) :
-    (stripHostPass cs).length < cs.length := by
-  rcases Nat.lt_or_eq_of_le (stripHostPass_len_le cs) with hlt | heq
-  · exact hlt
-  · exfalso; apply hne
-    cases cs with
-    | nil => simp [stripHostPass, stripHostPassAux]
-    | cons c rest =>
-      by_cases hsp : c = ' '
-      · subst hsp
-        simp only [stripHostPass] at heq
-        have := stripHostPassAux_len_le false rest
-        simp at heq; omega
-      · simp only [stripHostPass] at heq ⊢
-        split at heq
-        · rename_i r heq'; cases heq'; exact absurd rfl hsp
-        · exact stripHostPassAux_eq_of_len_eq false (c :: rest) heq
+    (stripHostPass cs).length < cs.length :=
+  Nat.lt_of_le_of_ne (stripHostPass_len_le cs) fun heq => hne ((stripHostPass_sublist cs).eq_of_length heq)
 
-theorem stripHostPass_sub (cs : List Char) : ∀ x ∈ stripHostPass cs, x ∈ cs := by
-  cases cs with
-  | nil => simp [stripHostPass, stripHostPassAux]
-  | cons c rest =>
-    by_cases hsp : c = ' '
-    · subst hsp
-      simp only [stripHostPass]
-      intro x hx
-      exact List.mem_cons_of_mem ' ' (stripHostPassAux_sub false rest x hx)
-    · simp only [stripHostPass]
-      split
-      · rename_i r heq; cases heq; exact absurd rfl hsp
-      · exact stripHostPassAux_sub false (c :: rest)
+theorem stripHostPass_sub (cs : List Char) : ∀ x ∈ stripHostPass cs, x ∈ cs :=
+  fun _ hx => (stripHostPass_sublist cs).subset hx
 
 theorem stripHostFix_fixed : ∀ (fuel : Nat) (cs : List Char),
     cs.length ≤ fuel → stripHostPass (stripHostFix fuel cs) = stripHostFix fuel cs
-  | 0, cs, hle => by
-    cases cs with
-    | nil => simp [stripHostFix, stripHostPass, stripHostPassAux]
-    | cons _ _ => simp at hle
+  | 0, [], _ => by simp [stripHostFix, stripHostPass, stripHostPassAux]
+  | 0, _ :: _, hle => by simp at hle
   | fuel + 1, cs, hle => by
     simp only [stripHostFix]
     by_cases heq : stripHostPass cs = cs
     · simp [heq]
-    · have hbeq : (stripHostPass cs == cs) = false := beq_false_of_ne heq
-      simp only [hbeq, Bool.false_eq_true, ↓reduceIte]
+    · simp only [beq_false_of_ne heq, Bool.false_eq_true, ↓reduceIte]
       have hlt := stripHostPass_len_lt_of_ne cs heq
       exact stripHostFix_fixed fuel (stripHostPass cs) (by omega)
 
@@ -392,20 +252,11 @@ theorem stripHostAttrs_idempotent (s : String) :
   unfold stripHostAttrs
   simp only [String.toList_ofList]
   have hclean : ∀ c ∈ stripHostFix (normalizeWs s.toList).length (normalizeWs s.toList),
-      c ≠ '\t' ∧ c ≠ '\r' := by
-    intro c hc
-    have hmem := stripHostFix_sub (normalizeWs s.toList).length (normalizeWs s.toList) c hc
-    simp only [normalizeWs, List.mem_map] at hmem
-    rcases hmem with ⟨orig, _, rfl⟩
+      c ≠ '\t' ∧ c ≠ '\r' := fun c hc => by
+    obtain ⟨orig, _, rfl⟩ := List.mem_map.mp (stripHostFix_sub _ _ c hc)
     exact normalizeWsChar_no_tab_cr orig
-  have hws : normalizeWs (stripHostFix (normalizeWs s.toList).length (normalizeWs s.toList)) =
-      stripHostFix (normalizeWs s.toList).length (normalizeWs s.toList) :=
-    normalizeWs_of_clean _ hclean
-  rw [hws]
-  have hfix : stripHostPass (stripHostFix (normalizeWs s.toList).length (normalizeWs s.toList)) =
-      stripHostFix (normalizeWs s.toList).length (normalizeWs s.toList) :=
-    stripHostFix_fixed (normalizeWs s.toList).length (normalizeWs s.toList) (Nat.le_refl _)
-  rw [stripHostFix_of_fixed _ hfix]
+  rw [normalizeWs_of_clean _ hclean,
+    stripHostFix_of_fixed _ (stripHostFix_fixed _ _ (Nat.le_refl _))]
 
 /-! ## Headline Determinism & Sanity Theorems -/
 

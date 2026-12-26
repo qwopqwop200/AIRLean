@@ -93,40 +93,21 @@ theorem labels_of_exec {P : Prog} {M : Mask} {t : List (Nat × Mask)} (h : Exec 
     ∀ e ∈ t, e.1 ∈ P.labels := by
   induction h with
   | ins => intro e he; simp at he; subst he; simp [Prog.labels]
-  | seq _ _ ih1 ih2 =>
-    intro e he
-    rcases List.mem_append.mp he with h | h
-    · exact List.mem_append_left _ (ih1 e h)
-    · exact List.mem_append_right _ (ih2 e h)
-  | iteL _ _ _ ih1 ih2 =>
-    intro e he
-    rcases List.mem_append.mp he with h | h
-    · exact List.mem_append_left _ (ih1 e h)
-    · exact List.mem_append_right _ (ih2 e h)
+  | seq _ _ ih1 ih2 | iteL _ _ _ ih1 ih2 =>
+    intro e he; exact (List.mem_append.mp he).elim (fun h => List.mem_append_left _ (ih1 e h))
+      (fun h => List.mem_append_right _ (ih2 e h))
   | iteR _ _ _ ih1 ih2 =>
-    intro e he
-    rcases List.mem_append.mp he with h | h
-    · exact List.mem_append_right _ (ih2 e h)
-    · exact List.mem_append_left _ (ih1 e h)
-  | loopEnd => intro e he; simp at he
-  | loopIter _ _ _ ih1 ih2 =>
-    intro e he
-    rcases List.mem_append.mp he with h | h
-    · exact ih1 e h
-    · exact ih2 e h
+    intro e he; exact (List.mem_append.mp he).elim (fun h => List.mem_append_right _ (ih2 e h))
+      (fun h => List.mem_append_left _ (ih1 e h))
+  | loopEnd => intro _ he; simp at he
+  | loopIter _ _ _ ih1 ih2 => intro e he; exact (List.mem_append.mp he).elim (ih1 e) (ih2 e)
 
 /-- In `t1 ++ t2`, a position whose entry is not in `t2` lies in `t1`, and one whose entry is
 not in `t1` lies in `t2`. -/
 theorem pos_split {β : Type} {t1 t2 : List β} {k : Nat} (hk : k < (t1 ++ t2).length) :
-    (k < t1.length ∧ (t1 ++ t2)[k] ∈ t1) ∨ (t1.length ≤ k ∧ (t1 ++ t2)[k] ∈ t2) := by
-  by_cases h : k < t1.length
-  · left; refine ⟨h, ?_⟩
-    rw [List.getElem_append_left h]; exact List.getElem_mem h
-  · right
-    have h' : t1.length ≤ k := Nat.le_of_not_lt h
-    refine ⟨h', ?_⟩
-    rw [List.getElem_append_right h']
-    exact List.getElem_mem _
+    (k < t1.length ∧ (t1 ++ t2)[k] ∈ t1) ∨ (t1.length ≤ k ∧ (t1 ++ t2)[k] ∈ t2) :=
+  if h : k < t1.length then .inl ⟨h, by rw [List.getElem_append_left h]; exact List.getElem_mem h⟩
+  else .inr ⟨Nat.le_of_not_lt h, by rw [List.getElem_append_right (Nat.le_of_not_lt h)]; exact List.getElem_mem _⟩
 
 /-- **Lock-step order across a reconvergence point.** In every lock-step execution of
 `seq p q` (labels of `p` and `q` disjoint), every issue of an instruction of `p` comes before
@@ -149,13 +130,5 @@ theorem divergent_unordered {p q : Prog} {M M1 M2 : Mask} {t1 t2 : List (Nat × 
     (hs : Split M M1 M2) (e1 : Exec p M1 t1) (e2 : Exec q M2 t2) :
     Exec (.ite p q) M (t1 ++ t2) ∧ Exec (.ite p q) M (t2 ++ t1) :=
   ⟨Exec.iteL hs e1 e2, Exec.iteR hs e1 e2⟩
-
-/-- In particular, an instruction issued in `p` and one issued in `q` (nonempty arm traces)
-appear in both orders. -/
-theorem divergent_both_orders {p q : Prog} {M M1 M2 : Mask} {a b : Nat × Mask}
-    {t1 t2 : List (Nat × Mask)} (hs : Split M M1 M2) (e1 : Exec p M1 (a :: t1))
-    (e2 : Exec q M2 (b :: t2)) :
-    ∃ t t', Exec (.ite p q) M t ∧ Exec (.ite p q) M t' ∧ t.head? = some a ∧ t'.head? = some b :=
-  ⟨_, _, Exec.iteL hs e1 e2, Exec.iteR hs e1 e2, rfl, rfl⟩
 
 end AIRLean.Simd

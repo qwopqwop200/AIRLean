@@ -335,20 +335,6 @@ structure FindingLineInput where
   seq : Option Nat := none
   deriving Repr, DecidableEq, BEq, Inhabited
 
-/-- Format a single finding line cleanly and safely (`sanitizeInline`). -/
-def formatFindingLine (f : FindingLineInput) : String :=
-  let locParts :=
-    (match f.src with | some s => if s.isEmpty then [] else [s] | none => []) ++
-    (match f.line with | some n => if n > 0 then [s!"AIR line {n}"] else [] | none => [])
-  let loc := if locParts.isEmpty then "" else s!" ({String.intercalate ", " locParts})"
-  let owner := match f.owner with | some o => if o.isEmpty then "" else s!" [{o}]" | none => ""
-  let tagParts :=
-    (match f.seq with | some s => [s!"seq {s}"] | none => []) ++
-    (if f.fingerprint.isEmpty then [] else [s!"id {f.fingerprint}"])
-  let tag := String.intercalate ", " tagParts
-  let raw := s!"[{f.tier.toUpper}] {f.kind} in {f.kernel}{owner}{loc}: {f.message} [{tag}]"
-  sanitizeInline (demangleText raw)
-
 /-- Coverage summary record rendered into CLI coverage lines. -/
 structure CoverageInput where
   launches : Nat := 0
@@ -360,30 +346,6 @@ structure CoverageInput where
   recordingNotes : List String := []
   recorderNotes : List String := []
   deriving Repr, DecidableEq, BEq, Inhabited
-
-def formatCoverageLines (c : CoverageInput) : List String :=
-  if c.launches == 0 then
-    ["coverage: no launches recorded"] ++
-      c.recordingNotes.map (fun x => s!"  recording: {sanitizeInline x}") ++
-      c.recorderNotes.map (fun x => s!"  recorder: {sanitizeInline x}")
-  else
-    [ s!"coverage: {c.launches} launches recorded"
-    , s!"  every threadgroup analysed with exact inputs: {c.full}"
-    ] ++
-    (if c.generated > 0 then
-      [s!"  every threadgroup, generated inputs: {c.generated}; raise AIRLEAN_RECORD_MAX_BYTES or drop --no-snapshot for exact inputs"]
-     else []) ++
-    (if c.represented > 0 then
-      [s!"  same kernel, shape and arguments as an analysed launch, its data not checked: {c.represented}; MTLREC_DEDUPE_N=0 snapshots every launch"]
-     else []) ++
-    (if c.fromCache > 0 then
-      [s!"  results served by the result cache (--no-cache analyses again): {c.fromCache}"]
-     else []) ++
-    (if c.appleReplayed > 0 then
-      [s!"  Apple code, GPU replay only (validation, sentinel guards): {c.appleReplayed}"]
-     else []) ++
-    c.recordingNotes.map (fun x => s!"  recording: {sanitizeInline x}") ++
-    c.recorderNotes.map (fun x => s!"  recorder: {sanitizeInline x}")
 
 /-- Input envelope for constructing a schema-version-1 `findings-v1` JSON document. -/
 structure FindingsV1Envelope where

@@ -115,15 +115,13 @@ def slicesDisjoint : List FieldSlice → Nat → Bool
 /-- Every bit set by `s.evalByte b outW` lies inside `s.dstMask outW`. -/
 theorem evalByte_subset_dstMask (s : FieldSlice) (b : UInt8) (outW : Nat) :
     (s.evalByte b outW &&& ~~~s.dstMask outW) = 0#outW := by
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
   simp only [FieldSlice.evalByte, FieldSlice.dstMask, BitVec.getLsbD_and, BitVec.getLsbD_not,
     BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth, BitVec.getLsbD_extractLsb',
     BitVec.getLsbD_allOnes, BitVec.getLsbD_zero, hi, decide_true, Bool.true_and]
   by_cases hlt : i < s.dstShift
   · simp [hlt]
-  · by_cases hw : i - s.dstShift < s.width <;> by_cases ho : i - s.dstShift < outW <;>
-      simp [hlt, hw, ho]
+  · by_cases hw : i - s.dstShift < s.width <;> by_cases ho : i - s.dstShift < outW <;> simp [hlt, hw, ho]
 
 /-- If `x` is contained in mask `m1`, `y` is contained in mask `m2`, and `m1 &&& m2 = 0`, then
 `x` and `y` have no overlapping `1` bits (`x &&& y = 0`). -/
@@ -131,39 +129,27 @@ theorem masked_disjoint_and_zero {w : Nat} {x y m1 m2 : BitVec w}
     (hx : (x &&& ~~~m1) = 0#w) (hy : (y &&& ~~~m2) = 0#w)
     (hdisj : (m1 &&& m2) = 0#w) :
     (x &&& y) = 0#w := by
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
-  have hxi := congrArg (fun v => v.getLsbD i) hx
-  have hyi := congrArg (fun v => v.getLsbD i) hy
-  have hdi := congrArg (fun v => v.getLsbD i) hdisj
-  simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_zero,
-    hi, decide_true, Bool.true_and] at hxi hyi hdi ⊢
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  have hxi := congrArg (·.getLsbD i) hx; have hyi := congrArg (·.getLsbD i) hy; have hdi := congrArg (·.getLsbD i) hdisj
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_zero, hi, decide_true, Bool.true_and] at hxi hyi hdi ⊢
   cases hm1 : m1.getLsbD i <;> cases hm2 : m2.getLsbD i <;> simp_all
 
 /-- Disjoint bitvectors (`x &&& y = 0`) have zero carry at every bit, so `x ||| y = x + y`. -/
 theorem disjoint_or_eq_add {w : Nat} {x y : BitVec w} (h : (x &&& y) = 0#w) :
     (x ||| y) = (x + y) := by
-  have hzero : ∀ i < w, x.getLsbD i = false ∨ y.getLsbD i = false := by
-    intro i hi
-    have hi' := congrArg (fun v => v.getLsbD i) h
+  have hzero : ∀ i < w, x.getLsbD i = false ∨ y.getLsbD i = false := fun i _ => by
+    have hi' := congrArg (·.getLsbD i) h
     simp only [BitVec.getLsbD_and, BitVec.getLsbD_zero] at hi'
     cases hx : x.getLsbD i <;> cases hy : y.getLsbD i <;> simp_all
-  have hcarry : ∀ i ≤ w, BitVec.carry i x y false = false := by
-    intro i hi
+  have hcarry : ∀ i ≤ w, BitVec.carry i x y false = false := fun i hi => by
     induction i with
     | zero => simp [BitVec.carry_zero]
     | succ j ih =>
-      rw [BitVec.carry_succ, ih (by omega)]
-      unfold Bool.atLeastTwo
-      rcases hzero j (by omega) with hx | hy
-      · simp [hx]
-      · simp [hy]
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
+      rw [BitVec.carry_succ, ih (by omega)]; unfold Bool.atLeastTwo
+      rcases hzero j (by omega) with hx | hy <;> simp_all
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
   simp only [BitVec.getLsbD_or, BitVec.getLsbD_add hi, hcarry i (by omega), Bool.bne_false]
-  rcases hzero i hi with hx | hy
-  · simp [hx]
-  · simp [hy]
+  rcases hzero i hi with hx | hy <;> simp_all
 
 /-- `evalSlicesOr ss block outW` only sets bits inside `slicesMask ss outW`. -/
 theorem evalSlicesOr_subset_mask (ss : List FieldSlice) (block : Array UInt8) (outW : Nat) :
@@ -254,6 +240,29 @@ theorem splitSlices_compositional_eq {outW : Nat} :
 
 /-! ## Concrete GGML split-plane specifications (`Q3_K`, `Q5_K`, `Q6_K`, `IQ4_XS`) -/
 
+private def twoPlaneSplit (name : String) (b1 lo1 w1 b2 lo2 w2 : Nat) (signedOffset : Int) :
+    SplitField :=
+  { name, outW := w1 + w2
+    slices := [
+      { byteIdx := b1, bitLo := lo1, bitHi := lo1 + w1, dstShift := 0 },
+      { byteIdx := b2, bitLo := lo2, bitHi := lo2 + w2, dstShift := w1 }
+    ]
+    signedOffset }
+
+private theorem twoPlaneSplit_disjoint (name : String) (b1 lo1 w1 b2 lo2 w2 : Nat) (off : Int)
+    (hw1 : 0 < w1) (hw2 : 0 < w2) (h1 : lo1 + w1 ≤ 8) (h2 : lo2 + w2 ≤ 8) :
+    slicesDisjoint (twoPlaneSplit name b1 lo1 w1 b2 lo2 w2 off).slices (w1 + w2) = true := by
+  simp only [twoPlaneSplit, slicesDisjoint, slicesMask, List.foldr, FieldSlice.fitsOut,
+    FieldSlice.validByte, FieldSlice.width, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, and_true]
+  refine ⟨⟨⟨⟨by omega, by omega⟩, decide_eq_true_eq.mpr (by omega)⟩, ?_⟩,
+    ⟨⟨by omega, by omega⟩, decide_eq_true_eq.mpr (by omega)⟩, ?_⟩
+  all_goals (
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [FieldSlice.dstMask, FieldSlice.width, BitVec.getLsbD_and, BitVec.getLsbD_or,
+      BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes,
+      BitVec.getLsbD_zero, hi, decide_true, Bool.true_and, Bool.or_false, Bool.and_false])
+  by_cases hlt : i < w1 <;> simp [hlt, show lo1 + w1 - lo1 = w1 by omega]
+
 /-- `Q3_K` 256-element super-block layout (`hmask` 32 bytes at `[0..32)`, `qs` 64 bytes at `[32..96)`):
 each element `i ∈ [0, 256)` combines 2 low bits from `qs` at `dstShift = 0` and 1 high bit from
 `hmask` at `dstShift = 2`, with signed offset `-4`. -/
@@ -262,17 +271,9 @@ def q3kSplit (elemIdx : Nat) : SplitField :=
   let rem128 := elemIdx % 128
   let shiftIdx := rem128 / 32
   let lane32 := rem128 % 32
-  let qsByte := 32 + group128 * 32 + lane32
-  let qsLo := shiftIdx * 2
-  let hmByte := lane32
-  let hmBit := group128 * 4 + shiftIdx
-  { name := s!"Q3_K[{elemIdx}]"
-    outW := 3
-    slices := [
-      { byteIdx := qsByte, bitLo := qsLo, bitHi := qsLo + 2, dstShift := 0 },
-      { byteIdx := hmByte, bitLo := hmBit, bitHi := hmBit + 1, dstShift := 2 }
-    ]
-    signedOffset := -4 }
+  twoPlaneSplit s!"Q3_K[{elemIdx}]"
+    (32 + group128 * 32 + lane32) (shiftIdx * 2) 2
+    lane32 (group128 * 4 + shiftIdx) 1 (-4)
 
 /-- `Q5_K` 256-element super-block layout (`qh` 32 bytes at `[16..48)`, `qs` 128 bytes at `[48..176)`):
 each element `i ∈ [0, 256)` combines 4 low bits from `qs` at `dstShift = 0` and 1 high bit from
@@ -282,17 +283,9 @@ def q5kSplit (elemIdx : Nat) : SplitField :=
   let rem64 := elemIdx % 64
   let hiNib := rem64 / 32
   let lane32 := rem64 % 32
-  let qsByte := 48 + chunk64 * 32 + lane32
-  let qsLo := hiNib * 4
-  let qhByte := 16 + lane32
-  let qhBit := chunk64 * 2 + hiNib
-  { name := s!"Q5_K[{elemIdx}]"
-    outW := 5
-    slices := [
-      { byteIdx := qsByte, bitLo := qsLo, bitHi := qsLo + 4, dstShift := 0 },
-      { byteIdx := qhByte, bitLo := qhBit, bitHi := qhBit + 1, dstShift := 4 }
-    ]
-    signedOffset := -16 }
+  twoPlaneSplit s!"Q5_K[{elemIdx}]"
+    (48 + chunk64 * 32 + lane32) (hiNib * 4) 4
+    (16 + lane32) (chunk64 * 2 + hiNib) 1 (-16)
 
 /-- `Q6_K` 256-element super-block layout (`ql` 128 bytes at `[0..128)`, `qh` 64 bytes at `[128..192)`):
 each element `i ∈ [0, 256)` combines 4 low bits from `ql` at `dstShift = 0` and 2 high bits from
@@ -302,77 +295,37 @@ def q6kSplit (elemIdx : Nat) : SplitField :=
   let rem128 := elemIdx % 128
   let quad := rem128 / 32
   let lane32 := rem128 % 32
-  let qlByte := half128 * 64 + (quad % 2) * 32 + lane32
-  let qlLo := (quad / 2) * 4
-  let qhByte := 128 + half128 * 32 + lane32
-  let qhLo := quad * 2
-  { name := s!"Q6_K[{elemIdx}]"
-    outW := 6
-    slices := [
-      { byteIdx := qlByte, bitLo := qlLo, bitHi := qlLo + 4, dstShift := 0 },
-      { byteIdx := qhByte, bitLo := qhLo, bitHi := qhLo + 2, dstShift := 4 }
-    ]
-    signedOffset := -32 }
+  twoPlaneSplit s!"Q6_K[{elemIdx}]"
+    (half128 * 64 + (quad % 2) * 32 + lane32) ((quad / 2) * 4) 4
+    (128 + half128 * 32 + lane32) (quad * 2) 2 (-32)
 
 /-- `IQ4_XS` 6-bit sub-block scale extraction for sub-block `sb ∈ [0, 8)`:
 4 low bits from `scales_l` (`[4..8)`) at `dstShift = 0` + 2 high bits from `scales_h` (`[2..4)`)
 at `dstShift = 4`, with signed offset `-32`. -/
 def iq4xsScaleSplit (sb : Nat) : SplitField :=
-  let slByte := 4 + sb / 2
-  let slLo := (sb % 2) * 4
-  let shByte := 2 + sb / 4
-  let shLo := (sb % 4) * 2
-  { name := s!"IQ4_XS_scale[{sb}]"
-    outW := 6
-    slices := [
-      { byteIdx := slByte, bitLo := slLo, bitHi := slLo + 4, dstShift := 0 },
-      { byteIdx := shByte, bitLo := shLo, bitHi := shLo + 2, dstShift := 4 }
-    ]
-    signedOffset := -32 }
-
-private def checkTree : Nat → Nat → (Nat → Bool) → Bool
-  | 0, base, p => p base
-  | d + 1, base, p => checkTree d base p && checkTree d (base + 2 ^ d) p
-
-private theorem checkTree_spec : ∀ {d base : Nat} {p : Nat → Bool},
-    checkTree d base p = true → ∀ k, base ≤ k → k < base + 2 ^ d → p k = true
-  | 0, base, p, h, k, hlo, hhi => by
-    have hk : k = base := by omega
-    subst hk; exact h
-  | d + 1, base, p, h, k, hlo, hhi => by
-    simp only [checkTree, Bool.and_eq_true] at h
-    by_cases hlt : k < base + 2 ^ d
-    · exact checkTree_spec h.1 k hlo hlt
-    · have hhi' : k < (base + 2 ^ d) + 2 ^ d := by
-        have : 2 ^ (d + 1) = 2 ^ d + 2 ^ d := by omega
-        omega
-      exact checkTree_spec h.2 k (by omega) hhi'
+  twoPlaneSplit s!"IQ4_XS_scale[{sb}]"
+    (4 + sb / 2) ((sb % 2) * 4) 4
+    (2 + sb / 4) ((sb % 4) * 2) 2 (-32)
 
 /-- **All 256 `Q6_K` (4+2) element extractions are destination-disjoint in 6 bits.** -/
 theorem q6k_split_disjoint :
-    ∀ i : Fin 256, slicesDisjoint (q6kSplit i.val).slices 6 = true := by
-  have hall : checkTree 8 0 (fun k => slicesDisjoint (q6kSplit k).slices 6) = true := by decide
-  intro i
-  exact checkTree_spec hall i.val (Nat.zero_le _) (by simp [i.isLt])
+    ∀ i : Fin 256, slicesDisjoint (q6kSplit i.val).slices 6 = true := fun ⟨_, _⟩ =>
+  twoPlaneSplit_disjoint _ _ _ _ _ _ _ _ (by omega) (by omega) (by omega) (by omega)
 
 /-- **All 256 `Q5_K` (4+1) element extractions are destination-disjoint in 5 bits.** -/
 theorem q5k_split_disjoint :
-    ∀ i : Fin 256, slicesDisjoint (q5kSplit i.val).slices 5 = true := by
-  have hall : checkTree 8 0 (fun k => slicesDisjoint (q5kSplit k).slices 5) = true := by decide
-  intro i
-  exact checkTree_spec hall i.val (Nat.zero_le _) (by simp [i.isLt])
+    ∀ i : Fin 256, slicesDisjoint (q5kSplit i.val).slices 5 = true := fun ⟨_, _⟩ =>
+  twoPlaneSplit_disjoint _ _ _ _ _ _ _ _ (by omega) (by omega) (by omega) (by omega)
 
 /-- **All 256 `Q3_K` (2+1) element extractions are destination-disjoint in 3 bits.** -/
 theorem q3k_split_disjoint :
-    ∀ i : Fin 256, slicesDisjoint (q3kSplit i.val).slices 3 = true := by
-  have hall : checkTree 8 0 (fun k => slicesDisjoint (q3kSplit k).slices 3) = true := by decide
-  intro i
-  exact checkTree_spec hall i.val (Nat.zero_le _) (by simp [i.isLt])
+    ∀ i : Fin 256, slicesDisjoint (q3kSplit i.val).slices 3 = true := fun ⟨_, _⟩ =>
+  twoPlaneSplit_disjoint _ _ _ _ _ _ _ _ (by omega) (by omega) (by omega) (by omega)
 
 /-- **All 8 `IQ4_XS` (4+2) sub-block scale extractions are destination-disjoint in 6 bits.** -/
 theorem iq4xs_scale_split_disjoint :
-    ∀ sb : Fin 8, slicesDisjoint (iq4xsScaleSplit sb.val).slices 6 = true := by
-  decide
+    ∀ sb : Fin 8, slicesDisjoint (iq4xsScaleSplit sb.val).slices 6 = true := fun ⟨_, _⟩ =>
+  twoPlaneSplit_disjoint _ _ _ _ _ _ _ _ (by omega) (by omega) (by omega) (by omega)
 
 /-! ## Base-3 ternary `TQ1_0` 5-trit unpacking table (243 canonical codes) -/
 
@@ -392,10 +345,6 @@ def encodeTQ1_0Trits : List Int → Nat
       27 * (t3 + 1).toNat + 81 * (t4 + 1).toNat
   | _ => 0
 
-/-- 243-entry precomputed base-3 `TQ1_0` trit decode table. -/
-def tq1_0TritTable : Array (List Int) :=
-  (Array.range 243).map decodeTQ1_0Trits
-
 /-- Every trit produced by `decodeTQ1_0Trits` lies strictly in `{-1, 0, +1}`. -/
 theorem tq1_0_decode_range :
     ∀ b : Fin 243, ∀ t ∈ decodeTQ1_0Trits b.val, t = -1 ∨ t = 0 ∨ t = 1 := by
@@ -406,12 +355,8 @@ theorem tq1_0_decode_range :
 /-- Every canonical `TQ1_0` byte `0..242` round-trips exactly through base-3 trit decode + encode. -/
 theorem tq1_0_roundtrip :
     ∀ b : Fin 243, encodeTQ1_0Trits (decodeTQ1_0Trits b.val) = b.val := by
-  have hall : checkTree 8 0 (fun k =>
-      decide (k ≥ 243) || (encodeTQ1_0Trits (decodeTQ1_0Trits k) == k)) = true := by
-    decide
-  intro b
-  have h := checkTree_spec hall b.val (Nat.zero_le _) (by have := b.isLt; omega)
-  simp only [Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq] at h
-  exact h.resolve_left (by have := b.isLt; omega)
+  intro ⟨b, hb⟩
+  simp only [decodeTQ1_0Trits, encodeTQ1_0Trits, Int.sub_add_cancel, Int.toNat_natCast]
+  omega
 
 end AIRLean.Prove.BlockPack

@@ -42,24 +42,34 @@ theorem sqW_nonneg {u : Rat} (hu : 0 ≤ u) : 0 ≤ sqW u := by
   grind
 
 theorem le_div_of_mul_le {a b X : Rat} (hb : 0 < b) (h : b * a ≤ X) : a ≤ X / b := by
-  have hi : 0 < b⁻¹ := Rat.inv_pos.mpr hb
-  have hc := Rat.mul_inv_cancel b (by grind)
-  have := Rat.mul_le_mul_of_nonneg_right h (Rat.le_of_lt hi)
+  have h1 := Rat.mul_le_mul_of_nonneg_right h (Rat.le_of_lt (Rat.inv_pos.mpr hb))
+  have h2 := Rat.mul_inv_cancel b (by grind)
   rw [Rat.div_def]
-  have : b * a * b⁻¹ = a * (b * b⁻¹) := by grind
+  have h3 : b * a * b⁻¹ = a * (b * b⁻¹) := by grind
   grind
 
 theorem div_le_of_le_mul {a b c : Rat} (hb : 0 < b) (h : a ≤ c * b) : a / b ≤ c := by
-  have hi : 0 < b⁻¹ := Rat.inv_pos.mpr hb
-  have hc := Rat.mul_inv_cancel b (by grind)
-  have := Rat.mul_le_mul_of_nonneg_right h (Rat.le_of_lt hi)
+  have h1 := Rat.mul_le_mul_of_nonneg_right h (Rat.le_of_lt (Rat.inv_pos.mpr hb))
+  have h2 := Rat.mul_inv_cancel b (by grind)
   rw [Rat.div_def]
-  have : c * b * b⁻¹ = c * (b * b⁻¹) := by grind
+  have h3 : c * b * b⁻¹ = c * (b * b⁻¹) := by grind
   grind
 
 theorem div_nonneg {a b : Rat} (ha : 0 ≤ a) (hb : 0 < b) : 0 ≤ a / b := by
-  have hi : 0 < b⁻¹ := Rat.inv_pos.mpr hb
-  rw [Rat.div_def]; exact nn ha (Rat.le_of_lt hi)
+  rw [Rat.div_def]; exact nn ha (Rat.le_of_lt (Rat.inv_pos.mpr hb))
+
+private theorem le_div_mul_of_mul_le {d a c x : Rat} (hd : 0 < d) (h : d * a ≤ c * x) :
+    a ≤ (c / d) * x := by
+  have := le_div_of_mul_le hd h; rw [Rat.div_def] at this ⊢; grind
+
+private theorem sq_mono {x y : Rat} (hx : 0 ≤ x) (h : x ≤ y) : x * x ≤ y * y := by
+  have := mul_le_l h hx; have := Rat.mul_le_mul_of_nonneg_right (c := y) h (by grind); grind
+
+private theorem roundOut_mono {u M x y : Rat} (hu : 0 ≤ u) (h : x ≤ y) :
+    roundOut x M u ≤ roundOut y M u := by
+  unfold roundOut
+  have h1 := mul_le_l (show M + x ≤ M + y by grind) hu
+  grind
 
 theorem sq_nonneg (c : Rat) (xs : List Rat) : 0 ≤ sq c xs := by
   induction xs with
@@ -97,52 +107,31 @@ theorem meanBound_sound {u uo n v p P s A m mh ρ r ρo : Rat} (hu : 0 ≤ u) (h
     (hρ : ab ρ ≤ u) (hr : r = mh + ρo) (hρo : ab ρo ≤ uo * ab mh)
     (hcase : ρo = 0 ∨ 2 * u ≤ uo) : ab (r - m) ≤ meanBound n uo A := by
   have hmb := mean_bound hu (by grind) h hm hmh hρ
-  obtain ⟨hn, hA, hs, -⟩ := leaves (Rat.le_refl) h
-  have hE : n * ab (mh - m) ≤ (n * u + (n - 1) * u * u) * A := by grind
-  have hnm : n * ab m ≤ A := by
-    have : ab (n * m) = n * ab m := by rw [ab_mul, ab_of_nonneg (show 0 ≤ n by grind)]
-    grind
+  obtain ⟨hn, hA, hs, -⟩ := leaves Rat.le_refl h
+  have hnm : n * ab m ≤ A := by rw [← ab_of_nonneg (show 0 ≤ n by grind), ← ab_mul]; grind
   have hnA := nn (show 0 ≤ n by grind) hA
   have hB := nn (show 0 ≤ n - 1 by grind) hA
+  have huoA := nn (show 0 ≤ uo by grind) hA
   have key : n * ab (r - m) ≤ ((n + 2) * uo + (n - 1) * uo * uo) * A := by
     rcases hcase with h0 | h2
-    · subst h0
-      have : r - m = mh - m := by grind
-      rw [this]
+    · subst h0; rw [show r - m = mh - m by grind]
       have a1 := Rat.mul_le_mul_of_nonneg_right huo hnA
-      have a2 : u * u ≤ uo * uo := by
-        have := mul_le_l huo hu
-        have := Rat.mul_le_mul_of_nonneg_right huo (show 0 ≤ uo by grind)
-        grind
-      have a3 := Rat.mul_le_mul_of_nonneg_right a2 hB
-      have := nn (show 0 ≤ uo by grind) hA
+      have a3 := Rat.mul_le_mul_of_nonneg_right (sq_mono hu huo) hB
       grind
     · have t1 : ab (r - m) ≤ ab (mh - m) + ab ρo := by
         have := ab_add (mh - m) ρo; rw [show mh - m + ρo = r - m by grind] at this; exact this
-      have t2 : ab mh ≤ ab m + ab (mh - m) := by have := ab_add m (mh - m); grind
-      have t3 := mul_le_l t2 (show 0 ≤ uo by grind)
-      have t4 := mul_le_l (show ab (r - m) ≤ ab (mh - m) + uo * (ab m + ab (mh - m)) by grind)
-        (show 0 ≤ n by grind)
-      have t5 := mul_le_l
-        (show n * ab m + n * ab (mh - m) ≤ A + (n * u + (n - 1) * u * u) * A by grind)
-        (show 0 ≤ uo by grind)
-      -- E = u nA + u² B, E + uo (A + E) ≤ uo nA + uo² B + 2 uo A
+      have t2 := mul_le_l (by have := ab_add m (mh - m); grind : ab mh ≤ ab m + ab (mh - m)) (show 0 ≤ uo by grind)
+      have t4 := mul_le_l (show ab (r - m) ≤ ab (mh - m) + uo * (ab m + ab (mh - m)) by grind) (show 0 ≤ n by grind)
+      have t5 := mul_le_l (show n * ab m + n * ab (mh - m) ≤ A + (n * u + (n - 1) * u * u) * A by grind) (show 0 ≤ uo by grind)
       have a1 := Rat.mul_le_mul_of_nonneg_right h2 hnA
-      have a2 : 4 * (u * u) ≤ uo * uo := by
-        have := mul_le_l h2 (show 0 ≤ 2 * u by grind)
-        have := Rat.mul_le_mul_of_nonneg_right h2 (show 0 ≤ uo by grind)
-        grind
-      have a3 := Rat.mul_le_mul_of_nonneg_right a2 hB
+      have a3 := Rat.mul_le_mul_of_nonneg_right (show 4 * (u * u) ≤ uo * uo by have := sq_mono (show 0 ≤ 2 * u by grind) h2; grind) hB
       have c1 := mul_le_l a1 (show 0 ≤ uo by grind)
       have c2 := mul_le_l a3 (show 0 ≤ uo by grind)
       have c3 := Rat.mul_le_mul_of_nonneg_right huo1 (nn (show 0 ≤ uo by grind) hnA)
-      have c4 := Rat.mul_le_mul_of_nonneg_right huo1 (nn (nn (show 0 ≤ uo by grind)
-        (show 0 ≤ uo by grind)) hB)
-      have := nn (show 0 ≤ uo by grind) hA
+      have c4 := Rat.mul_le_mul_of_nonneg_right huo1 (nn (nn (show 0 ≤ uo by grind) (show 0 ≤ uo by grind)) hB)
       have := nn (nn (show 0 ≤ uo by grind) (show 0 ≤ uo by grind)) hB
       grind
-  unfold meanBound
-  rw [pos_of_nonneg (by grind), atLeastOne_of_one_le hn]
+  unfold meanBound; rw [pos_of_nonneg (by grind), atLeastOne_of_one_le hn]
   exact le_div_of_mul_le (by grind) key
 
 /-- `FormatBounds.add_operand_mag`: the operand sum of a rounded addition inside a tree of at most
@@ -167,13 +156,6 @@ theorem ovfBound_fma_sound {u w n N a p P s A A' y : Rat} (hu : 0 ≤ u) (hu1 : 
     (by have := ab_nonneg y; grind) hA
   unfold ovfBound; rw [pos_of_nonneg (by grind)]
   rw [show n + 1 - 1 = n by grind] at this; grind
-
-/-- `FormatBounds.ev_mag_A`: every computed value is at most `ovfBound n u w A`. -/
-theorem ovfBound_value {u w n v p P s A : Rat} (hu : 0 ≤ u) (hu1 : u ≤ 1) (hw : 0 ≤ w)
-    (h : Ev u w n v p P s A) : ab v ≤ ovfBound n u w A := by
-  have := ev_mag_A hu hu1 hw h
-  obtain ⟨hn, -⟩ := leaves hw h
-  unfold ovfBound; rw [pos_of_nonneg (by grind)]; exact this
 
 /-! ## Dot products -/
 
@@ -201,17 +183,6 @@ theorem maskedBound_sound {u w n v p P s A r ρ₁ ρ₂ : Rat} (hu : 0 ≤ u) (
   have r2 := round_out r1 hs hu (r := v * (1 + ρ₁) * (1 + ρ₂)) (ρ := v * (1 + ρ₁) * ρ₂)
     (by grind) (rel_round h₂)
   unfold maskedBound maskedCoef roundRel; rw [hr]; grind
-
-/-- `FormatBounds.affine_chunk` with `qmmChunk`. -/
-theorem qmmChunk_sound {u m va pa Pa sa Aa vs ps Ps ss As sc bi ρ₁ ρ₂ ρ₃ : Rat}
-    (hu : 0 ≤ u) (hu1 : u ≤ 1)
-    (ha : Ev u u m va pa Pa sa Aa) (hs : Ev u 0 m vs ps Ps ss As)
-    (h₁ : ab ρ₁ ≤ u) (h₂ : ab ρ₂ ≤ u) (h₃ : ab ρ₃ ≤ u) :
-    ab ((sc * va * (1 + ρ₁) + bi * vs * (1 + ρ₂)) * (1 + ρ₃) - (sc * sa + bi * ss)) ≤
-      qmmChunk m u * (ab sc * Aa + ab bi * As) := by
-  obtain ⟨hm, -⟩ := leaves hu ha
-  unfold qmmChunk; rw [pos_of_nonneg (by grind)]
-  exact affine_chunk hu hu1 ha hs h₁ h₂ h₃
 
 /-- A tree over at most `K - m + 1` chunk partials (each within `qmmChunk m u` of its exact
 value, so their exact sum `p` is within `qmmChunk m u * A'` of the target and `P ≤ (1 + g) A'`),
@@ -252,21 +223,16 @@ theorem addmmBound_sound {u K v s A al be c z r ρa ρb ρ ρo tau : Rat} (hu : 
     ab (r - (al * s + be * c)) ≤
       addmmBound K u A (ab c) (ab al) (ab be) (ab (al * s + be * c)) tau := by
   have e := addmm_bound hu hvs hs ha hb hz hρ hr hρo
-  have hM := ab_nonneg (al * s + be * c)
   have hbc : ab be * ab c = ab (be * c) := (ab_mul be c).symm
-  simp only [addmmBound, roundOut]
-  rw [pos_of_nonneg (by grind)]
-  -- the bound grows with the flush terms: x ↦ x + u (M + x) is monotone
+  simp only [addmmBound]; rw [pos_of_nonneg (by grind)]
   generalize hF : ab al * ((K * u + (K - 1) * u * u) * A + sqW u * (A + (K * u + (K - 1) * u * u) * A))
     + sqW u * ab (be * c) = F at e
-  have hF' : ab al * ((K * u + (K - 1) * u * u) * A + sqW u * (A + (K * u + (K - 1) * u * u) * A))
-      + sqW u * ab be * ab c + 2 * tau = F + 2 * tau := by rw [← hF]; grind
-  rw [hF']
-  generalize ab (al * s + be * c) = M at *
-  have m1 := mul_le_l (show M + F ≤ M + (F + 2 * tau) by grind) hu
-  have m2 := mul_le_l (show M + (F + u * (M + F)) ≤
-    M + (F + 2 * tau + u * (M + (F + 2 * tau)) + tau) by grind) hu
-  grind
+  rw [show ab al * ((K * u + (K - 1) * u * u) * A + sqW u * (A + (K * u + (K - 1) * u * u) * A))
+      + sqW u * ab be * ab c + 2 * tau = F + 2 * tau by rw [← hF]; grind]
+  have m1 := roundOut_mono (M := ab (al * s + be * c)) hu (show F ≤ F + 2 * tau by grind)
+  have m2 := roundOut_mono (M := ab (al * s + be * c)) hu
+    (show roundOut F (ab (al * s + be * c)) u ≤ roundOut (F + 2 * tau) (ab (al * s + be * c)) u + tau by grind)
+  unfold roundOut at m1 m2 ⊢; grind
 
 /-! ## Norms -/
 
@@ -283,32 +249,19 @@ theorem norm2Rel_sound {u n v p P T a b y ρ₁ ρ₂ ρ₃ : Rat} (hu : 0 ≤ u
     unfold totalCoef; rw [pos_of_nonneg (by grind)]
   have ht : ab (a - b) ≤ (if totalCoef n u (sqW u) ≤ 1 then
       totalCoef n u (sqW u) / (2 - totalCoef n u (sqW u)) else totalCoef n u (sqW u)) * b := by
-    rw [hc]
-    split
-    · next hc1 =>
-      have := e2 hc1
-      have := le_div_of_mul_le (show 0 < 2 - ((n - 1) * u * (1 + sqW u) + sqW u) by grind)
-        (show (2 - ((n - 1) * u * (1 + sqW u) + sqW u)) * ab (a - b) ≤
-          ((n - 1) * u * (1 + sqW u) + sqW u) * b by grind)
-      rw [Rat.div_def] at this ⊢; grind
+    rw [hc]; split
+    · next hc1 => have := e2 hc1; exact le_div_mul_of_mul_le (by grind) (by grind)
     · exact e1
-  have s1 := rel_step hb ht h₁ rfl
-  have s2 := rel_step hb s1 h₂ rfl
-  have s3 := rel_step hb s2 h₃ rfl
-  simp only [norm2Bound, norm2Rel, relStep]
-  rw [hy]; exact s3
+  simp only [norm2Bound, norm2Rel, relStep, hy]
+  exact rel_step hb (rel_step hb (rel_step hb ht h₁ rfl) h₂ rfl) h₃ rfl
 
 /-- `KernelBounds.rsqrt_rel`, then rsqrt's own error (`8u`, `FormatBounds.rel_step`). -/
 theorem rsqrtRel_sound {q qh r rh g u y ρ : Rat} (hq : 0 < q) (hr : 0 ≤ r) (hrh : 0 ≤ rh)
     (hrq : r * r * q = 1) (hrqh : rh * rh * qh = 1) (hg : ab (qh - q) ≤ g * q) (hg1 : g < 1)
     (hy : y = rh * (1 + ρ)) (hρ : ab ρ ≤ 8 * u) : ab (y - r) ≤ rsqrtRel g u * r := by
   have e := rsqrt_rel hq hr hrh hrq hrqh hg hg1
-  have t : ab (rh - r) ≤ g / (2 - 2 * g) * r := by
-    have := le_div_of_mul_le (show 0 < 2 - 2 * g by grind)
-      (show (2 - 2 * g) * ab (rh - r) ≤ g * r by grind)
-    rw [Rat.div_def] at this ⊢; grind
   unfold rsqrtRel relStep
-  exact rel_step hr t hρ hy
+  exact rel_step hr (le_div_mul_of_mul_le (by grind) (by grind)) hρ hy
 
 /-! ## Variance -/
 

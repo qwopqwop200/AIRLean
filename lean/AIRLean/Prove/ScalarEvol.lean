@@ -108,18 +108,13 @@ theorem scev_gridStride_noWrap_sound (nBound gridDimBound bitWidth : Nat)
     tid + (k + 1) * gridDim < 2 ^ bitWidth ∧
     (BitVec.ofNat bitWidth (tid + k * gridDim) + BitVec.ofNat bitWidth gridDim).toNat =
       tid + (k + 1) * gridDim := by
-  unfold checkGridStrideNoWrapB at h
-  simp only [decide_eq_true_eq] at h
-  have hstep : tid + (k + 1) * gridDim = (tid + k * gridDim) + gridDim := by
-    rw [Nat.add_mul, Nat.one_mul]
-    omega
+  simp only [checkGridStrideNoWrapB, decide_eq_true_eq] at h
+  have hstep : tid + (k + 1) * gridDim = (tid + k * gridDim) + gridDim := by rw [Nat.add_mul, Nat.one_mul]; omega
   have hlt : tid + (k + 1) * gridDim < 2 ^ bitWidth := by omega
-  have hcurLt : tid + k * gridDim < 2 ^ bitWidth := by omega
-  have hgdLt : gridDim < 2 ^ bitWidth := by omega
   refine ⟨hlt, ?_⟩
-  rw [BitVec.toNat_add, BitVec.toNat_ofNat, BitVec.toNat_ofNat]
-  rw [Nat.mod_eq_of_lt hcurLt, Nat.mod_eq_of_lt hgdLt]
-  rw [← hstep, Nat.mod_eq_of_lt hlt]
+  rw [BitVec.toNat_add, BitVec.toNat_ofNat, BitVec.toNat_ofNat,
+    Nat.mod_eq_of_lt (by omega : tid + k * gridDim < 2 ^ bitWidth),
+    Nat.mod_eq_of_lt (by omega : gridDim < 2 ^ bitWidth), ← hstep, Nat.mod_eq_of_lt hlt]
 
 /-- Exact symbolic trip count of grid-stride loop `for (i = tid; i < N; i += gridDim)`. -/
 def gridStrideTripCount (tid gridDim N : Nat) : Nat :=
@@ -134,33 +129,17 @@ let `T = gridStrideTripCount tid gridDim N`:
 theorem scev_tail_bound_sound (tid gridDim N : Nat) (hgd : 0 < gridDim) :
     let T := gridStrideTripCount tid gridDim N
     (∀ k < T, tid + k * gridDim < N) ∧ N ≤ tid + T * gridDim := by
-  intro T
-  have hgdNe : (gridDim == 0) = false := beq_false_of_ne (by omega)
-  by_cases hlt : tid < N
-  · have hTeq : T = (N - tid + gridDim - 1) / gridDim := by
-      simp only [T, gridStrideTripCount, hgdNe, Bool.false_eq_true, ↓reduceIte, hlt]
-    constructor
-    · intro k hk
-      rw [hTeq] at hk
-      have hk1 : k + 1 ≤ (N - tid + gridDim - 1) / gridDim := hk
-      have hmul : (k + 1) * gridDim ≤ ((N - tid + gridDim - 1) / gridDim) * gridDim :=
-        Nat.mul_le_mul_right gridDim hk1
-      have hdiv : ((N - tid + gridDim - 1) / gridDim) * gridDim ≤ N - tid + gridDim - 1 := by
-        rw [Nat.mul_comm]
-        exact Nat.mul_div_le (N - tid + gridDim - 1) gridDim
-      have hdist : (k + 1) * gridDim = k * gridDim + gridDim := by
-        rw [Nat.add_mul, Nat.one_mul]
-      omega
-    · rw [hTeq]
-      have hmod := Nat.div_add_mod (N - tid + gridDim - 1) gridDim
-      have hrem : (N - tid + gridDim - 1) % gridDim < gridDim := Nat.mod_lt _ hgd
-      rw [Nat.mul_comm] at hmod
-      omega
-  · have hTeq : T = 0 := by
-      simp only [T, gridStrideTripCount, hgdNe, Bool.false_eq_true, ↓reduceIte, hlt]
-    constructor
-    · intro k hk; rw [hTeq] at hk; omega
-    · rw [hTeq]; omega
+  dsimp only [gridStrideTripCount]
+  simp only [beq_false_of_ne (by omega : gridDim ≠ 0), Bool.false_eq_true, ↓reduceIte]
+  split
+  · have hdiv := Nat.mul_div_le (N - tid + gridDim - 1) gridDim
+    have hmod := Nat.div_add_mod (N - tid + gridDim - 1) gridDim
+    have hrem := Nat.mod_lt (N - tid + gridDim - 1) hgd
+    rw [Nat.mul_comm] at hdiv hmod
+    refine ⟨fun k hk => ?_, by omega⟩
+    have hmul := Nat.mul_le_mul_right gridDim hk
+    rw [Nat.succ_mul] at hmul; omega
+  · exact ⟨fun _ hk => by omega, by omega⟩
 
 /-- Connect `ScevExpr.addRec` directly with `scev_tail_bound_sound` for symbolic grid-stride loops. -/
 theorem scev_gridStride_evalAt_inBounds (env : SymEnv) (head tidId gdId nId : Nat)

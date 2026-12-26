@@ -206,8 +206,4 @@ theorem CheckStatus.toString_injective : ∀ a b : CheckStatus, a.toString = b.t
 theorem StopReason.fromCode?_code (r : StopReason) : StopReason.fromCode? r.code = some r := by
   cases r <;> rfl
 
-/-- Every `StopReason` appears in `StopReason.all`. -/
-theorem StopReason.all_complete (r : StopReason) : r ∈ StopReason.all := by
-  cases r <;> decide
-
 end AIRLean.Verdict.StopReasons

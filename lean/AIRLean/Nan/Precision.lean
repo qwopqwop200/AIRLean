@@ -23,7 +23,7 @@ the message); every decision uses `loses`. A precision-loss finding is SUSPECT.
 -/
 
 namespace AIRLean.Nan
-open AIRLean.Fuzz (pow2 flog2 ratToFloat decode FV)
+open AIRLean.Fuzz (pow2 flog2 ratToFloat)
 open AIRLean.ErrorBounds (ab)
 
 /-! ## site: a precision-loss finding -/
@@ -61,11 +61,8 @@ theorem loses_iff {k : PKind} {b : Nat} {x s : Rat} (hb : 0 < b) :
       noLoss k x s = false ∧ b ≤ k.p ∧ pow2 (ulpExp k s - k.p + b) ≤ ab (x - s) := by
   simp only [loses, Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true, Bool.not_eq_true',
     decide_eq_true_eq]
-  constructor
-  · rintro (h | ⟨⟨h1, h2⟩, h3⟩)
-    · omega
-    · exact ⟨h1, h2, h3⟩
-  · rintro ⟨h1, h2, h3⟩; exact .inr ⟨⟨h1, h2⟩, h3⟩
+  exact ⟨by rintro (h | ⟨⟨h1, h2⟩, h3⟩); omega; exact ⟨h1, h2, h3⟩,
+         fun ⟨h1, h2, h3⟩ => .inr ⟨⟨h1, h2⟩, h3⟩⟩
 
 /-- Lost significand bits for diagnostic messages: `log₂` of the exact ulp distance plus one,
 in `[0, p]`, rounded to binary64. -/
@@ -169,6 +166,26 @@ def site (st : Site) : Except String (Bool × Option (Float × String × Bool)) 
         pure (true, some (lost st.kind w.x w.s, causeOf st.name st.kind w.vals w.shs w.s, w.exact))
       else pure (false, none)
 
+private theorem site_ok_inv {st : Site} {b : Float} {c : String} {e : Bool}
+    (h : site st = .ok (true, some (b, c, e))) :
+    st.cross ≥ 1 ∧ st.n ≤ 4 * st.bad ∧ ∃ w, st.worst = some w ∧ w.crosses st.kind st.k = true ∧
+      (w.exact = true → w.exactOk st.name = true) ∧
+      b = lost st.kind w.x w.s ∧ c = causeOf st.name st.kind w.vals w.shs w.s ∧ e = w.exact := by
+  unfold site at h
+  split at h; · simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq, reduceCtorEq] at h; exact h.1.elim
+  split at h; · cases h
+  next w hw =>
+  split at h; · cases h
+  next hc =>
+  split at h; · cases h
+  next hx =>
+  split at h
+  · simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
+    obtain ⟨-, rfl, rfl, rfl⟩ := h
+    simp only [Bool.not_eq_true', Bool.not_eq_false] at hc hx
+    exact ⟨by omega, ‹_›, w, hw, hc, fun he => by simpa [he] using hx, rfl, rfl, rfl⟩
+  · simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq, reduceCtorEq] at h; exact h.1.elim
+
 /-- **site.** A reported site crossed at least once, at least a quarter of its executions lost
 `k` bits, and its worst crossing loses at least `k` bits (exactly, `loses_iff`) while none of its
 operands does; the bits and the cause are computed from that crossing. -/
@@ -176,34 +193,17 @@ theorem site_reported {st : Site} {b : Float} {c : String} {e : Bool}
     (h : site st = .ok (true, some (b, c, e))) :
     st.cross ≥ 1 ∧ st.n ≤ 4 * st.bad ∧ ∃ w, st.worst = some w ∧ w.crosses st.kind st.k = true ∧
       b = lost st.kind w.x w.s ∧ c = causeOf st.name st.kind w.vals w.shs w.s ∧ e = w.exact := by
-  unfold site at h
-  split at h
-  · simp [pure, Except.pure] at h
-  · split at h
-    · cases h
-    · rename_i w hw
-      split at h
-      · cases h
-      · split at h
-        · cases h
-        · split at h
-          · simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at h
-            obtain ⟨-, rfl, rfl, rfl⟩ := h
-            exact ⟨by omega, by assumption, w, hw, by simp_all, rfl, rfl, rfl⟩
-          · simp [pure, Except.pure] at h
+  obtain ⟨h1, h2, w, hw, hc, -, hb, hca, he⟩ := site_ok_inv h
+  exact ⟨h1, h2, w, hw, hc, hb, hca, he⟩
 
 theorem mapM_some {α : Type} : ∀ {l : List (Option α)} {ts : List α}, l.mapM id = some ts →
     l = ts.map some
-  | [], ts, h => by simp at h; subst h; rfl
-  | a :: l, ts, h => by
-    cases a with
-    | none => simp at h
-    | some a =>
-      cases hl : l.mapM id with
-      | none => simp [hl] at h
-      | some us =>
-        simp [hl] at h; subst h
-        simp [mapM_some hl]
+  | [], _, h => by simp at h; subst h; rfl
+  | none :: _, _, h => by simp at h
+  | some a :: l, _, h => by
+    cases hl : l.mapM id with
+    | none => simp [hl] at h
+    | some us => simp [hl] at h; subst h; simp [mapM_some hl]
 
 /-- **site, exact.** When the reported error is marked exact, the worst crossing's shadows are
 exact rationals and its result shadow is the operation's exact value on them: the result `x`
@@ -212,26 +212,12 @@ theorem site_exact {st : Site} {b : Float} {c : String}
     (h : site st = .ok (true, some (b, c, true))) :
     ∃ w ts s, st.worst = some w ∧ w.shs = ts.map some ∧ w.s = some s ∧ opQ st.name ts = some s ∧
       loses st.kind st.k w.x (some s) = true := by
-  obtain ⟨-, -, w, hw, hc, -, -, he⟩ := site_reported h
-  have hok : w.exactOk st.name = true := by
-    unfold site at h
-    simp only [hw] at h
-    split at h
-    · simp [pure, Except.pure] at h
-    · split at h
-      · cases h
-      · split at h
-        · cases h
-        · rename_i hx
-          simp only [← he, Bool.true_and, Bool.not_eq_true'] at hx
-          simpa using hx
-  unfold Witness.exactOk at hok
-  split at hok
+  obtain ⟨-, -, w, hw, hc, hok, -, -, he⟩ := site_ok_inv h
+  have hok := hok he.symm
+  unfold Witness.exactOk at hok; split at hok
   · rename_i ts s hts hs
-    refine ⟨w, ts, s, hw, ?_, hs, by simpa using hok, ?_⟩
-    · exact mapM_some hts
-    · simp only [Witness.crosses, Bool.and_eq_true] at hc
-      rw [← hs]; exact hc.1.2
+    simp only [Witness.crosses, Bool.and_eq_true] at hc
+    exact ⟨w, ts, s, hw, mapM_some hts, hs, by simpa using hok, hs ▸ hc.1.2⟩
   · cases hok
 
 end AIRLean.Nan

@@ -2,6 +2,7 @@ import AIRLean.Symb.SimpDefs
 import AIRLean.Symb.Encode
 import AIRLean.Symb.Poly
 import AIRLean.Overflow.KnownBits
+import AIRLean.Symb.ProofUtil
 
 /-!
 # Word-level simplification before bit-blasting
@@ -34,10 +35,8 @@ open Std.Tactic.BVDecide Std.Sat
 /-! ## Values of a well-formed program -/
 
 theorem Arg.val_congr (a : Arg) (w : Nat) {get get' : Nat → PBV}
-    (h : ∀ j, a = .node j → get j = get' j) : a.val get w = a.val get' w := by
-  cases a with
-  | node j => simp only [Arg.val]; rw [h j rfl]
-  | imm v => rfl
+    (h : ∀ j, a = .node j → get j = get' j) : a.val get w = a.val get' w :=
+  ProofUtil.arg_val_congr a w h
 
 /-- A node with other operands that have the same values has the same value. -/
 theorem Node.sem_args (n : Node) (a b c : Arg) (k : Nat) (env : Nat → Nat) (get get' : Nat → PBV)
@@ -48,21 +47,16 @@ theorem Node.sem_args (n : Node) (a b c : Arg) (k : Nat) (env : Nat → Nat) (ge
   simp only [Node.sem, ha, hb, hc]
 
 theorem Node.sem_index (n : Node) (h : n.op ≠ .var) (k k' : Nat) (env : Nat → Nat)
-    (get : Nat → PBV) : n.sem k env get = n.sem k' env get := by
-  obtain ⟨op, w, aw, a, b, c⟩ := n
-  cases op <;> simp_all [Node.sem]
+    (get : Nat → PBV) : n.sem k env get = n.sem k' env get :=
+  ProofUtil.node_sem_index_irrel n h k k' env get
 
 theorem Prog.wf_node (p : Prog) (hwf : p.wf = true) (k : Nat) (hk : k < p.nodes.size) :
     p.nodes[k].a.before k = true ∧ p.nodes[k].b.before k = true ∧
-    p.nodes[k].c.before k = true ∧ p.nodes[k].shapeOK = true := by
-  simp only [Prog.wf, Bool.and_eq_true, List.all_eq_true, List.mem_range] at hwf
-  have := hwf.1 k hk
-  simp only [getElem!_pos p.nodes k hk] at this
-  exact ⟨this.1.1.1, this.1.1.2, this.1.2, this.2⟩
+    p.nodes[k].c.before k = true ∧ p.nodes[k].shapeOK = true :=
+  ProofUtil.prog_wf_node hwf hk
 
-theorem Prog.wf_goal (p : Prog) (hwf : p.wf = true) : p.goal.before p.nodes.size = true := by
-  simp only [Prog.wf, Bool.and_eq_true] at hwf
-  exact hwf.2
+theorem Prog.wf_goal (p : Prog) (hwf : p.wf = true) : p.goal.before p.nodes.size = true :=
+  ProofUtil.prog_wf_goal hwf
 
 /-- The value of node `k` is its operation on the values of the other nodes. -/
 theorem Prog.vals_eq (p : Prog) (hwf : p.wf = true) (env : Nat → Nat) (k : Nat)
@@ -210,8 +204,8 @@ theorem Node.shapeOK_eq {m n : Node} (h1 : m.op = n.op) (h2 : m.w = n.w) (h3 : m
   rfl
 
 theorem Arg.before_mono {a : Arg} {j k : Nat} (h : a.before j = true) (hjk : j ≤ k) :
-    a.before k = true := by
-  cases a <;> simp_all [Arg.before]; omega
+    a.before k = true :=
+  ProofUtil.arg_before_mono h hjk
 
 theorem getD_push_lt {α : Type} {xs : Array α} {x d : α} {i : Nat} (h : i < xs.size) :
     (xs.push x).getD i d = xs.getD i d := by
@@ -311,6 +305,10 @@ theorem SState.polyRep_ok {st : SState} {wOf : Nat → Nat} {k w : Nat} {P : Pol
 
 /-! ### Bit-slice, power-of-2, and tiling rewrites -/
 
+private theorem bitvec_ofNat_mod {w : Nat} (v : Nat) :
+    BitVec.ofNat w v = BitVec.ofNat w (v % 2 ^ w) :=
+  BitVec.eq_of_toNat_eq (by simp)
+
 theorem exactPow2?_ok {w v j : Nat} (h : exactPow2? w v = some j) :
     j < w ∧ v % 2 ^ w = 2 ^ j := by
   simp only [exactPow2?] at h
@@ -323,62 +321,62 @@ theorem exactPow2?_ok {w v j : Nat} (h : exactPow2? w v = some j) :
       exact ⟨h ▸ hc.1, (h ▸ hc.2).symm⟩
     · contradiction
 
+private theorem exactPow2?_toBV {w v j : Nat} (h : exactPow2? w v = some j) :
+    j < w ∧ BitVec.ofNat w v = BitVec.ofNat w (2 ^ j) := by
+  obtain ⟨hjw, hv⟩ := exactPow2?_ok h
+  have hp := (ProofUtil.bv_pow2_lt_bounds hjw).2.1
+  exact ⟨hjw, BitVec.eq_of_toNat_eq (by simp [hv, Nat.mod_eq_of_lt hp])⟩
+
+private theorem bitvec_div_mul_add_mod {w : Nat} (x : BitVec w) (d : Nat) :
+    BitVec.ofNat w (x.toNat / d * d) + BitVec.ofNat w (x.toNat % d) = x := by
+  have hdm : x.toNat / d * d + x.toNat % d = x.toNat := by
+    have := Nat.div_add_mod x.toNat d; rw [Nat.mul_comm] at this; exact this
+  have hle : x.toNat / d * d < 2 ^ w := by have := x.isLt; omega
+  have hmod : x.toNat % d < 2 ^ w := by have := x.isLt; omega
+  apply BitVec.eq_of_toNat_eq
+  simp only [BitVec.toNat_add, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hle, Nat.mod_eq_of_lt hmod,
+    hdm, Nat.mod_eq_of_lt x.isLt]
+
 theorem bitvec_smtUDiv_pow2 {w j : Nat} (x : BitVec w) (hj : j < w) :
     x.smtUDiv (BitVec.ofNat w (2 ^ j)) = x >>> (BitVec.ofNat w j) := by
-  have hp : 2 ^ j < 2 ^ w := Nat.pow_lt_pow_right (by decide) hj
-  have hnz : BitVec.ofNat w (2 ^ j) ≠ 0 := by
-    intro h
-    have h0 := congrArg BitVec.toNat h
-    simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hp] at h0
-    exact Nat.ne_of_gt (Nat.two_pow_pos j) h0
-  have hjw : j < 2 ^ w := Nat.lt_trans hj Nat.lt_two_pow_self
-  simp only [BitVec.smtUDiv, hnz, ↓reduceIte]
+  obtain ⟨hjw, hp, _⟩ := ProofUtil.bv_pow2_lt_bounds hj
+  rw [ProofUtil.bv_smtUDiv_eq_udiv x (Nat.two_pow_pos j) hp]
   apply BitVec.eq_of_toNat_eq
   simp [BitVec.toNat_udiv, BitVec.toNat_ushiftRight, Nat.mod_eq_of_lt hp, Nat.mod_eq_of_lt hjw,
     Nat.shiftRight_eq_div_pow]
 
 theorem bitvec_umod_pow2 {w j : Nat} (x : BitVec w) (hj : j < w) :
     x.umod (BitVec.ofNat w (2 ^ j)) = x &&& BitVec.ofNat w (2 ^ j - 1) := by
-  have hp : 2 ^ j < 2 ^ w := Nat.pow_lt_pow_right (by decide) hj
-  have hpm : 2 ^ j - 1 < 2 ^ w := Nat.lt_of_le_of_lt (Nat.sub_le _ _) hp
+  obtain ⟨_, hp, hpm⟩ := ProofUtil.bv_pow2_lt_bounds hj
   apply BitVec.eq_of_toNat_eq
   simp [BitVec.toNat_umod, BitVec.toNat_and, Nat.mod_eq_of_lt hp, Nat.mod_eq_of_lt hpm,
     Nat.and_two_pow_sub_one_eq_mod]
 
 theorem bitvec_extract_extract {n : Nat} (x : BitVec n) (lo0 w0 lo w : Nat) (h : lo + w ≤ w0) :
     (x.extractLsb' lo0 w0).extractLsb' lo w = x.extractLsb' (lo0 + lo) w := by
-  ext i hi
-  have : lo + i < w0 := by omega
-  simp [BitVec.getElem_extractLsb', this, Nat.add_assoc]
+  ext i hi; simp [BitVec.getElem_extractLsb', show lo + i < w0 by omega, Nat.add_assoc]
 
 theorem bitvec_extract_zext {n : Nat} (x : BitVec n) (v lo w : Nat) (hv : n ≤ v) (h : lo + w ≤ n) :
     (x.setWidth v).extractLsb' lo w = x.extractLsb' lo w := by
-  ext i hi
-  have : lo + i < v := by omega
-  simp [BitVec.getElem_extractLsb', this]
+  ext i hi; simp [BitVec.getElem_extractLsb', show lo + i < v by omega]
 
 theorem bitvec_extract_concat_lo {w aw lo rw : Nat} (hi : BitVec aw) (loB : BitVec (w - aw))
     (haw : aw ≤ w) (h : lo + rw ≤ w - aw) :
     ((hi ++ loB).setWidth w).extractLsb' lo rw = loB.extractLsb' lo rw := by
-  ext i hi'
-  have : lo + i < w := by omega
-  simp [BitVec.getElem_extractLsb', this, BitVec.getLsbD_append]
-  omega
+  ext i hi'; simp [BitVec.getElem_extractLsb', show lo + i < w by omega, BitVec.getLsbD_append]; omega
 
 theorem bitvec_extract_concat_hi {w aw lo rw : Nat} (hi : BitVec aw) (loB : BitVec (w - aw))
     (haw : aw ≤ w) (h1 : w - aw ≤ lo) (h2 : lo - (w - aw) + rw ≤ aw) :
     ((hi ++ loB).setWidth w).extractLsb' lo rw = hi.extractLsb' (lo - (w - aw)) rw := by
   ext i hi'
-  have hlt : lo + i < w := by omega
-  simp [BitVec.getElem_extractLsb', hlt, BitVec.getLsbD_append,
+  simp [BitVec.getElem_extractLsb', show lo + i < w by omega, BitVec.getLsbD_append,
     show ¬ lo + i < w - aw by omega]
   congr 1; omega
 
 theorem bitvec_concat_extract {n w aw lo : Nat} (x : BitVec n) (haw : aw ≤ w) :
     ((x.extractLsb' (lo + (w - aw)) aw) ++ (x.extractLsb' lo (w - aw))).setWidth w =
       x.extractLsb' lo w := by
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
   simp only [BitVec.getLsbD_setWidth, hi, decide_true, Bool.true_and, BitVec.getLsbD_append,
     BitVec.getLsbD_extractLsb']
   by_cases h : i < w - aw
@@ -389,58 +387,46 @@ theorem bitvec_concat_extract {n w aw lo : Nat} (x : BitVec n) (haw : aw ≤ w) 
 theorem bitvec_shl_eq_mul_pow2 {w k : Nat} (x : BitVec w) (hk : k < w) :
     (x >>> BitVec.ofNat w k) <<< BitVec.ofNat w k =
       (x >>> BitVec.ofNat w k) * BitVec.ofNat w (2 ^ k) := by
-  have hkw : k < 2 ^ w := Nat.lt_trans hk Nat.lt_two_pow_self
-  have hp : 2 ^ k < 2 ^ w := Nat.pow_lt_pow_right (by decide) hk
+  obtain ⟨hkw, hp, _⟩ := ProofUtil.bv_pow2_lt_bounds hk
   apply BitVec.eq_of_toNat_eq
   simp [BitVec.toNat_shiftLeft, BitVec.toNat_mul, BitVec.toNat_ushiftRight,
     Nat.mod_eq_of_lt hkw, Nat.mod_eq_of_lt hp, Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow]
 
 theorem bitvec_tile_shl_add {w k : Nat} (x : BitVec w) (hk : k < w) :
     ((x >>> BitVec.ofNat w k) <<< BitVec.ofNat w k) + (x &&& BitVec.ofNat w (2 ^ k - 1)) = x := by
-  have hkw : k < 2 ^ w := Nat.lt_trans hk Nat.lt_two_pow_self
-  have hp : 2 ^ k < 2 ^ w := Nat.pow_lt_pow_right (by decide) hk
-  have hpm : 2 ^ k - 1 < 2 ^ w := Nat.lt_of_le_of_lt (Nat.sub_le _ _) hp
-  have hdm : x.toNat / 2 ^ k * 2 ^ k + x.toNat % 2 ^ k = x.toNat := by
-    have := Nat.div_add_mod x.toNat (2 ^ k)
-    rw [Nat.mul_comm] at this
-    exact this
-  have hle : x.toNat / 2 ^ k * 2 ^ k < 2 ^ w := by have := x.isLt; omega
-  apply BitVec.eq_of_toNat_eq
-  simp only [BitVec.shiftLeft_eq', BitVec.ushiftRight_eq', BitVec.toNat_add,
-    BitVec.toNat_shiftLeft, BitVec.toNat_ushiftRight, BitVec.toNat_and,
-    BitVec.toNat_ofNat, Nat.mod_eq_of_lt hkw, Nat.mod_eq_of_lt hpm,
-    Nat.shiftRight_eq_div_pow, Nat.shiftLeft_eq, Nat.and_two_pow_sub_one_eq_mod,
-    Nat.mod_eq_of_lt hle, hdm, Nat.mod_eq_of_lt x.isLt]
+  obtain ⟨hkw, _, hpm⟩ := ProofUtil.bv_pow2_lt_bounds hk
+  have hL : (x >>> BitVec.ofNat w k) <<< BitVec.ofNat w k = BitVec.ofNat w (x.toNat / 2 ^ k * 2 ^ k) :=
+    BitVec.eq_of_toNat_eq (by
+      simp [BitVec.shiftLeft_eq', BitVec.ushiftRight_eq', BitVec.toNat_shiftLeft,
+        BitVec.toNat_ushiftRight, Nat.mod_eq_of_lt hkw, Nat.shiftRight_eq_div_pow, Nat.shiftLeft_eq])
+  have hR : x &&& BitVec.ofNat w (2 ^ k - 1) = BitVec.ofNat w (x.toNat % 2 ^ k) :=
+    BitVec.eq_of_toNat_eq (by
+      have hm : x.toNat % 2 ^ k < 2 ^ w := Nat.lt_of_le_of_lt (Nat.mod_le _ _) x.isLt
+      simp [BitVec.toNat_and, Nat.mod_eq_of_lt hpm, Nat.and_two_pow_sub_one_eq_mod, Nat.mod_eq_of_lt hm])
+  rw [hL, hR]; exact bitvec_div_mul_add_mod x (2 ^ k)
 
 theorem bitvec_tile_shl_or {w k : Nat} (x : BitVec w) (hk : k < w) :
     ((x >>> BitVec.ofNat w k) <<< BitVec.ofNat w k) ||| (x &&& BitVec.ofNat w (2 ^ k - 1)) = x := by
-  have hkw : k < 2 ^ w := Nat.lt_trans hk Nat.lt_two_pow_self
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
+  have hkw := (ProofUtil.bv_pow2_lt_bounds hk).1
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
   simp only [BitVec.shiftLeft_eq', BitVec.ushiftRight_eq', BitVec.toNat_ofNat,
     Nat.mod_eq_of_lt hkw, BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_ofNat,
     BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight, Nat.testBit_two_pow_sub_one, hi,
     decide_true, Bool.true_and]
-  by_cases hik : i < k
-  · simp [hik]
-  · have hsub : k + (i - k) = i := by omega
-    simp [hik, hsub]
+  by_cases hik : i < k <;> simp [hik, show ¬ i < k → k + (i - k) = i by omega]
 
 theorem bitvec_tile_udiv_add {w : Nat} (x d : BitVec w) :
     (x.smtUDiv d) * d + (x.umod d) = x := by
   by_cases hd : d = 0
-  · subst hd
-    apply BitVec.eq_of_toNat_eq
-    simp [BitVec.umod_eq]
-  · simp only [BitVec.smtUDiv, hd, ↓reduceIte]
-    have hdm : x.toNat / d.toNat * d.toNat + x.toNat % d.toNat = x.toNat := by
-      have := Nat.div_add_mod x.toNat d.toNat
-      rw [Nat.mul_comm] at this
-      exact this
-    have hle : x.toNat / d.toNat * d.toNat < 2 ^ w := by have := x.isLt; omega
-    apply BitVec.eq_of_toNat_eq
-    simp only [BitVec.udiv_eq, BitVec.umod_eq, BitVec.toNat_add, BitVec.toNat_mul,
-      BitVec.toNat_udiv, BitVec.toNat_umod, Nat.mod_eq_of_lt hle, hdm, Nat.mod_eq_of_lt x.isLt]
+  · subst hd; exact BitVec.eq_of_toNat_eq (by simp [BitVec.umod_eq])
+  · simp only [BitVec.smtUDiv, hd, ↓reduceIte, BitVec.udiv_eq]
+    have hL : (x / d) * d = BitVec.ofNat w (x.toNat / d.toNat * d.toNat) :=
+      BitVec.eq_of_toNat_eq (by simp [BitVec.toNat_mul, BitVec.toNat_udiv])
+    have hR : x.umod d = BitVec.ofNat w (x.toNat % d.toNat) :=
+      BitVec.eq_of_toNat_eq (by
+        have hm : x.toNat % d.toNat < 2 ^ w := Nat.lt_of_le_of_lt (Nat.mod_le _ _) x.isLt
+        simp [BitVec.umod_eq, BitVec.toNat_umod, Nat.mod_eq_of_lt hm])
+    rw [hL, hR]; exact bitvec_div_mul_add_mod x d.toNat
 
 /-- What the simplifier records for node `i` (representative `r`, node over representatives `m`),
 under the node values of `env`. -/
@@ -494,6 +480,24 @@ theorem kbMulRange_sound {w : Nat} {kx ky : AIRLean.KnownBits w} {x y : BitVec w
     exact AIRLean.KnownBits.sound_ofRange hlt (Nat.zero_le _) (hmod ▸ hle)
   · exact AIRLean.KnownBits.sound_top _
 
+theorem kbMulConst_sound {w : Nat} {kx ky fallback : AIRLean.KnownBits w} {x y : BitVec w}
+    (hx : kx.Sound x) (hy : ky.Sound y) (hyc : ky.isConst = true)
+    (hfb : fallback.Sound (x * y)) :
+    (if ky.oneMask == 0#w then AIRLean.KnownBits.const 0#w
+     else match exactPow2? w ky.oneMask.toNat with
+       | some k => AIRLean.KnownBits.mulPow2 kx k
+       | none => fallback).Sound (x * y) := by
+  have hyEq := AIRLean.KnownBits.sound_isConst hy hyc
+  split
+  · next hy0 => rw [hyEq, beq_iff_eq.mp hy0, BitVec.mul_zero]; exact AIRLean.KnownBits.sound_const _
+  · split
+    · next k2 hk2 =>
+      have hyPow : ky.oneMask = BitVec.ofNat w (2 ^ k2) := by
+        rw [← BitVec.setWidth_eq (x := ky.oneMask), ← BitVec.ofNat_toNat]
+        exact (exactPow2?_toBV hk2).2
+      rw [hyEq, hyPow]; exact AIRLean.KnownBits.sound_mulPow2 k2 hx
+    · exact hfb
+
 theorem simpNodeKB_sound {kbs : Array (Σ w, AIRLean.KnownBits w)} {getV : Nat → PBV}
     (m : Node) (k : Nat) (env : Nat → Nat)
     (ha : ∀ i, m.a = .node i → SimpKBSound (getSimpKB kbs i) (getV i))
@@ -503,86 +507,47 @@ theorem simpNodeKB_sound {kbs : Array (Σ w, AIRLean.KnownBits w)} {getV : Nat �
   have hy := simpArgKB_sound m.b m.w hb
   have hxa := simpArgKB_sound m.a m.aw ha
   cases hop : m.op <;> simp only [simpNodeKB, Node.sem, hop]
-  · exact AIRLean.KnownBits.sound_top _
-  · exact AIRLean.KnownBits.sound_const _
-  · exact AIRLean.KnownBits.sound_add hx hy
-  · exact AIRLean.KnownBits.sound_sub hx hy
-  · split
+  case const => exact AIRLean.KnownBits.sound_const _
+  case add => exact AIRLean.KnownBits.sound_add hx hy
+  case sub => exact AIRLean.KnownBits.sound_sub hx hy
+  case mul =>
+    split
     · next hxy =>
       simp only [Bool.and_eq_true] at hxy
       rw [AIRLean.KnownBits.sound_isConst hx hxy.1, AIRLean.KnownBits.sound_isConst hy hxy.2]
       exact AIRLean.KnownBits.sound_const _
     · split
-      · next hyc =>
-        have hyEq := AIRLean.KnownBits.sound_isConst hy hyc
-        split
-        · next hy0 =>
-          simp only [beq_iff_eq] at hy0
-          rw [hyEq, hy0, BitVec.mul_zero]
-          exact AIRLean.KnownBits.sound_const _
-        · split
-          · next k2 hk2 =>
-            obtain ⟨hkw, hpow⟩ := exactPow2?_ok hk2
-            have hyPow : (simpArgKB kbs m.w m.b).oneMask = BitVec.ofNat m.w (2 ^ k2) := by
-              apply BitVec.eq_of_toNat_eq
-              simp [← hpow, Nat.mod_eq_of_lt (simpArgKB kbs m.w m.b).oneMask.isLt]
-            rw [hyEq, hyPow]
-            exact AIRLean.KnownBits.sound_mulPow2 k2 hx
-          · exact kbMulRange_sound hx hy
+      · next hyc => exact kbMulConst_sound hx hy hyc (kbMulRange_sound hx hy)
       · split
         · next hxc =>
-          have hxEq := AIRLean.KnownBits.sound_isConst hx hxc
-          split
-          · next hx0 =>
-            simp only [beq_iff_eq] at hx0
-            rw [hxEq, hx0, BitVec.zero_mul]
-            exact AIRLean.KnownBits.sound_const _
-          · split
-            · next k2 hk2 =>
-              obtain ⟨hkw, hpow⟩ := exactPow2?_ok hk2
-              have hxPow : (simpArgKB kbs m.w m.a).oneMask = BitVec.ofNat m.w (2 ^ k2) := by
-                apply BitVec.eq_of_toNat_eq
-                simp [← hpow, Nat.mod_eq_of_lt (simpArgKB kbs m.w m.a).oneMask.isLt]
-              rw [BitVec.mul_comm, hxEq, hxPow]
-              exact AIRLean.KnownBits.sound_mulPow2 k2 hy
-            · exact kbMulRange_sound hx hy
+          rw [BitVec.mul_comm]
+          exact kbMulConst_sound hy hx hxc (by rw [BitVec.mul_comm]; exact kbMulRange_sound hx hy)
         · exact kbMulRange_sound hx hy
-  · exact AIRLean.KnownBits.sound_top _
-  · exact AIRLean.KnownBits.sound_top _
-  · exact AIRLean.KnownBits.sound_top _
-  · exact AIRLean.KnownBits.sound_top _
-  · exact AIRLean.KnownBits.sound_top _
-  · rw [← BitVec.zero_sub]
-    exact AIRLean.KnownBits.sound_sub (AIRLean.KnownBits.sound_const 0#m.w) hx
-  · exact AIRLean.KnownBits.sound_and hx hy
-  · exact AIRLean.KnownBits.sound_or hx hy
-  · exact AIRLean.KnownBits.sound_xor hx hy
-  · exact AIRLean.KnownBits.sound_not hx
-  · split
-    · next hc =>
-      rw [AIRLean.KnownBits.sound_isConst hy hc]
-      exact AIRLean.KnownBits.sound_shl _ hx
+  case neg => rw [← BitVec.zero_sub]; exact AIRLean.KnownBits.sound_sub (AIRLean.KnownBits.sound_const 0#m.w) hx
+  case and => exact AIRLean.KnownBits.sound_and hx hy
+  case or => exact AIRLean.KnownBits.sound_or hx hy
+  case xor => exact AIRLean.KnownBits.sound_xor hx hy
+  case not => exact AIRLean.KnownBits.sound_not hx
+  case shl =>
+    split
+    · next hc => rw [AIRLean.KnownBits.sound_isConst hy hc]; exact AIRLean.KnownBits.sound_shl _ hx
     · exact AIRLean.KnownBits.sound_top _
-  · split
-    · next hc =>
-      rw [AIRLean.KnownBits.sound_isConst hy hc]
-      exact AIRLean.KnownBits.sound_lshr _ hx
+  case lshr =>
+    split
+    · next hc => rw [AIRLean.KnownBits.sound_isConst hy hc]; exact AIRLean.KnownBits.sound_lshr _ hx
     · exact AIRLean.KnownBits.sound_top _
-  · exact AIRLean.KnownBits.sound_top _
-  · split
+  case zext =>
+    split
     · next hle => exact AIRLean.KnownBits.sound_zext hle hxa
     · next hgt => exact AIRLean.KnownBits.sound_trunc (by omega) hxa
-  · exact AIRLean.KnownBits.sound_sext hxa
-  · exact AIRLean.KnownBits.sound_extract _ _ hxa
-  · exact AIRLean.KnownBits.sound_concatW hxa (simpArgKB_sound m.b (m.w - m.aw) hb)
-  · cases ((m.c.val getV 1).getLsbD 0)
+  case sext => exact AIRLean.KnownBits.sound_sext hxa
+  case extract => exact AIRLean.KnownBits.sound_extract _ _ hxa
+  case concat => exact AIRLean.KnownBits.sound_concatW hxa (simpArgKB_sound m.b (m.w - m.aw) hb)
+  case ite =>
+    cases ((m.c.val getV 1).getLsbD 0)
     · simpa using AIRLean.KnownBits.sound_join_right hy
     · simpa using AIRLean.KnownBits.sound_join_left hx
-  · exact AIRLean.KnownBits.sound_top _
-  · exact AIRLean.KnownBits.sound_top _
-  · exact AIRLean.KnownBits.sound_top _
-  · exact AIRLean.KnownBits.sound_top _
-  · exact AIRLean.KnownBits.sound_top _
+  all_goals exact AIRLean.KnownBits.sound_top _
 
 def Inv (p : Prog) (env : Nat → Nat) (k : Nat) (st : SState) : Prop :=
   st.reps.size = k ∧ st.mapped.size = k ∧
@@ -633,49 +598,91 @@ theorem bitvec_ushiftRight_ofNat64 (v : BitVec 64) (sh : Nat) (hsh : sh < 64) :
     v >>> BitVec.ofNat 64 sh = v >>> sh := by
   simp [BitVec.ushiftRight_eq', Nat.mod_eq_of_lt (by omega : sh < 2 ^ 64)]
 
-theorem bitvec_ushiftRight_add64 (v : BitVec 64) (a b : Nat) : (v >>> a) >>> b = v >>> (a + b) := by
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
-  simp only [BitVec.getLsbD_ushiftRight]
-  congr 1; omega
+theorem bitvec_ushiftRight_add64 (v : BitVec 64) (a b : Nat) : (v >>> a) >>> b = v >>> (a + b) :=
+  BitVec.eq_of_getLsbD_eq fun i _ => by simp only [BitVec.getLsbD_ushiftRight]; congr 1; omega
 
 theorem bitvec_ushiftRight_setWidth32 (v : BitVec 64) (s0 s2 : Nat) (hs2 : s2 < 32) :
     ((v >>> (32 + s0)).setWidth 32) >>> BitVec.ofNat 32 s2 = (v >>> (32 + (s0 + s2))).setWidth 32 := by
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
   simp only [BitVec.ushiftRight_eq', BitVec.toNat_ofNat,
     Nat.mod_eq_of_lt (by omega : s2 < 2 ^ 32), BitVec.getLsbD_ushiftRight,
     BitVec.getLsbD_setWidth, hi, decide_true, Bool.true_and]
   by_cases h : s2 + i < 32
-  · simp only [h, decide_true, Bool.true_and]
-    congr 1; omega
+  · simp only [h, decide_true, Bool.true_and]; congr 1; omega
   · simp only [h, decide_false, Bool.false_and]
-    symm
-    rw [BitVec.getLsbD]
-    exact Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le v.isLt (Nat.pow_le_pow_right (by decide) (by omega)))
+    exact (Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le v.isLt (Nat.pow_le_pow_right (by decide) (by omega)))).symm
 
 theorem bitvec_smtUDiv_eq_udiv32 {d : Nat} (hd0 : 0 < d) (hd32 : d < 2 ^ 32) (x : BitVec 32) :
-    x.smtUDiv (BitVec.ofNat 32 d) = x / BitVec.ofNat 32 d := by
-  have hnz : BitVec.ofNat 32 d ≠ 0#32 := by
-    intro h
-    have h0 := congrArg BitVec.toNat h
-    simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hd32] at h0
-    omega
-  simp [BitVec.smtUDiv, hnz]
+    x.smtUDiv (BitVec.ofNat 32 d) = x / BitVec.ofNat 32 d :=
+  ProofUtil.bv_smtUDiv_eq_udiv x hd0 hd32
 
 theorem candDiv32_bounds {m s d : Nat} (h : candDiv32 m s = some d) :
     0 < d ∧ d < 2 ^ 32 := by
   unfold candDiv32 at h
   split at h
   · cases h
-  · dsimp only at h
-    split at h
+  · dsimp only at h; split at h
     · next hc =>
-      simp only [Option.some.injEq] at h
-      subst h
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
-      exact hc
+      simp only [Option.some.injEq] at h; subst h
+      simpa only [Bool.and_eq_true, decide_eq_true_eq] using hc
     · cases h
+
+private theorem candDiv32_check_ok {mv s d : Nat} {x : BitVec 32} {x0 x1 : Arg}
+    (h : (match candDiv32 mv s with
+          | some d' => if AIRLean.Prove.FastDivmod.fastDivBV32CheckB d' mv s then some (x0, d') else none
+          | none => none) = some (x1, d)) :
+    x0 = x1 ∧ 0 < d ∧ d < 2 ^ 32 ∧
+    ((x.setWidth 64 * BitVec.ofNat 64 mv) >>> (32 + s)).setWidth 32 =
+      x.smtUDiv (BitVec.ofNat 32 d) := by
+  cases hcd : candDiv32 mv s with
+  | none => simp [hcd] at h
+  | some d0 =>
+    simp only [hcd] at h
+    split at h
+    · next hchk =>
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      obtain ⟨hd0, hd32⟩ := candDiv32_bounds hcd
+      refine ⟨rfl, hd0, hd32, ?_⟩
+      rw [bitvec_smtUDiv_eq_udiv32 hd0 hd32, ← AIRLean.Prove.FastDivmod.fastDivBV32_sound hchk x]
+      rfl
+    · cases h
+
+private theorem SState.cse_mapped_some {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
+    (hinv : Inv p env k st) {target : Node} {α : Type} {f : Nat → Option α} {res : α}
+    (h : (match st.cse[target]? with
+          | some idx => if st.mapped[idx]? == some target then f idx else none
+          | none => none) = some res) :
+    ∃ idx, idx < k ∧ Good p env idx (st.reps.getD idx (.node idx)) target ∧
+      (Arg.node idx).val (getA (p.vals env)) target.w = target.sem idx env (getA (p.vals env)) ∧
+      f idx = some res := by
+  cases hcse : st.cse[target]? with
+  | none => simp [hcse] at h
+  | some idx =>
+    simp only [hcse] at h
+    split at h
+    · next hm =>
+      obtain ⟨hk, g⟩ := mapped_get_ok hinv (beq_iff_eq.mp hm)
+      exact ⟨idx, hk, g, node_val_eq_sem g, h⟩
+    · cases h
+
+private theorem SState.mapped_node_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
+    (hinv : Inv p env k st) {a : Arg} {α : Type} {f : Node → Option α} {res : α}
+    (h : (match a with
+          | .node idx => match st.mapped[idx]? with | some n => f n | none => none
+          | .imm _ => none) = some res) :
+    ∃ idx n, a = .node idx ∧ idx < k ∧ Good p env idx (st.reps.getD idx (.node idx)) n ∧
+      (Arg.node idx).val (getA (p.vals env)) n.w = n.sem idx env (getA (p.vals env)) ∧
+      f n = some res := by
+  cases a with
+  | imm _ => cases h
+  | node idx =>
+    cases hm : st.mapped[idx]? with
+    | none => simp [hm] at h
+    | some n =>
+      simp only [hm] at h
+      obtain ⟨hk, g⟩ := mapped_get_ok hinv hm
+      exact ⟨idx, n, rfl, hk, g, node_val_eq_sem g, h⟩
 
 theorem mkUDiv32Node_sem (x : Arg) (d k : Nat) (env : Nat → Nat) (get : Nat → PBV) :
     (mkUDiv32Node x d).w = 32 ∧ (mkUDiv32Node x d).shapeOK = true ∧
@@ -686,17 +693,9 @@ theorem mkUDiv32Node_sem (x : Arg) (d k : Nat) (env : Nat → Nat) (get : Nat �
   unfold mkUDiv32Node
   cases hp : exactPow2? 32 d with
   | some j =>
-    obtain ⟨hj, hd⟩ := exactPow2?_ok hp
-    refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
-    congr 1
-    simp only [Node.sem, Arg.val_imm]
-    have hbv : BitVec.ofNat 32 d = BitVec.ofNat 32 (2 ^ j) := by
-      apply BitVec.eq_of_toNat_eq
-      have hpow : 2 ^ j < 2 ^ 32 := Nat.pow_lt_pow_right (by decide) hj
-      simp [hd, Nat.mod_eq_of_lt hpow]
-    rw [hbv, bitvec_smtUDiv_pow2 _ hj]
-  | none =>
-    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+    obtain ⟨hj, hbv⟩ := exactPow2?_toBV hp
+    exact ⟨rfl, rfl, rfl, rfl, rfl, congrArg _ (by simp only [Node.sem, Arg.val_imm]; rw [hbv, bitvec_smtUDiv_pow2 _ hj])⟩
+  | none => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem SState.matchWideMulPairU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
     (hinv : Inv p env k st) {zArg mArg x : Arg} {m : Nat}
@@ -705,35 +704,20 @@ theorem SState.matchWideMulPairU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} {
     x.before k = true ∧ m < 2 ^ 32 ∧
     zArg.val get 64 * mArg.val get 64 = (x.val get 32).setWidth 64 * BitVec.ofNat 64 m := by
   unfold SState.matchWideMulPairU32 at hp
-  cases zArg with
-  | imm _ => cases hp
-  | node zIdx =>
-    cases mArg with
-    | node _ => cases hp
-    | imm mv =>
-      dsimp only at hp
-      split at hp
-      · next hm32 =>
-        cases hmz : st.mapped[zIdx]? with
-        | none => simp [hmz] at hp
-        | some zN =>
-          obtain ⟨zop, zw, zaw, za, zb, zc⟩ := zN
-          simp only [hmz] at hp
-          split at hp
-          · next hz =>
-            simp only [Option.some.injEq, Prod.mk.injEq] at hp
-            obtain ⟨rfl, rfl⟩ := hp
-            simp only [Bool.and_eq_true, beq_iff_eq] at hz
-            obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hz
-            obtain ⟨hzk, gz⟩ := mapped_get_ok hinv hmz
-            have hvz := node_val_eq_sem gz
-            simp only at hvz
-            refine ⟨Arg.before_mono gz.a (by omega), hm32, ?_⟩
-            have hmv : BitVec.ofNat 64 mv = BitVec.ofNat 64 (mv % 2 ^ 64) := by
-              apply BitVec.eq_of_toNat_eq; simp
-            simp only [hvz, Node.sem, Arg.val_imm, hmv]
-          · cases hp
-      · cases hp
+  cases zArg <;> cases mArg <;> try cases hp
+  next zIdx mv =>
+  dsimp only at hp; split at hp
+  · next hm32 =>
+    obtain ⟨_, ⟨zop, zw, zaw, za, zb, zc⟩, hidx, hzk, gz, hvz, hp⟩ :=
+      st.mapped_node_ok hinv (a := .node zIdx) hp
+    cases hidx; simp only at hvz hp; split at hp
+    · next hz =>
+      simp only [Option.some.injEq, Prod.mk.injEq] at hp; obtain ⟨rfl, rfl⟩ := hp
+      simp only [Bool.and_eq_true, beq_iff_eq] at hz; obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hz
+      exact ⟨Arg.before_mono gz.a (by omega), hm32, by
+        simp only [hvz, Node.sem, Arg.val_imm, bitvec_ofNat_mod (w := 64) mv]⟩
+    · cases hp
+  · cases hp
 
 theorem SState.matchWideMulU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
     (hinv : Inv p env k st) {a x : Arg} {m : Nat} (h : st.matchWideMulU32 a = some (x, m)) :
@@ -741,33 +725,20 @@ theorem SState.matchWideMulU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st :
     x.before k = true ∧ m < 2 ^ 32 ∧
     a.val get 64 = (x.val get 32).setWidth 64 * BitVec.ofNat 64 m := by
   unfold SState.matchWideMulU32 at h
-  cases a with
-  | imm _ => cases h
-  | node mulIdx =>
-    cases hmm : st.mapped[mulIdx]? with
-    | none => simp [hmm] at h
-    | some mulN =>
-      obtain ⟨mop, mw, maw, ma, mb, mc⟩ := mulN
-      simp only [hmm] at h
-      split at h
-      · next hmul =>
-        simp only [Bool.and_eq_true, beq_iff_eq] at hmul
-        obtain ⟨rfl, rfl⟩ := hmul
-        obtain ⟨hmk, gm⟩ := mapped_get_ok hinv hmm
-        have hvm := node_val_eq_sem gm
-        simp only at hvm
-        cases h1 : st.matchWideMulPairU32 ma mb with
-        | some xm =>
-          simp only [h1, Option.some.injEq] at h
-          subst h
-          obtain ⟨hxb, hm32, hval⟩ := st.matchWideMulPairU32_ok hinv h1
-          exact ⟨hxb, hm32, by simpa [hvm, Node.sem] using hval⟩
-        | none =>
-          simp only [h1] at h
-          obtain ⟨hxb, hm32, hval⟩ := st.matchWideMulPairU32_ok hinv h
-          refine ⟨hxb, hm32, ?_⟩
-          rw [hvm]; simp only [Node.sem]; rw [BitVec.mul_comm]; exact hval
-      · cases h
+  obtain ⟨mulIdx, ⟨mop, mw, maw, ma, mb, mc⟩, rfl, _, _, hvm, h⟩ := st.mapped_node_ok hinv h
+  simp only at hvm h; split at h
+  · next hmul =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at hmul; obtain ⟨rfl, rfl⟩ := hmul
+    cases h1 : st.matchWideMulPairU32 ma mb with
+    | some xm =>
+      simp only [h1, Option.some.injEq] at h; subst h
+      obtain ⟨hxb, hm32, hval⟩ := st.matchWideMulPairU32_ok hinv h1
+      exact ⟨hxb, hm32, by simpa [hvm, Node.sem] using hval⟩
+    | none =>
+      simp only [h1] at h
+      obtain ⟨hxb, hm32, hval⟩ := st.matchWideMulPairU32_ok hinv h
+      exact ⟨hxb, hm32, by rw [hvm]; simp only [Node.sem]; rw [BitVec.mul_comm]; exact hval⟩
+  · cases h
 
 theorem SState.matchWideShiftDirectU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
     (hinv : Inv p env k st) {sha x : Arg} {sh m s : Nat}
@@ -783,11 +754,55 @@ theorem SState.matchWideShiftDirectU32_ok {p : Prog} {env : Nat → Nat} {k : Na
     | none => simp [hm] at h
     | some xm =>
       obtain ⟨x0, m0⟩ := xm
-      simp only [hm, Option.some.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, rfl, rfl⟩ := h
+      simp only [hm, Option.some.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl, rfl⟩ := h
       obtain ⟨hxb, hm32, hvm⟩ := st.matchWideMulU32_ok hinv hm
       exact ⟨hrange.2, by omega, hxb, hm32, by omega, hvm⟩
   · cases h
+
+private theorem SState.matchWideShiftArgsU32_ok' {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
+    (hinv : Inv p env k st) {sha x : Arg} {shv mv s : Nat}
+    (hm : st.matchWideShiftArgsU32 sha (shv % 2 ^ 64) = some (x, mv, s)) :
+    x.before k = true ∧ mv < 2 ^ 32 ∧ s < 32 ∧
+    sha.val (getA (p.vals env)) 64 >>> BitVec.ofNat 64 shv =
+      ((x.val (getA (p.vals env)) 32).setWidth 64 * BitVec.ofNat 64 mv) >>> (32 + s) := by
+  have hsh_bv := bitvec_ofNat_mod (w := 64) shv
+  unfold SState.matchWideShiftArgsU32 at hm
+  cases hdir : st.matchWideShiftDirectU32 sha (shv % 2 ^ 64) with
+  | some res =>
+    simp only [hdir, Option.some.injEq] at hm; subst hm
+    obtain ⟨hshlt, h32s, hxb, hm32, hslt, hvm⟩ := st.matchWideShiftDirectU32_ok hinv hdir
+    exact ⟨hxb, hm32, hslt, by rw [hvm, hsh_bv, bitvec_ushiftRight_ofNat64 _ _ hshlt, h32s]⟩
+  | none =>
+    simp only [hdir] at hm
+    split at hm
+    · next hshlt =>
+      obtain ⟨_, ⟨sh1op, sh1w, sh1aw, sh1a, sh1b, sh1c⟩, rfl, _, _, hvsh1, hm⟩ :=
+        st.mapped_node_ok hinv hm
+      simp only at hvsh1 hm; split at hm
+      · next hsh1N =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at hsh1N; obtain ⟨rfl, rfl⟩ := hsh1N
+        cases sh1b with
+        | node _ => cases hm
+        | imm sh1v =>
+          dsimp only at hm; split at hm
+          · next hcomb =>
+            simp only [Bool.and_eq_true, decide_eq_true_eq] at hcomb
+            obtain ⟨⟨hsh1lt, hge32⟩, hlt64⟩ := hcomb
+            cases hmul : st.matchWideMulU32 sh1a with
+            | none => simp [hmul] at hm
+            | some xm =>
+              obtain ⟨x0, m0⟩ := xm
+              simp only [hmul, Option.some.injEq, Prod.mk.injEq] at hm; obtain ⟨rfl, rfl, rfl⟩ := hm
+              obtain ⟨hxb, hm32, hvm⟩ := st.matchWideMulU32_ok hinv hmul
+              refine ⟨hxb, hm32, by omega, ?_⟩
+              rw [hvsh1]
+              simp only [Node.sem, hvm, Arg.val_imm, hsh_bv, bitvec_ofNat_mod (w := 64) sh1v,
+                bitvec_ushiftRight_ofNat64 _ _ hshlt, bitvec_ushiftRight_ofNat64 _ _ hsh1lt,
+                bitvec_ushiftRight_add64,
+                show 32 + (sh1v % 2 ^ 64 + shv % 2 ^ 64 - 32) = sh1v % 2 ^ 64 + shv % 2 ^ 64 by omega]
+          · cases hm
+      · cases hm
+    · cases hm
 
 theorem SState.matchWideShiftMulU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
     (hinv : Inv p env k st) {a x : Arg} {m s : Nat}
@@ -796,83 +811,17 @@ theorem SState.matchWideShiftMulU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} 
     x.before k = true ∧ m < 2 ^ 32 ∧ s < 32 ∧
     a.val get 64 = ((x.val get 32).setWidth 64 * BitVec.ofNat 64 m) >>> (32 + s) := by
   unfold SState.matchWideShiftMulU32 at h
-  cases a with
-  | imm _ => cases h
-  | node shIdx =>
-    cases hmsh : st.mapped[shIdx]? with
-    | none => simp [hmsh] at h
-    | some shN =>
-      obtain ⟨shop, shw, shaw, sha, shb, shc⟩ := shN
-      simp only [hmsh] at h
-      split at h
-      · next hshN =>
-        simp only [Bool.and_eq_true, beq_iff_eq] at hshN
-        obtain ⟨rfl, rfl⟩ := hshN
-        cases shb with
-        | node _ => cases h
-        | imm shv =>
-          dsimp only at h
-          obtain ⟨hshk, gsh⟩ := mapped_get_ok hinv hmsh
-          have hvsh := node_val_eq_sem gsh
-          simp only at hvsh
-          have hsh_bv : BitVec.ofNat 64 shv = BitVec.ofNat 64 (shv % 2 ^ 64) := by
-            apply BitVec.eq_of_toNat_eq; simp
-          cases hdir : st.matchWideShiftDirectU32 sha (shv % 2 ^ 64) with
-          | some res =>
-            simp only [hdir, Option.some.injEq] at h
-            subst h
-            obtain ⟨hshlt, h32s, hxb, hm32, hslt, hvm⟩ := st.matchWideShiftDirectU32_ok hinv hdir
-            refine ⟨hxb, hm32, hslt, ?_⟩
-            rw [hvsh]
-            simp only [Node.sem, Arg.val_imm, hvm, hsh_bv,
-              bitvec_ushiftRight_ofNat64 _ _ hshlt, h32s]
-          | none =>
-            simp only [hdir] at h
-            split at h
-            · next hshlt =>
-              cases sha with
-              | imm _ => cases h
-              | node sh1Idx =>
-                cases hmsh1 : st.mapped[sh1Idx]? with
-                | none => simp [hmsh1] at h
-                | some sh1N =>
-                  obtain ⟨sh1op, sh1w, sh1aw, sh1a, sh1b, sh1c⟩ := sh1N
-                  simp only [hmsh1] at h
-                  split at h
-                  · next hsh1N =>
-                    simp only [Bool.and_eq_true, beq_iff_eq] at hsh1N
-                    obtain ⟨rfl, rfl⟩ := hsh1N
-                    cases sh1b with
-                    | node _ => cases h
-                    | imm sh1v =>
-                      dsimp only at h
-                      split at h
-                      · next hcomb =>
-                        simp only [Bool.and_eq_true, decide_eq_true_eq] at hcomb
-                        obtain ⟨⟨hsh1lt, hge32⟩, hlt64⟩ := hcomb
-                        cases hmul : st.matchWideMulU32 sh1a with
-                        | none => simp [hmul] at h
-                        | some xm =>
-                          obtain ⟨x0, m0⟩ := xm
-                          simp only [hmul, Option.some.injEq, Prod.mk.injEq] at h
-                          obtain ⟨rfl, rfl, rfl⟩ := h
-                          obtain ⟨hsh1k, gsh1⟩ := mapped_get_ok hinv hmsh1
-                          have hvsh1 := node_val_eq_sem gsh1
-                          simp only at hvsh1
-                          obtain ⟨hxb, hm32, hvm⟩ := st.matchWideMulU32_ok hinv hmul
-                          have hsh1_bv : BitVec.ofNat 64 sh1v = BitVec.ofNat 64 (sh1v % 2 ^ 64) := by
-                            apply BitVec.eq_of_toNat_eq; simp
-                          refine ⟨hxb, hm32, by omega, ?_⟩
-                          rw [hvsh]
-                          simp only [Node.sem, hvsh1, hvm, Arg.val_imm, hsh_bv, hsh1_bv,
-                            bitvec_ushiftRight_ofNat64 _ _ hshlt,
-                            bitvec_ushiftRight_ofNat64 _ _ hsh1lt,
-                            bitvec_ushiftRight_add64,
-                            show 32 + (sh1v % 2 ^ 64 + shv % 2 ^ 64 - 32) = sh1v % 2 ^ 64 + shv % 2 ^ 64 by omega]
-                      · cases h
-                  · cases h
-            · cases h
-      · cases h
+  obtain ⟨_, ⟨shop, shw, shaw, sha, shb, shc⟩, rfl, _, _, hvsh, h⟩ := st.mapped_node_ok hinv h
+  simp only at hvsh h; split at h
+  · next hshN =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at hshN; obtain ⟨rfl, rfl⟩ := hshN
+    cases shb with
+    | node _ => cases h
+    | imm shv =>
+      change st.matchWideShiftArgsU32 sha (shv % 2 ^ 64) = some (x, m, s) at h
+      obtain ⟨hxb, hm32, hslt, heq⟩ := st.matchWideShiftArgsU32_ok' hinv h
+      exact ⟨hxb, hm32, hslt, by rw [hvsh]; simpa only [Node.sem, Arg.val_imm] using heq⟩
+  · cases h
 
 theorem SState.matchMulHiU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
     (hinv : Inv p env k st) {a x : Arg} {m s0 : Nat}
@@ -881,49 +830,29 @@ theorem SState.matchMulHiU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : S
     x.before k = true ∧ m < 2 ^ 32 ∧ s0 < 32 ∧
     a.val get 32 = (((x.val get 32).setWidth 64 * BitVec.ofNat 64 m) >>> (32 + s0)).setWidth 32 := by
   unfold SState.matchMulHiU32 at h
-  cases a with
-  | imm _ => cases h
-  | node hIdx =>
-    cases hmh : st.mapped[hIdx]? with
-    | none => simp [hmh] at h
-    | some hN =>
-      obtain ⟨hop, hw, haw, ha, hb, hc⟩ := hN
-      simp only [hmh] at h
-      split at h
-      · next hdims =>
-        simp only [Bool.and_eq_true, beq_iff_eq] at hdims
-        obtain ⟨rfl, rfl⟩ := hdims
-        obtain ⟨hhk, gh⟩ := mapped_get_ok hinv hmh
-        have hvh := node_val_eq_sem gh
-        simp only at hvh
-        cases hop with
-        | extract lo =>
-          cases lo with
-          | zero =>
-            simp only at h
-            obtain ⟨hxb, hm32, hs0, hvs⟩ := st.matchWideShiftMulU32_ok hinv h
-            refine ⟨hxb, hm32, hs0, ?_⟩
-            rw [hvh]; simp only [Node.sem, hvs, bitvec_extract0_64_32]
-          | succ lo' =>
-            cases h32 : decide (lo' + 1 = 32) with
-            | false =>
-              have hne : lo' + 1 ≠ 32 := of_decide_eq_false h32
-              simp [hne] at h
-            | true =>
-              have heq32 : lo' + 1 = 32 := of_decide_eq_true h32
-              rw [heq32] at h hvh
-              simp only at h
-              cases hmul : st.matchWideMulU32 ha with
-              | none => simp [hmul] at h
-              | some xm =>
-                obtain ⟨x0, m0⟩ := xm
-                simp only [hmul, Option.some.injEq, Prod.mk.injEq] at h
-                obtain ⟨rfl, rfl, rfl⟩ := h
-                obtain ⟨hxb, hm32, hvm⟩ := st.matchWideMulU32_ok hinv hmul
-                refine ⟨hxb, hm32, by decide, ?_⟩
-                rw [hvh]; simp only [Node.sem, hvm, Nat.add_zero, bitvec_extract32_64_32]
-        | _ => cases h
-      · cases h
+  obtain ⟨_, ⟨hop, hw, haw, ha, hb, hc⟩, rfl, _, _, hvh, h⟩ := st.mapped_node_ok hinv h
+  simp only at hvh h; split at h
+  · next hdims =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at hdims; obtain ⟨rfl, rfl⟩ := hdims
+    cases hop with
+    | extract lo =>
+      cases lo with
+      | zero =>
+        obtain ⟨hxb, hm32, hs0, hvs⟩ := st.matchWideShiftMulU32_ok hinv h
+        exact ⟨hxb, hm32, hs0, by rw [hvh]; simp only [Node.sem, hvs, bitvec_extract0_64_32]⟩
+      | succ lo' =>
+        by_cases heq32 : lo' + 1 = 32
+        · rw [heq32] at h hvh
+          cases hmul : st.matchWideMulU32 ha with
+          | none => simp [hmul] at h
+          | some xm =>
+            obtain ⟨x0, m0⟩ := xm
+            simp only [hmul, Option.some.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl, rfl⟩ := h
+            obtain ⟨hxb, hm32, hvm⟩ := st.matchWideMulU32_ok hinv hmul
+            exact ⟨hxb, hm32, by decide, by rw [hvh]; simp only [Node.sem, hvm, Nat.add_zero, bitvec_extract32_64_32]⟩
+        · simp [heq32] at h
+    | _ => cases h
+  · cases h
 
 theorem SState.matchFastDivAddPairU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
     (hinv : Inv p env k st) {q0Arg halfArg x : Arg} {sShift d : Nat} (hs : sShift < 31)
@@ -936,62 +865,36 @@ theorem SState.matchFastDivAddPairU32_ok {p : Prog} {env : Nat → Nat} {k : Nat
   cases hmh : st.matchMulHiU32 q0Arg with
   | none => simp [hmh] at h
   | some qinfo =>
-    obtain ⟨x0, mLow, s0⟩ := qinfo
-    simp only [hmh] at h
+    obtain ⟨x0, mLow, s0⟩ := qinfo; simp only [hmh] at h
     split at h
     · next hs0 =>
-      simp only [beq_iff_eq] at hs0
-      subst hs0
-      cases halfArg with
-      | imm _ => cases h
-      | node halfIdx =>
-        cases hmhalf : st.mapped[halfIdx]? with
-        | none => simp [hmhalf] at h
-        | some halfN =>
-          obtain ⟨hop, hw, haw, ha, hb, hc⟩ := halfN
-          simp only [hmhalf] at h
-          split at h
-          · next hhalf =>
-            simp only [Bool.and_eq_true, beq_iff_eq] at hhalf
-            obtain ⟨⟨rfl, rfl⟩, hb1⟩ := hhalf
-            cases ha with
-            | imm _ => cases h
-            | node subIdx =>
-              cases hmsub : st.mapped[subIdx]? with
-              | none => simp [hmsub] at h
-              | some subN =>
-                obtain ⟨sop, sw, saw, sa, sb, sc⟩ := subN
-                simp only [hmsub] at h
-                split at h
-                · next hsub =>
-                  simp only [Bool.and_eq_true, beq_iff_eq] at hsub
-                  obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := hsub
-                  cases hcd : candDiv32 (2 ^ 32 + mLow) (sShift + 1) with
-                  | none => simp [hcd] at h
-                  | some d0 =>
-                    simp only [hcd] at h
-                    split at h
-                    · next hchk =>
-                      simp only [Option.some.injEq, Prod.mk.injEq] at h
-                      obtain ⟨rfl, rfl⟩ := h
-                      obtain ⟨hd0, hd32⟩ := candDiv32_bounds hcd
-                      obtain ⟨hxb, -, -, hvq0⟩ := st.matchMulHiU32_ok hinv hmh
-                      obtain ⟨-, ghalf⟩ := mapped_get_ok hinv hmhalf
-                      obtain ⟨-, gsub⟩ := mapped_get_ok hinv hmsub
-                      have hvhalf := node_val_eq_sem ghalf
-                      have hvsub := node_val_eq_sem gsub
-                      simp only at hvhalf hvsub
-                      have hb1v : hb.val (getA (p.vals env)) 32 = 1#32 := Arg.val_of_immIs hb1 _
-                      refine ⟨hxb, hd0, hd32, ?_⟩
-                      have hsound := AIRLean.Prove.FastDivmod.fastDivBV32Add_sound hchk (sa.val (getA (p.vals env)) 32)
-                      rw [bitvec_smtUDiv_eq_udiv32 hd0 hd32, ← hsound]
-                      unfold AIRLean.Prove.FastDivmod.fastDivBV32Add
-                      simp only [Nat.add_sub_cancel, hvhalf, hvsub, Node.sem, hb1v, hvq0,
-                        Nat.add_zero, BitVec.ushiftRight_eq', BitVec.toNat_ofNat,
-                        Nat.mod_eq_of_lt (by omega : sShift < 2 ^ 32)]
-                    · cases h
-                · cases h
-          · cases h
+      rcases beq_iff_eq.mp hs0 with rfl
+      obtain ⟨_, ⟨hop, hw, haw, ha, hb, hc⟩, rfl, _, _, hvhalf, h1⟩ := st.mapped_node_ok hinv h
+      simp only at hvhalf h1; split at h1
+      · next hhalf =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at hhalf; obtain ⟨⟨rfl, rfl⟩, hb1⟩ := hhalf
+        obtain ⟨_, ⟨sop, sw, saw, sa, sb, sc⟩, rfl, _, _, hvsub, h2⟩ := st.mapped_node_ok hinv h1
+        simp only at hvsub h2; split at h2
+        · next hsub =>
+          simp only [Bool.and_eq_true, beq_iff_eq] at hsub; obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := hsub
+          cases hcd : candDiv32 (2 ^ 32 + mLow) (sShift + 1) with
+          | none => simp [hcd] at h2
+          | some d0 =>
+            simp only [hcd] at h2; split at h2
+            · next hchk =>
+              simp only [Option.some.injEq, Prod.mk.injEq] at h2; obtain ⟨rfl, rfl⟩ := h2
+              obtain ⟨hd0, hd32⟩ := candDiv32_bounds hcd
+              obtain ⟨hxb, -, -, hvq0⟩ := st.matchMulHiU32_ok hinv hmh
+              have hb1v : hb.val (getA (p.vals env)) 32 = 1#32 := Arg.val_of_immIs hb1 _
+              refine ⟨hxb, hd0, hd32, ?_⟩
+              rw [bitvec_smtUDiv_eq_udiv32 hd0 hd32,
+                ← AIRLean.Prove.FastDivmod.fastDivBV32Add_sound hchk (sa.val (getA (p.vals env)) 32)]
+              unfold AIRLean.Prove.FastDivmod.fastDivBV32Add
+              simp only [Nat.add_sub_cancel, hvhalf, hvsub, Node.sem, hb1v, hvq0, Nat.add_zero,
+                BitVec.ushiftRight_eq', BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : sShift < 2 ^ 32)]
+            · cases h2
+        · cases h2
+      · cases h1
     · cases h
 
 theorem SState.matchFastDivAddU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
@@ -1003,33 +906,20 @@ theorem SState.matchFastDivAddU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} {s
   unfold SState.matchFastDivAddU32 at h
   split at h
   · next hs =>
-    cases a with
-    | imm _ => cases h
-    | node addIdx =>
-      cases hmadd : st.mapped[addIdx]? with
-      | none => simp [hmadd] at h
-      | some addN =>
-        obtain ⟨aop, aw, aaw, aa, ab, ac⟩ := addN
-        simp only [hmadd] at h
-        split at h
-        · next hadd =>
-          simp only [Bool.and_eq_true, beq_iff_eq] at hadd
-          obtain ⟨rfl, rfl⟩ := hadd
-          obtain ⟨-, gadd⟩ := mapped_get_ok hinv hmadd
-          have hvadd := node_val_eq_sem gadd
-          simp only at hvadd
-          cases h1 : st.matchFastDivAddPairU32 aa ab sShift with
-          | some xd =>
-            simp only [h1, Option.some.injEq] at h
-            subst h
-            obtain ⟨hxb, hd0, hd32, hval⟩ := st.matchFastDivAddPairU32_ok hinv hs h1
-            exact ⟨hxb, hd0, hd32, by simpa [hvadd, Node.sem] using hval⟩
-          | none =>
-            simp only [h1] at h
-            obtain ⟨hxb, hd0, hd32, hval⟩ := st.matchFastDivAddPairU32_ok hinv hs h
-            refine ⟨hxb, hd0, hd32, ?_⟩
-            rw [hvadd]; simp only [Node.sem]; rw [BitVec.add_comm]; exact hval
-        · cases h
+    obtain ⟨_, ⟨aop, aw, aaw, aa, ab, ac⟩, rfl, _, _, hvadd, h⟩ := st.mapped_node_ok hinv h
+    simp only at hvadd h; split at h
+    · next hadd =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at hadd; obtain ⟨rfl, rfl⟩ := hadd
+      cases h1 : st.matchFastDivAddPairU32 aa ab sShift with
+      | some xd =>
+        simp only [h1, Option.some.injEq] at h; subst h
+        obtain ⟨hxb, hd0, hd32, hval⟩ := st.matchFastDivAddPairU32_ok hinv hs h1
+        exact ⟨hxb, hd0, hd32, by simpa [hvadd, Node.sem] using hval⟩
+      | none =>
+        simp only [h1] at h
+        obtain ⟨hxb, hd0, hd32, hval⟩ := st.matchFastDivAddPairU32_ok hinv hs h
+        exact ⟨hxb, hd0, hd32, by rw [hvadd]; simp only [Node.sem]; rw [BitVec.add_comm]; exact hval⟩
+    · cases h
   · cases h
 
 theorem SState.matchRecipLshrStdU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
@@ -1042,26 +932,12 @@ theorem SState.matchRecipLshrStdU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} 
   cases hmh : st.matchMulHiU32 a with
   | none => simp [hmh] at h
   | some res =>
-    obtain ⟨x0, mv, s0⟩ := res
-    simp only [hmh] at h
+    obtain ⟨x0, mv, s0⟩ := res; simp only [hmh] at h
     split at h
     · next hslt =>
-      cases hcd : candDiv32 mv (s0 + s2) with
-      | none => simp [hcd] at h
-      | some d0 =>
-        simp only [hcd] at h
-        split at h
-        · next hchk =>
-          simp only [Option.some.injEq, Prod.mk.injEq] at h
-          obtain ⟨rfl, rfl⟩ := h
-          obtain ⟨hd0, hd32⟩ := candDiv32_bounds hcd
-          obtain ⟨hxb, -, -, hvmh⟩ := st.matchMulHiU32_ok hinv hmh
-          refine ⟨hxb, hd0, hd32, ?_⟩
-          have hsound := AIRLean.Prove.FastDivmod.fastDivBV32_sound hchk (x0.val (getA (p.vals env)) 32)
-          rw [bitvec_smtUDiv_eq_udiv32 hd0 hd32, ← hsound]
-          simp only [hvmh, bitvec_ushiftRight_setWidth32 _ s0 s2 (by omega),
-            AIRLean.Prove.FastDivmod.fastDivBV32]
-        · cases h
+      obtain ⟨rfl, hd0, hd32, hdiv⟩ := candDiv32_check_ok (x := x0.val (getA (p.vals env)) 32) h
+      obtain ⟨hxb, -, -, hvmh⟩ := st.matchMulHiU32_ok hinv hmh
+      exact ⟨hxb, hd0, hd32, by rw [hvmh, bitvec_ushiftRight_setWidth32 _ s0 s2 (by omega)]; exact hdiv⟩
     · cases h
 
 theorem SState.matchRecipDivU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
@@ -1071,77 +947,38 @@ theorem SState.matchRecipDivU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st 
     m.w = 32 ∧ m.op ≠ .var ∧ x.before k = true ∧ 0 < d ∧ d < 2 ^ 32 ∧
     (⟨m.sem k env get⟩ : PBV) = ⟨(x.val get 32).smtUDiv (BitVec.ofNat 32 d)⟩ := by
   obtain ⟨mop, mw, maw, ma, mb, mc⟩ := m
-  unfold SState.matchRecipDivU32 at h
-  simp only at h
+  unfold SState.matchRecipDivU32 at h; simp only at h
   split at h
   · cases h
   · next hne =>
-    have hmw : mw = 32 := by
-      by_cases h' : mw = 32
-      · exact h'
-      · simp [h'] at hne
+    have hmw : mw = 32 := by simp at hne; exact hne
     subst hmw
     cases mop with
     | extract lo =>
-      simp only at h
-      split at h
+      simp only at h; split at h
       · cases h
       · next hawn =>
-        have hmaw : maw = 64 := by
-          by_cases h' : maw = 64
-          · exact h'
-          · simp [h'] at hawn
-        subst hmaw
-        split at h
+        have hmaw : maw = 64 := by simp at hawn; exact hawn
+        subst hmaw; split at h
         · next hlo0 =>
-          simp only [beq_iff_eq] at hlo0; subst hlo0
+          rcases beq_iff_eq.mp hlo0 with rfl
           cases hws : st.matchWideShiftMulU32 ma with
           | none => simp [hws] at h
           | some res =>
-            obtain ⟨x0, mv, s⟩ := res
-            simp only [hws] at h
-            cases hcd : candDiv32 mv s with
-            | none => simp [hcd] at h
-            | some d0 =>
-              simp only [hcd] at h
-              split at h
-              · next hchk =>
-                simp only [Option.some.injEq, Prod.mk.injEq] at h
-                obtain ⟨rfl, rfl⟩ := h
-                obtain ⟨hd0, hd32⟩ := candDiv32_bounds hcd
-                obtain ⟨hxb, -, -, hvs⟩ := st.matchWideShiftMulU32_ok hinv hws
-                refine ⟨rfl, (fun h => by cases h), hxb, hd0, hd32, ?_⟩
-                congr 1
-                have hsound := AIRLean.Prove.FastDivmod.fastDivBV32_sound hchk (x0.val (getA (p.vals env)) 32)
-                rw [bitvec_smtUDiv_eq_udiv32 hd0 hd32, ← hsound]
-                simp only [Node.sem, hvs, bitvec_extract0_64_32,
-                  AIRLean.Prove.FastDivmod.fastDivBV32]
-              · cases h
+            obtain ⟨x0, mv, s⟩ := res; simp only [hws] at h
+            obtain ⟨rfl, hd0, hd32, hdiv⟩ := candDiv32_check_ok (x := x0.val (getA (p.vals env)) 32) h
+            obtain ⟨hxb, -, -, hvs⟩ := st.matchWideShiftMulU32_ok hinv hws
+            exact ⟨rfl, by simp, hxb, hd0, hd32, congrArg _ (by simp only [Node.sem, hvs, bitvec_extract0_64_32]; exact hdiv)⟩
         · split at h
           · next hlo32 =>
-            simp only [beq_iff_eq] at hlo32; subst hlo32
+            rcases beq_iff_eq.mp hlo32 with rfl
             cases hwm : st.matchWideMulU32 ma with
             | none => simp [hwm] at h
             | some res =>
-              obtain ⟨x0, mv⟩ := res
-              simp only [hwm] at h
-              cases hcd : candDiv32 mv 0 with
-              | none => simp [hcd] at h
-              | some d0 =>
-                simp only [hcd] at h
-                split at h
-                · next hchk =>
-                  simp only [Option.some.injEq, Prod.mk.injEq] at h
-                  obtain ⟨rfl, rfl⟩ := h
-                  obtain ⟨hd0, hd32⟩ := candDiv32_bounds hcd
-                  obtain ⟨hxb, -, hvm⟩ := st.matchWideMulU32_ok hinv hwm
-                  refine ⟨rfl, (fun h => by cases h), hxb, hd0, hd32, ?_⟩
-                  congr 1
-                  have hsound := AIRLean.Prove.FastDivmod.fastDivBV32_sound hchk (x0.val (getA (p.vals env)) 32)
-                  rw [bitvec_smtUDiv_eq_udiv32 hd0 hd32, ← hsound]
-                  simp only [Node.sem, hvm, bitvec_extract32_64_32, Nat.add_zero,
-                    AIRLean.Prove.FastDivmod.fastDivBV32]
-                · cases h
+              obtain ⟨x0, mv⟩ := res; simp only [hwm] at h
+              obtain ⟨rfl, hd0, hd32, hdiv⟩ := candDiv32_check_ok (x := x0.val (getA (p.vals env)) 32) h
+              obtain ⟨hxb, -, hvm⟩ := st.matchWideMulU32_ok hinv hwm
+              exact ⟨rfl, by simp, hxb, hd0, hd32, congrArg _ (by simp only [Node.sem, hvm, bitvec_extract32_64_32]; simpa only [Nat.add_zero] using hdiv)⟩
           · cases h
     | lshr =>
       simp only at h
@@ -1149,29 +986,22 @@ theorem SState.matchRecipDivU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st 
       | node _ => cases h
       | imm sv =>
         dsimp only at h
-        have hs2_bv : BitVec.ofNat 32 sv = BitVec.ofNat 32 (sv % 2 ^ 32) := by
-          apply BitVec.eq_of_toNat_eq; simp
+        have hs2_bv := bitvec_ofNat_mod (w := 32) sv
         cases hstd : st.matchRecipLshrStdU32 ma (sv % 2 ^ 32) with
         | some xd =>
-          simp only [hstd, Option.some.injEq] at h
-          subst h
+          simp only [hstd, Option.some.injEq] at h; subst h
           obtain ⟨hxb, hd0, hd32, hval⟩ := st.matchRecipLshrStdU32_ok hinv hstd
-          refine ⟨rfl, (fun h => by cases h), hxb, hd0, hd32, ?_⟩
-          congr 1
-          simp only [Node.sem, Arg.val_imm, hs2_bv, hval]
+          exact ⟨rfl, by simp, hxb, hd0, hd32, congrArg _ (by simp only [Node.sem, Arg.val_imm, hs2_bv, hval])⟩
         | none =>
           simp only [hstd] at h
           obtain ⟨hxb, hd0, hd32, hval⟩ := st.matchFastDivAddU32_ok hinv h
-          refine ⟨rfl, (fun h => by cases h), hxb, hd0, hd32, ?_⟩
-          congr 1
-          simp only [Node.sem, Arg.val_imm, hs2_bv, hval]
+          exact ⟨rfl, by simp, hxb, hd0, hd32, congrArg _ (by simp only [Node.sem, Arg.val_imm, hs2_bv, hval])⟩
     | _ => cases h
 
 theorem bitvec_fastDiv64_eq_zext {d m s : Nat}
     (hchk : AIRLean.Prove.FastDivmod.fastDivBV32CheckB d m s = true) (x : BitVec 32) :
     (x.setWidth 64 * BitVec.ofNat 64 m) >>> (32 + s) =
       (x.smtUDiv (BitVec.ofNat 32 d)).setWidth 64 := by
-  have hchk0 := hchk
   simp only [AIRLean.Prove.FastDivmod.fastDivBV32CheckB, Bool.and_eq_true, decide_eq_true_eq] at hchk
   obtain ⟨⟨⟨hdiv, hd32⟩, hm32⟩, _⟩ := hchk
   have hd0 : 0 < d := by
@@ -1194,14 +1024,7 @@ theorem bitvec_fastDiv64_eq_zext {d m s : Nat}
 theorem bitvec_zext_smtUDiv64 {d : Nat} (hd0 : 0 < d) (hd32 : d < 2 ^ 32) (x : BitVec 32) :
     (x.setWidth 64).smtUDiv (BitVec.ofNat 64 d) = (x.smtUDiv (BitVec.ofNat 32 d)).setWidth 64 := by
   have hd64 : d < 2 ^ 64 := Nat.lt_trans hd32 (by decide)
-  have hnz64 : BitVec.ofNat 64 d ≠ 0 := by
-    intro h
-    have h0 := congrArg BitVec.toNat h
-    have hz : (0 : BitVec 64).toNat = 0 := rfl
-    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hd64, hz] at h0
-    omega
-  rw [bitvec_smtUDiv_eq_udiv32 hd0 hd32]
-  simp only [BitVec.smtUDiv, hnz64, ↓reduceIte, BitVec.udiv_eq]
+  rw [bitvec_smtUDiv_eq_udiv32 hd0 hd32, ProofUtil.bv_smtUDiv_eq_udiv _ hd0 hd64]
   have hx : x.toNat < 2 ^ 32 := x.isLt
   have hq32 : x.toNat / d < 2 ^ 32 := Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hx
   apply BitVec.eq_of_toNat_eq
@@ -1222,80 +1045,22 @@ theorem mkUDiv64Node_sem {zArg x : Arg} {d k : Nat} {env : Nat → Nat} {get : N
   | some j =>
     obtain ⟨hj32, hd⟩ := exactPow2?_ok hp
     have hj64 : j < 64 := by omega
-    refine ⟨rfl, rfl, hzb, rfl, rfl, ?_⟩
-    congr 1
-    simp only [Node.sem, Arg.val_imm, hz]
     have hbv64 : BitVec.ofNat 64 d = BitVec.ofNat 64 (2 ^ j) := by
-      apply BitVec.eq_of_toNat_eq
-      have hpow32 : 2 ^ j < 2 ^ 32 := Nat.pow_lt_pow_right (by decide) hj32
-      have hpow64 : 2 ^ j < 2 ^ 64 := Nat.lt_trans hpow32 (by decide)
+      have hpow64 : 2 ^ j < 2 ^ 64 := Nat.lt_trans (Nat.pow_lt_pow_right (by decide) hj32) (by decide)
       have hd_eq : d = 2 ^ j := by rw [← Nat.mod_eq_of_lt hd32]; exact hd
-      simp [hd_eq, Nat.mod_eq_of_lt hpow64]
+      exact BitVec.eq_of_toNat_eq (by simp [hd_eq, Nat.mod_eq_of_lt hpow64])
+    refine ⟨rfl, rfl, hzb, rfl, rfl, congrArg _ ?_⟩
+    simp only [Node.sem, Arg.val_imm, hz]
     rw [← bitvec_smtUDiv_pow2 _ hj64, ← hbv64, bitvec_zext_smtUDiv64 hd0 hd32]
   | none =>
-    refine ⟨rfl, rfl, hzb, rfl, rfl, ?_⟩
-    congr 1
-    simp only [Node.sem, Arg.val_imm, hz, bitvec_zext_smtUDiv64 hd0 hd32]
+    exact ⟨rfl, rfl, hzb, rfl, rfl, congrArg _ (by simp only [Node.sem, Arg.val_imm, hz, bitvec_zext_smtUDiv64 hd0 hd32])⟩
 
 theorem SState.matchWideShiftArgsU32_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
     (hinv : Inv p env k st) {sha x : Arg} {shv mv s : Nat}
     (hm : st.matchWideShiftArgsU32 sha (shv % 2 ^ 64) = some (x, mv, s)) :
     sha.val (getA (p.vals env)) 64 >>> BitVec.ofNat 64 shv =
-      ((x.val (getA (p.vals env)) 32).setWidth 64 * BitVec.ofNat 64 mv) >>> (32 + s) := by
-  have hsh_bv : BitVec.ofNat 64 shv = BitVec.ofNat 64 (shv % 2 ^ 64) := by
-    apply BitVec.eq_of_toNat_eq; simp
-  unfold SState.matchWideShiftArgsU32 at hm
-  cases hdir : st.matchWideShiftDirectU32 sha (shv % 2 ^ 64) with
-  | some res =>
-    simp only [hdir, Option.some.injEq] at hm
-    subst hm
-    obtain ⟨hshlt, h32s, -, -, -, hvm⟩ := st.matchWideShiftDirectU32_ok hinv hdir
-    rw [hvm, hsh_bv, bitvec_ushiftRight_ofNat64 _ _ hshlt, h32s]
-  | none =>
-    simp only [hdir] at hm
-    split at hm
-    · next hshlt =>
-      cases sha with
-      | imm _ => cases hm
-      | node sh1Idx =>
-        cases hmsh1 : st.mapped[sh1Idx]? with
-        | none => simp [hmsh1] at hm
-        | some sh1N =>
-          obtain ⟨sh1op, sh1w, sh1aw, sh1a, sh1b, sh1c⟩ := sh1N
-          simp only [hmsh1] at hm
-          split at hm
-          · next hsh1N =>
-            simp only [Bool.and_eq_true, beq_iff_eq] at hsh1N
-            obtain ⟨rfl, rfl⟩ := hsh1N
-            cases sh1b with
-            | node _ => cases hm
-            | imm sh1v =>
-              dsimp only at hm
-              split at hm
-              · next hcomb =>
-                simp only [Bool.and_eq_true, decide_eq_true_eq] at hcomb
-                obtain ⟨⟨hsh1lt, hge32⟩, hlt64⟩ := hcomb
-                cases hmul : st.matchWideMulU32 sh1a with
-                | none => simp [hmul] at hm
-                | some xm =>
-                  obtain ⟨x0, m0⟩ := xm
-                  simp only [hmul, Option.some.injEq, Prod.mk.injEq] at hm
-                  obtain ⟨rfl, rfl, rfl⟩ := hm
-                  obtain ⟨-, gsh1⟩ := mapped_get_ok hinv hmsh1
-                  have hvsh1 := node_val_eq_sem gsh1
-                  simp only at hvsh1
-                  obtain ⟨-, -, hvm⟩ := st.matchWideMulU32_ok hinv hmul
-                  have hsh1_bv : BitVec.ofNat 64 sh1v = BitVec.ofNat 64 (sh1v % 2 ^ 64) := by
-                    apply BitVec.eq_of_toNat_eq; simp
-                  rw [hvsh1]
-                  simp only [Node.sem, hvm, Arg.val_imm, hsh_bv, hsh1_bv,
-                    bitvec_ushiftRight_ofNat64 _ _ hshlt,
-                    bitvec_ushiftRight_ofNat64 _ _ hsh1lt,
-                    bitvec_ushiftRight_add64,
-                    show 32 + (sh1v % 2 ^ 64 + shv % 2 ^ 64 - 32) = sh1v % 2 ^ 64 + shv % 2 ^ 64 by omega]
-              · cases hm
-          · cases hm
-    · cases hm
+      ((x.val (getA (p.vals env)) 32).setWidth 64 * BitVec.ofNat 64 mv) >>> (32 + s) :=
+  (st.matchWideShiftArgsU32_ok' hinv hm).2.2.2
 
 theorem SState.matchRecipDiv64_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
     (hinv : Inv p env k st) {m n64 : Node} (h : st.matchRecipDiv64 m = some n64) :
@@ -1305,15 +1070,12 @@ theorem SState.matchRecipDiv64_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st :
     (⟨n64.sem k env (getA (p.vals env))⟩ : PBV) =
       ⟨m.sem k env (getA (p.vals env))⟩ := by
   obtain ⟨mop, mw, maw, ma, mb, mc⟩ := m
-  unfold SState.matchRecipDiv64 at h
-  simp only at h
+  unfold SState.matchRecipDiv64 at h; simp only at h
   split at h
   · cases h
   · next hcond =>
-    simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or] at hcond
-    have hmop : mop = Op.lshr := Decidable.of_not_not hcond.1
-    have hmw : mw = 64 := Decidable.of_not_not hcond.2
-    subst hmop; subst hmw
+    simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hcond
+    obtain ⟨rfl, rfl⟩ := hcond
     cases mb with
     | node _ => cases h
     | imm shv =>
@@ -1321,83 +1083,54 @@ theorem SState.matchRecipDiv64_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st :
       cases hmeq : st.matchWideShiftArgsU32 ma (shv % 2 ^ 64) with
       | none => simp [hmeq] at h
       | some res =>
-        obtain ⟨x, mv, s⟩ := res
-        simp only [hmeq] at h
+        obtain ⟨x, mv, s⟩ := res; simp only [hmeq] at h
         have hval := st.matchWideShiftArgsU32_ok hinv hmeq
         cases hcd : candDiv32 mv s with
         | none => simp [hcd] at h
         | some d =>
-          simp only [hcd] at h
-          split at h
+          simp only [hcd] at h; split at h
           · next hchk =>
             obtain ⟨hd0, hd32⟩ := candDiv32_bounds hcd
             have hfast64 := bitvec_fastDiv64_eq_zext hchk (x.val (getA (p.vals env)) 32)
-            have hfallback : ∀ (res : Option Node),
-                (let zNode : Node := { op := .zext, w := 64, aw := 32, a := x }
-                 match st.cse[zNode]? with
-                 | some zIdx =>
-                   if st.mapped[zIdx]? == some zNode then some (mkUDiv64Node (.node zIdx) d)
-                   else none
-                 | none => none) = some n64 →
+            let fb := (let zNode : Node := { op := .zext, w := 64, aw := 32, a := x }
+              match st.cse[zNode]? with
+              | some zIdx => if st.mapped[zIdx]? == some zNode then some (mkUDiv64Node (.node zIdx) d) else none
+              | none => none)
+            have hfb : fb = some n64 →
                 n64.w = 64 ∧ (Op.lshr = .var → n64.op = .var) ∧
                 n64.shapeOK = true ∧ n64.a.before k = true ∧
                 n64.b.before k = true ∧ n64.c.before k = true ∧
                 (⟨n64.sem k env (getA (p.vals env))⟩ : PBV) =
-                  ⟨(⟨Op.lshr, 64, maw, ma, .imm shv, mc⟩ : Node).sem k env (getA (p.vals env))⟩ := by
-              intro _ hfb
-              dsimp only at hfb
-              cases hcsez : st.cse[({ op := .zext, w := 64, aw := 32, a := x } : Node)]? with
-              | none => simp [hcsez] at hfb
-              | some zIdx =>
-                simp only [hcsez] at hfb
-                split at hfb
-                · next hmz =>
-                  simp only [Option.some.injEq] at hfb
-                  subst hfb
-                  simp only [beq_iff_eq] at hmz
-                  obtain ⟨hzk, gz⟩ := mapped_get_ok hinv hmz
-                  have hvz := node_val_eq_sem gz
-                  simp only [Node.sem] at hvz
-                  have hzb : (Arg.node zIdx).before k = true := by simp [Arg.before, hzk]
-                  obtain ⟨hw, hsh', ha', hb', hc', hsem64⟩ :=
-                    mkUDiv64Node_sem (env := env) (k := k) hvz hzb hd0 hd32
-                  refine ⟨hw, (fun h => by cases h), hsh', ha', hb', hc', ?_⟩
-                  rw [hsem64]
-                  congr 1
-                  simp only [Node.sem, Arg.val_imm, hval, hfast64]
-                · cases hfb
+                  ⟨(⟨Op.lshr, 64, maw, ma, .imm shv, mc⟩ : Node).sem k env (getA (p.vals env))⟩ := fun hfb' => by
+              obtain ⟨zIdx, hzk, _, hvz, hf⟩ := st.cse_mapped_some hinv hfb'
+              simp only [Option.some.injEq] at hf; subst hf
+              simp only [Node.sem] at hvz
+              obtain ⟨hw, hsh', ha', hb', hc', hsem64⟩ :=
+                mkUDiv64Node_sem (env := env) (k := k) hvz (by simp [Arg.before, hzk]) hd0 hd32
+              exact ⟨hw, by simp, hsh', ha', hb', hc', by
+                rw [hsem64]; congr 1; simp only [Node.sem, Arg.val_imm, hval, hfast64]⟩
             cases hcseu : st.cse[(mkUDiv32Node x d).canon]? with
-            | none =>
-              simp only [hcseu] at h
-              exact hfallback none h
+            | none => simp only [hcseu] at h; exact hfb h
             | some uIdx =>
-              simp only [hcseu] at h
-              split at h
+              simp only [hcseu] at h; split at h
               · next hmu =>
-                simp only [Option.some.injEq] at h
-                subst h
-                simp only [beq_iff_eq] at hmu
-                obtain ⟨huk, gu⟩ := mapped_get_ok hinv hmu
+                simp only [Option.some.injEq] at h; subst h
+                obtain ⟨huk, gu⟩ := mapped_get_ok hinv (beq_iff_eq.mp hmu)
                 have hvu := node_val_eq_sem gu
                 have hucw : (mkUDiv32Node x d).canon.w = 32 := by
                   simp [Node.canon, (mkUDiv32Node_sem x d uIdx env (getA (p.vals env))).1]
                 have hucsem : (⟨(mkUDiv32Node x d).canon.sem uIdx env (getA (p.vals env))⟩ : PBV) =
                     ⟨(x.val (getA (p.vals env)) 32).smtUDiv (BitVec.ofNat 32 d)⟩ := by
-                  rw [Node.sem_canon]
-                  exact (mkUDiv32Node_sem x d uIdx env (getA (p.vals env))).2.2.2.2.2
+                  rw [Node.sem_canon]; exact (mkUDiv32Node_sem x d uIdx env (getA (p.vals env))).2.2.2.2.2
                 have hu32 : (Arg.node uIdx).val (getA (p.vals env)) 32 =
                     (x.val (getA (p.vals env)) 32).smtUDiv (BitVec.ofNat 32 d) := by
                   have h1 : (⟨(Arg.node uIdx).val (getA (p.vals env)) (mkUDiv32Node x d).canon.w⟩ : PBV) =
-                      ⟨(x.val (getA (p.vals env)) 32).smtUDiv (BitVec.ofNat 32 d)⟩ := by
-                    rw [hvu]; exact hucsem
+                      ⟨(x.val (getA (p.vals env)) 32).smtUDiv (BitVec.ofNat 32 d)⟩ := by rw [hvu]; exact hucsem
                   have h2 := congrArg (fun pb : PBV => pb.bv.setWidth 32) h1
-                  rw [hucw] at h2
-                  simpa using h2
-                refine ⟨rfl, (fun h => by cases h), (by simp [Node.shapeOK]),
-                  (by simp [Arg.before, huk]), rfl, rfl, ?_⟩
-                congr 1
-                simp only [Node.sem, Arg.val_imm, hu32, hval, hfast64]
-              · exact hfallback none h
+                  rw [hucw] at h2; simpa using h2
+                exact ⟨rfl, by simp, by simp [Node.shapeOK], by simp [Arg.before, huk], rfl, rfl,
+                  congrArg _ (by simp only [Node.sem, Arg.val_imm, hu32, hval, hfast64])⟩
+              · exact hfb h
           · cases h
 
 theorem SState.matchUDiv32From64_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
@@ -1408,54 +1141,33 @@ theorem SState.matchUDiv32From64_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st
     (⟨eNode.sem k env (getA (p.vals env))⟩ : PBV) =
       ⟨m.sem k env (getA (p.vals env))⟩ := by
   obtain ⟨mop, mw, maw, ma, mb, mc⟩ := m
-  unfold SState.matchUDiv32From64 at h
-  simp only at h
+  unfold SState.matchUDiv32From64 at h; simp only at h
   split at h
   · cases h
   · next hcond =>
-    simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or] at hcond
-    have hmop : mop = Op.udiv := Decidable.of_not_not hcond.1
-    have hmw : mw = 32 := Decidable.of_not_not hcond.2
-    subst hmop; subst hmw
+    simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hcond
+    obtain ⟨rfl, rfl⟩ := hcond
     cases mb with
     | node _ => cases h
     | imm v =>
-      dsimp only at h
-      split at h
+      dsimp only at h; split at h
       · next hd0 =>
-        cases hcsez : st.cse[({ op := .zext, w := 64, aw := 32, a := ma } : Node)]? with
-        | none => simp [hcsez] at h
-        | some zIdx =>
-          simp only [hcsez] at h
-          split at h
-          · next hmz =>
-            simp only [beq_iff_eq] at hmz
-            cases hcseu : st.cse[({ op := .udiv, w := 64, a := .node zIdx, b := .imm (v % 2 ^ 32) } : Node)]? with
-            | none => simp [hcseu] at h
-            | some u64Idx =>
-              simp only [hcseu] at h
-              split at h
-              · next hmu64 =>
-                simp only [Option.some.injEq] at h
-                subst h
-                simp only [beq_iff_eq] at hmu64
-                obtain ⟨-, gz⟩ := mapped_get_ok hinv hmz
-                obtain ⟨hu64k, gu64⟩ := mapped_get_ok hinv hmu64
-                have hvz := node_val_eq_sem gz
-                have hvu64 := node_val_eq_sem gu64
-                simp only [Node.sem, Arg.val_imm] at hvz hvu64
-                have hd32 : v % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt v (by decide)
-                have hv_eq : BitVec.ofNat 32 v = BitVec.ofNat 32 (v % 2 ^ 32) := by
-                  apply BitVec.eq_of_toNat_eq; simp
-                refine ⟨rfl, (fun h => by cases h), (by simp [Node.shapeOK]),
-                  (by simp [Arg.before, hu64k]), rfl, rfl, ?_⟩
-                congr 1
-                simp only [Node.sem, Arg.val_imm, hv_eq, hvu64, hvz,
-                  bitvec_zext_smtUDiv64 hd0 hd32, bitvec_extract0_64_32,
-                  BitVec.setWidth_setWidth_of_le _ (by decide : 32 ≤ 64), BitVec.setWidth_eq]
-              · cases h
-          · cases h
+        obtain ⟨zIdx, _, _, hvz, h⟩ := st.cse_mapped_some hinv h
+        obtain ⟨u64Idx, hu64k, _, hvu64, h⟩ := st.cse_mapped_some hinv h
+        simp only [Option.some.injEq] at h; subst h
+        simp only [Node.sem, Arg.val_imm] at hvz hvu64
+        have hd32 : v % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt v (by decide)
+        exact ⟨rfl, by simp, by simp [Node.shapeOK], by simp [Arg.before, hu64k], rfl, rfl,
+          congrArg _ (by simp only [Node.sem, Arg.val_imm, bitvec_ofNat_mod (w := 32) v, hvu64, hvz,
+            bitvec_zext_smtUDiv64 hd0 hd32, bitvec_extract0_64_32,
+            BitVec.setWidth_setWidth_of_le _ (by decide : 32 ≤ 64), BitVec.setWidth_eq])⟩
       · cases h
+
+private theorem simpArgKB_sound_of_before {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
+    (hinv : Inv p env k st) (a : Arg) (w : Nat) {j : Nat} (hj : j ≤ k) (ha : a.before j = true) :
+    (simpArgKB st.kbs w a).Sound (a.val (getA (p.vals env)) w) :=
+  simpArgKB_sound a w fun i hi => by
+    rw [hi] at ha; exact hinv.2.2.2.2.2.2 i (Nat.lt_of_lt_of_le (ProofUtil.arg_before_node_iff.mp ha) hj)
 
 theorem SState.rewriteNode_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
     (hinv : Inv p env k st) (m : Node)
@@ -1480,185 +1192,118 @@ theorem SState.rewriteNode_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SSt
       (⟨(⟨mop, mw, maw, ma, mb, mc⟩ : Node).sem k env (getA (p.vals env))⟩ : PBV) =
         ⟨(⟨mop, mw, maw, ma, mb, mc⟩ : Node).sem k env (getA (p.vals env))⟩ :=
     ⟨rfl, id, hsh, ha, hb, hc, rfl⟩
-  unfold SState.rewriteNode at hrew
-  simp only at hrew
+  unfold SState.rewriteNode at hrew; simp only at hrew
   cases hrec : st.matchRecipDivU32 ⟨mop, mw, maw, ma, mb, mc⟩ with
   | some xd =>
-    obtain ⟨x, d⟩ := xd
-    simp only [hrec] at hrew
+    obtain ⟨x, d⟩ := xd; simp only [hrec] at hrew
     obtain ⟨hmw, hnevar, hxb, _, _, hsem⟩ := st.matchRecipDivU32_ok hinv hrec
     obtain ⟨hw, hsh', ha', hb', hc', hmk⟩ := mkUDiv32Node_sem x d k env (getA (p.vals env))
     cases h64 : st.matchUDiv32From64 (mkUDiv32Node x d) with
     | some eNode =>
-      simp only [h64] at hrew
-      subst hrew
+      simp only [h64] at hrew; subst hrew
       obtain ⟨ew, -, esh, ea, eb, ec, esem⟩ := st.matchUDiv32From64_ok hinv h64
       exact ⟨ew.trans (hw.trans hmw.symm), fun hv => absurd hv hnevar, esh, ea, eb, ec,
         esem.trans (hmk.trans hsem.symm)⟩
     | none =>
-      simp only [h64] at hrew
-      subst hrew
+      simp only [h64] at hrew; subst hrew
       exact ⟨hw.trans hmw.symm, fun hv => absurd hv hnevar, hsh', by rw [ha']; exact hxb, hb', hc',
         hmk.trans hsem.symm⟩
   | none =>
   simp only [hrec] at hrew
   cases hrec64 : st.matchRecipDiv64 ⟨mop, mw, maw, ma, mb, mc⟩ with
-  | some n64 =>
-    simp only [hrec64] at hrew
-    subst hrew
-    exact st.matchRecipDiv64_ok hinv hrec64
+  | some n64 => simp only [hrec64] at hrew; subst hrew; exact st.matchRecipDiv64_ok hinv hrec64
   | none =>
   simp only [hrec64] at hrew
-  split at hrew
-  · split at hrew
-    · next v =>
-      split at hrew
-      · next j hp2 =>
-        subst hrew
-        obtain ⟨hjw, hv⟩ := exactPow2?_ok hp2
-        refine ⟨rfl, (fun h => by cases h), rfl, ha, rfl, hc, ?_⟩
-        congr 1
-        simp only [Node.sem, Arg.val]
-        have hbv : BitVec.ofNat mw v = BitVec.ofNat mw (2 ^ j) := by
-          apply BitVec.eq_of_toNat_eq
-          have hpow : 2 ^ j < 2 ^ mw := Nat.pow_lt_pow_right (by decide) hjw
-          simp [hv, Nat.mod_eq_of_lt hpow]
-        rw [hbv, bitvec_smtUDiv_pow2 _ hjw]
-      · cases h64 : st.matchUDiv32From64 ⟨Op.udiv, mw, maw, ma, .imm v, mc⟩ with
-        | some eNode =>
-          simp only [h64] at hrew
-          subst hrew
-          exact st.matchUDiv32From64_ok hinv h64
-        | none =>
-          simp only [h64] at hrew
-          subst hrew
-          exact hbase
-    · subst hrew; exact hbase
-  · split at hrew
-    · next v =>
-      split at hrew
-      · next j hp2 =>
-        subst hrew
-        obtain ⟨hjw, hv⟩ := exactPow2?_ok hp2
-        refine ⟨rfl, (fun h => by cases h), rfl, ha, rfl, hc, ?_⟩
-        congr 1
-        simp only [Node.sem, Arg.val]
-        have hbv : BitVec.ofNat mw v = BitVec.ofNat mw (2 ^ j) := by
-          apply BitVec.eq_of_toNat_eq
-          have hpow : 2 ^ j < 2 ^ mw := Nat.pow_lt_pow_right (by decide) hjw
-          simp [hv, Nat.mod_eq_of_lt hpow]
-        rw [hbv, bitvec_umod_pow2 _ hjw]
-      · subst hrew; exact hbase
-    · subst hrew; exact hbase
-  · split at hrew
-    · next hdisj =>
-      subst hrew
-      simp only [beq_iff_eq] at hdisj
-      have hkbInv := hinv.2.2.2.2.2.2
-      have haKB : (simpArgKB st.kbs mw ma).Sound (ma.val (getA (p.vals env)) mw) :=
-        simpArgKB_sound ma mw (fun i hi => by
-          rw [hi] at ha; simp only [Arg.before, decide_eq_true_eq] at ha; exact hkbInv i ha)
-      have hbKB : (simpArgKB st.kbs mw mb).Sound (mb.val (getA (p.vals env)) mw) :=
-        simpArgKB_sound mb mw (fun i hi => by
-          rw [hi] at hb; simp only [Arg.before, decide_eq_true_eq] at hb; exact hkbInv i hb)
-      refine ⟨rfl, (fun h => by cases h), rfl, ha, hb, hc, ?_⟩
-      congr 1
-      simp only [Node.sem]
-      exact (AIRLean.KnownBits.disjoint_or_eq_add hdisj haKB hbKB).symm
-    · subst hrew; exact hbase
-  · next lo =>
+  split at hrew <;> try (subst hrew; exact hbase)
+  · split at hrew <;> try (subst hrew; exact hbase)
+    next v =>
     split at hrew
-    · next j =>
+    · next j hp2 =>
+      subst hrew; obtain ⟨hjw, hbv⟩ := exactPow2?_toBV hp2
+      exact ⟨rfl, by simp, rfl, ha, rfl, hc, congrArg _ (by simp only [Node.sem, Arg.val]; rw [hbv, bitvec_smtUDiv_pow2 _ hjw])⟩
+    · cases h64 : st.matchUDiv32From64 ⟨Op.udiv, mw, maw, ma, .imm v, mc⟩ with
+      | some eNode => simp only [h64] at hrew; subst hrew; exact st.matchUDiv32From64_ok hinv h64
+      | none => simp only [h64] at hrew; subst hrew; exact hbase
+  · split at hrew <;> try (subst hrew; exact hbase)
+    next v =>
+    split at hrew <;> try (subst hrew; exact hbase)
+    next j hp2 =>
+    subst hrew; obtain ⟨hjw, hbv⟩ := exactPow2?_toBV hp2
+    exact ⟨rfl, by simp, rfl, ha, rfl, hc, congrArg _ (by simp only [Node.sem, Arg.val]; rw [hbv, bitvec_umod_pow2 _ hjw])⟩
+  · split at hrew <;> try (subst hrew; exact hbase)
+    next hdisj =>
+    subst hrew
+    have haKB := simpArgKB_sound_of_before hinv ma mw (Nat.le_refl k) ha
+    have hbKB := simpArgKB_sound_of_before hinv mb mw (Nat.le_refl k) hb
+    exact ⟨rfl, by simp, rfl, ha, hb, hc,
+      congrArg _ (by simp only [Node.sem]; exact (AIRLean.KnownBits.disjoint_or_eq_add (beq_iff_eq.mp hdisj) haKB hbKB).symm)⟩
+  · next lo =>
+    split at hrew <;> try (subst hrew; exact hbase)
+    next j =>
+    split at hrew <;> try (subst hrew; exact hbase)
+    next d hmj =>
+    obtain ⟨dop, dw, daw, da, db, dc⟩ := d
+    obtain ⟨hjk, gd⟩ := mapped_get_ok hinv hmj
+    have hjval := node_val_eq_sem gd; simp only at hjval hrew
+    split at hrew <;> try (subst hrew; exact hbase)
+    next hdw =>
+    rcases beq_iff_eq.mp hdw with rfl
+    split at hrew <;> try (subst hrew; exact hbase)
+    · next lo0 =>
+      split at hrew <;> try (subst hrew; exact hbase)
+      next hcond =>
+      subst hrew; simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+      exact ⟨rfl, by simp, by simp [Node.shapeOK], Arg.before_mono gd.a (by omega), hb, hc,
+        congrArg _ (by simp only [Node.sem, hjval]; exact (bitvec_extract_extract _ lo0 dw lo mw hcond.1).symm)⟩
+    · split at hrew <;> try (subst hrew; exact hbase)
+      next hcond =>
+      subst hrew; simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+      exact ⟨rfl, by simp, by simp [Node.shapeOK], Arg.before_mono gd.a (by omega), hb, hc,
+        congrArg _ (by simp only [Node.sem, hjval]; exact (bitvec_extract_zext _ dw lo mw hcond.1 hcond.2).symm)⟩
+    · split at hrew <;> try (subst hrew; exact hbase)
+      next hda =>
       split at hrew
-      · next d hmj =>
-        obtain ⟨dop, dw, daw, da, db, dc⟩ := d
-        obtain ⟨hjk, gd⟩ := mapped_get_ok hinv hmj
-        have hjval := node_val_eq_sem gd
-        simp only at hjval hrew
-        split at hrew
-        · next hdw =>
-          simp only [beq_iff_eq] at hdw
-          subst hdw
-          split at hrew
-          · next lo0 =>
-            split at hrew
-            · next hcond =>
-              subst hrew
-              simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
-              refine ⟨rfl, (fun h => by cases h),
-                (by simp [Node.shapeOK]), Arg.before_mono gd.a (by omega), hb, hc, ?_⟩
-              congr 1
-              simp only [Node.sem, hjval]
-              exact (bitvec_extract_extract _ lo0 dw lo mw hcond.1).symm
-            · subst hrew; exact hbase
-          · split at hrew
-            · next hcond =>
-              subst hrew
-              simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
-              refine ⟨rfl, (fun h => by cases h),
-                (by simp [Node.shapeOK]), Arg.before_mono gd.a (by omega), hb, hc, ?_⟩
-              congr 1
-              simp only [Node.sem, hjval]
-              exact (bitvec_extract_zext _ dw lo mw hcond.1 hcond.2).symm
-            · subst hrew; exact hbase
-          · split at hrew
-            · next hda =>
-              split at hrew
-              · next hlo =>
-                subst hrew
-                refine ⟨rfl, (fun h => by cases h),
-                  (by simp [Node.shapeOK]), Arg.before_mono gd.b (by omega), hb, hc, ?_⟩
-                congr 1
-                simp only [Node.sem, hjval]
-                exact (bitvec_extract_concat_lo _ _ hda hlo).symm
-              · split at hrew
-                · next hhi =>
-                  subst hrew
-                  simp only [Bool.and_eq_true, decide_eq_true_eq] at hhi
-                  refine ⟨rfl, (fun h => by cases h),
-                    (by simp [Node.shapeOK]), Arg.before_mono gd.a (by omega), hb, hc, ?_⟩
-                  congr 1
-                  simp only [Node.sem, hjval]
-                  exact (bitvec_extract_concat_hi _ _ hda hhi.1 hhi.2).symm
-                · subst hrew; exact hbase
-            · subst hrew; exact hbase
-          · subst hrew; exact hbase
-        · subst hrew; exact hbase
-      · subst hrew; exact hbase
-    · subst hrew; exact hbase
-  · split at hrew
-    · next haw =>
-      split at hrew
-      · next j1 j2 =>
-        split at hrew
-        · next d1 d2 hm1 hm2 =>
-          obtain ⟨d1op, d1w, d1aw, d1a, d1b, d1c⟩ := d1
-          obtain ⟨d2op, d2w, d2aw, d2a, d2b, d2c⟩ := d2
-          simp only at hrew
-          split at hrew
-          · next lo1 lo2 =>
-            split at hrew
-            · next hcnd =>
-              subst hrew
-              simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcnd
-              obtain ⟨⟨⟨⟨⟨haeq, haweq⟩, hw1⟩, hw2⟩, hloeq⟩, hfit⟩ := hcnd
-              subst haeq; subst haweq; subst hw1; subst hw2; subst hloeq
-              obtain ⟨hj1k, gd1⟩ := mapped_get_ok hinv hm1
-              obtain ⟨hj2k, gd2⟩ := mapped_get_ok hinv hm2
-              have hv1 := node_val_eq_sem gd1
-              have hv2 := node_val_eq_sem gd2
-              simp only at hv1 hv2
-              refine ⟨rfl, (fun h => by cases h),
-                (by simp [Node.shapeOK]), Arg.before_mono gd2.a (by omega), rfl, hc, ?_⟩
-              congr 1
-              simp only [Node.sem, hv1, hv2]
-              exact (bitvec_concat_extract _ haw).symm
-            · subst hrew; exact hbase
-          · subst hrew; exact hbase
-        · subst hrew; exact hbase
-      · subst hrew; exact hbase
-    · subst hrew; exact hbase
-  · subst hrew; exact hbase
+      · next hlo =>
+        subst hrew
+        exact ⟨rfl, by simp, by simp [Node.shapeOK], Arg.before_mono gd.b (by omega), hb, hc,
+          congrArg _ (by simp only [Node.sem, hjval]; exact (bitvec_extract_concat_lo _ _ hda hlo).symm)⟩
+      · split at hrew <;> try (subst hrew; exact hbase)
+        next hhi =>
+        subst hrew; simp only [Bool.and_eq_true, decide_eq_true_eq] at hhi
+        exact ⟨rfl, by simp, by simp [Node.shapeOK], Arg.before_mono gd.a (by omega), hb, hc,
+          congrArg _ (by simp only [Node.sem, hjval]; exact (bitvec_extract_concat_hi _ _ hda hhi.1 hhi.2).symm)⟩
+  · split at hrew <;> try (subst hrew; exact hbase)
+    next haw =>
+    split at hrew <;> try (subst hrew; exact hbase)
+    next j1 j2 =>
+    split at hrew <;> try (subst hrew; exact hbase)
+    next d1 d2 hm1 hm2 =>
+    obtain ⟨d1op, d1w, d1aw, d1a, d1b, d1c⟩ := d1
+    obtain ⟨d2op, d2w, d2aw, d2a, d2b, d2c⟩ := d2
+    simp only at hrew
+    split at hrew <;> try (subst hrew; exact hbase)
+    next lo1 lo2 =>
+    split at hrew <;> try (subst hrew; exact hbase)
+    next hcnd =>
+    subst hrew
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcnd
+    obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, rfl⟩, _⟩ := hcnd
+    obtain ⟨hj1k, gd1⟩ := mapped_get_ok hinv hm1
+    obtain ⟨hj2k, gd2⟩ := mapped_get_ok hinv hm2
+    have hv1 := node_val_eq_sem gd1; have hv2 := node_val_eq_sem gd2; simp only at hv1 hv2
+    exact ⟨rfl, by simp, by simp [Node.shapeOK], Arg.before_mono gd2.a (by omega), rfl, hc,
+      congrArg _ (by simp only [Node.sem, hv1, hv2]; exact (bitvec_concat_extract _ haw).symm)⟩
+
+private theorem tile_shift_finish {w k : Nat} (isAdd : Bool) (x : BitVec w) (hk : k < w) :
+    (if isAdd then ((x >>> BitVec.ofNat w k) <<< BitVec.ofNat w k) + (x &&& BitVec.ofNat w (2 ^ k - 1))
+     else ((x >>> BitVec.ofNat w k) <<< BitVec.ofNat w k) ||| (x &&& BitVec.ofNat w (2 ^ k - 1))) = x := by
+  cases isAdd
+  · exact bitvec_tile_shl_or x hk
+  · exact bitvec_tile_shl_add x hk
+
+private theorem bitvec_ofNat_eq_of_mod_lt {w v t : Nat} (ht : t < 2 ^ w) (h : v % 2 ^ w = t) :
+    BitVec.ofNat w v = BitVec.ofNat w t :=
+  BitVec.eq_of_toNat_eq (by simp [h, Nat.mod_eq_of_lt ht])
 
 theorem SState.checkTileShl_ok {p : Prog} {env : Nat → Nat} {k w : Nat} {st : SState}
     (hinv : Inv p env k st) {isAdd : Bool} {hiNode loNode : Node} {r : Arg}
@@ -1670,51 +1315,32 @@ theorem SState.checkTileShl_ok {p : Prog} {env : Nat → Nat} {k w : Nat} {st : 
      else (Arg.node i).val get w ||| (Arg.node j).val get w) = r.val get w := by
   obtain ⟨hi_op, hi_w, hi_aw, hi_a, hi_b, hi_c⟩ := hiNode
   obtain ⟨lo_op, lo_w, lo_aw, lo_a, lo_b, lo_c⟩ := loNode
-  obtain ⟨hik, gi⟩ := mapped_get_ok hinv hi
-  obtain ⟨hjk, gj⟩ := mapped_get_ok hinv hj
-  have hvi := node_val_eq_sem gi
-  have hvj := node_val_eq_sem gj
-  simp only at hvi hvj
+  obtain ⟨hik, gi⟩ := mapped_get_ok hinv hi; obtain ⟨hjk, gj⟩ := mapped_get_ok hinv hj
+  have hvi := node_val_eq_sem gi; have hvj := node_val_eq_sem gj; simp only at hvi hvj
   unfold SState.checkTileShl at h; simp only at h
   split at h
   · next hc =>
-    simp only [Bool.and_eq_true, beq_iff_eq] at hc
-    obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, hhi_w⟩ := hc
-    cases hhi_w
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc; obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := hc
     cases lo_b <;> cases hi_a <;> cases hi_b <;> simp only at h <;> try cases h
     next maskV qIdx k1 =>
-    cases hmq : st.mapped[qIdx]? with
-    | none => simp [hmq] at h
-    | some qNode =>
-      obtain ⟨q_op, q_w, q_aw, q_a, q_b, q_c⟩ := qNode
-      simp only [hmq] at h
-      cases q_b with
-      | node _ => cases h
-      | imm k2 =>
-        simp only at h
-        split at h
-        · next hcnd =>
-          simp only [Option.some.injEq] at h; subst h
-          simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcnd
-          obtain ⟨⟨⟨⟨⟨rfl, hq_w⟩, rfl⟩, hk2⟩, hkw⟩, hmask⟩ := hcnd
-          cases hq_w
-          obtain ⟨hqk, gq⟩ := mapped_get_ok hinv hmq
-          have hvq := node_val_eq_sem gq
-          simp only at hvq
-          refine ⟨Arg.before_mono gj.a (by omega), ?_⟩
-          have hk1_eq : BitVec.ofNat hi_w k1 = BitVec.ofNat hi_w (k1 % 2 ^ hi_w) := by
-            apply BitVec.eq_of_toNat_eq; simp
-          have hk2_eq : BitVec.ofNat hi_w k2 = BitVec.ofNat hi_w (k1 % 2 ^ hi_w) := by
-            apply BitVec.eq_of_toNat_eq; simp [hk2]
-          have hm_eq : BitVec.ofNat hi_w maskV = BitVec.ofNat hi_w (2 ^ (k1 % 2 ^ hi_w) - 1) := by
-            apply BitVec.eq_of_toNat_eq
-            have hp : 2 ^ (k1 % 2 ^ hi_w) < 2 ^ hi_w := Nat.pow_lt_pow_right (by decide) hkw
-            simp [hmask, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.sub_le _ _) hp)]
-          simp only [hvi, hvj, Node.sem, hvq, Arg.val_imm, hk1_eq, hk2_eq, hm_eq]
-          cases isAdd
-          · simp only [Bool.false_eq_true, ↓reduceIte]; exact bitvec_tile_shl_or _ hkw
-          · simp only [↓reduceIte]; exact bitvec_tile_shl_add _ hkw
-        · cases h
+    obtain ⟨_, ⟨q_op, q_w, q_aw, q_a, q_b, q_c⟩, hidx, _, _, hvq, h⟩ :=
+      st.mapped_node_ok hinv (a := .node qIdx) h
+    cases hidx
+    cases q_b with
+    | node _ => cases h
+    | imm k2 =>
+      simp only at hvq h; split at h
+      · next hcnd =>
+        simp only [Option.some.injEq] at h; subst h
+        simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcnd
+        obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, hk2⟩, hkw⟩, hmask⟩ := hcnd
+        have hm_eq := bitvec_ofNat_eq_of_mod_lt (ProofUtil.bv_pow2_lt_bounds hkw).2.2 hmask
+        have hk2_eq : BitVec.ofNat q_w k2 = BitVec.ofNat q_w (k1 % 2 ^ q_w) :=
+          BitVec.eq_of_toNat_eq (by simp [hk2])
+        refine ⟨Arg.before_mono gj.a (by omega), ?_⟩
+        simp only [hvi, hvj, Node.sem, hvq, Arg.val_imm, bitvec_ofNat_mod (w := q_w) k1, hk2_eq, hm_eq]
+        exact tile_shift_finish isAdd _ hkw
+      · cases h
   · cases h
 
 theorem SState.checkTileMul_ok {p : Prog} {env : Nat → Nat} {k w : Nat} {st : SState}
@@ -1727,54 +1353,33 @@ theorem SState.checkTileMul_ok {p : Prog} {env : Nat → Nat} {k w : Nat} {st : 
      else (Arg.node i).val get w ||| (Arg.node j).val get w) = r.val get w := by
   obtain ⟨hi_op, hi_w, hi_aw, hi_a, hi_b, hi_c⟩ := hiNode
   obtain ⟨lo_op, lo_w, lo_aw, lo_a, lo_b, lo_c⟩ := loNode
-  obtain ⟨hik, gi⟩ := mapped_get_ok hinv hi
-  obtain ⟨hjk, gj⟩ := mapped_get_ok hinv hj
-  have hvi := node_val_eq_sem gi
-  have hvj := node_val_eq_sem gj
-  simp only at hvi hvj
+  obtain ⟨hik, gi⟩ := mapped_get_ok hinv hi; obtain ⟨hjk, gj⟩ := mapped_get_ok hinv hj
+  have hvi := node_val_eq_sem gi; have hvj := node_val_eq_sem gj; simp only at hvi hvj
   unfold SState.checkTileMul at h; simp only at h
   split at h
   · next hc =>
-    simp only [Bool.and_eq_true, beq_iff_eq] at hc
-    obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, hhi_w⟩ := hc
-    cases hhi_w
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc; obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := hc
     cases lo_b <;> cases hi_a <;> cases hi_b <;> simp only at h <;> try cases h
     next maskV qIdx mulV =>
-    cases hmq : st.mapped[qIdx]? with
-    | none => simp [hmq] at h
-    | some qNode =>
-      obtain ⟨q_op, q_w, q_aw, q_a, q_b, q_c⟩ := qNode
-      simp only [hmq] at h
-      cases q_b with
-      | node _ => cases h
-      | imm k1 =>
-        simp only at h
-        split at h
-        · next hcnd =>
-          simp only [Option.some.injEq] at h; subst h
-          simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcnd
-          obtain ⟨⟨⟨⟨⟨rfl, hq_w⟩, rfl⟩, hkw⟩, hmul⟩, hmask⟩ := hcnd
-          cases hq_w
-          obtain ⟨hqk, gq⟩ := mapped_get_ok hinv hmq
-          have hvq := node_val_eq_sem gq
-          simp only at hvq
-          refine ⟨Arg.before_mono gj.a (by omega), ?_⟩
-          have hk1_eq : BitVec.ofNat hi_w k1 = BitVec.ofNat hi_w (k1 % 2 ^ hi_w) := by
-            apply BitVec.eq_of_toNat_eq; simp
-          have hmul_eq : BitVec.ofNat hi_w mulV = BitVec.ofNat hi_w (2 ^ (k1 % 2 ^ hi_w)) := by
-            apply BitVec.eq_of_toNat_eq
-            have hp : 2 ^ (k1 % 2 ^ hi_w) < 2 ^ hi_w := Nat.pow_lt_pow_right (by decide) hkw
-            simp [hmul, Nat.mod_eq_of_lt hp]
-          have hm_eq : BitVec.ofNat hi_w maskV = BitVec.ofNat hi_w (2 ^ (k1 % 2 ^ hi_w) - 1) := by
-            apply BitVec.eq_of_toNat_eq
-            have hp : 2 ^ (k1 % 2 ^ hi_w) < 2 ^ hi_w := Nat.pow_lt_pow_right (by decide) hkw
-            simp [hmask, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.sub_le _ _) hp)]
-          simp only [hvi, hvj, Node.sem, hvq, Arg.val_imm, hk1_eq, hmul_eq, hm_eq,
-            ← bitvec_shl_eq_mul_pow2 _ hkw]
-          cases isAdd
-          · simp only [Bool.false_eq_true, ↓reduceIte]; exact bitvec_tile_shl_or _ hkw
-          · simp only [↓reduceIte]; exact bitvec_tile_shl_add _ hkw
-        · cases h
+    obtain ⟨_, ⟨q_op, q_w, q_aw, q_a, q_b, q_c⟩, hidx, _, _, hvq, h⟩ :=
+      st.mapped_node_ok hinv (a := .node qIdx) h
+    cases hidx
+    cases q_b with
+    | node _ => cases h
+    | imm k1 =>
+      simp only at hvq h; split at h
+      · next hcnd =>
+        simp only [Option.some.injEq] at h; subst h
+        simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcnd
+        obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, hkw⟩, hmul⟩, hmask⟩ := hcnd
+        obtain ⟨_, hp, hpm⟩ := ProofUtil.bv_pow2_lt_bounds hkw
+        have hmul_eq := bitvec_ofNat_eq_of_mod_lt hp hmul
+        have hm_eq := bitvec_ofNat_eq_of_mod_lt hpm hmask
+        refine ⟨Arg.before_mono gj.a (by omega), ?_⟩
+        simp only [hvi, hvj, Node.sem, hvq, Arg.val_imm, bitvec_ofNat_mod (w := q_w) k1, hmul_eq, hm_eq,
+          ← bitvec_shl_eq_mul_pow2 _ hkw]
+        exact tile_shift_finish isAdd _ hkw
+      · cases h
   · cases h
 
 theorem SState.checkTileDiv_ok {p : Prog} {env : Nat → Nat} {k w : Nat} {st : SState}
@@ -1786,86 +1391,48 @@ theorem SState.checkTileDiv_ok {p : Prog} {env : Nat → Nat} {k w : Nat} {st : 
     (Arg.node i).val get w + (Arg.node j).val get w = r.val get w := by
   obtain ⟨hi_op, hi_w, hi_aw, hi_a, hi_b, hi_c⟩ := hiNode
   obtain ⟨lo_op, lo_w, lo_aw, lo_a, lo_b, lo_c⟩ := loNode
-  obtain ⟨hik, gi⟩ := mapped_get_ok hinv hi
-  obtain ⟨hjk, gj⟩ := mapped_get_ok hinv hj
-  have hvi := node_val_eq_sem gi
-  have hvj := node_val_eq_sem gj
-  simp only at hvi hvj
+  obtain ⟨hik, gi⟩ := mapped_get_ok hinv hi; obtain ⟨hjk, gj⟩ := mapped_get_ok hinv hj
+  have hvi := node_val_eq_sem gi; have hvj := node_val_eq_sem gj; simp only at hvi hvj
   unfold SState.checkTileDiv at h; simp only at h
   split at h
   · next hc =>
-    simp only [Bool.and_eq_true, beq_iff_eq] at hc
-    obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, hhi_w⟩ := hc
-    cases hhi_w
-    have hcheck : ∀ (qArg otherArg : Arg),
-        (if otherArg == lo_b then
-          match qArg with
-          | Arg.node qIdx =>
-            match st.mapped[qIdx]? with
-            | some qNode =>
-              if qNode.op == .udiv && qNode.w == hi_w && qNode.a == lo_a && qNode.b == lo_b
-              then some lo_a else none
-            | none => none
-          | Arg.imm _ => none
-        else none) = some r →
-        r = lo_a ∧
-        qArg.val (getA (p.vals env)) hi_w * otherArg.val (getA (p.vals env)) hi_w +
-          (lo_a.val (getA (p.vals env)) hi_w).umod (lo_b.val (getA (p.vals env)) hi_w) =
-          lo_a.val (getA (p.vals env)) hi_w := by
-      intro qArg otherArg hc2
-      split at hc2
-      · next heq =>
-        simp only [beq_iff_eq] at heq; subst heq
-        cases qArg with
-        | imm _ => cases hc2
-        | node qIdx =>
-          cases hmq : st.mapped[qIdx]? with
-          | none => simp [hmq] at hc2
-          | some qNode =>
-            obtain ⟨q_op, q_w, q_aw, q_a, q_b, q_c⟩ := qNode
-            simp only [hmq] at hc2
-            split at hc2
-            · next hq =>
-              simp only [Option.some.injEq] at hc2
-              simp only [Bool.and_eq_true, beq_iff_eq] at hq
-              obtain ⟨⟨⟨rfl, hq_w⟩, rfl⟩, rfl⟩ := hq
-              cases hq_w
-              obtain ⟨hqk, gq⟩ := mapped_get_ok hinv hmq
-              have hvq := node_val_eq_sem gq
-              simp only at hvq
-              refine ⟨hc2.symm, ?_⟩
-              simp only [hvq, Node.sem]
-              exact bitvec_tile_udiv_add _ _
-            · cases hc2
-      · cases hc2
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc; obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := hc
     let f (qArg otherArg : Arg) : Option Arg :=
       if otherArg == lo_b then
         match qArg with
-        | Arg.node qIdx =>
-          match st.mapped[qIdx]? with
+        | .node qIdx => match st.mapped[qIdx]? with
           | some qNode =>
             if qNode.op == .udiv && qNode.w == hi_w && qNode.a == lo_a && qNode.b == lo_b
             then some lo_a else none
           | none => none
-        | Arg.imm _ => none
+        | .imm _ => none
       else none
+    have hcheck : ∀ qArg otherArg, f qArg otherArg = some r →
+        r = lo_a ∧ qArg.val (getA (p.vals env)) hi_w * otherArg.val (getA (p.vals env)) hi_w +
+          (lo_a.val (getA (p.vals env)) hi_w).umod (lo_b.val (getA (p.vals env)) hi_w) =
+          lo_a.val (getA (p.vals env)) hi_w := fun qArg otherArg hc2 => by
+      dsimp only [f] at hc2; split at hc2
+      · next heq =>
+        rcases beq_iff_eq.mp heq with rfl
+        obtain ⟨_, ⟨q_op, q_w, q_aw, q_a, q_b, q_c⟩, rfl, _, _, hvq, hc3⟩ :=
+          st.mapped_node_ok hinv hc2
+        simp only at hvq hc3; split at hc3
+        · next hq =>
+          simp only [Option.some.injEq] at hc3
+          simp only [Bool.and_eq_true, beq_iff_eq] at hq; obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := hq
+          exact ⟨hc3.symm, by simp only [hvq, Node.sem]; exact bitvec_tile_udiv_add _ _⟩
+        · cases hc3
+      · cases hc2
     change (f hi_a hi_b).orElse (fun _ => f hi_b hi_a) = some r at h
     cases h1 : f hi_a hi_b with
     | some r1 =>
       simp only [h1, Option.orElse_some, Option.some.injEq] at h; subst h
-      obtain ⟨hr, hval⟩ := hcheck hi_a hi_b h1
-      subst hr
-      refine ⟨Arg.before_mono gj.a (by omega), ?_⟩
-      simp only [hvi, hvj, Node.sem]
-      exact hval
+      obtain ⟨rfl, hval⟩ := hcheck hi_a hi_b h1
+      exact ⟨Arg.before_mono gj.a (by omega), by simpa only [hvi, hvj, Node.sem] using hval⟩
     | none =>
       simp only [h1, Option.orElse_none] at h
-      obtain ⟨hr, hval⟩ := hcheck hi_b hi_a h
-      subst hr
-      refine ⟨Arg.before_mono gj.a (by omega), ?_⟩
-      simp only [hvi, hvj, Node.sem]
-      rw [BitVec.mul_comm]
-      exact hval
+      obtain ⟨rfl, hval⟩ := hcheck hi_b hi_a h
+      exact ⟨Arg.before_mono gj.a (by omega), by simp only [hvi, hvj, Node.sem]; rw [BitVec.mul_comm]; exact hval⟩
   · cases h
 
 theorem SState.checkTilePair_ok {p : Prog} {env : Nat → Nat} {k w : Nat} {st : SState}
@@ -1891,84 +1458,99 @@ theorem SState.checkTilePair_ok {p : Prog} {env : Nat → Nat} {k w : Nat} {st :
       simp only [h2, Option.orElse_none] at h
       cases isAdd with
       | false => cases h
-      | true =>
-        simp only [↓reduceIte] at h ⊢
-        exact st.checkTileDiv_ok hinv h hi hj
+      | true => simp only [↓reduceIte] at h ⊢; exact st.checkTileDiv_ok hinv h hi hj
 
 theorem SState.tileRule_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
     (hinv : Inv p env k st) {m : Node} {r : Arg} (h : st.tileRule m = some r) :
     r.before k = true ∧ m.sem k env (getA (p.vals env)) = r.val (getA (p.vals env)) m.w := by
   unfold SState.tileRule at h
-  cases hop : m.op <;> simp only [hop] at h <;> try cases h
-  · cases hma : m.a <;> cases hmb : m.b <;> simp only [hma, hmb] at h <;> try cases h
-    next i j =>
-    cases hmi : st.mapped[i]? <;> cases hmj : st.mapped[j]? <;> simp only [hmi, hmj] at h <;> try cases h
-    next ni nj =>
-    cases h1 : st.checkTilePair m.w true ni nj with
-    | some r1 =>
-      simp only [h1, Option.orElse_some, Option.some.injEq] at h
-      subst h
-      obtain ⟨hb, hv⟩ := st.checkTilePair_ok hinv h1 hmi hmj
-      exact ⟨hb, by simp only [Node.sem, hop, hma, hmb]; simpa using hv⟩
-    | none =>
-      simp only [h1, Option.orElse_none] at h
-      obtain ⟨hb, hv⟩ := st.checkTilePair_ok hinv h hmj hmi
-      exact ⟨hb, by simp only [Node.sem, hop, hma, hmb]; rw [BitVec.add_comm]; simpa using hv⟩
-  · cases hma : m.a <;> cases hmb : m.b <;> simp only [hma, hmb] at h <;> try cases h
-    next i j =>
-    cases hmi : st.mapped[i]? <;> cases hmj : st.mapped[j]? <;> simp only [hmi, hmj] at h <;> try cases h
-    next ni nj =>
-    cases h1 : st.checkTilePair m.w false ni nj with
-    | some r1 =>
-      simp only [h1, Option.orElse_some, Option.some.injEq] at h
-      subst h
-      obtain ⟨hb, hv⟩ := st.checkTilePair_ok hinv h1 hmi hmj
-      exact ⟨hb, by simp only [Node.sem, hop, hma, hmb]; simpa using hv⟩
-    | none =>
-      simp only [h1, Option.orElse_none] at h
-      obtain ⟨hb, hv⟩ := st.checkTilePair_ok hinv h hmj hmi
-      exact ⟨hb, by simp only [Node.sem, hop, hma, hmb]; rw [BitVec.or_comm]; simpa using hv⟩
+  cases hma : m.a <;> cases hmb : m.b <;> simp only [hma, hmb] at h
+  case node.node i j =>
+    have hpair : ∀ (isAdd : Bool),
+        (match st.mapped[i]?, st.mapped[j]? with
+         | some ni, some nj =>
+           (st.checkTilePair m.w isAdd ni nj).orElse fun _ => st.checkTilePair m.w isAdd nj ni
+         | _, _ => none) = some r →
+        r.before k = true ∧
+        (if isAdd then (Arg.node i).val (getA (p.vals env)) m.w + (Arg.node j).val (getA (p.vals env)) m.w
+         else (Arg.node i).val (getA (p.vals env)) m.w ||| (Arg.node j).val (getA (p.vals env)) m.w) =
+          r.val (getA (p.vals env)) m.w := fun isAdd hp => by
+      cases hmi : st.mapped[i]? <;> cases hmj : st.mapped[j]? <;> simp only [hmi, hmj] at hp <;> try cases hp
+      next ni nj =>
+      cases h1 : st.checkTilePair m.w isAdd ni nj with
+      | some r1 =>
+        simp only [h1, Option.orElse_some, Option.some.injEq] at hp; subst hp
+        exact st.checkTilePair_ok hinv h1 hmi hmj
+      | none =>
+        simp only [h1, Option.orElse_none] at hp
+        obtain ⟨hb, hv⟩ := st.checkTilePair_ok hinv hp hmj hmi
+        refine ⟨hb, ?_⟩
+        cases isAdd <;> simp only [Bool.false_eq_true, ↓reduceIte] at hv ⊢
+        · rw [BitVec.or_comm]; exact hv
+        · rw [BitVec.add_comm]; exact hv
+    cases hop : m.op <;> simp only [hop] at h <;> try cases h
+    · obtain ⟨hb, hv⟩ := hpair true h; exact ⟨hb, by simp only [Node.sem, hop, hma, hmb]; simpa using hv⟩
+    · obtain ⟨hb, hv⟩ := hpair false h; exact ⟨hb, by simp only [Node.sem, hop, hma, hmb]; simpa using hv⟩
+  all_goals (cases hop : m.op <;> simp only [hop] at h <;> cases h)
 
 theorem bitvec_signExtend_of_lt_half {w v : Nat} (hw : 0 < w) (x : BitVec w)
     (hlt : x.toNat < 2 ^ (w - 1)) : x.signExtend v = x.setWidth v := by
   have hpow : 2 ^ w = 2 * 2 ^ (w - 1) := by
-    cases w with
-    | zero => omega
-    | succ w' => simp [Nat.pow_succ, Nat.mul_comm]
-  have hmsb : x.msb = false := by
-    rw [BitVec.msb_eq_decide, decide_eq_false_iff_not]; omega
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
+    cases w with | zero => omega | succ w' => simp [Nat.pow_succ, Nat.mul_comm]
+  have hmsb : x.msb = false := by rw [BitVec.msb_eq_decide, decide_eq_false_iff_not]; omega
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
   rw [BitVec.getLsbD_signExtend, BitVec.getLsbD_setWidth]
   simp only [hi, decide_true, Bool.true_and, hmsb]
   split
   · rfl
-  · next hge =>
-    symm
-    rw [BitVec.getLsbD]
-    exact Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le x.isLt (Nat.pow_le_pow_right (by decide) (by omega)))
+  · exact (Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le x.isLt (Nat.pow_le_pow_right (by decide) (by omega)))).symm
+
+private theorem bitvec_binop_setWidth_noOvf {w v : Nat} (hwv : w ≤ v) (x y : BitVec w)
+    (bvop : ∀ {n}, BitVec n → BitVec n → BitVec n) (nop : Nat → Nat → Nat)
+    (htoNat : ∀ {n} (a b : BitVec n), (bvop a b).toNat = nop a.toNat b.toNat % 2 ^ n)
+    (hno : nop x.toNat y.toNat < 2 ^ w) :
+    bvop (x.setWidth v) (y.setWidth v) = (bvop x y).setWidth v := by
+  have hpow : 2 ^ w ≤ 2 ^ v := Nat.pow_le_pow_right (by decide) hwv
+  apply BitVec.eq_of_toNat_eq
+  simp only [htoNat, BitVec.toNat_setWidth]
+  rw [Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le x.isLt hpow),
+    Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le y.isLt hpow),
+    Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hno hpow),
+    Nat.mod_eq_of_lt hno, Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hno hpow)]
 
 theorem bitvec_mul_setWidth_noOvf {w v : Nat} (hwv : w ≤ v) (x y : BitVec w)
     (hno : x.toNat * y.toNat < 2 ^ w) :
-    x.setWidth v * y.setWidth v = (x * y).setWidth v := by
-  have hpow : 2 ^ w ≤ 2 ^ v := Nat.pow_le_pow_right (by decide) hwv
-  apply BitVec.eq_of_toNat_eq
-  simp only [BitVec.toNat_mul, BitVec.toNat_setWidth]
-  rw [Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le x.isLt hpow),
-    Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le y.isLt hpow),
-    Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hno hpow),
-    Nat.mod_eq_of_lt hno, Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hno hpow)]
+    x.setWidth v * y.setWidth v = (x * y).setWidth v :=
+  bitvec_binop_setWidth_noOvf hwv x y (· * ·) (· * ·) (fun a b => BitVec.toNat_mul a b) hno
 
 theorem bitvec_add_setWidth_noOvf {w v : Nat} (hwv : w ≤ v) (x y : BitVec w)
     (hno : x.toNat + y.toNat < 2 ^ w) :
-    x.setWidth v + y.setWidth v = (x + y).setWidth v := by
+    x.setWidth v + y.setWidth v = (x + y).setWidth v :=
+  bitvec_binop_setWidth_noOvf hwv x y (· + ·) (· + ·) (fun a b => BitVec.toNat_add a b) hno
+
+private theorem bitvec_ofNat_setWidth_eq {w v mv nv : Nat} (hwv : w ≤ v)
+    (h : mv % 2 ^ v = nv % 2 ^ w) :
+    BitVec.ofNat v mv = (BitVec.ofNat w nv).setWidth v := by
   have hpow : 2 ^ w ≤ 2 ^ v := Nat.pow_le_pow_right (by decide) hwv
-  apply BitVec.eq_of_toNat_eq
-  simp only [BitVec.toNat_add, BitVec.toNat_setWidth]
-  rw [Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le x.isLt hpow),
-    Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le y.isLt hpow),
-    Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hno hpow),
-    Nat.mod_eq_of_lt hno, Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hno hpow)]
+  exact BitVec.eq_of_toNat_eq (by
+    simp only [BitVec.toNat_ofNat, BitVec.toNat_setWidth]
+    rw [h, Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le (Nat.mod_lt nv (Nat.two_pow_pos w)) hpow)])
+
+private theorem SState.argIsExt_node_ok {p : Prog} {env : Nat → Nat} {k w v i : Nat} {st : SState}
+    (hinv : Inv p env k st) {op : Op} (hop : op = .zext ∨ op = .sext) {narrowArg : Arg}
+    (h : (match st.mapped[i]? with
+          | some n => n.op == op && n.w == v && n.aw == w && n.a == narrowArg
+          | none => false) = true) :
+    (Arg.node i).val (getA (p.vals env)) v =
+      ({ op, w := v, aw := w, a := narrowArg } : Node).sem i env (getA (p.vals env)) := by
+  cases hmi : st.mapped[i]? with
+  | none => simp [hmi] at h
+  | some n =>
+    obtain ⟨nop, nw, naw, na, nb, nc⟩ := n
+    simp only [hmi, Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := h
+    obtain ⟨-, gi⟩ := mapped_get_ok hinv hmi
+    rcases hop with rfl | rfl <;> simpa [Node.sem] using node_val_eq_sem gi
 
 theorem SState.argIsZext_ok {p : Prog} {env : Nat → Nat} {k w v : Nat} {st : SState}
     (hinv : Inv p env k st) (hwv : w ≤ v) {wideArg narrowArg : Arg}
@@ -1976,25 +1558,11 @@ theorem SState.argIsZext_ok {p : Prog} {env : Nat → Nat} {k w v : Nat} {st : S
     wideArg.val (getA (p.vals env)) v = (narrowArg.val (getA (p.vals env)) w).setWidth v := by
   unfold SState.argIsZext at h
   cases wideArg with
-  | node i =>
-    cases hmi : st.mapped[i]? with
-    | none => simp [hmi] at h
-    | some n =>
-      obtain ⟨nop, nw, naw, na, nb, nc⟩ := n
-      simp only [hmi, Bool.and_eq_true, beq_iff_eq] at h
-      obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := h
-      obtain ⟨-, gi⟩ := mapped_get_ok hinv hmi
-      have hvi := node_val_eq_sem gi
-      simpa [Node.sem] using hvi
+  | node i => simpa [Node.sem] using st.argIsExt_node_ok hinv (Or.inl rfl) h
   | imm mv =>
     cases narrowArg with
     | node _ => simp at h
-    | imm nv =>
-      simp only [beq_iff_eq] at h
-      apply BitVec.eq_of_toNat_eq
-      simp only [Arg.val_imm, BitVec.toNat_ofNat, BitVec.toNat_setWidth]
-      have hpow : 2 ^ w ≤ 2 ^ v := Nat.pow_le_pow_right (by decide) hwv
-      rw [h, Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le (Nat.mod_lt nv (Nat.two_pow_pos w)) hpow)]
+    | imm nv => exact bitvec_ofNat_setWidth_eq hwv (beq_iff_eq.mp h)
 
 theorem SState.argIsSextNonNeg_ok {p : Prog} {env : Nat → Nat} {k w v : Nat} {st : SState}
     (hinv : Inv p env k st) (hwv : w ≤ v) {wideArg narrowArg : Arg}
@@ -2002,16 +1570,7 @@ theorem SState.argIsSextNonNeg_ok {p : Prog} {env : Nat → Nat} {k w v : Nat} {
     wideArg.val (getA (p.vals env)) v = (narrowArg.val (getA (p.vals env)) w).signExtend v := by
   unfold SState.argIsSextNonNeg at h
   cases wideArg with
-  | node i =>
-    cases hmi : st.mapped[i]? with
-    | none => simp [hmi] at h
-    | some n =>
-      obtain ⟨nop, nw, naw, na, nb, nc⟩ := n
-      simp only [hmi, Bool.and_eq_true, beq_iff_eq] at h
-      obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := h
-      obtain ⟨-, gi⟩ := mapped_get_ok hinv hmi
-      have hvi := node_val_eq_sem gi
-      simpa [Node.sem] using hvi
+  | node i => simpa [Node.sem] using st.argIsExt_node_ok hinv (Or.inr rfl) h
   | imm mv =>
     cases narrowArg with
     | node _ => simp at h
@@ -2019,209 +1578,119 @@ theorem SState.argIsSextNonNeg_ok {p : Prog} {env : Nat → Nat} {k w v : Nat} {
       simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
       obtain ⟨⟨hw0, hlt⟩, hmod⟩ := h
       rw [bitvec_signExtend_of_lt_half hw0 _ (by simpa [Arg.val_imm, BitVec.toNat_ofNat] using hlt)]
-      apply BitVec.eq_of_toNat_eq
-      simp only [Arg.val_imm, BitVec.toNat_ofNat, BitVec.toNat_setWidth]
-      have hpow : 2 ^ w ≤ 2 ^ v := Nat.pow_le_pow_right (by decide) hwv
-      rw [hmod, Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le (Nat.mod_lt nv (Nat.two_pow_pos w)) hpow)]
+      exact bitvec_ofNat_setWidth_eq hwv hmod
 
 theorem SState.checkNoOvfEqPair_ok {p : Prog} {env : Nat → Nat} {k v : Nat} {st : SState}
     (hinv : Inv p env k st) {weArg reArg : Arg}
     (h : st.checkNoOvfEqPair v weArg reArg = true) :
     weArg.val (getA (p.vals env)) v = reArg.val (getA (p.vals env)) v := by
-  have hkbInv := hinv.2.2.2.2.2.2
   unfold SState.checkNoOvfEqPair at h
-  cases weArg with
-  | imm _ => simp at h
-  | node weIdx =>
-    cases reArg with
-    | imm _ => simp at h
-    | node reIdx =>
-      cases hmwe : st.mapped[weIdx]? with
-      | none => simp [hmwe] at h
-      | some weN =>
-        cases hmre : st.mapped[reIdx]? with
-        | none => simp [hmwe, hmre] at h
-        | some reN =>
-          obtain ⟨weop, wew, weaw, wea, web, wec⟩ := weN
-          obtain ⟨reop, rew, reaw, rea, reb, rec_⟩ := reN
-          simp only [hmwe, hmre] at h
-          split at h
-          · next hdims =>
-            simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hdims
-            obtain ⟨⟨⟨rfl, rfl⟩, hwv⟩, hop⟩ := hdims
-            cases rea with
-            | imm _ => simp at h
-            | node rIdx =>
-              cases hmr : st.mapped[rIdx]? with
-              | none => simp [hmr] at h
-              | some rN =>
-                obtain ⟨rop, rw_, raw, ra, rb, rc⟩ := rN
-                simp only [hmr] at h
-                split at h
-                · next hrdims =>
-                  simp only [Bool.and_eq_true, beq_iff_eq] at hrdims
-                  obtain ⟨rfl, rfl⟩ := hrdims
-                  obtain ⟨hwek, gwe⟩ := mapped_get_ok hinv hmwe
-                  obtain ⟨hrek, gre⟩ := mapped_get_ok hinv hmre
-                  obtain ⟨hrk, gr⟩ := mapped_get_ok hinv hmr
-                  have hvwe := node_val_eq_sem gwe
-                  have hvre := node_val_eq_sem gre
-                  have hvr := node_val_eq_sem gr
-                  simp only at hvwe hvre hvr
-                  have haKB : (simpArgKB st.kbs rw_ ra).Sound (ra.val (getA (p.vals env)) rw_) :=
-                    simpArgKB_sound ra rw_ (fun i hi => by
-                      have hba := gr.a; rw [hi] at hba
-                      simp only [Arg.before, decide_eq_true_eq] at hba
-                      exact hkbInv i (by omega))
-                  have hbKB : (simpArgKB st.kbs rw_ rb).Sound (rb.val (getA (p.vals env)) rw_) :=
-                    simpArgKB_sound rb rw_ (fun i hi => by
-                      have hbb := gr.b; rw [hi] at hbb
-                      simp only [Arg.before, decide_eq_true_eq] at hbb
-                      exact hkbInv i (by omega))
-                  have haMax : (ra.val (getA (p.vals env)) rw_).toNat ≤ (simpArgKB st.kbs rw_ ra).uMax :=
-                    AIRLean.KnownBits.sound_uMax haKB
-                  have hbMax : (rb.val (getA (p.vals env)) rw_).toNat ≤ (simpArgKB st.kbs rw_ rb).uMax :=
-                    AIRLean.KnownBits.sound_uMax hbKB
-                  cases reop with
-                  | zext =>
-                    simp only [Bool.and_eq_true, Bool.or_eq_true] at h
-                    obtain ⟨hargs, hno⟩ := h
-                    have hwe_args :
-                        (wea.val (getA (p.vals env)) rew = (ra.val (getA (p.vals env)) rw_).setWidth rew ∧
-                         web.val (getA (p.vals env)) rew = (rb.val (getA (p.vals env)) rw_).setWidth rew) ∨
-                        (wea.val (getA (p.vals env)) rew = (rb.val (getA (p.vals env)) rw_).setWidth rew ∧
-                         web.val (getA (p.vals env)) rew = (ra.val (getA (p.vals env)) rw_).setWidth rew) := by
-                      rcases hargs with ⟨h1, h2⟩ | ⟨h1, h2⟩
-                      · exact Or.inl ⟨st.argIsZext_ok hinv hwv h1, st.argIsZext_ok hinv hwv h2⟩
-                      · exact Or.inr ⟨st.argIsZext_ok hinv hwv h1, st.argIsZext_ok hinv hwv h2⟩
-                    rcases hop with rfl | rfl
-                    · simp only [beq_self_eq_true, ↓reduceIte, decide_eq_true_eq] at hno
-                      have hprod : (ra.val (getA (p.vals env)) rw_).toNat *
-                          (rb.val (getA (p.vals env)) rw_).toNat < 2 ^ rw_ :=
-                        Nat.lt_of_le_of_lt (Nat.mul_le_mul haMax hbMax) hno
-                      rw [hvwe, hvre]; simp only [Node.sem, hvr]
-                      rcases hwe_args with ⟨ha1, hb1⟩ | ⟨ha1, hb1⟩
-                      · rw [ha1, hb1]; exact bitvec_mul_setWidth_noOvf hwv _ _ hprod
-                      · rw [ha1, hb1, BitVec.mul_comm]; exact bitvec_mul_setWidth_noOvf hwv _ _ hprod
-                    · simp only [show (Op.add == Op.mul) = false by decide, Bool.false_eq_true,
-                        ↓reduceIte, decide_eq_true_eq] at hno
-                      have hsum : (ra.val (getA (p.vals env)) rw_).toNat +
-                          (rb.val (getA (p.vals env)) rw_).toNat < 2 ^ rw_ :=
-                        Nat.lt_of_le_of_lt (Nat.add_le_add haMax hbMax) hno
-                      rw [hvwe, hvre]; simp only [Node.sem, hvr]
-                      rcases hwe_args with ⟨ha1, hb1⟩ | ⟨ha1, hb1⟩
-                      · rw [ha1, hb1]; exact bitvec_add_setWidth_noOvf hwv _ _ hsum
-                      · rw [ha1, hb1, BitVec.add_comm]; exact bitvec_add_setWidth_noOvf hwv _ _ hsum
-                  | sext =>
-                    simp only at h
-                    split at h
-                    · next hw0 =>
-                      simp only [decide_eq_true_eq] at hw0
-                      simp only [Bool.and_eq_true, Bool.or_eq_true] at h
-                      obtain ⟨hargs, hno⟩ := h
-                      have hpow : 2 ^ (rw_ - 1) < 2 ^ rw_ := Nat.pow_lt_pow_right (by decide) (by omega)
-                      have hwe_args :
-                          (wea.val (getA (p.vals env)) rew = (ra.val (getA (p.vals env)) rw_).signExtend rew ∧
-                           web.val (getA (p.vals env)) rew = (rb.val (getA (p.vals env)) rw_).signExtend rew) ∨
-                          (wea.val (getA (p.vals env)) rew = (rb.val (getA (p.vals env)) rw_).signExtend rew ∧
-                           web.val (getA (p.vals env)) rew = (ra.val (getA (p.vals env)) rw_).signExtend rew) := by
-                        rcases hargs with ⟨h1, h2⟩ | ⟨h1, h2⟩
-                        · exact Or.inl ⟨st.argIsSextNonNeg_ok hinv hwv h1, st.argIsSextNonNeg_ok hinv hwv h2⟩
-                        · exact Or.inr ⟨st.argIsSextNonNeg_ok hinv hwv h1, st.argIsSextNonNeg_ok hinv hwv h2⟩
-                      rcases hop with rfl | rfl
-                      · simp only [beq_self_eq_true, ↓reduceIte, Bool.and_eq_true, decide_eq_true_eq] at hno
-                        obtain ⟨⟨haH, hbH⟩, hprodH⟩ := hno
-                        have haLt : (ra.val (getA (p.vals env)) rw_).toNat < 2 ^ (rw_ - 1) :=
-                          Nat.lt_of_le_of_lt haMax haH
-                        have hbLt : (rb.val (getA (p.vals env)) rw_).toNat < 2 ^ (rw_ - 1) :=
-                          Nat.lt_of_le_of_lt hbMax hbH
-                        have hprodHalf : (ra.val (getA (p.vals env)) rw_).toNat *
-                            (rb.val (getA (p.vals env)) rw_).toNat < 2 ^ (rw_ - 1) :=
-                          Nat.lt_of_le_of_lt (Nat.mul_le_mul haMax hbMax) hprodH
-                        have hprodW : (ra.val (getA (p.vals env)) rw_).toNat *
-                            (rb.val (getA (p.vals env)) rw_).toNat < 2 ^ rw_ :=
-                          Nat.lt_trans hprodHalf hpow
-                        have hmulLt : (ra.val (getA (p.vals env)) rw_ *
-                            rb.val (getA (p.vals env)) rw_).toNat < 2 ^ (rw_ - 1) := by
-                          rw [BitVec.toNat_mul, Nat.mod_eq_of_lt hprodW]; exact hprodHalf
-                        rw [hvwe, hvre]; simp only [Node.sem, hvr]
-                        rw [bitvec_signExtend_of_lt_half hw0 _ hmulLt]
-                        rcases hwe_args with ⟨ha1, hb1⟩ | ⟨ha1, hb1⟩
-                        · rw [ha1, hb1, bitvec_signExtend_of_lt_half hw0 _ haLt,
-                            bitvec_signExtend_of_lt_half hw0 _ hbLt]
-                          exact bitvec_mul_setWidth_noOvf hwv _ _ hprodW
-                        · rw [ha1, hb1, BitVec.mul_comm, bitvec_signExtend_of_lt_half hw0 _ haLt,
-                            bitvec_signExtend_of_lt_half hw0 _ hbLt]
-                          exact bitvec_mul_setWidth_noOvf hwv _ _ hprodW
-                      · simp only [show (Op.add == Op.mul) = false by decide, Bool.false_eq_true,
-                          ↓reduceIte, decide_eq_true_eq] at hno
-                        have hsumHalf : (ra.val (getA (p.vals env)) rw_).toNat +
-                            (rb.val (getA (p.vals env)) rw_).toNat < 2 ^ (rw_ - 1) :=
-                          Nat.lt_of_le_of_lt (Nat.add_le_add haMax hbMax) hno
-                        have haLt : (ra.val (getA (p.vals env)) rw_).toNat < 2 ^ (rw_ - 1) := by omega
-                        have hbLt : (rb.val (getA (p.vals env)) rw_).toNat < 2 ^ (rw_ - 1) := by omega
-                        have hsumW : (ra.val (getA (p.vals env)) rw_).toNat +
-                            (rb.val (getA (p.vals env)) rw_).toNat < 2 ^ rw_ :=
-                          Nat.lt_trans hsumHalf hpow
-                        have haddLt : (ra.val (getA (p.vals env)) rw_ +
-                            rb.val (getA (p.vals env)) rw_).toNat < 2 ^ (rw_ - 1) := by
-                          rw [BitVec.toNat_add, Nat.mod_eq_of_lt hsumW]; exact hsumHalf
-                        rw [hvwe, hvre]; simp only [Node.sem, hvr]
-                        rw [bitvec_signExtend_of_lt_half hw0 _ haddLt]
-                        rcases hwe_args with ⟨ha1, hb1⟩ | ⟨ha1, hb1⟩
-                        · rw [ha1, hb1, bitvec_signExtend_of_lt_half hw0 _ haLt,
-                            bitvec_signExtend_of_lt_half hw0 _ hbLt]
-                          exact bitvec_add_setWidth_noOvf hwv _ _ hsumW
-                        · rw [ha1, hb1, BitVec.add_comm, bitvec_signExtend_of_lt_half hw0 _ haLt,
-                            bitvec_signExtend_of_lt_half hw0 _ hbLt]
-                          exact bitvec_add_setWidth_noOvf hwv _ _ hsumW
-                    · simp at h
-                  | _ => simp at h
-                · simp at h
-          · simp at h
+  cases weArg with | imm _ => simp at h | node weIdx =>
+  cases reArg with | imm _ => simp at h | node reIdx =>
+  cases hmwe : st.mapped[weIdx]? with | none => simp [hmwe] at h | some weN =>
+  cases hmre : st.mapped[reIdx]? with | none => simp [hmwe, hmre] at h | some reN =>
+  obtain ⟨weop, wew, weaw, wea, web, wec⟩ := weN
+  obtain ⟨reop, rew, reaw, rea, reb, rec_⟩ := reN
+  simp only [hmwe, hmre] at h
+  split at h
+  · next hdims =>
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hdims
+    obtain ⟨⟨⟨rfl, rfl⟩, hwv⟩, hop⟩ := hdims
+    cases rea with | imm _ => simp at h | node rIdx =>
+    cases hmr : st.mapped[rIdx]? with | none => simp [hmr] at h | some rN =>
+    obtain ⟨rop, rw_, raw, ra, rb, rc⟩ := rN
+    simp only [hmr] at h; split at h
+    · next hrdims =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at hrdims; obtain ⟨rfl, rfl⟩ := hrdims
+      obtain ⟨_, gwe⟩ := mapped_get_ok hinv hmwe
+      obtain ⟨_, gre⟩ := mapped_get_ok hinv hmre
+      obtain ⟨hrk, gr⟩ := mapped_get_ok hinv hmr
+      have hvwe := node_val_eq_sem gwe; have hvre := node_val_eq_sem gre; have hvr := node_val_eq_sem gr
+      simp only at hvwe hvre hvr
+      have haMax := AIRLean.KnownBits.sound_uMax (simpArgKB_sound_of_before hinv ra rw_ (by omega) gr.a)
+      have hbMax := AIRLean.KnownBits.sound_uMax (simpArgKB_sound_of_before hinv rb rw_ (by omega) gr.b)
+      let get := getA (p.vals env)
+      have hcomm : ∀ (f : BitVec rew → BitVec rew → BitVec rew) (a1 b1 x1 y1 : BitVec rew),
+          (∀ u u', f u u' = f u' u) → ((a1 = x1 ∧ b1 = y1) ∨ (a1 = y1 ∧ b1 = x1)) →
+          f a1 b1 = f x1 y1 := fun f _ _ _ _ hc hord => by
+        rcases hord with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+        · rfl
+        · exact hc _ _
+      cases reop with
+      | zext =>
+        simp only [Bool.and_eq_true, Bool.or_eq_true] at h; obtain ⟨hargs, hno⟩ := h
+        have hwe_args :
+            (wea.val get rew = (ra.val get rw_).setWidth rew ∧ web.val get rew = (rb.val get rw_).setWidth rew) ∨
+            (wea.val get rew = (rb.val get rw_).setWidth rew ∧ web.val get rew = (ra.val get rw_).setWidth rew) :=
+          hargs.imp (fun ⟨h1, h2⟩ => ⟨st.argIsZext_ok hinv hwv h1, st.argIsZext_ok hinv hwv h2⟩)
+            (fun ⟨h1, h2⟩ => ⟨st.argIsZext_ok hinv hwv h1, st.argIsZext_ok hinv hwv h2⟩)
+        rw [hvwe, hvre]; simp only [Node.sem, hvr]
+        rcases hop with rfl | rfl
+        · simp only [beq_self_eq_true, ↓reduceIte, decide_eq_true_eq] at hno
+          rw [hcomm (· * ·) _ _ _ _ BitVec.mul_comm hwe_args]
+          exact bitvec_mul_setWidth_noOvf hwv _ _ (Nat.lt_of_le_of_lt (Nat.mul_le_mul haMax hbMax) hno)
+        · simp only [show (Op.add == Op.mul) = false by decide, Bool.false_eq_true, ↓reduceIte, decide_eq_true_eq] at hno
+          rw [hcomm (· + ·) _ _ _ _ BitVec.add_comm hwe_args]
+          exact bitvec_add_setWidth_noOvf hwv _ _ (Nat.lt_of_le_of_lt (Nat.add_le_add haMax hbMax) hno)
+      | sext =>
+        simp only at h; split at h
+        · next hw0 =>
+          simp only [decide_eq_true_eq] at hw0
+          simp only [Bool.and_eq_true, Bool.or_eq_true] at h; obtain ⟨hargs, hno⟩ := h
+          have hpow : 2 ^ (rw_ - 1) < 2 ^ rw_ := Nat.pow_lt_pow_right (by decide) (by omega)
+          have hwe_args :
+              (wea.val get rew = (ra.val get rw_).signExtend rew ∧ web.val get rew = (rb.val get rw_).signExtend rew) ∨
+              (wea.val get rew = (rb.val get rw_).signExtend rew ∧ web.val get rew = (ra.val get rw_).signExtend rew) :=
+            hargs.imp (fun ⟨h1, h2⟩ => ⟨st.argIsSextNonNeg_ok hinv hwv h1, st.argIsSextNonNeg_ok hinv hwv h2⟩)
+              (fun ⟨h1, h2⟩ => ⟨st.argIsSextNonNeg_ok hinv hwv h1, st.argIsSextNonNeg_ok hinv hwv h2⟩)
+          rw [hvwe, hvre]; simp only [Node.sem, hvr]
+          rcases hop with rfl | rfl
+          · simp only [beq_self_eq_true, ↓reduceIte, Bool.and_eq_true, decide_eq_true_eq] at hno
+            obtain ⟨⟨haH, hbH⟩, hprodH⟩ := hno
+            have hprodHalf := Nat.lt_of_le_of_lt (Nat.mul_le_mul haMax hbMax) hprodH
+            have hprodW := Nat.lt_trans hprodHalf hpow
+            rw [hcomm (· * ·) _ _ _ _ BitVec.mul_comm hwe_args,
+              bitvec_signExtend_of_lt_half hw0 _ (Nat.lt_of_le_of_lt haMax haH),
+              bitvec_signExtend_of_lt_half hw0 _ (Nat.lt_of_le_of_lt hbMax hbH),
+              bitvec_signExtend_of_lt_half hw0 _ (by rw [BitVec.toNat_mul, Nat.mod_eq_of_lt hprodW]; exact hprodHalf)]
+            exact bitvec_mul_setWidth_noOvf hwv _ _ hprodW
+          · simp only [show (Op.add == Op.mul) = false by decide, Bool.false_eq_true, ↓reduceIte, decide_eq_true_eq] at hno
+            have hsumHalf := Nat.lt_of_le_of_lt (Nat.add_le_add haMax hbMax) hno
+            have hsumW := Nat.lt_trans hsumHalf hpow
+            rw [hcomm (· + ·) _ _ _ _ BitVec.add_comm hwe_args,
+              bitvec_signExtend_of_lt_half hw0 _ (Nat.lt_of_le_of_lt (Nat.le_add_right _ _) hsumHalf),
+              bitvec_signExtend_of_lt_half hw0 _ (Nat.lt_of_le_of_lt (Nat.le_add_left _ _) hsumHalf),
+              bitvec_signExtend_of_lt_half hw0 _ (by rw [BitVec.toNat_add, Nat.mod_eq_of_lt hsumW]; exact hsumHalf)]
+            exact bitvec_add_setWidth_noOvf hwv _ _ hsumW
+        · simp at h
+      | _ => simp at h
+    · simp at h
+  · simp at h
 
 theorem SState.kbRule_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
     (hinv : Inv p env k st) {m : Node} {r : Arg} (h : st.kbRule m = some r)
     (ha : m.a.before k = true) (hb : m.b.before k = true) :
     r.before k = true ∧ m.sem k env (getA (p.vals env)) = r.val (getA (p.vals env)) m.w := by
-  have hkbInv := hinv.2.2.2.2.2.2
-  have haKB : (simpArgKB st.kbs m.w m.a).Sound (m.a.val (getA (p.vals env)) m.w) :=
-    simpArgKB_sound m.a m.w (fun i hi => by
-      rw [hi] at ha; simp only [Arg.before, decide_eq_true_eq] at ha; exact hkbInv i ha)
-  have hbKB : (simpArgKB st.kbs m.w m.b).Sound (m.b.val (getA (p.vals env)) m.w) :=
-    simpArgKB_sound m.b m.w (fun i hi => by
-      rw [hi] at hb; simp only [Arg.before, decide_eq_true_eq] at hb; exact hkbInv i hb)
+  have haKB := simpArgKB_sound_of_before hinv m.a m.w (Nat.le_refl k) ha
+  have hbKB := simpArgKB_sound_of_before hinv m.b m.w (Nat.le_refl k) hb
   unfold SState.kbRule at h
   cases hop : m.op <;> simp only [hop] at h <;> try cases h
   · split at h
     · next hcov =>
       simp only [Option.some.injEq] at h; subst h
-      simp only [beq_iff_eq] at hcov
-      exact ⟨ha, by
-        simp only [Node.sem, hop]
-        exact AIRLean.KnownBits.and_redundant_right hcov haKB hbKB⟩
+      exact ⟨ha, by simp only [Node.sem, hop]; exact AIRLean.KnownBits.and_redundant_right (beq_iff_eq.mp hcov) haKB hbKB⟩
     · split at h
       · next hcov =>
         simp only [Option.some.injEq] at h; subst h
-        simp only [beq_iff_eq] at hcov
-        exact ⟨hb, by
-          simp only [Node.sem, hop]
-          rw [BitVec.and_comm]
-          exact AIRLean.KnownBits.and_redundant_right hcov hbKB haKB⟩
+        exact ⟨hb, by simp only [Node.sem, hop]; rw [BitVec.and_comm]; exact AIRLean.KnownBits.and_redundant_right (beq_iff_eq.mp hcov) hbKB haKB⟩
       · cases h
   · split at h
     · next hc =>
       simp only [Option.some.injEq] at h; subst h
-      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
-      obtain ⟨hmw, heq⟩ := hc
-      have hval : m.a.val (getA (p.vals env)) m.aw = m.b.val (getA (p.vals env)) m.aw := by
-        rcases heq with h1 | h1
-        · exact st.checkNoOvfEqPair_ok hinv h1
-        · exact (st.checkNoOvfEqPair_ok hinv h1).symm
-      refine ⟨rfl, ?_⟩
-      simp only [Node.sem, hop, hval, beq_self_eq_true, BitVec.ofBool_true, Arg.val_imm]
-      rw [hmw]
-      rfl
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc; obtain ⟨hmw, heq⟩ := hc
+      have hval : m.a.val (getA (p.vals env)) m.aw = m.b.val (getA (p.vals env)) m.aw :=
+        heq.elim (st.checkNoOvfEqPair_ok hinv) fun h1 => (st.checkNoOvfEqPair_ok hinv h1).symm
+      exact ⟨rfl, by simp only [Node.sem, hop, hval, beq_self_eq_true, BitVec.ofBool_true, Arg.val_imm]; rw [hmw]; rfl⟩
     · cases h
 
 theorem Inv.step {p : Prog} (hwf : p.wf = true) {env : Nat → Nat} {k : Nat} {st : SState}
@@ -2239,194 +1708,123 @@ theorem Inv.step {p : Prog} (hwf : p.wf = true) {env : Nat → Nat} {k : Nat} {s
   obtain ⟨ra, ra'⟩ := Inv.rep hinv' n.a wa
   obtain ⟨rb, rb'⟩ := Inv.rep hinv' n.b wb
   obtain ⟨rc, rc'⟩ := Inv.rep hinv' n.c wc
-  have fab0 := (n.mapArgs (Arg.rep st.reps)).canon_ab
   have hsem0 : m0.sem k env (getA (p.vals env)) = n.sem k env (getA (p.vals env)) := by
     simp only [m0, Node.sem_canon, Node.mapArgs]
     exact Node.sem_args n _ _ _ k env (getA (p.vals env)) (getA (p.vals env)) ra rb rc
   have hm0a : m0.a.before k = true ∧ m0.b.before k = true := by
-    rcases fab0 with ⟨h1, h2⟩ | ⟨h1, h2⟩
+    rcases (n.mapArgs (Arg.rep st.reps)).canon_ab with ⟨h1, h2⟩ | ⟨h1, h2⟩
     · exact ⟨by simp only [m0]; rw [h1]; exact ra', by simp only [m0]; rw [h2]; exact rb'⟩
     · exact ⟨by simp only [m0]; rw [h1]; exact rb', by simp only [m0]; rw [h2]; exact ra'⟩
-  have hm0c : m0.c.before k = true := rc'
-  have hm0sh : m0.shapeOK = true := by
-    rw [Node.shapeOK_eq (m := m0) (n := n) rfl rfl rfl]; exact wsh
+  have hm0sh : m0.shapeOK = true := by rw [Node.shapeOK_eq (m := m0) (n := n) rfl rfl rfl]; exact wsh
   obtain ⟨hm1w, hm1var, hm1sh, hm1a, hm1b, hm1c, hm1sem⟩ :=
-    st.rewriteNode_ok hinv' m0 hm0sh hm0a.1 hm0a.2 hm0c
-  have fab := m1.canon_ab
+    st.rewriteNode_ok hinv' m0 hm0sh hm0a.1 hm0a.2 rc'
   have hma : m.a.before k = true ∧ m.b.before k = true := by
-    rcases fab with ⟨h1, h2⟩ | ⟨h1, h2⟩
+    rcases m1.canon_ab with ⟨h1, h2⟩ | ⟨h1, h2⟩
     · exact ⟨by simp only [m]; rw [h1]; exact hm1a, by simp only [m]; rw [h2]; exact hm1b⟩
     · exact ⟨by simp only [m]; rw [h1]; exact hm1b, by simp only [m]; rw [h2]; exact hm1a⟩
-  have hmc : m.c.before k = true := hm1c
-  have hmsh : m.shapeOK = true := by
-    rw [Node.shapeOK_eq (m := m) (n := m1) rfl rfl rfl]; exact hm1sh
+  have hmsh : m.shapeOK = true := by rw [Node.shapeOK_eq (m := m) (n := m1) rfl rfl rfl]; exact hm1sh
   have hmw : m.w = p.nodes[k]!.w := by rw [hn]; exact hm1w
-  have hmvar : p.nodes[k]!.op = .var → m.op = .var := by
-    intro hv; rw [hn] at hv; exact hm1var hv
+  have hmvar : p.nodes[k]!.op = .var → m.op = .var := fun hv => by rw [hn] at hv; exact hm1var hv
   have hval : (⟨m.sem k env (getA (p.vals env))⟩ : PBV) = (getA (p.vals env)) k := by
     have h1 : (⟨m.sem k env (getA (p.vals env))⟩ : PBV) = ⟨m1.sem k env (getA (p.vals env))⟩ :=
       congrArg (fun x => (⟨x⟩ : PBV)) (Node.sem_canon m1 k env (getA (p.vals env)))
-    rw [h1, hm1sem, hsem0]
-    exact (p.vals_eq hwf env k hk).symm
-  have hnode : ∀ j, j < k → ((getA (p.vals env)) j).w = p.nodes[j]!.w := by
-    intro j hj
-    rw [getElem!_pos p.nodes j (by omega)]
-    exact p.width_eq hwf env j (by omega)
+    rw [h1, hm1sem, hsem0]; exact (p.vals_eq hwf env k hk).symm
+  have hnode : ∀ j, j < k → ((getA (p.vals env)) j).w = p.nodes[j]!.w := fun j hj => by
+    rw [getElem!_pos p.nodes j (by omega)]; exact p.width_eq hwf env j (by omega)
   have hP : ∀ P, st.polyOf wOf m = some P →
       Poly.eval (atomV (getA (p.vals env)) m.w) P = m.sem k env (getA (p.vals env)) :=
     fun P h => SState.polyOf_ok h hpoly hma.1 hma.2 k env
   have hkb_m : (simpNodeKB st.kbs m).Sound (m.sem k env (getA (p.vals env))) :=
     simpNodeKB_sound m k env
-      (fun i hi => by
-        have := hma.1; rw [hi] at this; simp only [Arg.before, decide_eq_true_eq] at this
-        exact hkb i this)
-      (fun i hi => by
-        have := hma.2; rw [hi] at this; simp only [Arg.before, decide_eq_true_eq] at this
-        exact hkb i this)
-  have good : Good p env k (st.pick wOf k m (st.polyOf wOf m) (simpNodeKB st.kbs m)) m := by
-    refine ⟨?_, ?_, hmvar, hmsh, hmw, hma.1, hma.2, hmc, hval⟩
-    · -- the representative has the node's value
-      intro w'
-      unfold SState.pick
-      split
-      · rfl
-      split
-      · next hop himm =>
-        simp only [Bool.and_eq_true] at himm
+      (fun i hi => by have := hma.1; rw [hi] at this; exact hkb i (ProofUtil.arg_before_node_iff.mp this))
+      (fun i hi => by have := hma.2; rw [hi] at this; exact hkb i (ProofUtil.arg_before_node_iff.mp this))
+  have hpick : (∀ w', (st.pick wOf k m (st.polyOf wOf m) (simpNodeKB st.kbs m)).val (getA (p.vals env)) w' =
+        (Arg.node k).val (getA (p.vals env)) w') ∧
+      (st.pick wOf k m (st.polyOf wOf m) (simpNodeKB st.kbs m)).before (k + 1) = true := by
+    have hfromRule : ∀ {r0 r : Arg}, r0.before k = true →
+        m.sem k env (getA (p.vals env)) = r0.val (getA (p.vals env)) m.w →
+        asRep wOf m.w r0 = some r →
+        (∀ w', r.val (getA (p.vals env)) w' = (Arg.node k).val (getA (p.vals env)) w') ∧
+        r.before (k + 1) = true := fun {r0 r} hrb hrv h1 =>
+      ⟨fun w' => by
+        have hw : ∀ j, r0 = .node j → ((getA (p.vals env)) j).w = wOf j := fun j hj =>
+          hnode j (ProofUtil.arg_before_node_iff.mp (hj ▸ hrb))
+        rw [asRep_ok h1 (getA (p.vals env)) hw w', ← hrv]; simp only [Arg.val]; rw [← hval],
+       Arg.before_mono (asRep_before h1 hrb) (by omega)⟩
+    unfold SState.pick
+    split
+    · exact ⟨fun _ => rfl, by simp [Arg.before]⟩
+    split
+    · next hop himm =>
+      simp only [Bool.and_eq_true] at himm
+      exact ⟨fun _ => by
         simp only [Arg.val]
         rw [← hval, Node.sem_imm m hop himm.1.1 himm.1.2 himm.2 k (fun _ => 0) env _
-          (getA (p.vals env)), BitVec.ofNat_toNat]
-      split
-      · next hc =>
-        have hconst := AIRLean.KnownBits.sound_isConst hkb_m hc
-        simp only [Arg.val]
-        rw [← hval, hconst, BitVec.ofNat_toNat]
-      split
-      · next hop _ _ r hr =>
-        obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
-        have hw : ∀ j, r0 = .node j → ((getA (p.vals env)) j).w = p.nodes[j]!.w := by
-          intro j hj
-          apply hnode
-          rcases Node.rule_mem h0 with h | h | h <;> subst hj
-          · have := hma.1; rw [← h] at this; simpa [Arg.before] using this
-          · have := hma.2; rw [← h] at this; simpa [Arg.before] using this
-          · simp [Arg.isImm] at h
-        rw [asRep_ok h1 (getA (p.vals env)) hw w', ← Node.rule_ok h0 k env (getA (p.vals env))]
-        simp only [Arg.val]
-        rw [← hval]
-      split
-      · next hop _ _ _ r hr =>
-        obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
-        obtain ⟨hrb, hrv⟩ := st.kbRule_ok hinv' h0 hma.1 hma.2
-        have hw : ∀ j, r0 = .node j → ((getA (p.vals env)) j).w = p.nodes[j]!.w := by
-          intro j hj
-          apply hnode
-          rw [hj] at hrb; simpa [Arg.before] using hrb
-        rw [asRep_ok h1 (getA (p.vals env)) hw w', ← hrv]
-        simp only [Arg.val]
-        rw [← hval]
-      split
-      · next hop _ _ _ _ r hr =>
-        obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
-        obtain ⟨hrb, hrv⟩ := st.tileRule_ok hinv' h0
-        have hw : ∀ j, r0 = .node j → ((getA (p.vals env)) j).w = p.nodes[j]!.w := by
-          intro j hj
-          apply hnode
-          rw [hj] at hrb; simpa [Arg.before] using hrb
-        rw [asRep_ok h1 (getA (p.vals env)) hw w', ← hrv]
-        simp only [Arg.val]
-        rw [← hval]
-      split
-      · next r hr =>
-        obtain ⟨P, hP0, h1⟩ := Option.bind_eq_some_iff.mp hr
-        rw [(SState.polyRep_ok h1 hpoly hnode (hP P hP0)).1 w']
-        simp only [Arg.val]
-        rw [← hval]
-      split
-      · split
-        · next j _ hj =>
-          obtain ⟨hjk, hmj⟩ := hj
-          have g := hold j hjk
-          have hmj' : st.mapped.getD j default = m := by
-            simp [Array.getD_eq_getD_getElem?, hmj]
-          rw [hmj'] at g
-          simp only [Arg.val]
-          rw [← g.sem, ← hval, Node.sem_index m (by assumption) j k env (getA (p.vals env))]
-        · rfl
-      · rfl
-    · -- it is this node or an earlier one
-      unfold SState.pick
-      split
-      · simp [Arg.before]
-      split
-      · rfl
-      split
-      · rfl
-      split
-      · next hop _ _ r hr =>
-        obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
-        have : r0.before k = true := by
-          rcases Node.rule_mem h0 with h | h | h
-          · rw [h]; exact hma.1
-          · rw [h]; exact hma.2
-          · cases r0 <;> simp_all [Arg.isImm, Arg.before]
-        exact Arg.before_mono (asRep_before h1 this) (by omega)
-      split
-      · next hop _ _ _ r hr =>
-        obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
-        exact Arg.before_mono (asRep_before h1 (st.kbRule_ok hinv' h0 hma.1 hma.2).1) (by omega)
-      split
-      · next hop _ _ _ _ r hr =>
-        obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
-        exact Arg.before_mono (asRep_before h1 (st.tileRule_ok hinv' h0).1) (by omega)
-      split
-      · next r hr =>
-        obtain ⟨P, hP0, h1⟩ := Option.bind_eq_some_iff.mp hr
-        exact Arg.before_mono (SState.polyRep_ok h1 hpoly hnode (hP P hP0)).2 (by omega)
-      split
-      · split
-        · next j _ hj => simp [Arg.before]; omega
-        · simp [Arg.before]
-      · simp [Arg.before]
+          (getA (p.vals env)), BitVec.ofNat_toNat], rfl⟩
+    split
+    · next hc =>
+      exact ⟨fun _ => by
+        simp only [Arg.val]; rw [← hval, AIRLean.KnownBits.sound_isConst hkb_m hc, BitVec.ofNat_toNat], rfl⟩
+    split
+    · next hop _ _ r hr =>
+      obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
+      have hrb : r0.before k = true := by
+        rcases Node.rule_mem h0 with h | h | h
+        · rw [h]; exact hma.1
+        · rw [h]; exact hma.2
+        · cases r0 <;> simp_all [Arg.isImm, Arg.before]
+      exact hfromRule hrb (Node.rule_ok h0 k env (getA (p.vals env))) h1
+    split
+    · next hop _ _ _ r hr =>
+      obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
+      obtain ⟨hrb, hrv⟩ := st.kbRule_ok hinv' h0 hma.1 hma.2
+      exact hfromRule hrb hrv h1
+    split
+    · next hop _ _ _ _ r hr =>
+      obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
+      obtain ⟨hrb, hrv⟩ := st.tileRule_ok hinv' h0
+      exact hfromRule hrb hrv h1
+    split
+    · next r hr =>
+      obtain ⟨P, hP0, h1⟩ := Option.bind_eq_some_iff.mp hr
+      obtain ⟨hv, hb⟩ := SState.polyRep_ok h1 hpoly hnode (hP P hP0)
+      exact ⟨fun w' => by rw [hv w']; simp only [Arg.val]; rw [← hval], Arg.before_mono hb (by omega)⟩
+    split
+    · split
+      · next j _ hj =>
+        obtain ⟨hjk, hmj⟩ := hj
+        have g := hold j hjk
+        have hmj' : st.mapped.getD j default = m := by simp [Array.getD_eq_getD_getElem?, hmj]
+        rw [hmj'] at g
+        exact ⟨fun _ => by
+          simp only [Arg.val]; rw [← g.sem, ← hval, Node.sem_index m (by assumption) j k env (getA (p.vals env))],
+          by simp [Arg.before]; omega⟩
+      · exact ⟨fun _ => rfl, by simp [Arg.before]⟩
+    · exact ⟨fun _ => rfl, by simp [Arg.before]⟩
+  have good : Good p env k (st.pick wOf k m (st.polyOf wOf m) (simpNodeKB st.kbs m)) m :=
+    ⟨hpick.1, hpick.2, hmvar, hmsh, hmw, hma.1, hma.2, hm1c, hval⟩
   refine ⟨by simp [SState.step, hr], by simp [SState.step, hm, hr], ?_,
     by simp [SState.step, hps, hr], ?_, by simp [SState.step, hkbs, hr], ?_⟩
-  · intro i hi
-    simp only [SState.step]
+  · intro i hi; simp only [SState.step]
     by_cases hik : i < k
-    · rw [getD_push_lt (by omega), getD_push_lt (by omega)]
-      exact hold i hik
-    · have : i = k := by omega
-      subst this
-      rw [getD_push_eq hr, getD_push_eq hm, hr]
-      exact good
-  · intro i hi
-    simp only [SState.step]
+    · rw [getD_push_lt (by omega), getD_push_lt (by omega)]; exact hold i hik
+    · have hik' : i = k := by omega
+      subst hik'; rw [getD_push_eq hr, getD_push_eq hm, hr]; exact good
+  · intro i hi; simp only [SState.step]
     by_cases hik : i < k
-    · rw [getD_push_lt (by omega)]
-      exact hpoly i hik
-    · have : i = k := by omega
-      subst this
-      rw [getD_push_eq hps, hr]
-      have hw : p.nodes[i]!.w = m.w := hmw.symm
+    · rw [getD_push_lt (by omega)]; exact hpoly i hik
+    · have hik' : i = k := by omega
+      subst hik'; rw [getD_push_eq hps, hr]
       change _ = Poly.eval _ ((st.polyOf wOf m).getD _)
       cases hPk : st.polyOf wOf m with
       | none => simp only [Option.getD_none, Poly.eval_atom]; rfl
       | some P =>
-        simp only [Option.getD_some]
-        rw [hw, hP P hPk]
-        simp only [Arg.val]
-        rw [← hval]
-        simp
-  · intro i hi
-    simp only [SState.step, getSimpKB]
+        simp only [Option.getD_some]; rw [hmw.symm, hP P hPk]; simp only [Arg.val]; rw [← hval]; simp
+  · intro i hi; simp only [SState.step, getSimpKB]
     by_cases hik : i < k
-    · rw [getD_push_lt (by omega)]
-      exact hkb i hik
-    · have : i = k := by omega
-      subst this
-      rw [getD_push_eq hkbs]
-      rw [← hval]
-      exact ⟨rfl, hkb_m⟩
+    · rw [getD_push_lt (by omega)]; exact hkb i hik
+    · have hik' : i = k := by omega
+      subst hik'; rw [getD_push_eq hkbs, ← hval]; exact ⟨rfl, hkb_m⟩
 
 theorem Prog.simp_inv (p : Prog) (hwf : p.wf = true) (env : Nat → Nat) :
     Inv p env p.nodes.size p.simp := by
@@ -2434,46 +1832,30 @@ theorem Prog.simp_inv (p : Prog) (hwf : p.wf = true) (env : Nat → Nat) :
   · exact ⟨rfl, rfl, fun i hi => absurd hi (Nat.not_lt_zero i), rfl,
       fun i hi => absurd hi (Nat.not_lt_zero i), rfl,
       fun i hi => absurd hi (Nat.not_lt_zero i)⟩
-  · intro i st h
-    exact Inv.step hwf h i.2
+  · intro i st h; exact Inv.step hwf h i.2
 
 /-- If the simplified encoding is unsatisfiable, the goal holds for every environment. -/
 theorem holds_of_unsat_simp (p : Prog) (hwf : p.wf = true) (h : (p.encodeS p.simp).Unsat) :
-    ∀ env, p.holds env := by
-  intro env
+    ∀ env, p.holds env := fun env => by
   have hinv := p.simp_inv hwf env
-  obtain ⟨hr, hm, hgood, -⟩ := hinv
+  have hinv' := hinv
+  obtain ⟨_, _, hgood, -⟩ := hinv
   let V := p.vals env
   let ρ : BVExpr.Assignment := lin (getA V) 0 p.nodes.size
   have hρ : ∀ i, i ≤ p.nodes.size → ρ.get i = getA V i := fun i hi =>
     lin_get (getA V) _ 0 i (Nat.zero_le _) (by omega)
-  have hcons : ∀ k, 0 ≤ k → k < 0 + p.nodes.size →
-      (if p.simp.reps.getD k (.node k) = .node k then (p.simp.mapped.getD k default).constraint k
-        else .const true).eval ρ = true := by
-    intro k _ hk
-    simp only [Nat.zero_add] at hk
-    split
+  obtain ⟨hgv, hgb⟩ := Inv.rep hinv' p.goal (p.wf_goal hwf)
+  refine holds_of_lin_unsat p env _ (p.goal.rep p.simp.reps) h (fun k hk => ?_) ?_
+  · split
     · have g := hgood k hk
-      have harg : ∀ (x : Arg), x.before k = true → ∀ j, x = .node j → ρ.get j = getA V j := by
-        intro x hx j hj
-        subst hj
-        simp only [Arg.before, decide_eq_true_eq] at hx
-        exact hρ j (by omega)
-      apply Node.constraint_ok _ k env (getA V) ρ _ (harg _ g.a) (harg _ g.b) (harg _ g.c)
-      · exact g.shape
-      · rw [hρ k (by omega)]; exact g.sem.symm
+      have harg : ∀ (x : Arg), x.before k = true → ∀ j, x = .node j → ρ.get j = getA V j :=
+        fun x hx j hj => by subst hj; exact hρ j (by have := ProofUtil.arg_before_node_iff.mp hx; omega)
+      exact Node.constraint_ok _ k env (getA V) ρ (by rw [hρ k (by omega)]; exact g.sem.symm)
+        (harg _ g.a) (harg _ g.b) (harg _ g.c) g.shape
     · rfl
-  have hgoal := p.wf_goal hwf
-  obtain ⟨hgv, hgb⟩ := Inv.rep (p.simp_inv hwf env) p.goal hgoal
-  have hgoalv : ((p.goal.rep p.simp.reps).expr 1).eval ρ = p.goal.val (getA V) 1 := by
-    rw [Arg.eval_expr _ _ (getA V) ρ (fun j hj => by
-      rw [hj] at hgb; simp only [Arg.before, decide_eq_true_eq] at hgb; exact hρ j (by omega))]
+  · rw [Arg.eval_expr _ _ (getA V) ρ (fun j hj =>
+      hρ j (by rw [hj] at hgb; have := ProofUtil.arg_before_node_iff.mp hgb; omega))]
     exact hgv 1
-  have := h ρ
-  simp only [Prog.encodeS, BVLogicalExpr.eval_gate, BVLogicalExpr.eval_not,
-    BVLogicalExpr.eval_literal, BVPred.eval_getLsbD, hgoalv, eval_conj ρ _ 0 _ hcons, Gate.eval,
-    Bool.and_true, Bool.not_eq_false'] at this
-  exact this
 
 /-- If simplification reduces the goal representative directly to a constant `1` (odd immediate),
 the goal holds for every environment without invoking a SAT solver or LRAT proof. -/
@@ -2557,10 +1939,7 @@ theorem Prog.holds_of_simpProg (p : Prog) (hwf : p.wf = true) (env : Nat → Nat
 /-- `symbcheck`'s `valid`: Lean's LRAT checker accepted a proof for the CNF of the simplified
 encoding, so the goal holds for every environment. -/
 theorem holds_of_check_simp (p : Prog) (hwf : p.wf = true) (proof : Array LRAT.IntAction)
-    (h : LRAT.check proof p.cnfS = true) : ∀ env, p.holds env := by
-  apply holds_of_unsat_simp p hwf
-  apply BVLogicalExpr.unsat_of_bitblast
-  rw [← AIG.Entrypoint.relabelNat_unsat_iff, ← AIG.toCNF_equisat]
-  exact LRAT.check_sound _ _ h
+    (h : LRAT.check proof p.cnfS = true) : ∀ env, p.holds env :=
+  holds_of_unsat_simp p hwf (unsat_of_lrat_check (p.encodeS p.simp) proof h)
 
 end AIRLean.Symb

@@ -1,4 +1,5 @@
 import AIRLean.Sem.Float
+import AIRLean.Sem.ProofUtil
 
 /-!
 # The executable float operations equal the specification
@@ -22,6 +23,7 @@ approximate functions (host libm) are not modelled bit for bit.
 
 namespace AIRLean.Sem.FloatProof
 open Float.Model Float.Model.UnpackedFloat
+open AIRLean.Sem.ProofUtil (u64_shl_toNat u64_shr_toNat u64_mask_toNat u64_sub_toNat u64_eq_zero_iff)
 
 theorem shr_succ (em : ExtendedMantissa) (n : Nat) :
     em >>> (n + 1) = ExtendedMantissa.shiftRightOne (em >>> n) := rfl
@@ -66,6 +68,20 @@ variable (f : Format)
 /-- The packed `+inf` without its sign: the exponent field all ones. -/
 abbrev infN : Nat := (2 ^ f.exponentBits - 1) * 2 ^ f.mantissaBitsWithoutImplicit
 
+theorem mantissaBits_eq : f.mantissaBits = f.mantissaBitsWithoutImplicit + 1 := by
+  simp [Format.mantissaBits]; omega
+
+theorem fmt_bounds (hp : f.mantissaBits ≤ 53) (heb : f.exponentBits ≤ 11) :
+    sgnN f .negative ≤ 2 ^ 63 ∧ infN f < 2 ^ 63 ∧
+    2 ^ f.mantissaBitsWithoutImplicit ≤ 2 ^ 52 ∧ 2 ^ f.exponentBits ≤ 2 ^ 11 := by
+  have hP := mantissaBits_eq f
+  have hB : 2 ^ f.mantissaBitsWithoutImplicit ≤ 2 ^ 52 := Nat.pow_le_pow_right (by decide) (by omega)
+  have hE : 2 ^ f.exponentBits ≤ 2 ^ 11 := Nat.pow_le_pow_right (by decide) heb
+  refine ⟨Nat.pow_le_pow_right (by decide) (by omega), ?_, hB, hE⟩
+  calc (2 ^ f.exponentBits - 1) * 2 ^ f.mantissaBitsWithoutImplicit < 2 ^ 11 * 2 ^ 52 :=
+        Nat.mul_lt_mul_of_lt_of_le (by omega) hB (Nat.two_pow_pos _)
+    _ = 2 ^ 63 := by decide
+
 theorem two_le_pow_eb : 4 ≤ 2 ^ f.exponentBits := by
   have := Nat.pow_le_pow_right (by decide : 0 < 2) f.he
   simpa using this
@@ -104,8 +120,7 @@ theorem pack_finite (s : Sign) (m : Nat) (q : Int) (h : 0 < m) (hq : f.minExpone
   have hb := minExp_bias f
   have h4 := two_le_pow_eb f
   have hB := Nat.two_pow_pos f.mantissaBitsWithoutImplicit
-  have hP : f.mantissaBits = f.mantissaBitsWithoutImplicit + 1 := by
-    simp [Format.mantissaBits]; omega
+  have hP := mantissaBits_eq f
   generalize hX : (q - f.minExponent).toNat = X
   have hX' : q + ↑f.exponentBias + ↑f.mantissaBitsWithoutImplicit = X + 1 := by omega
   simp only [UnpackedFloat.pack, hX']
@@ -189,18 +204,6 @@ theorem round_bits_iff (m n : Nat) (odd : Prop) :
       · left; simp; omega
       · right; exact h4
 
-/-- Round-to-nearest-even of `m * 2^e` into format `f`, packed, as a number: the common reference
-of the specification (`round`, `pack`) and of `Float.roundE`. -/
-def rneN (f : Format) (s : Sign) (m : Nat) (e : Int) : Nat :=
-  let q := max ((m.log2 : Int) + 1 + e - f.mantissaBits) f.minExponent
-  let r := if q ≤ e then m * 2 ^ (e - q).toNat else
-    let n := (q - e).toNat
-    if m % 2 ^ n > 2 ^ (n - 1) ∨ (m % 2 ^ n = 2 ^ (n - 1) ∧ m / 2 ^ n % 2 = 1) then m / 2 ^ n + 1
-    else m / 2 ^ n
-  if r = 0 then sgnN f s else
-  let bits := (q - f.minExponent).toNat * 2 ^ f.mantissaBitsWithoutImplicit + r
-  if infN f ≤ bits then sgnN f s + infN f else sgnN f s + bits
-
 /-- The exponent of the last kept bit when `m * 2^e` is rounded to `f` (core's target exponent). -/
 def qN (f : Format) (m : Nat) (e : Int) : Int :=
   max ((m.log2 : Int) + 1 + e - f.mantissaBits) f.minExponent
@@ -217,6 +220,11 @@ def finN (f : Format) (s : Sign) (q : Int) (r : Nat) : Nat :=
   if r = 0 then sgnN f s else
   let bits := (q - f.minExponent).toNat * 2 ^ f.mantissaBitsWithoutImplicit + r
   if infN f ≤ bits then sgnN f s + infN f else sgnN f s + bits
+
+/-- Round-to-nearest-even of `m * 2^e` into format `f`, packed, as a number: the common reference
+of the specification (`round`, `pack`) and of `Float.roundE`. -/
+def rneN (f : Format) (s : Sign) (m : Nat) (e : Int) : Nat :=
+  finN f s (qN f m e) (sigN m e (qN f m e))
 
 theorem rneN_fin (f : Format) (s : Sign) (m : Nat) (e : Int) :
     rneN f s m e = finN f s (qN f m e) (sigN m e (qN f m e)) := rfl
@@ -237,8 +245,7 @@ theorem canonical_of_log2 (f : Format) (M : Nat) (q : Int) (hM : 0 < M)
     (ht : max ((M.log2 : Int) + 1 + q - f.mantissaBits) f.minExponent = q) :
     (2 ^ f.mantissaBitsWithoutImplicit ≤ M ∧ M < 2 ^ (f.mantissaBitsWithoutImplicit + 1)) ∨
       (q = f.minExponent ∧ M < 2 ^ f.mantissaBitsWithoutImplicit) := by
-  have hP : f.mantissaBits = f.mantissaBitsWithoutImplicit + 1 := by
-    simp [Format.mantissaBits]; omega
+  have hP := mantissaBits_eq f
   have hlo := Nat.log2_self_le (Nat.ne_of_gt hM)
   have hhi := @Nat.lt_log2_self M
   by_cases hL : M.log2 = f.mantissaBitsWithoutImplicit
@@ -265,8 +272,7 @@ theorem second_phase (f : Format) (s : Sign) (r : Nat) (q : Int) (hq : f.minExpo
       else if infN f ≤ (q - f.minExponent).toNat * 2 ^ f.mantissaBitsWithoutImplicit + r
         then sgnN f s + infN f
         else sgnN f s + ((q - f.minExponent).toNat * 2 ^ f.mantissaBitsWithoutImplicit + r) := by
-  have hP : f.mantissaBits = f.mantissaBitsWithoutImplicit + 1 := by
-    simp [Format.mantissaBits]; omega
+  have hP := mantissaBits_eq f
   have hB := Nat.two_pow_pos f.mantissaBitsWithoutImplicit
   have hPB : 2 ^ f.mantissaBits = 2 * 2 ^ f.mantissaBitsWithoutImplicit := by
     rw [hP, Nat.pow_succ]; omega
@@ -305,12 +311,13 @@ theorem second_phase (f : Format) (s : Sign) (r : Nat) (q : Int) (hq : f.minExpo
 
 theorem round_pack (f : Format) (s : Sign) (m : Nat) (e : Int) (h : 0 < m) :
     (UnpackedFloat.pack f (round f s m e)).toNat = rneN f s m e := by
-  have hP : f.mantissaBits = f.mantissaBitsWithoutImplicit + 1 := by
-    simp [Format.mantissaBits]; omega
+  have hP := mantissaBits_eq f
   have hlo := Nat.log2_self_le (Nat.ne_of_gt h)
   have hhi := @Nat.lt_log2_self m
-  simp only [round, decreaseExponent, Format.targetExponent, totalExponent, rneN]
+  rw [rneN_fin]
+  simp only [round, decreaseExponent, Format.targetExponent, totalExponent, qN]
   generalize hq : max ((m.log2 : Int) + 1 + e - f.mantissaBits) f.minExponent = q
+  simp only [sigN, finN]
   by_cases hqe : q ≤ e
   · obtain ⟨k, hk⟩ : ∃ k : Nat, (e - q).toNat = k := ⟨_, rfl⟩
     have hek : e - (k : Int) = q := by omega
@@ -362,8 +369,7 @@ theorem roundSig_le (m : UInt64) (e q : Int) (p : Nat) (st : Bool) (hm : m.toNat
           Nat.mul_lt_mul_of_pos_right h1 (Nat.two_pow_pos _)
       _ = 2 ^ (m.toNat.log2 + 1 + k) := (Nat.pow_add _ _ _).symm
       _ ≤ 2 ^ 64 := Nat.pow_le_pow_right (by decide) h2
-  simp only [UInt64.toNat_shiftLeft, Nat.toUInt64_eq, UInt64.toNat_ofNat', Nat.shiftLeft_eq]
-  rw [Nat.mod_eq_of_lt (show k < 2 ^ 64 by omega), Nat.mod_eq_of_lt hk64, Nat.mod_eq_of_lt hlt]
+  exact u64_shl_toNat m k hk64 hlt
 
 /-- The significand `roundSig` computes when it drops bits (`e < q`); with `st` the value is
 strictly between `m` and `m + 1` units, so a tie rounds up. -/
@@ -383,27 +389,14 @@ theorem roundSig_shr (m : UInt64) (e q : Int) (st : Bool) (hm : m.toNat < 2 ^ 63
     simp; omega
   · simp only [ite_eq_right h64]
     have hn64 : n < 2 ^ 64 := by omega
-    have hpow : ∀ j, j < 64 → ((1 : UInt64) <<< (j : Nat).toUInt64).toNat = 2 ^ j := by
-      intro j hj
-      simp only [UInt64.toNat_shiftLeft, Nat.toUInt64_eq, UInt64.toNat_ofNat', Nat.shiftLeft_eq,
-        UInt64.toNat_one]
-      rw [Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega), Nat.mod_eq_of_lt hj, Nat.one_mul,
-        Nat.mod_eq_of_lt (Nat.pow_lt_pow_right (by decide) hj)]
-    have hp1 : (1 : UInt64) ≤ (1 : UInt64) <<< n.toUInt64 := by
-      rw [UInt64.le_iff_toNat_le, hpow n (by omega)]; exact Nat.one_le_two_pow
-    have hN : (1 : UInt64) ≤ n.toUInt64 := by
-      rw [UInt64.le_iff_toNat_le]; simp [Nat.mod_eq_of_lt hn64]; omega
+    have hpow : ∀ j, j < 64 → ((1 : UInt64) <<< (j : Nat).toUInt64).toNat = 2 ^ j := fun j hj => by
+      simpa using u64_shl_toNat 1 j hj (by simpa using Nat.pow_lt_pow_right (by decide) hj)
     have hsub : n.toUInt64 - 1 = (n - 1 : Nat).toUInt64 := by
       apply UInt64.toNat_inj.1
-      rw [UInt64.toNat_sub_of_le _ _ hN]
+      rw [u64_sub_toNat (by simp [Nat.mod_eq_of_lt hn64]; omega)]
       simp [Nat.mod_eq_of_lt hn64, Nat.mod_eq_of_lt (show n - 1 < 2 ^ 64 by omega)]
-    have hrest : (m &&& ((1 : UInt64) <<< n.toUInt64 - 1)).toNat = m.toNat % 2 ^ n := by
-      rw [UInt64.toNat_and, UInt64.toNat_sub_of_le _ _ hp1, hpow n (by omega)]
-      simp
-    have hr0 : (m >>> n.toUInt64).toNat = m.toNat / 2 ^ n := by
-      simp only [UInt64.toNat_shiftRight, Nat.toUInt64_eq, UInt64.toNat_ofNat',
-        Nat.shiftRight_eq_div_pow]
-      rw [Nat.mod_eq_of_lt hn64, Nat.mod_eq_of_lt (show n < 64 by omega)]
+    have hrest := u64_mask_toNat m n (by omega)
+    have hr0 := u64_shr_toNat m n (by omega)
     have hodd : ((m >>> n.toUInt64) &&& 1 == 1) = decide (m.toNat / 2 ^ n % 2 = 1) := by
       have : ((m >>> n.toUInt64) &&& 1).toNat = m.toNat / 2 ^ n % 2 := by
         rw [UInt64.toNat_and, hr0, UInt64.toNat_one, Nat.and_one_is_mod]
@@ -449,25 +442,14 @@ theorem roundG_toNat' (f : Format) (ng : Bool) (m : UInt64) (e : Int) (st : Bool
     (hs : 0 < m.toNat → (roundSig m e (qN f m.toNat e) st).toNat = sigN M E (qN f m.toNat e)) :
     (roundG f.mantissaBits f.minExponent (infN f).toUInt64 (sgnN f .negative).toUInt64 ng m e
       st).toNat = rneN f (if ng then .negative else .positive) M E := by
-  have hP : f.mantissaBits = f.mantissaBitsWithoutImplicit + 1 := by
-    simp [Format.mantissaBits]; omega
-  have hB : 2 ^ f.mantissaBitsWithoutImplicit ≤ 2 ^ 52 :=
-    Nat.pow_le_pow_right (by decide) (by omega)
-  have hE : 2 ^ f.exponentBits ≤ 2 ^ 11 := Nat.pow_le_pow_right (by decide) heb
-  have hS : sgnN f .negative ≤ 2 ^ 63 := by
-    simp only [sgnN]; exact Nat.pow_le_pow_right (by decide) (by omega)
-  have hI : infN f < 2 ^ 63 := by
-    simp only [infN]
-    calc (2 ^ f.exponentBits - 1) * 2 ^ f.mantissaBitsWithoutImplicit < 2 ^ 11 * 2 ^ 52 :=
-          Nat.mul_lt_mul_of_lt_of_le (by omega) hB (Nat.two_pow_pos _)
-      _ = 2 ^ 63 := by decide
+  have hP := mantissaBits_eq f
+  obtain ⟨hS, hI, hB, hE⟩ := fmt_bounds f hp heb
   generalize hs' : (if ng then Sign.negative else Sign.positive) = s
   have hsg : (if ng then (sgnN f .negative).toUInt64 else (0 : UInt64)).toNat = sgnN f s := by
     subst hs'; cases ng <;> simp only [sgnN] at hS ⊢ <;>
       simp [Nat.mod_eq_of_lt (show _ < 2 ^ 64 from Nat.lt_of_le_of_lt hS (by decide))]
   have hsgle : sgnN f s ≤ 2 ^ 63 := by subst hs'; cases ng <;> simp [sgnN] at hS ⊢ <;> omega
-  have hmz : (m == 0) = decide (m.toNat = 0) := by
-    rw [Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_iff, ← UInt64.toNat_inj]; rfl
+  have hmz := u64_eq_zero_iff m
   rw [rneN_fin]
   simp only [roundG, log2_toNat]
   generalize (if ng = true then (sgnN f Sign.negative).toUInt64 else 0) = G at hsg ⊢
@@ -488,8 +470,7 @@ theorem roundG_toNat' (f : Format) (ng : Bool) (m : UInt64) (e : Int) (st : Bool
   rw [← hss] at hRle ⊢
   generalize roundSig m e q st = R at hRle ⊢
   have hqm : f.minExponent ≤ q := by rw [← hq', qN]; omega
-  have hRz : (R == 0) = decide (R.toNat = 0) := by
-    rw [Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_iff, ← UInt64.toNat_inj]; rfl
+  have hRz := u64_eq_zero_iff R
   have hInf : (infN f).toUInt64.toNat = infN f := by
     simp [Nat.mod_eq_of_lt (show infN f < 2 ^ 64 by omega)]
   have hadd : ∀ x : UInt64, x.toNat ≤ infN f → (G + x).toNat = sgnN f s + x.toNat := by
@@ -512,14 +493,11 @@ theorem roundG_toNat' (f : Format) (ng : Bool) (m : UInt64) (e : Int) (st : Bool
       omega
     have hbits : (X.toUInt64 <<< (f.mantissaBits - 1).toUInt64 + R).toNat =
         X * 2 ^ f.mantissaBitsWithoutImplicit + R.toNat := by
+      have hXto : X.toUInt64.toNat = X := by simp [Nat.mod_eq_of_lt (show X < 2 ^ 64 by omega)]
       have hsh : (X.toUInt64 <<< (f.mantissaBits - 1).toUInt64).toNat =
           X * 2 ^ f.mantissaBitsWithoutImplicit := by
-        simp only [UInt64.toNat_shiftLeft, Nat.toUInt64_eq, UInt64.toNat_ofNat', Nat.shiftLeft_eq]
-        rw [Nat.mod_eq_of_lt (show X < 2 ^ 64 by omega),
-          Nat.mod_eq_of_lt (show f.mantissaBits - 1 < 2 ^ 64 by omega),
-          Nat.mod_eq_of_lt (show f.mantissaBits - 1 < 64 by omega),
-          show f.mantissaBits - 1 = f.mantissaBitsWithoutImplicit by omega,
-          Nat.mod_eq_of_lt (by omega)]
+        rw [u64_shl_toNat X.toUInt64 (f.mantissaBits - 1) (by omega) (by rw [hXto, show f.mantissaBits - 1 = f.mantissaBitsWithoutImplicit by omega]; omega),
+          hXto, show f.mantissaBits - 1 = f.mantissaBitsWithoutImplicit by omega]
       rw [UInt64.toNat_add, hsh, Nat.mod_eq_of_lt hXlt]
     have hge : (X.toUInt64 <<< (f.mantissaBits - 1).toUInt64 + R ≥ (infN f).toUInt64) ↔
         infN f ≤ X * 2 ^ f.mantissaBitsWithoutImplicit + R.toNat := by
@@ -609,38 +587,29 @@ theorem unpack_decode (hx : x < 2 ^ f.numBits) :
   have hE : fE f x < 2 ^ f.exponentBits := Nat.mod_lt _ (Nat.two_pow_pos _)
   have hM : fM f x < 2 ^ f.mantissaBitsWithoutImplicit := Nat.mod_lt _ (Nat.two_pow_pos _)
   have hX : x % 2 ^ f.numBits = x := Nat.mod_eq_of_lt hx
-  have eqE : ∀ v : BitVec f.exponentBits, v = BitVec.ofNat _ v.toNat := fun v => by simp
   have hneg : (-1#f.exponentBits).toNat = 2 ^ f.exponentBits - 1 := by
     rw [BitVec.neg_one_eq_allOnes, BitVec.toNat_allOnes]
   simp only [UnpackedFloat.unpack, unpackMantissa, unpackExponent, unpackSign, decode]
-  have e1 : ∀ (v : BitVec f.exponentBits) (n : Nat), v.toNat = n → (v = BitVec.ofNat _ n ↔ True) :=
-    fun v n h => by simp [← h]
   have tE : (BitVec.extractLsb' f.mantissaBitsWithoutImplicit f.exponentBits
-      (BitVec.ofNat f.numBits x)).toNat = fE f x := by
-    simp [BitVec.extractLsb'_toNat, hX, fE]
+      (BitVec.ofNat f.numBits x)).toNat = fE f x := by simp [BitVec.extractLsb'_toNat, hX, fE]
   have tM : (BitVec.extractLsb' 0 f.mantissaBitsWithoutImplicit (BitVec.ofNat f.numBits x)).toNat =
-      fM f x := by
-    simp [BitVec.extractLsb'_toNat, hX]
+      fM f x := by simp [BitVec.extractLsb'_toNat, hX]
   have tS : (Sign.ofBitVec (BitVec.extractLsb' (f.mantissaBitsWithoutImplicit + f.exponentBits) 1
       (BitVec.ofNat f.numBits x))) = fS f x := by
     simp only [Sign.ofBitVec, fS]
-    have : (BitVec.extractLsb' (f.mantissaBitsWithoutImplicit + f.exponentBits) 1
+    have hs : (BitVec.extractLsb' (f.mantissaBitsWithoutImplicit + f.exponentBits) 1
         (BitVec.ofNat f.numBits x)).toNat =
-          x >>> (f.mantissaBitsWithoutImplicit + f.exponentBits) % 2 ^ 1 := by
+          x >>> (f.mantissaBitsWithoutImplicit + f.exponentBits) % 2 := by
       simp [BitVec.extractLsb'_toNat, hX]
-    have h2 := Nat.mod_lt (x >>> (f.mantissaBitsWithoutImplicit + f.exponentBits))
-      (show 0 < 2 ^ 1 by decide)
-    by_cases h : x >>> (f.mantissaBitsWithoutImplicit + f.exponentBits) % 2 ^ 1 = 1
-    · rw [ite_eq_left h, ite_eq_right]; intro h'; rw [h', h] at this; simp at this
-    · rw [ite_eq_right h, ite_eq_left]; apply BitVec.eq_of_toNat_eq; rw [this]
-      simp at h h2 ⊢; omega
+    rcases Nat.mod_two_eq_zero_or_one (x >>> (f.mantissaBitsWithoutImplicit + f.exponentBits)) with h | h
+    · rw [ite_eq_left (BitVec.eq_of_toNat_eq (by simp [hs, h])), ite_eq_right (by simp [Nat.pow_one, h])]
+    · rw [ite_eq_right (fun h' => by rw [h', h] at hs; simp at hs), ite_eq_left (by simp [Nat.pow_one, h])]
   rw [tS]
   have iE : ∀ n, (BitVec.extractLsb' f.mantissaBitsWithoutImplicit f.exponentBits
-      (BitVec.ofNat f.numBits x) = BitVec.ofNat _ n) ↔ fE f x = n % 2 ^ f.exponentBits := by
-    intro n; rw [← BitVec.toNat_inj, tE]; simp
+      (BitVec.ofNat f.numBits x) = BitVec.ofNat _ n) ↔ fE f x = n % 2 ^ f.exponentBits :=
+    fun n => by rw [← BitVec.toNat_inj, tE]; simp
   have iM : (BitVec.extractLsb' 0 f.mantissaBitsWithoutImplicit (BitVec.ofNat f.numBits x) = 0#_) ↔
-      fM f x = 0 := by
-    rw [← BitVec.toNat_inj, tM]; simp
+      fM f x = 0 := by rw [← BitVec.toNat_inj, tM]; simp
   rw [show (-1#f.exponentBits) = BitVec.ofNat _ (2 ^ f.exponentBits - 1) by
       apply BitVec.eq_of_toNat_eq; rw [hneg]; simp,
     show (0#f.exponentBits) = BitVec.ofNat _ 0 from rfl]
@@ -652,15 +621,10 @@ theorem unpack_decode (hx : x < 2 ^ f.numBits) :
   by_cases h2 : fE f x = 0
   · rw [dite_eq_left h2, ite_eq_left h2]
     by_cases hm : fM f x = 0
-    · have := iM.2 hm
-      simp only [this, hm, dite_true]
-    · have := mt iM.1 hm
-      simp only [this, hm, dite_false, tM, tE, h2]
-      congr 1; omega
-  · rw [dite_eq_right h2, ite_eq_right h2]
-    congr 1
-    · rw [BitVec.toNat_append, tM, ← Nat.shiftLeft_add_eq_or_of_lt hM]
-      simp [Nat.shiftLeft_eq]
+    · simp only [iM.2 hm, hm, dite_true]
+    · simp only [mt iM.1 hm, hm, dite_false, tM, tE, h2]; congr 1; omega
+  · rw [dite_eq_right h2, ite_eq_right h2]; congr 1
+    · rw [BitVec.toNat_append, tM, ← Nat.shiftLeft_add_eq_or_of_lt hM]; simp [Nat.shiftLeft_eq]
     · rw [tE]; omega
 
 end decode
@@ -711,6 +675,13 @@ theorem field_cmp (E M B T : Nat) (hE : E < T) (hM : M < B) :
     rw [Nat.succ_mul] at h1
     omega
 
+omit hb in
+theorem pInfz : ((b &&& infBits k) == 0) = decide (fE (fmt k) b.toNat = 0) := by
+  obtain ⟨-, hI, -, -⟩ := fields hk b
+  have hB := Nat.two_pow_pos (fmt k).mantissaBitsWithoutImplicit
+  rw [u64_eq_zero_iff, hI]; apply Bool.eq_iff_iff.2
+  simp only [decide_eq_true_eq, Nat.mul_eq_zero]; omega
+
 /-- Every bit pattern is NaN, an infinity, a zero or a canonical finite value, and the executable
 predicates and fields say which, as `FloatSpec.unpack` does. -/
 theorem classify :
@@ -724,6 +695,7 @@ theorem classify :
       isInf k b = false ∧ isZero k b = false ∧ (mant k b).toNat = m ∧ expo k b = e ∧
       Canon (fmt k) m e ∧ e + 3 ≤ (fmt k).minExponent + 2 ^ (fmt k).exponentBits) := by
   obtain ⟨hF, hI, hA, -⟩ := fields hk b
+  have hInfz := pInfz hk b
   have hx : b.toNat < 2 ^ (fmt k).numBits := by rw [← hk.bits]; exact hb
   rw [FloatSpec.unpack, unpack_decode _ _ hx]
   generalize hf : fmt k = f at *
@@ -740,22 +712,18 @@ theorem classify :
     rw [Bool.eq_iff_iff, decide_eq_true_iff, ← c2, AIRLean.Sem.Float.isInf, beq_iff_eq,
       ← UInt64.toNat_inj, hA, hInf]
   have pZero : isZero k b = decide (fE f b.toNat = 0 ∧ fM f b.toNat = 0) := by
-    rw [Bool.eq_iff_iff, decide_eq_true_iff, AIRLean.Sem.Float.isZero, beq_iff_eq,
-      ← UInt64.toNat_inj, hA]
-    simp only [UInt64.toNat_zero, Nat.add_eq_zero_iff, Nat.mul_eq_zero]; omega
-  have pInfz : ((b &&& infBits k) == 0) = decide (fE f b.toNat = 0) := by
-    rw [Bool.eq_iff_iff, decide_eq_true_iff, beq_iff_eq, ← UInt64.toNat_inj, hI]
-    simp only [UInt64.toNat_zero, Nat.mul_eq_zero]; omega
+    rw [AIRLean.Sem.Float.isZero, u64_eq_zero_iff, hA]; apply Bool.eq_iff_iff.2
+    simp only [decide_eq_true_eq, Nat.add_eq_zero_iff, Nat.mul_eq_zero]; omega
   have hFr : (fracMask k).toNat = 2 ^ f.mantissaBitsWithoutImplicit - 1 := by
     rw [hk.frac, hf, Nat.shiftLeft_zero]
   have hsmall := hk.small
   rw [hf] at hsmall
   have hB52 : 2 ^ f.mantissaBitsWithoutImplicit ≤ 2 ^ 52 :=
-    Nat.pow_le_pow_right (by decide) (by simp [Format.mantissaBits] at hsmall; omega)
+    Nat.pow_le_pow_right (by decide) (by have := mantissaBits_eq f; omega)
   have pMant : (mant k b).toNat =
       if fE f b.toNat = 0 then fM f b.toNat
       else 2 ^ f.mantissaBitsWithoutImplicit + fM f b.toNat := by
-    simp only [mant, pInfz]
+    simp only [mant, hInfz]
     by_cases h0 : fE f b.toNat = 0
     · simp [h0, hF]
     · simp only [h0, decide_false, Bool.false_eq_true, ite_false]
@@ -767,15 +735,8 @@ theorem classify :
     have hp : (prec k - 1) = f.mantissaBitsWithoutImplicit := by
       rw [hk.prec, hf]; simp [Format.mantissaBits]
     have : ((b &&& infBits k) >>> (prec k - 1).toUInt64).toNat = fE f b.toNat := by
-      rw [UInt64.toNat_shiftRight, hI, hp]
-      simp only [Nat.toUInt64_eq, UInt64.toNat_ofNat', Nat.shiftRight_eq_div_pow]
-      rw [Nat.mod_eq_of_lt (show f.mantissaBitsWithoutImplicit < 2 ^ 64 by
-          have := Nat.lt_two_pow_self (n := f.mantissaBitsWithoutImplicit)
-          have : f.mantissaBitsWithoutImplicit < 64 := by
-            simp [Format.mantissaBits] at hsmall; omega
-          omega),
-        Nat.mod_eq_of_lt (show f.mantissaBitsWithoutImplicit < 64 by
-          simp [Format.mantissaBits] at hsmall; omega), Nat.mul_div_cancel _ hB]
+      have hlt64 : f.mantissaBitsWithoutImplicit < 64 := by have := mantissaBits_eq f; omega
+      rw [hp, u64_shr_toNat _ _ hlt64, hI, Nat.mul_div_cancel _ hB]
     simp only [expo, this, hk.emin, hf]
     by_cases h0 : fE f b.toNat = 0 <;> simp [h0]
   have hcast : ((2 ^ f.exponentBits : Nat) : Int) = (2 : Int) ^ f.exponentBits := by
@@ -828,19 +789,9 @@ variable {k : FKind} (hk : Fits k)
 include hk
 
 theorem bounds : sgnN (fmt k) .negative ≤ 2 ^ 63 ∧ infN (fmt k) < 2 ^ 63 ∧
-    (fmt k).mantissaBits ≤ 53 ∧ (fmt k).exponentBits ≤ 11 := by
-  have ⟨hp, heb⟩ := hk.small
-  have hB : 2 ^ (fmt k).mantissaBitsWithoutImplicit ≤ 2 ^ 52 :=
-    Nat.pow_le_pow_right (by decide) (by simp [Format.mantissaBits] at hp; omega)
-  have hE : 2 ^ (fmt k).exponentBits ≤ 2 ^ 11 := Nat.pow_le_pow_right (by decide) heb
-  refine ⟨?_, ?_, hp, heb⟩
-  · simp only [sgnN]
-    exact Nat.pow_le_pow_right (by decide) (by simp [Format.mantissaBits] at hp; omega)
-  · simp only [infN]
-    calc (2 ^ (fmt k).exponentBits - 1) * 2 ^ (fmt k).mantissaBitsWithoutImplicit
-          < 2 ^ 11 * 2 ^ 52 :=
-          Nat.mul_lt_mul_of_lt_of_le (by omega) hB (Nat.two_pow_pos _)
-      _ = 2 ^ 63 := by decide
+    (fmt k).mantissaBits ≤ 53 ∧ (fmt k).exponentBits ≤ 11 :=
+  let ⟨hS, hI, _, _⟩ := fmt_bounds (fmt k) hk.small.1 hk.small.2
+  ⟨hS, hI, hk.small.1, hk.small.2⟩
 
 theorem sgn_toNat (s : Sign) : sgnN (fmt k) s < 2 ^ 64 := by
   have := (bounds hk).1; cases s <;> simp [sgnN] at this ⊢ <;> omega
@@ -874,19 +825,24 @@ theorem roundE_pack (s : Sign) (m : UInt64) (e : Int) (hm : m.toNat < 2 ^ 63) :
   · rename_i h0
     simp only [UnpackedFloat.pack]
     rw [packedZero_toNat]
-    simp only [rneN, h0, Nat.zero_mod, Nat.zero_div, Nat.zero_mul]
+    simp only [rneN, qN, sigN, finN, h0, Nat.zero_mod, Nat.zero_div, Nat.zero_mul]
     simp
   · rw [round_pack _ _ _ _ (by omega)]
 
 end ops
 
+theorem canon_lt_prec {f : Format} {m : Nat} {e : Int} (h : Canon f m e) : m < 2 ^ f.mantissaBits := by
+  rw [mantissaBits_eq f]
+  rcases h.2 with ⟨-, h⟩ | ⟨-, h⟩
+  · exact h
+  · exact Nat.lt_of_lt_of_le h (Nat.pow_le_pow_right (by decide) (by omega))
+
+theorem canon_lt_of_le {f : Format} {m n : Nat} {e : Int} (hp : f.mantissaBits ≤ n) (h : Canon f m e) :
+    m < 2 ^ n :=
+  Nat.lt_of_lt_of_le (canon_lt_prec h) (Nat.pow_le_pow_right (by decide) hp)
+
 theorem canon_lt {f : Format} {m : Nat} {e : Int} (hp : f.mantissaBits ≤ 53) (h : Canon f m e) :
-    m < 2 ^ 53 := by
-  have : f.mantissaBitsWithoutImplicit + 1 ≤ 53 := by simp [Format.mantissaBits] at hp; omega
-  have h1 := Nat.pow_le_pow_right (show 0 < 2 by decide) this
-  have h2 := Nat.pow_le_pow_right (show 0 < 2 by decide)
-    (show f.mantissaBitsWithoutImplicit ≤ 53 by omega)
-  rcases h.2 with ⟨-, h⟩ | ⟨-, h⟩ <;> omega
+    m < 2 ^ 53 := canon_lt_of_le hp h
 
 /-- Conversion between formats (`fpext`, `fptrunc`) is the specification's: every bit pattern of
 every source and target format with `Fits` (binary16, bfloat16, binary32, binary64). -/
@@ -921,8 +877,7 @@ theorem rwa_eq_round (f : Format) (s : Sign) (m : Nat) (e : Int)
 theorem canon_mul {f : Format} {m₁ m₂ : Nat} {e₁ e₂ : Int} (h₁ : 0 < m₁) (h₂ : 0 < m₂)
     (c₁ : Canon f m₁ e₁) (c₂ : Canon f m₂ e₂) :
     e₁ + e₂ ≤ max (((m₁ * m₂).log2 : Int) + 1 + (e₁ + e₂) - f.mantissaBits) f.minExponent := by
-  have hP : f.mantissaBits = f.mantissaBitsWithoutImplicit + 1 := by
-    simp [Format.mantissaBits]; omega
+  have hP := mantissaBits_eq f
   have hmin : f.minExponent ≤ 0 := by
     have := two_le_pow_eb f
     have h1 : 2 ≤ 2 ^ (f.exponentBits - 1) := by
@@ -946,12 +901,7 @@ theorem canon_mul {f : Format} {m₁ m₂ : Nat} {e₁ e₂ : Int} (h₁ : 0 < m
     omega
 
 theorem canon_lt24 {f : Format} {m : Nat} {e : Int} (hp : f.mantissaBits ≤ 24) (h : Canon f m e) :
-    m < 2 ^ 24 := by
-  have : f.mantissaBitsWithoutImplicit + 1 ≤ 24 := by simp [Format.mantissaBits] at hp; omega
-  have h1 := Nat.pow_le_pow_right (show 0 < 2 by decide) this
-  have h2 := Nat.pow_le_pow_right (show 0 < 2 by decide)
-    (show f.mantissaBitsWithoutImplicit ≤ 24 by omega)
-  rcases h.2 with ⟨-, h⟩ | ⟨-, h⟩ <;> omega
+    m < 2 ^ 24 := canon_lt_of_le hp h
 
 theorem mul_toNat (x y : UInt64) (hx : x.toNat < 2 ^ 24) (hy : y.toNat < 2 ^ 24) :
     (x * y).toNat = x.toNat * y.toNat := by
@@ -1062,10 +1012,7 @@ theorem add_exact {k : FKind} (hk : Fits k) (sA sB : Bool) (A B : UInt64) (eB : 
      else roundE k false 0 0 false) =
     FloatSpec.pack k (normalize (fmt k) ((sOf sA).apply ((A.toNat * 2 ^ d : Nat) : Int) +
       (sOf sB).apply (B.toNat : Int)) eB .positive) := by
-  have hXn : (A <<< d.toUInt64).toNat = A.toNat * 2 ^ d := by
-    simp only [UInt64.toNat_shiftLeft, Nat.toUInt64_eq, UInt64.toNat_ofNat', Nat.shiftLeft_eq]
-    rw [Nat.mod_eq_of_lt (show d < 2 ^ 64 by omega), Nat.mod_eq_of_lt (show d < 64 by omega),
-      Nat.mod_eq_of_lt (by omega)]
+  have hXn : (A <<< d.toUInt64).toNat = A.toNat * 2 ^ d := u64_shl_toNat A d hd (by omega)
   have hXp : 0 < A.toNat * 2 ^ d := Nat.mul_pos hA (Nat.two_pow_pos _)
   simp only
   generalize A <<< d.toUInt64 = X at hXn
@@ -1155,8 +1102,7 @@ theorem inf_self {k : FKind} (hk : Fits k) (a : UInt64) (ha : a.toNat < 2 ^ k.bi
 theorem round_canon (f : Format) (s : Sign) (m : Nat) (e : Int) (h : 0 < m) (hc : Canon f m e) :
     round f s m e = .finite s m e h := by
   have ht : max ((m.log2 : Int) + 1 + e - f.mantissaBits) f.minExponent = e := by
-    have hP : f.mantissaBits = f.mantissaBitsWithoutImplicit + 1 := by
-      simp [Format.mantissaBits]; omega
+    have hP := mantissaBits_eq f
     rcases hc with ⟨he, ⟨hlo, hhi⟩ | ⟨rfl, hhi⟩⟩
     · have : m.log2 = f.mantissaBitsWithoutImplicit := (Nat.log2_eq_iff (by omega)).2 ⟨hlo, hhi⟩
       omega
@@ -1176,56 +1122,50 @@ theorem addFin_fin {k : FKind} (hk : Fits k)
     addFin (roundE k) sa ma e₁ sb mb e₂ =
       FloatSpec.pack k (UnpackedFloat.add (fmt k) (.finite (sOf sa) m₁ e₁ h₁)
         (.finite (sOf sb) m₂ e₂ h₂)) := by
-  have hP : (fmt k).mantissaBits = (fmt k).mantissaBitsWithoutImplicit + 1 := by
-    simp [Format.mantissaBits]; omega
+  have hP := mantissaBits_eq (fmt k)
   have hcast : (((2 : Nat) ^ (fmt k).exponentBits : Nat) : Int) =
-      (2 : Int) ^ (fmt k).exponentBits := by
-    simp [Int.natCast_pow]
-  have lt₁ : m₁ < 2 ^ (fmt k).mantissaBits := by
-    rw [hP]; rcases c₁.2 with ⟨-, h⟩ | ⟨-, h⟩
-    · exact h
-    · exact Nat.lt_of_lt_of_le h (Nat.pow_le_pow_right (by decide) (by omega))
-  have lt₂ : m₂ < 2 ^ (fmt k).mantissaBits := by
-    rw [hP]; rcases c₂.2 with ⟨-, h⟩ | ⟨-, h⟩
-    · exact h
-    · exact Nat.lt_of_lt_of_le h (Nat.pow_le_pow_right (by decide) (by omega))
-  have l₁ := (Nat.log2_lt (show m₁ ≠ 0 by omega)).2 lt₁
-  have l₂ := (Nat.log2_lt (show m₂ ≠ 0 by omega)).2 lt₂
-  have hz₁ : (ma == 0) = false := by simp [← UInt64.toNat_inj, hm₁]; omega
-  have hz₂ : (mb == 0) = false := by simp [← UInt64.toNat_inj, hm₂]; omega
-  have hd₁ := c₁.1
-  have hd₂ := c₂.1
-  -- the sum fits: `m * 2^d + m' < 2^62`
+      (2 : Int) ^ (fmt k).exponentBits := by simp [Int.natCast_pow]
+  have lt₁ : m₁ < 2 ^ (fmt k).mantissaBits := canon_lt_prec c₁
+  have lt₂ : m₂ < 2 ^ (fmt k).mantissaBits := canon_lt_prec c₂
+  have hz₁ : (ma == 0) = false := by rw [u64_eq_zero_iff, hm₁]; simp; omega
+  have hz₂ : (mb == 0) = false := by rw [u64_eq_zero_iff, hm₂]; simp; omega
   have fit : ∀ (m m' : Nat) (d : Nat), m < 2 ^ (fmt k).mantissaBits →
-      m' < 2 ^ (fmt k).mantissaBits →
-      (fmt k).mantissaBits + d ≤ 61 → m * 2 ^ d + m' < 2 ^ 62 := by
+      m' < 2 ^ (fmt k).mantissaBits → (fmt k).mantissaBits + d ≤ 61 → m * 2 ^ d + m' < 2 ^ 62 := by
     intro m m' d hm hm' hd
     have : m * 2 ^ d < 2 ^ 61 := Nat.lt_of_lt_of_le
       (Nat.mul_lt_mul_of_pos_right hm (Nat.two_pow_pos d))
       (by rw [← Nat.pow_add]; exact Nat.pow_le_pow_right (by decide) hd)
     have : m' < 2 ^ 61 := Nat.lt_of_lt_of_le hm' (Nat.pow_le_pow_right (by decide) (by omega))
     omega
+  have go : ∀ (sA sB : Bool) (uA uB : UInt64) (a b : Nat) (eA eB : Int) (els : UInt64),
+      0 < a → 0 < b → uA.toNat = a → uB.toNat = b →
+      a < 2 ^ (fmt k).mantissaBits → b < 2 ^ (fmt k).mantissaBits →
+      (fmt k).minExponent ≤ eB → eA + 3 ≤ (fmt k).minExponent + 2 ^ (fmt k).exponentBits → eB ≤ eA →
+      (let d := (eA - eB).toNat
+       if (uA.log2.toNat + 1) + d ≤ 62 then
+         let X := uA <<< d.toUInt64
+         if sA == sB then roundE k sA (X + uB) eB false
+         else if X > uB then roundE k sA (X - uB) eB false
+         else if uB > X then roundE k sB (uB - X) eB false
+         else roundE k false 0 0 false
+       else els) =
+      FloatSpec.pack k (normalize (fmt k) ((sOf sA).apply ((a * 2 ^ (eA - eB).toNat : Nat) : Int) +
+        (sOf sB).apply (b : Int)) eB .positive) := by
+    intro sA sB uA uB a b eA eB els ha0 hb0 hua hub lta ltb heB huA hle
+    have la := (Nat.log2_lt (show a ≠ 0 by omega)).2 lta
+    dsimp only; rw [ite_eq_left (by rw [log2_toNat, hua]; omega)]
+    have := add_exact hk sA sB uA uB eB (eA - eB).toNat
+      (by rw [hua, hub]; exact fit _ _ _ lta ltb (by omega)) (by omega) (by omega) (by omega)
+    rw [hua, hub] at this; exact this
   simp only [addFin, hz₁, hz₂, Bool.false_eq_true, ite_false, UnpackedFloat.add, decreaseExponent]
   by_cases sw : e₁ < e₂
-  · simp only [sw, ite_true]
-    have hd : (e₂ - e₁).toNat + (fmt k).mantissaBits ≤ 61 := by omega
-    rw [ite_eq_left (by rw [log2_toNat, hm₂]; omega), Int.min_eq_left (Int.le_of_lt sw),
-      Int.sub_self, Int.toNat_zero,
-      Nat.shiftLeft_zero, Nat.shiftLeft_eq, Int.add_comm]
-    have := add_exact hk sb sa mb ma e₁ (e₂ - e₁).toNat
-      (by rw [hm₁, hm₂]; exact fit _ _ _ lt₂ lt₁ (by omega))
-      (by omega) (by omega) (by omega)
-    rw [hm₁, hm₂] at this
-    exact this
-  · simp only [sw, ite_false]
-    rw [ite_eq_left (by rw [log2_toNat, hm₁]; omega), Int.min_eq_right (by omega),
-      Int.sub_self, Int.toNat_zero,
-      Nat.shiftLeft_zero, Nat.shiftLeft_eq]
-    have := add_exact hk sa sb ma mb e₂ (e₁ - e₂).toNat
-      (by rw [hm₁, hm₂]; exact fit _ _ _ lt₁ lt₂ (by omega))
-      (by omega) (by omega) (by omega)
-    rw [hm₁, hm₂] at this
-    exact this
+  · simp only [sw, ite_true, Int.min_eq_left (Int.le_of_lt sw), Int.sub_self, Int.toNat_zero,
+      Nat.shiftLeft_eq, Nat.pow_zero, Nat.mul_one]
+    rw [Int.add_comm]
+    exact go sb sa mb ma m₂ m₁ e₂ e₁ _ h₂ h₁ hm₂ hm₁ lt₂ lt₁ c₁.1 u₂ (by omega)
+  · simp only [sw, ite_false, Int.min_eq_right (by omega : e₂ ≤ e₁), Int.sub_self, Int.toNat_zero,
+      Nat.shiftLeft_eq, Nat.pow_zero, Nat.mul_one]
+    exact go sa sb ma mb m₁ m₂ e₁ e₂ _ h₁ h₂ hm₁ hm₂ lt₁ lt₂ c₂.1 u₁ (by omega)
 
 /-- Addition in binary16 is the specification's, on every pair of bit patterns. (The exponent
 range of bfloat16 and binary32 takes `addFin` off its exact path: `FloatProofAdd.add_eq`.) -/

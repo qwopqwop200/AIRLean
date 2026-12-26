@@ -485,32 +485,6 @@ def DescCovered {σ : Type} (env : Env σ) (mf : MFn) (regs : Array Val) (sh : A
     | none => ∀ id j, ByteTainted ms' id j
     | some _ => RootsCovered env regs sh d.roots ms'
 
-theorem taintMono_preserves_descCovered {σ : Type} (env : Env σ) (mf : MFn) (regs : Array Val)
-    (sh : Array Shd) (scratch : Array Nat → Option (Array Val)) {d : Desc} {a b : MemShs}
-    (hm : TaintMono a b) (hc : DescCovered env mf regs sh scratch d a) :
-    DescCovered env mf regs sh scratch d b := by
-  unfold DescCovered at hc ⊢
-  cases hde : descExact env mf regs sh scratch d with
-  | some p =>
-    rcases p with ⟨q, n⟩
-    rw [hde] at hc
-    dsimp only at hc ⊢
-    by_cases h0 : (q.alloc == 0) = true
-    · simp only [h0, ↓reduceIte] at hc ⊢
-      exact taintMono_preserves_rootsCovered env regs sh hm hc
-    · simp only [h0, Bool.false_eq_true, ↓reduceIte] at hc ⊢
-      intro j h1 h2; exact taintMono_preserves_byteTainted hm (hc j h1 h2)
-  | none =>
-    rw [hde] at hc
-    dsimp only at hc ⊢
-    cases hptr : d.ptr with
-    | none =>
-      rw [hptr] at hc
-      intro id j; exact taintMono_preserves_byteTainted hm (hc id j)
-    | some _ =>
-      rw [hptr] at hc
-      exact taintMono_preserves_rootsCovered env regs sh hm hc
-
 private theorem descCovered_of_all {σ : Type} (env : Env σ) (mf : MFn) (regs : Array Val)
     (sh : Array Shd) (scratch : Array Nat → Option (Array Val)) (d : Desc) {ms' : MemShs}
     (hall : ∀ id j, ByteTainted ms' id j) : DescCovered env mf regs sh scratch d ms' := by
@@ -924,27 +898,6 @@ theorem mstep_findings_prefix {σ : Type} (env : Env σ) (ops : Ops σ) (p : Pro
   · split
     · exact mfast_findings_prefix ..
     · split <;> exact mslow_findings_prefix ..
-
-/-- Splitting a fuel budget for `mrun`: running `n + k` monitored steps equals running `n`, then
-`k` more if no stop event occurred. -/
-theorem mrun_add {σ : Type} (env : Env σ) (ops : Ops σ) (p : Prog) (mp : MProg)
-    (n k : Nat) (t : Thread) (m : σ) (ts : TSh) (ms : MemShs) (out : Array Finding) :
-    mrun env ops p mp (n + k) t m ts ms out =
-      let r := mrun env ops p mp n t m ts ms out
-      match r.o with
-      | .next t' m' _ => mrun env ops p mp k t' m' r.ts r.ms r.out
-      | .stop .. => r := by
-  induction n generalizing t m ts ms out with
-  | zero => simp [mrun]
-  | succ n ih =>
-    rw [Nat.succ_add]
-    simp only [mrun]
-    cases ho : (mstep env ops p mp t m ts ms out).o with
-    | next t' m' u =>
-      cases u
-      exact ih t' m' _ _ _
-    | stop ev t' m' u =>
-      simp [ho]
 
 /-- **Multi-step inductive simulation of `mstep` against `Eval.run`.** Running `mrun` for `fuel`
 steps produces the exact same evaluator outcome as `Eval.run` with the unit hook (and thus the

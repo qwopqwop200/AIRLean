@@ -59,9 +59,6 @@ theorem Spec.ret {α : Type} {a : α} {st : LS} {P : Regs → Prop} {Q : α → 
 /-- `P` is kept by every run that only writes registers from `n` on. -/
 def Stable (n : Nat) (P : Regs → Prop) : Prop := ∀ s s', P s → Frame n s s' → P s'
 
-theorem Stable.mono {n m : Nat} {P : Regs → Prop} (h : Stable n P) (hm : n ≤ m) : Stable m P :=
-  fun s s' hp hf => h s s' hp ⟨hf.1, fun i hi => hf.2 i (by omega)⟩
-
 theorem Stable.and {n : Nat} {P P' : Regs → Prop} (h : Stable n P) (h' : Stable n P') :
     Stable n fun s => P s ∧ P' s :=
   fun s s' hp hf => ⟨h s s' hp.1 hf, h' s s' hp.2 hf⟩
@@ -78,15 +75,6 @@ theorem Spec.frame {α : Type} {m : LM α} {st : LS} {P F : Regs → Prop} {Q : 
     Spec m st (fun s => P s ∧ F s) fun o s => Q o s ∧ F s :=
   h.imp (fun _ hp => hp.1) fun _ s s' hp hf hq => ⟨hq, hF s s' hp.2 hf⟩
 
-/-- A step that keeps the current block and the register count does nothing to registers. -/
-theorem Spec.of_eq {α : Type} {m : LM α} {st : LS} {P : Regs → Prop} {Q : α → Regs → Prop}
-    (h : ∀ o st', m.run st = .ok (o, st') → st'.cur = st.cur ∧ st'.blocks = st.blocks ∧
-      st'.nregs = st.nregs ∧ ∀ s, P s → Q o s) : Spec m st P Q := by
-  intro o st' hr
-  obtain ⟨hc, hb, hn, hq⟩ := h o st' hr
-  refine ⟨[], ⟨hc, by rw [hb], by omega, by simp [blockIns, hb]⟩, fun s _ hp =>
-    ⟨s, .nil, Frame.refl _ _, hq s hp⟩⟩
-
 /-- Every operand a step returns is below the registers allocated after it. -/
 def Below {α : Type} (m : LM α) (st : LS) (B : α → Nat → Prop) : Prop :=
   ∀ o st', m.run st = .ok (o, st') → B o st'.nregs
@@ -97,13 +85,6 @@ def Below {α : Type} (m : LM α) (st : LS) (B : α → Nat → Prop) : Prop :=
 is below `2^40` in magnitude (the realism range of `srcRange`). -/
 def DataFits (w : Nat) (v : BitVec w) : Prop :=
   w ≤ 40 ∨ (-2 ^ 40 ≤ v.toInt ∧ v.toInt ≤ 2 ^ 40 - 1)
-
-theorem dataFits_zero (w : Nat) : DataFits w 0 := by
-  right; simp
-
-theorem pow_le_2_39 {w : Nat} (h : w ≤ 40) : (2 : Int) ^ (w - 1) ≤ 2 ^ 39 := by
-  have : 2 ^ (w - 1) ≤ 2 ^ 39 := Nat.pow_le_pow_right (by decide) (by omega)
-  exact_mod_cast this
 
 /-- A value of `srcRange w true false` represents `v`. -/
 theorem srcRange_rep {w : Nat} {v : BitVec w} (hv : DataFits w v) :
@@ -133,12 +114,6 @@ theorem dataVal_spec {w : Nat} {v : BitVec w} {st : LS} (hcur : st.cur < st.bloc
      Frame.put s _ (Nat.le_refl _), ?_⟩
   show canonU w ((Opnd.r st.nregs).ir (s.put st.nregs (x, x))) = _
   rw [ir_new hd]; exact hx
-
-theorem dataVal_below {w : Nat} {st : LS} : Below (dataVal w) st fun o n => o.Below n := by
-  intro o st' h
-  simp_lm at h
-  obtain ⟨rfl, rfl⟩ := h
-  simp [Opnd.Below]
 
 /-! ### Operands -/
 

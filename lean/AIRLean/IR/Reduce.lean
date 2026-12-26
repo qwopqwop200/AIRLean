@@ -1,5 +1,6 @@
 import AIRLean.IR.ReduceDefs
 import AIRLean.IR.WF
+import AIRLean.IR.ProofUtil
 
 /-!
 # Lean-Verified AIR Backward-Slice & CFG Delta-Debugger (`IR/Reduce.lean`)
@@ -28,157 +29,81 @@ namespace AIRLean.IR.Reduce
 
 open AIRLean.IR
 open AIRLean.IR.WF
-
-private theorem foldl_add_le {α : Type} (xs : List α) (f g : α → Nat)
-    (h : ∀ x ∈ xs, f x ≤ g x) :
-    ∀ init1 init2, init1 ≤ init2 →
-      xs.foldl (fun acc x => acc + f x) init1 ≤ xs.foldl (fun acc x => acc + g x) init2 := by
-  induction xs with
-  | nil => intro _ _ hi; exact hi
-  | cons x rest ih =>
-    intro init1 init2 hi
-    simp only [List.foldl_cons]
-    have hx : f x ≤ g x := h x (List.mem_cons_self ..)
-    exact ih (fun y hy => h y (List.mem_cons_of_mem x hy)) (init1 + f x) (init2 + g x) (by omega)
+open AIRLean.IR.ProofUtil
 
 /-! ## Helper Lemmas & Headline Proved Theorems -/
 
-private theorem filterInstrsWithIdx_go_size_le (arr : Array Instr) (keepIdx : Nat → Instr → Bool) :
-    ∀ rem i acc, (filterInstrsWithIdx.go i rem arr keepIdx acc).size ≤ acc.size + rem := by
-  intro rem
-  induction rem with
-  | zero => intro i acc; simp [filterInstrsWithIdx.go]
-  | succ r ih =>
-    intro i acc
+private theorem filterInstrsWithIdx_go_toList (arr : Array Instr) (keepIdx : Nat → Instr → Bool) :
+    ∀ rem i acc,
+      (filterInstrsWithIdx.go i rem arr keepIdx acc).toList =
+        acc.toList ++ (List.range rem).filterMap fun k =>
+          if h : i + k < arr.size then
+            if keepIdx (i + k) arr[i + k] then some arr[i + k] else none
+          else none
+  | 0, _, acc => by simp [filterInstrsWithIdx.go]
+  | r + 1, i, acc => by
     unfold filterInstrsWithIdx.go
-    split
-    · rename_i hi
-      dsimp only
-      split
-      · have h := ih (i + 1) (acc.push arr[i])
-        simp only [Array.size_push] at h
-        omega
-      · have h := ih (i + 1) acc
-        omega
-    · omega
+    by_cases hi : i < arr.size
+    · simp only [hi, ↓reduceDIte]
+      rw [filterInstrsWithIdx_go_toList arr keepIdx r (i + 1), List.range_succ_eq_map,
+        List.filterMap_cons, List.filterMap_map]
+      have hcongr :
+          (fun k => if h : i + 1 + k < arr.size then if keepIdx (i + 1 + k) arr[i + 1 + k] then some arr[i + 1 + k] else none else none) =
+          ((fun k => if h : i + k < arr.size then if keepIdx (i + k) arr[i + k] then some arr[i + k] else none else none) ∘ (· + 1)) := by
+        funext k; simp only [Function.comp_apply, Nat.add_assoc, Nat.add_comm 1 k]
+      rw [hcongr]; cases hk : keepIdx i arr[i] <;> simp [hi, hk, Array.toList_push]
+    · simp only [hi, ↓reduceDIte]
+      have hnil : (List.range (r + 1)).filterMap (fun k =>
+          if h : i + k < arr.size then if keepIdx (i + k) arr[i + k] then some arr[i + k] else none else none) = [] := by
+        rw [List.filterMap_eq_nil_iff]
+        intro k _; have : ¬ i + k < arr.size := by omega
+        simp [this]
+      simp [hnil]
+
+private theorem filterInstrsWithIdx_toList (arr : Array Instr) (keepIdx : Nat → Instr → Bool) :
+    (filterInstrsWithIdx arr keepIdx).toList =
+      (List.range arr.size).filterMap fun j =>
+        if h : j < arr.size then if keepIdx j arr[j] then some arr[j] else none else none := by
+  simpa [filterInstrsWithIdx] using filterInstrsWithIdx_go_toList arr keepIdx arr.size 0 #[]
 
 private theorem filterInstrsWithIdx_size_le (arr : Array Instr) (keepIdx : Nat → Instr → Bool) :
     (filterInstrsWithIdx arr keepIdx).size ≤ arr.size := by
-  have h := filterInstrsWithIdx_go_size_le arr keepIdx arr.size 0 #[]
-  simpa [filterInstrsWithIdx] using h
-
-private theorem filterInstrsWithIdx_go_mem_of_acc (arr : Array Instr) (keepIdx : Nat → Instr → Bool)
-    (x : Instr) :
-    ∀ rem i acc, x ∈ acc.toList →
-      x ∈ (filterInstrsWithIdx.go i rem arr keepIdx acc).toList := by
-  intro rem
-  induction rem with
-  | zero => intro i acc hx; exact hx
-  | succ r ih =>
-    intro i acc hx
-    unfold filterInstrsWithIdx.go
-    split
-    · dsimp only
-      split
-      · apply ih (i + 1) (acc.push _)
-        rw [Array.toList_push, List.mem_append]
-        exact Or.inl hx
-      · exact ih (i + 1) acc hx
-    · exact hx
-
-private theorem filterInstrsWithIdx_go_mem_of_keep (arr : Array Instr) (keepIdx : Nat → Instr → Bool) :
-    ∀ rem i acc (j : Nat) (hj : j < arr.size),
-      i ≤ j → j < i + rem → keepIdx j arr[j] = true →
-      arr[j] ∈ (filterInstrsWithIdx.go i rem arr keepIdx acc).toList := by
-  intro rem
-  induction rem with
-  | zero => intro i acc j _ h1 h2 _; omega
-  | succ r ih =>
-    intro i acc j hj hle hlt hkeep
-    unfold filterInstrsWithIdx.go
-    have hi : i < arr.size := by omega
-    simp only [hi, ↓reduceDIte]
-    by_cases hij : j = i
-    · subst hij
-      simp only [hkeep, ↓reduceIte]
-      apply filterInstrsWithIdx_go_mem_of_acc
-      rw [Array.toList_push, List.mem_append]
-      exact Or.inr (List.mem_singleton.mpr rfl)
-    · split
-      · exact ih (i + 1) (acc.push arr[i]) j hj (by omega) (by omega) hkeep
-      · exact ih (i + 1) acc j hj (by omega) (by omega) hkeep
+  rw [← Array.length_toList, filterInstrsWithIdx_toList]
+  exact Nat.le_trans (List.length_filterMap_le ..) (by simp)
 
 private theorem filterInstrsWithIdx_mem_of_keep (arr : Array Instr) (keepIdx : Nat → Instr → Bool)
     (j : Nat) (hj : j < arr.size) (hkeep : keepIdx j arr[j] = true) :
-    arr[j] ∈ (filterInstrsWithIdx arr keepIdx).toList :=
-  filterInstrsWithIdx_go_mem_of_keep arr keepIdx arr.size 0 #[] j hj (Nat.zero_le _) (by omega) hkeep
-
-private theorem filterInstrsWithIdx_go_subset (arr : Array Instr) (keepIdx : Nat → Instr → Bool) :
-    ∀ rem i acc x,
-      x ∈ (filterInstrsWithIdx.go i rem arr keepIdx acc).toList →
-      x ∈ acc.toList ∨ x ∈ arr.toList := by
-  intro rem
-  induction rem with
-  | zero => intro i acc x hx; exact Or.inl hx
-  | succ r ih =>
-    intro i acc x hx
-    unfold filterInstrsWithIdx.go at hx
-    split at hx
-    · rename_i hi
-      dsimp only at hx
-      split at hx
-      · rcases ih (i + 1) (acc.push arr[i]) x hx with hacc | harr
-        · rw [Array.toList_push, List.mem_append, List.mem_singleton] at hacc
-          rcases hacc with h1 | rfl
-          · exact Or.inl h1
-          · exact Or.inr (Array.getElem_mem_toList hi)
-        · exact Or.inr harr
-      · exact ih (i + 1) acc x hx
-    · exact Or.inl hx
+    arr[j] ∈ (filterInstrsWithIdx arr keepIdx).toList := by
+  rw [filterInstrsWithIdx_toList, List.mem_filterMap]
+  exact ⟨j, List.mem_range.mpr hj, by simp [hj, hkeep]⟩
 
 private theorem filterInstrsWithIdx_subset (arr : Array Instr) (keepIdx : Nat → Instr → Bool)
     (x : Instr) (hx : x ∈ (filterInstrsWithIdx arr keepIdx).toList) :
     x ∈ arr.toList := by
-  rcases filterInstrsWithIdx_go_subset arr keepIdx arr.size 0 #[] x hx with h0 | harr
-  · simp at h0
-  · exact harr
-
-private theorem filterInstrsWithIdx_go_last (arr : Array Instr) (keepIdx : Nat → Instr → Bool) :
-    ∀ rem i acc,
-      rem > 0 → i + rem = arr.size →
-      keepIdx (arr.size - 1) arr[arr.size - 1]! = true →
-      (filterInstrsWithIdx.go i rem arr keepIdx acc).back? = some arr[arr.size - 1]! := by
-  intro rem
-  induction rem with
-  | zero => intro _ _ h; omega
-  | succ r ih =>
-    intro i acc _ hsum hkeep
-    unfold filterInstrsWithIdx.go
-    have hi : i < arr.size := by omega
-    simp only [hi, ↓reduceDIte]
-    cases r with
-    | zero =>
-      have hiLast : i = arr.size - 1 := by omega
-      have hget : arr[i] = arr[arr.size - 1]! := by
-        simp [hiLast, getElem!_pos arr (arr.size - 1) (by omega)]
-      rw [hget, hiLast, hkeep]
-      simp [filterInstrsWithIdx.go, Array.back?_push]
-    | succ r' =>
-      split
-      · exact ih (i + 1) (acc.push arr[i]) (by omega) (by omega) hkeep
-      · exact ih (i + 1) acc (by omega) (by omega) hkeep
+  rw [filterInstrsWithIdx_toList, List.mem_filterMap] at hx
+  obtain ⟨j, _, hj⟩ := hx
+  split at hj
+  · split at hj
+    · exact (Option.some.inj hj) ▸ Array.getElem_mem_toList ‹_›
+    · cases hj
+  · cases hj
 
 private theorem filterInstrsWithIdx_back_eq (arr : Array Instr) (keepIdx : Nat → Instr → Bool)
     (hne : arr.isEmpty = false)
     (hkeep : keepIdx (arr.size - 1) arr[arr.size - 1]! = true) :
     (filterInstrsWithIdx arr keepIdx).back? = arr.back? := by
-  have hpos : 0 < arr.size := by
-    cases hsz : arr.size with
-    | zero => simp [Array.isEmpty, hsz] at hne
-    | succ _ => omega
-  have hgo := filterInstrsWithIdx_go_last arr keepIdx arr.size 0 #[] hpos (by omega) hkeep
-  rw [filterInstrsWithIdx, hgo]
-  simp [Array.back?, getElem!_pos arr (arr.size - 1) (by omega)]
+  cases hsz : arr.size with
+  | zero => simp [Array.isEmpty, hsz] at hne
+  | succ m =>
+    have hm : m < arr.size := by omega
+    have hget : arr[arr.size - 1]! = arr[m] := by
+      rw [getElem!_pos arr (arr.size - 1) (by omega)]; congr 1; omega
+    have hkeep' : keepIdx m arr[m] = true := by
+      rw [hget] at hkeep; simpa [hsz] using hkeep
+    rw [← Array.getLast?_toList, filterInstrsWithIdx_toList,
+      show List.range arr.size = List.range m ++ [m] by rw [hsz, List.range_succ],
+      List.filterMap_append, List.filterMap_cons, List.filterMap_nil]
+    simp [hkeep', Array.back?, hsz]
 
 /-- **Theorem `backwardSlice_preserves_target`**: if block `b` in `f` has label `targetBlock` and
 `targetIdx < b.instrs.size`, then the corresponding sliced block in `backwardSlice f targetBlock
@@ -191,53 +116,30 @@ theorem backwardSlice_preserves_target (f : Function) (targetBlock : String) (ta
     ∃ (hbi' : bi < sliced.blocks.size),
       sliced.blocks[bi].label = targetBlock ∧
       f.blocks[bi].instrs[targetIdx] ∈ sliced.blocks[bi].instrs.toList := by
-  intro sliced
-  have hsz : sliced.blocks.size = f.blocks.size := by
-    simp [sliced, backwardSlice]
-  refine ⟨by omega, ?_, ?_⟩
-  · simp [sliced, backwardSlice, hlbl]
-  · simp only [sliced, backwardSlice, Array.getElem_map]
-    apply filterInstrsWithIdx_mem_of_keep _ _ targetIdx htgt
-    simp [hlbl]
+  refine ⟨by simp [backwardSlice, hbi], by simp [backwardSlice, hlbl], ?_⟩
+  simp only [backwardSlice, Array.getElem_map]
+  exact filterInstrsWithIdx_mem_of_keep _ _ targetIdx htgt (by simp [hlbl])
+
+private theorem fnInstrCount_map_le (f : Function) (g : Block → Block)
+    (hle : ∀ b ∈ f.blocks.toList, (g b).instrs.size ≤ b.instrs.size) :
+    fnInstrCount { f with blocks := f.blocks.map g } ≤ fnInstrCount f := by
+  unfold fnInstrCount
+  rw [Array.toList_map, List.foldl_map]
+  exact foldl_add_le hle (Nat.le_refl 0)
 
 /-- **Theorem `reduceStep_monotone_size`**: every verified reduction step (`backwardSlice`,
 `elimDead`, `simplifyBranches`) is size-monotone — it never increases `fnInstrCount f`. -/
 theorem reduceStep_monotone_size (step : ReduceStep) (f : Function) :
     fnInstrCount (reduceStep step f) ≤ fnInstrCount f := by
   cases step with
-  | backwardSlice blk idx =>
-    unfold reduceStep backwardSlice fnInstrCount
-    rw [Array.toList_map, List.foldl_map]
-    exact foldl_add_le f.blocks.toList
-      (fun b => (filterInstrsWithIdx b.instrs _).size)
-      (fun b => b.instrs.size)
-      (fun b _ => filterInstrsWithIdx_size_le b.instrs _)
-      0 0 (Nat.le_refl 0)
-  | elimDead keepVars =>
-    unfold reduceStep elimDeadInstrs fnInstrCount
-    rw [Array.toList_map, List.foldl_map]
-    exact foldl_add_le f.blocks.toList
-      (fun b => (filterInstrsWithIdx b.instrs _).size)
-      (fun b => b.instrs.size)
-      (fun b _ => filterInstrsWithIdx_size_le b.instrs _)
-      0 0 (Nat.le_refl 0)
-  | simplifyBranches =>
-    unfold reduceStep simplifyBranches fnInstrCount
-    rw [Array.toList_map, List.foldl_map]
-    exact foldl_add_le f.blocks.toList
-      (fun b => (b.instrs.map simplifyInstrBranch).size)
-      (fun b => b.instrs.size)
-      (fun b _ => by simp)
-      0 0 (Nat.le_refl 0)
+  | backwardSlice _ _ => exact fnInstrCount_map_le f _ fun b _ => filterInstrsWithIdx_size_le b.instrs _
+  | elimDead _ => exact fnInstrCount_map_le f _ fun b _ => filterInstrsWithIdx_size_le b.instrs _
+  | simplifyBranches => exact fnInstrCount_map_le f _ fun b _ => by simp
 
 private theorem hasBlock_map_same_label (f : Function) (g : Block → Block)
     (hlbl : ∀ b, (g b).label = b.label) (tgt : String) :
     hasBlock { f with blocks := f.blocks.map g } tgt = hasBlock f tgt := by
-  unfold hasBlock
-  simp only [Array.any_map]
-  congr 1
-  funext b
-  simp [hlbl b]
+  simp only [hasBlock, Array.any_map]; congr 1; funext b; simp [hlbl b]
 
 private theorem simplifyInstrBranch_isTerminator (ins : Instr) :
     isTerminator (simplifyInstrBranch ins).op = isTerminator ins.op := by
@@ -246,13 +148,9 @@ private theorem simplifyInstrBranch_isTerminator (ins : Instr) :
   | condbr c t f =>
     by_cases htf : (t == f) = true
     · simp [htf, isTerminator]
-    · simp only [htf, Bool.false_eq_true, ↓reduceIte]
-      cases c with
-      | int _ v =>
-        by_cases hv : (v == 0) = true
-        · simp [hv, isTerminator]
-        · simp [hv, isTerminator]
-      | _ => simp [hop, isTerminator]
+    · cases c with
+      | int _ v => by_cases hv : (v == 0) = true <;> simp [htf, hv, isTerminator]
+      | _ => simp [htf, isTerminator, hop]
   | _ => simp [hop]
 
 private theorem simplifyInstrBranch_targets_sub (ins : Instr) (tgt : String)
@@ -265,105 +163,60 @@ private theorem simplifyInstrBranch_targets_sub (ins : Instr) (tgt : String)
     split at h
     · simp [targets] at h ⊢; exact Or.inl h
     · cases hc : c with
-      | int ty v =>
-        simp only [hc] at h
-        split at h
-        · simp [targets] at h ⊢; exact Or.inr h
-        · simp [targets] at h ⊢; exact Or.inl h
-      | _ =>
-        simp only [hc, hop] at h
-        exact h
-  | _ =>
-    simp only [hop] at h ⊢
-    exact h
+      | int _ _ => simp only [hc] at h; split at h <;> simp [targets] at h ⊢ <;> grind
+      | _ => simp only [hc, hop] at h; exact h
+  | _ => simp only [hop] at h ⊢; exact h
 
 private theorem array_not_empty_of_back?_some {α : Type} {arr : Array α} {x : α}
     (h : arr.back? = some x) : arr.isEmpty = false := by
-  cases hemp : arr.isEmpty
-  · rfl
-  · have hEq : arr = #[] := Array.isEmpty_iff.mp hemp
-    subst hEq
-    simp [Array.back?] at h
+  cases hemp : arr.isEmpty with
+  | false => rfl
+  | true => have hEq := Array.isEmpty_iff.mp hemp; simp [hEq, Array.back?] at h
+
+private theorem mapBlocks_preserves_wfCFG (f : Function) (g : Block → Block)
+    (hwf : wfCFG f = true) (hlbl : ∀ b, (g b).label = b.label)
+    (hblk : ∀ b ∈ f.blocks.toList,
+      (∃ last, b.instrs.back? = some last ∧ isTerminator last.op = true) →
+      (∀ ins ∈ b.instrs.toList, ∀ tgt ∈ targets ins.op, hasBlock f tgt = true) →
+      (∃ last, (g b).instrs.back? = some last ∧ isTerminator last.op = true) ∧
+      (∀ ins ∈ (g b).instrs.toList, ∀ tgt ∈ targets ins.op, hasBlock f tgt = true)) :
+    wfCFG { f with blocks := f.blocks.map g } = true := by
+  have hsound := wfCFG_terminators_sound hwf
+  unfold wfCFG
+  rw [Array.all_eq_true_iff_forall_mem]
+  intro b' hb'
+  rcases Array.mem_map.mp hb' with ⟨b, hb, rfl⟩
+  have hbL := Array.mem_toList_iff.mpr hb
+  obtain ⟨⟨last', hlast', hterm'⟩, htgts'⟩ := hblk b hbL (hsound b hbL).1 (hsound b hbL).2
+  simp only [Bool.and_eq_true, Bool.not_eq_true', array_not_empty_of_back?_some hlast', hlast',
+    hterm', Array.all_eq_true_iff_forall_mem, List.all_eq_true, true_and]
+  intro ins hins tgt htgt
+  rw [hasBlock_map_same_label f g hlbl tgt]
+  exact htgts' ins (Array.mem_toList_iff.mpr hins) tgt htgt
+
+private theorem filterBlocks_preserves_wfCFG (f : Function) (keep : Block → Nat → Instr → Bool)
+    (hwf : wfCFG f = true)
+    (hkeepLast : ∀ b, keep b (b.instrs.size - 1) b.instrs[b.instrs.size - 1]! = true) :
+    wfCFG { f with blocks := f.blocks.map fun b => { b with instrs := filterInstrsWithIdx b.instrs (keep b) } } = true :=
+  mapBlocks_preserves_wfCFG f _ hwf (fun _ => rfl) fun b _ ⟨last, hlast, hterm⟩ htgts =>
+    ⟨⟨last, by rw [filterInstrsWithIdx_back_eq b.instrs _ (array_not_empty_of_back?_some hlast) (hkeepLast b)]; exact hlast, hterm⟩,
+     fun ins hins tgt htgt => htgts ins (filterInstrsWithIdx_subset b.instrs _ ins hins) tgt htgt⟩
 
 /-- **Theorem `reduceStep_preserves_wfCFG`**: if `f` is CFG-well-formed (`IR.WF.wfCFG f = true`),
 then `reduceStep step f` remains CFG-well-formed for every `step : ReduceStep`. -/
 theorem reduceStep_preserves_wfCFG (step : ReduceStep) (f : Function)
     (hwf : wfCFG f = true) :
     wfCFG (reduceStep step f) = true := by
-  have hsound := wfCFG_terminators_sound hwf
   cases step with
-  | backwardSlice blk idx =>
-    unfold reduceStep backwardSlice wfCFG
-    rw [Array.all_eq_true_iff_forall_mem]
-    intro b' hb'
-    rw [Array.mem_map] at hb'
-    rcases hb' with ⟨b, hb, rfl⟩
-    have hbSound := hsound b (Array.mem_toList_iff.mpr hb)
-    obtain ⟨⟨last, hlast, hterm⟩, htgts⟩ := hbSound
-    have hne : b.instrs.isEmpty = false := array_not_empty_of_back?_some hlast
-    simp only [Bool.and_eq_true, Bool.not_eq_true']
-    refine ⟨⟨?_, ?_⟩, ?_⟩
-    · exact array_not_empty_of_back?_some
-        (by rw [filterInstrsWithIdx_back_eq b.instrs _ hne (by simp)]; exact hlast)
-    · rw [filterInstrsWithIdx_back_eq b.instrs _ hne (by simp), hlast]
-      exact hterm
-    · rw [Array.all_eq_true_iff_forall_mem]
-      intro ins hins
-      rw [List.all_eq_true]
-      intro tgt htgt
-      have hinsOrig := filterInstrsWithIdx_subset b.instrs _ ins (Array.mem_toList_iff.mpr hins)
-      rw [hasBlock_map_same_label f _ (by intro _; rfl) tgt]
-      exact htgts ins hinsOrig tgt htgt
-  | elimDead keepVars =>
-    unfold reduceStep elimDeadInstrs wfCFG
-    rw [Array.all_eq_true_iff_forall_mem]
-    intro b' hb'
-    rw [Array.mem_map] at hb'
-    rcases hb' with ⟨b, hb, rfl⟩
-    have hbSound := hsound b (Array.mem_toList_iff.mpr hb)
-    obtain ⟨⟨last, hlast, hterm⟩, htgts⟩ := hbSound
-    have hne : b.instrs.isEmpty = false := array_not_empty_of_back?_some hlast
-    simp only [Bool.and_eq_true, Bool.not_eq_true']
-    refine ⟨⟨?_, ?_⟩, ?_⟩
-    · exact array_not_empty_of_back?_some
-        (by rw [filterInstrsWithIdx_back_eq b.instrs _ hne (by simp)]; exact hlast)
-    · rw [filterInstrsWithIdx_back_eq b.instrs _ hne (by simp), hlast]
-      exact hterm
-    · rw [Array.all_eq_true_iff_forall_mem]
-      intro ins hins
-      rw [List.all_eq_true]
-      intro tgt htgt
-      have hinsOrig := filterInstrsWithIdx_subset b.instrs _ ins (Array.mem_toList_iff.mpr hins)
-      rw [hasBlock_map_same_label f _ (by intro _; rfl) tgt]
-      exact htgts ins hinsOrig tgt htgt
+  | backwardSlice _ _ => exact filterBlocks_preserves_wfCFG f _ hwf fun _ => by simp
+  | elimDead _ => exact filterBlocks_preserves_wfCFG f _ hwf fun _ => by simp
   | simplifyBranches =>
-    unfold reduceStep simplifyBranches wfCFG
-    rw [Array.all_eq_true_iff_forall_mem]
-    intro b' hb'
-    rw [Array.mem_map] at hb'
-    rcases hb' with ⟨b, hb, rfl⟩
-    have hbSound := hsound b (Array.mem_toList_iff.mpr hb)
-    obtain ⟨⟨last, hlast, hterm⟩, htgts⟩ := hbSound
-    have hback : (b.instrs.map simplifyInstrBranch).back? = some (simplifyInstrBranch last) := by
+    refine mapBlocks_preserves_wfCFG f _ hwf (fun _ => rfl) fun b _ ⟨last, hlast, hterm⟩ htgts => ⟨?_, ?_⟩
+    · refine ⟨simplifyInstrBranch last, ?_, by rw [simplifyInstrBranch_isTerminator]; exact hterm⟩
       simp only [Array.back?, Array.size_map, Array.getElem?_map]
-      simp only [Array.back?] at hlast
-      rw [hlast]
-      rfl
-    have hne' : (b.instrs.map simplifyInstrBranch).isEmpty = false := array_not_empty_of_back?_some hback
-    simp only [Bool.and_eq_true, Bool.not_eq_true']
-    refine ⟨⟨hne', ?_⟩, ?_⟩
-    · rw [hback]
-      dsimp only
-      rw [simplifyInstrBranch_isTerminator]
-      exact hterm
-    · rw [Array.all_eq_true_iff_forall_mem]
-      intro ins' hins'
-      rw [Array.mem_map] at hins'
-      rcases hins' with ⟨ins, hins, rfl⟩
-      rw [List.all_eq_true]
-      intro tgt htgt
-      rw [hasBlock_map_same_label f
-        (fun b => { b with instrs := b.instrs.map simplifyInstrBranch }) (fun _ => rfl) tgt]
+      simp only [Array.back?] at hlast; rw [hlast]; rfl
+    · intro ins' hins' tgt htgt
+      rcases Array.mem_map.mp (Array.mem_toList_iff.mp hins') with ⟨ins, hins, rfl⟩
       exact htgts ins (Array.mem_toList_iff.mpr hins) tgt (simplifyInstrBranch_targets_sub ins tgt htgt)
 
 end AIRLean.IR.Reduce

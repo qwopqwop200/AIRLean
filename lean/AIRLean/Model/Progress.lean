@@ -137,18 +137,9 @@ theorem no_infinite_exec (C : Nat) : ¬ ∃ f : Nat → St, ∀ k, Step n m prog
 theorem inv_step {C : Nat} {s s' : St} (hs : Inv n s) (h : Step n m prog C s s') : Inv n s' := by
   obtain ⟨hl, hz⟩ := hs
   cases h with
-  | launch hlt _ =>
-    exact ⟨hlt, fun i hi t => hz i (by simp at hi; omega) t⟩
-  | @sig i t _ hi _ _ _ =>
-    refine ⟨hl, fun i' hi' t' => ?_⟩
-    simp only [adv] at hi' ⊢
-    rw [ite_eq_right_iff.mpr (by omega)]
-    exact hz i' hi' t'
-  | @wait i t _ hi _ _ _ _ =>
-    refine ⟨hl, fun i' hi' t' => ?_⟩
-    simp only [adv] at hi' ⊢
-    rw [ite_eq_right_iff.mpr (by omega)]
-    exact hz i' hi' t'
+  | launch hlt _ => exact ⟨hlt, fun i hi t => hz i (by simp at hi; omega) t⟩
+  | sig hi _ _ _ | wait hi _ _ _ _ =>
+    exact ⟨hl, fun i' hi' t' => by simp only [adv] at hi' ⊢; rw [ite_eq_right_iff.mpr (by omega)]; exact hz i' hi' t'⟩
 
 theorem inv_reach {C : Nat} {s : St} (h : Reach n m prog C s) : Inv n s := by
   induction h with
@@ -284,27 +275,15 @@ theorem obe_hang {C i : Nat} (hC : 1 ≤ C) (hn : i + C ≤ n) (tw qw : Nat → 
         have hk := hpc k h1 h2
         cases hst with
         | launch => exact hk
-        | @sig j t f _ _ _ hc =>
-          simp only [adv]
-          split
-          · rename_i hjt
-            obtain ⟨rfl, rfl⟩ := hjt
+        | sig _ _ _ hc | wait _ _ _ hc _ =>
+          simp only [adv]; split
+          · rename_i hjt; obtain ⟨rfl, rfl⟩ := hjt
             by_cases he : s.pc k (tw k) = qw k
-            · simp only [cur, he, hq] at hc; cases hc
-            · omega
-          · exact hk
-        | @wait j t f _ _ _ hc hset =>
-          simp only [adv]
-          split
-          · rename_i hjt
-            obtain ⟨rfl, rfl⟩ := hjt
-            by_cases he : s.pc k (tw k) = qw k
-            · simp only [cur, he, hq, Option.some.injEq, Act.wait.injEq] at hc
-              subst hc
-              obtain ⟨j', t', q', ht', hq', hsig⟩ := hset
-              have := honly j' t' q' ht' hsig
-              have := hinv.2 j' (by omega) t'
-              omega
+            · simp only [cur, he, hq] at hc
+              first | (cases hc; done) | (
+                simp only [Option.some.injEq, Act.wait.injEq] at hc; subst hc
+                rename_i hset; obtain ⟨j', t', q', ht', hq', hsig⟩ := hset
+                have := honly j' t' q' ht' hsig; have := hinv.2 j' (by omega) t'; omega)
             · omega
           · exact hk
   intro s hr hd

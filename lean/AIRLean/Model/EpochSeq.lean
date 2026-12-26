@@ -27,27 +27,19 @@ variable (step : σ → Act σ α V)
 /-- A solo run only changes the addresses it writes. -/
 theorem soloN_frame {c : σ × (α → V)} :
     ∀ {k : Nat} {t : σ} {M' : α → V}, soloN step k c = some (t, M') →
-      ∀ a, ¬ Writes step c a → M' a = c.2 a := by
-  intro k
-  induction k with
-  | zero => intro t M' h a _; simp [soloN] at h; subst h; rfl
-  | succ k ih =>
-    intro t M' h a hna
-    simp only [soloN] at h
-    cases hk : soloN step k c with
-    | none => rw [hk] at h; cases h
-    | some p =>
-      obtain ⟨t0, M0⟩ := p
-      rw [hk] at h
-      simp only [Option.bind, soloStep] at h
-      cases hs : step t0 with
-      | rd a' kk => rw [hs] at h; cases h; exact ih hk a hna
-      | wr a' v n =>
-        rw [hs] at h; cases h
-        have hwa' : Writes step c a' := ⟨k, t0, M0, v, _, hk, hs⟩
-        have hne : a ≠ a' := fun he => hna (he ▸ hwa')
-        rw [upd_other _ _ hne]; exact ih hk a hna
-      | halt => rw [hs] at h; cases h
+      ∀ a, ¬ Writes step c a → M' a = c.2 a
+  | 0, _, _, h, _, _ => by simp [soloN] at h; subst h; rfl
+  | k + 1, _, _, h, a, hna => by
+    simp only [soloN, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨t0, M0⟩, hk, hst⟩ := h
+    simp only [soloStep] at hst
+    cases hs : step t0 with
+    | rd _ _ => rw [hs] at hst; cases hst; exact soloN_frame hk a hna
+    | wr a' v n =>
+      rw [hs] at hst; cases hst
+      have hne : a ≠ a' := fun he => hna ⟨k, t0, M0, v, _, hk, he ▸ hs⟩
+      rw [upd_other _ _ hne]; exact soloN_frame hk a hna
+    | halt => rw [hs] at hst; cases hst
 
 /-- Two solo runs from the same state whose memories agree outside `X`, where the first run
 never touches `X`, take the same steps and keep agreeing outside `X`. -/
@@ -85,23 +77,16 @@ theorem footprint_agree {s : σ} {M M' : α → V} (X : α → Prop)
     (Reads step (s, M) a ↔ Reads step (s, M') a) ∧
       (Writes step (s, M) a ↔ Writes step (s, M') a) := by
   have ag := soloN_agree step X hag hnx
-  refine ⟨⟨?_, ?_⟩, ⟨?_, ?_⟩⟩
-  · rintro ⟨j, t, N, kk, hj, hs⟩
-    rcases ag j with ⟨h1, _⟩ | ⟨t', N1, N1', h1, h2, _⟩
-    · rw [hj] at h1; cases h1
-    · rw [hj] at h1; cases h1; exact ⟨j, t, N1', kk, h2, hs⟩
-  · rintro ⟨j, t, N', kk, hj, hs⟩
-    rcases ag j with ⟨_, h2⟩ | ⟨t', N1, N1', h1, h2, _⟩
-    · rw [hj] at h2; cases h2
-    · rw [hj] at h2; cases h2; exact ⟨j, t, N1, kk, h1, hs⟩
-  · rintro ⟨j, t, N, v, n, hj, hs⟩
-    rcases ag j with ⟨h1, _⟩ | ⟨t', N1, N1', h1, h2, _⟩
-    · rw [hj] at h1; cases h1
-    · rw [hj] at h1; cases h1; exact ⟨j, t, N1', v, n, h2, hs⟩
-  · rintro ⟨j, t, N', v, n, hj, hs⟩
-    rcases ag j with ⟨_, h2⟩ | ⟨t', N1, N1', h1, h2, _⟩
-    · rw [hj] at h2; cases h2
-    · rw [hj] at h2; cases h2; exact ⟨j, t, N1, v, n, h1, hs⟩
+  have tr : ∀ {P : σ → Prop}, (∃ j t N, soloN step j (s, M) = some (t, N) ∧ P t) ↔
+      (∃ j t N', soloN step j (s, M') = some (t, N') ∧ P t) := fun {P} =>
+    ⟨fun ⟨j, t, N, hj, hp⟩ => by
+      rcases ag j with ⟨h1, _⟩ | ⟨_, _, N', h1, h2, _⟩ <;> rw [hj] at h1 <;> cases h1; exact ⟨j, t, N', h2, hp⟩,
+     fun ⟨j, t, N', hj, hp⟩ => by
+      rcases ag j with ⟨_, h2⟩ | ⟨_, N, _, h1, h2, _⟩ <;> rw [hj] at h2 <;> cases h2; exact ⟨j, t, N, h1, hp⟩⟩
+  exact ⟨⟨fun ⟨j, t, N, kk, hj, hs⟩ => let ⟨j', t', N', h', kk', hs'⟩ := (tr (P := fun t => ∃ kk, step t = .rd a kk)).mp ⟨j, t, N, hj, kk, hs⟩; ⟨j', t', N', kk', h', hs'⟩,
+          fun ⟨j, t, N, kk, hj, hs⟩ => let ⟨j', t', N', h', kk', hs'⟩ := (tr (P := fun t => ∃ kk, step t = .rd a kk)).mpr ⟨j, t, N, hj, kk, hs⟩; ⟨j', t', N', kk', h', hs'⟩⟩,
+         ⟨fun ⟨j, t, N, v, n, hj, hs⟩ => let ⟨j', t', N', h', v', n', hs'⟩ := (tr (P := fun t => ∃ v n, step t = .wr a v n)).mp ⟨j, t, N, hj, v, n, hs⟩; ⟨j', t', N', v', n', h', hs'⟩,
+          fun ⟨j, t, N, v, n, hj, hs⟩ => let ⟨j', t', N', h', v', n', hs'⟩ := (tr (P := fun t => ∃ v n, step t = .wr a v n)).mpr ⟨j, t, N, hj, v, n, hs⟩; ⟨j', t', N', v', n', h', hs'⟩⟩⟩
 
 end
 
@@ -138,32 +123,17 @@ theorem istep_wr' {S : ι → σ} {m : α → V} {i : ι} {t0 : σ} {a : α} {v 
 /-- A thread running alone on the shared memory is an interleaving. -/
 theorem solo_reach {S : ι → σ} {m : α → V} {i : ι} (hi : i ∈ ids) :
     ∀ {k : Nat} {t : σ} {m' : α → V}, soloN step k (S i, m) = some (t, m') →
-      Reach step ids (S, m) (upd S i t, m') := by
-  intro k
-  induction k with
-  | zero =>
-    intro t m' h
-    simp [soloN] at h
-    obtain ⟨h1, h2⟩ := h
-    rw [← h1, ← h2, upd_eq_self]; exact Reach.refl _
-  | succ k ih =>
-    intro t m' h
-    simp only [soloN] at h
-    cases hk : soloN step k (S i, m) with
-    | none => rw [hk] at h; cases h
-    | some p =>
-      obtain ⟨t0, m0'⟩ := p
-      rw [hk] at h
-      simp only [Option.bind, soloStep] at h
-      have hr := ih hk
-      cases hs : step t0 with
-      | rd a kk =>
-        rw [hs] at h; cases h
-        exact Reach.tail hr (istep_rd' step ids hi hs)
-      | wr a v n =>
-        rw [hs] at h; cases h
-        exact Reach.tail hr (istep_wr' step ids hi hs)
-      | halt => rw [hs] at h; cases h
+      Reach step ids (S, m) (upd S i t, m')
+  | 0, _, _, h => by simp [soloN] at h; obtain ⟨rfl, rfl⟩ := h; rw [upd_eq_self]; exact Reach.refl _
+  | k + 1, _, _, h => by
+    simp only [soloN, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨t0, m0'⟩, hk, hst⟩ := h
+    simp only [soloStep] at hst
+    have hr := solo_reach hi hk
+    cases hs : step t0 with
+    | rd _ _ => rw [hs] at hst; cases hst; exact Reach.tail hr (istep_rd' step ids hi hs)
+    | wr _ _ _ => rw [hs] at hst; cases hst; exact Reach.tail hr (istep_wr' step ids hi hs)
+    | halt => rw [hs] at hst; cases hst
 
 variable (init : ι → σ)
 

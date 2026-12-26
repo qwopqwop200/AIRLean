@@ -79,26 +79,16 @@ theorem NeedArg.mono {need need' : Array Bool} {x : Arg} (h : NeedArg need x)
 
 theorem markArgs_size (nodes : Array Node) (need : Array Bool) (j : Nat) :
     (markArgs nodes need j).size = need.size := by
-  unfold markArgs
-  split
-  · split <;> simp [markArg_size]
-  · rfl
+  unfold markArgs; split <;> first | (split <;> simp [markArg_size]) | rfl
 
 theorem markArgs_mono (nodes : Array Node) {need : Array Bool} (j : Nat) {i : Nat}
     (h : need[i]? = some true) : (markArgs nodes need j)[i]? = some true := by
-  unfold markArgs
-  split
-  · split
-    · exact markArg_mono _ (markArg_mono _ (markArg_mono _ h))
-    · exact h
-  · exact h
+  unfold markArgs; split <;> first | (split <;> first | exact markArg_mono _ (markArg_mono _ (markArg_mono _ h)) | exact h) | exact h
 
 theorem markArgs_above (nodes : Array Node) (need : Array Bool) (j : Nat) (hj : j < nodes.size)
     (hb : nodes[j].a.before j = true ∧ nodes[j].b.before j = true ∧ nodes[j].c.before j = true)
     {j2 : Nat} (h2 : j ≤ j2) : (markArgs nodes need j)[j2]? = need[j2]? := by
-  unfold markArgs
-  rw [Array.getElem?_eq_getElem hj]
-  dsimp only
+  unfold markArgs; rw [Array.getElem?_eq_getElem hj]; dsimp only
   split
   · rw [markArg_above hb.2.2 h2, markArg_above hb.2.1 h2, markArg_above hb.1 h2]
   · rfl
@@ -238,15 +228,10 @@ theorem keep_inv (nodes : Array Node) (need : Array Bool)
       · obtain ⟨j', h1, h2, h3⟩ := hnew j (by omega) hnj
         refine ⟨j', by rw [Array.getElem?_setIfInBounds_ne (Ne.symm hjm)]; exact h1,
           by simp; omega, by simp [Array.getElem?_push, show j' ≠ old.size by omega, h3]⟩
-  · have : need.getD m false = false := by
-      cases h : need.getD m false
-      · rfl
-      · exact absurd (getD_false.mp h) hn
-    simp only [this, Bool.false_eq_true, ↓reduceIte]
-    refine ⟨hsz1, hsz2, hok, fun j hj hnj => hnew j ?_ hnj⟩
-    by_cases hjm : j = m
-    · subst hjm; exact absurd hnj hn
-    · omega
+  · have hfalse : need.getD m false = false := by
+      cases h : need.getD m false; rfl; exact absurd (getD_false.mp h) hn
+    simp only [hfalse, Bool.false_eq_true, ↓reduceIte]
+    exact ⟨hsz1, hsz2, hok, fun j hj hnj => hnew j (by by_cases hjm : j = m; subst hjm; exact absurd hnj hn; omega) hnj⟩
 
 theorem keep_fold (nodes : Array Node) (need : Array Bool)
     (hbefore : ∀ k (h : k < nodes.size), nodes[k].a.before k ∧ nodes[k].b.before k ∧
@@ -254,16 +239,11 @@ theorem keep_fold (nodes : Array Node) (need : Array Bool)
     (hclosed : NeedClosed nodes need 0) :
     ∀ m, m ≤ nodes.size →
       KeepInv nodes need m
-        ((List.range m).foldl (keep nodes need) (Array.replicate nodes.size 0, #[], #[])) := by
-  intro m
-  induction m with
-  | zero =>
-    intro _
-    exact ⟨by simp, rfl, fun j' h => by simp at h, fun j h => by omega⟩
-  | succ m ih =>
-    intro hm
+        ((List.range m).foldl (keep nodes need) (Array.replicate nodes.size 0, #[], #[]))
+  | 0, _ => ⟨by simp, rfl, fun _ h => by simp at h, fun _ h => by omega⟩
+  | m + 1, hm => by
     rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
-    exact keep_inv nodes need hbefore hclosed m (by omega) _ (ih (by omega))
+    exact keep_inv nodes need hbefore hclosed m (by omega) _ (keep_fold nodes need hbefore hclosed m (by omega))
 
 /-- What the pruning gives: every kept node stands for its old node, and the new goal for the
 old goal. -/

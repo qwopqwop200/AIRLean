@@ -478,22 +478,6 @@ theorem agrees_map {τ : St Sh BSh} {s₁ s₂ : St V B} (hl : LowEq ag bag τ s
   | [] => trivial
   | r :: rs => ⟨hl.1 r, agrees_map hl rs⟩
 
-theorem agrees_replicate {x : BSh} (hx : ∀ u v, bag x u v) :
-    ∀ n (bs₁ bs₂ : List B), bs₁.length = n → bs₂.length = n → Agrees bag (List.replicate n x) bs₁ bs₂
-  | 0, [], [], _, _ => trivial
-  | n + 1, _ :: _, _ :: _, h₁, h₂ =>
-    ⟨hx _ _, agrees_replicate hx n _ _ (by simpa using h₁) (by simpa using h₂)⟩
-
-theorem agrees_length {X Y : Type} {a : X → Y → Y → Prop} :
-    ∀ {xs : List X} {vs ws : List Y}, Agrees a xs vs ws → xs.length = vs.length ∧ vs.length = ws.length
-  | [], [], [], _ => ⟨rfl, rfl⟩
-  | _ :: _, _ :: _, _ :: _, h => by
-    have := agrees_length h.2; simp [this.1, this.2]
-  | [], _ :: _, _, h => h.elim
-  | [], [], _ :: _, h => h.elim
-  | _ :: _, [], _, h => h.elim
-  | _ :: _, _ :: _, [], h => h.elim
-
 /-- Parallel moves to agreeing values keep low-equivalence. -/
 theorem lowEq_setRegs : ∀ (l : List (Nat × Sh × V × V)) {τ : St Sh BSh} {s₁ s₂ : St V B},
     LowEq ag bag τ s₁ s₂ → (∀ e ∈ l, ag e.2.1 e.2.2.1 e.2.2.2) →
@@ -581,13 +565,8 @@ variable {S : Sem V B K F} {P : Prog K} {orc : Nat → Nat → List V → V}
 theorem jump_next {c : Cf V B} {t : Nat} {c' : Cf V B} (h : jump (F := F) P c t = .next c') :
     ∃ X ms, P[t]? = some X ∧ moves c.b X.phis = some ms ∧
       c' = ⟨t, 0, c.s.setRegs (ms.map fun m => (m.1, c.s.reg m.2))⟩ := by
-  unfold jump at h
-  split at h
-  · cases h
-  · next X hX =>
-    split at h
-    · cases h
-    · next ms hms => cases h; exact ⟨X, ms, hX, hms, rfl⟩
+  unfold jump at h; repeat' (first | cases h | split at h)
+  exact ⟨_, _, ‹_›, ‹_›, rfl⟩
 
 theorem step_next {c c' : Cf V B} (h : step S P orc c = .next c') : ∃ bk, P[c.b]? = some bk ∧ (
     (∃ d k args r, bk.body[c.i]? = some (.op d k args) ∧ S.sem k (args.map c.s.reg) = .ok r ∧
@@ -597,36 +576,22 @@ theorem step_next {c c' : Cf V B} (h : step S P orc c = .next c') : ∃ bk, P[c.
     (∃ a v n α o, bk.body[c.i]? = some (.store a v n) ∧ S.access (c.s.reg a) n = some (α, o) ∧
       c' = ⟨c.b, c.i + 1, c.s.wr α o (S.enc n (c.s.reg v))⟩) ∨
     (bk.body[c.i]? = none ∧ ∃ t ∈ bk.term.succ, jump (F := F) P c t = .next c')) := by
-  unfold step at h
-  split at h
+  unfold step at h; split at h
   · cases h
   · next bk hB =>
-    refine ⟨bk, hB, ?_⟩
-    split at h
-    · next d k args hI =>
-      split at h
+    refine ⟨bk, hB, ?_⟩; split at h
+    · split at h <;> cases h; exact .inl ⟨_, _, _, _, ‹_›, ‹_›, rfl⟩
+    · split at h <;> cases h; exact .inr (.inl ⟨_, _, _, _, _, ‹_›, ‹_›, rfl⟩)
+    · split at h
       · cases h
-      · next r hr => cases h; exact .inl ⟨d, k, args, r, hI, hr, rfl⟩
-    · next d a n hI =>
-      split at h
-      · cases h
-      · next α o hA => cases h; exact .inr (.inl ⟨d, a, n, α, o, hI, hA, rfl⟩)
-    · next a v n hI =>
-      split at h
-      · cases h
-      · next α o hA =>
-        split at h
-        · cases h
-        · cases h; exact .inr (.inr (.inl ⟨a, v, n, α, o, hI, hA, rfl⟩))
+      · split at h <;> cases h; exact .inr (.inr (.inl ⟨_, _, _, _, _, ‹_›, ‹_›, rfl⟩))
     · next hI =>
-      refine .inr (.inr (.inr ⟨hI, ?_⟩))
-      split at h
+      refine .inr (.inr (.inr ⟨hI, ?_⟩)); split at h
       · next t ht => exact ⟨t, by simp [ht, Term.succ], h⟩
       · next x k ts ht =>
         split at h
         · cases h
-        · next j _ =>
-          split at h
+        · split at h
           · cases h
           · next t htj => exact ⟨t, by simp [ht, Term.succ]; exact List.mem_of_getElem? htj, h⟩
       · cases h
@@ -634,39 +599,13 @@ theorem step_next {c c' : Cf V B} (h : step S P orc c = .next c') : ∃ bk, P[c.
 
 theorem jump_fault_loc {c : Cf V B} {t b i : Nat} {g : Flt F V}
     (h : jump (F := F) P c t = .fault b i g) : b = c.b ∧ i = c.i := by
-  unfold jump at h
-  split at h
-  · cases h; exact ⟨rfl, rfl⟩
-  · split at h
-    · cases h; exact ⟨rfl, rfl⟩
-    · cases h
+  unfold jump at h; repeat' split at h
+  all_goals (cases h; try exact ⟨rfl, rfl⟩)
 
 theorem step_fault_loc {c : Cf V B} {b i : Nat} {g : Flt F V}
     (h : step S P orc c = .fault b i g) : b = c.b ∧ i = c.i := by
-  unfold step at h
-  split at h
-  · cases h; exact ⟨rfl, rfl⟩
-  · split at h
-    · split at h
-      · cases h; exact ⟨rfl, rfl⟩
-      · cases h
-    · split at h
-      · cases h; exact ⟨rfl, rfl⟩
-      · cases h
-    · split at h
-      · cases h; exact ⟨rfl, rfl⟩
-      · split at h
-        · cases h; exact ⟨rfl, rfl⟩
-        · cases h
-    · split at h
-      · exact jump_fault_loc h
-      · split at h
-        · cases h; exact ⟨rfl, rfl⟩
-        · split at h
-          · cases h; exact ⟨rfl, rfl⟩
-          · exact jump_fault_loc h
-      · cases h
-      · cases h; exact ⟨rfl, rfl⟩
+  unfold step at h; repeat' split at h
+  all_goals first | exact jump_fault_loc h | (cases h; exact ⟨rfl, rfl⟩) | cases h
 
 theorem reach_inv {c : Cf V B} {r : Res V B F} (h : Reach S P orc c r) :
     (step S P orc c = .done ∧ r = .done) ∨ (∃ b i f, step S P orc c = .fault b i f ∧ r = .fault b i f) ∨
@@ -734,36 +673,28 @@ theorem lookup_mem {b r : Nat} : ∀ {inc : List (Nat × Nat)}, inc.lookup b = s
     · next hb => cases h; simp at hb; simp [hb]
     · exact List.mem_cons_of_mem _ (lookup_mem h)
 
+private theorem moves_cons_eq_some {b d : Nat} {inc : List (Nat × Nat)}
+    {ps : List (Nat × List (Nat × Nat))} {ms : List (Nat × Nat)}
+    (h : moves b ((d, inc) :: ps) = some ms) :
+    ∃ r ms', inc.lookup b = some r ∧ moves b ps = some ms' ∧ ms = (d, r) :: ms' := by
+  simp only [moves] at h; split at h
+  · cases h
+  · obtain ⟨ms', hp, rfl⟩ := Option.map_eq_some_iff.mp h; exact ⟨_, ms', ‹_›, hp, rfl⟩
+
 theorem moves_mem {b : Nat} : ∀ {phis : List (Nat × List (Nat × Nat))} {ms : List (Nat × Nat)},
     moves b phis = some ms → ∀ m ∈ ms, ∃ inc, (m.1, inc) ∈ phis ∧ (b, m.2) ∈ inc
   | [], ms, h, m, hm => by simp [moves] at h; subst h; simp at hm
   | (d, inc) :: ps, ms, h, m, hm => by
-    simp only [moves] at h
-    split at h
-    · cases h
-    · next r hr =>
-      cases hp : moves b ps with
-      | none => simp [hp] at h
-      | some ms' =>
-        simp only [hp, Option.map_some, Option.some.injEq] at h
-        subst h
-        rcases List.mem_cons.1 hm with rfl | hm
-        · exact ⟨inc, by simp, lookup_mem hr⟩
-        · obtain ⟨inc', h1, h2⟩ := moves_mem hp m hm
-          exact ⟨inc', List.mem_cons_of_mem _ h1, h2⟩
+    obtain ⟨r, ms', hr, hp, rfl⟩ := moves_cons_eq_some h
+    rcases List.mem_cons.1 hm with rfl | hm
+    · exact ⟨inc, by simp, lookup_mem hr⟩
+    · obtain ⟨inc', h1, h2⟩ := moves_mem hp m hm; exact ⟨inc', List.mem_cons_of_mem _ h1, h2⟩
 
 theorem moves_fst {b : Nat} : ∀ {phis : List (Nat × List (Nat × Nat))} {ms : List (Nat × Nat)},
     moves b phis = some ms → ms.map Prod.fst = phis.map Prod.fst
   | [], ms, h => by simp [moves] at h; subst h; rfl
   | (d, inc) :: ps, ms, h => by
-    simp only [moves] at h
-    split at h
-    · cases h
-    · cases hp : moves b ps with
-      | none => simp [hp] at h
-      | some ms' =>
-        simp only [hp, Option.map_some, Option.some.injEq] at h
-        subst h; simp [moves_fst hp]
+    obtain ⟨_, _, _, hp, rfl⟩ := moves_cons_eq_some h; simp [moves_fst hp]
 
 end Static
 
@@ -774,8 +705,7 @@ variable {S : Sem V B K F} {P : Prog K} {T : Tabs} {orc : Nat → Nat → List V
 
 theorem roots_undef (hR : RootsOK S P T) {a : Nat} {Rs : List Nat} (h : rootsOf P T a = some Rs) :
     ∀ x ∈ Rs, x ∉ P.defs := by
-  unfold rootsOf at h
-  split at h
+  unfold rootsOf at h; split at h
   · exact hR.base a Rs h
   · next ha => cases h; intro x hx; simp at hx; subst hx; exact ha
 
@@ -788,18 +718,12 @@ theorem rootInv_setReg (hR : RootsOK S P T) {s : St V B} (hi : RootInv S P T s) 
     simp only [St.setReg]; split
     · next h => subst h; exact absurd hd (roots_undef hR hr x hx)
     · rfl
-  by_cases hrd : r = d
-  · subst hrd
-    have hrr : (s.setReg r v).reg r = v := by simp [St.setReg]
-    rw [hrr]
-    rcases hv Rs hr with h | ⟨x, hxR, h⟩
-    · exact .inl h
-    · exact .inr ⟨x, hxR, by rw [hx x hxR]; exact h⟩
-  · have : (s.setReg d v).reg r = s.reg r := by simp [St.setReg, hrd]
-    rw [this]
-    rcases hi r Rs hr with h | ⟨x, hxR, h⟩
-    · exact .inl h
-    · exact .inr ⟨x, hxR, by rw [hx x hxR]; exact h⟩
+  have hdisj : S.allocOf ((s.setReg d v).reg r) = none ∨
+      ∃ x ∈ Rs, S.allocOf (s.reg x) = S.allocOf ((s.setReg d v).reg r) := by
+    by_cases hrd : r = d
+    · subst hrd; simpa [St.setReg] using hv Rs hr
+    · simpa [St.setReg, hrd] using hi r Rs hr
+  exact hdisj.imp id fun ⟨x, hxR, h⟩ => ⟨x, hxR, by rw [hx x hxR]; exact h⟩
 
 theorem step_rootInv (hS : SemOK S) (hR : RootsOK S P T) {c c' : Cf V B} (hi : RootInv S P T c.s)
     (h : step S P orc c = .next c') : RootInv S P T c'.s := by
@@ -871,6 +795,25 @@ theorem step_done {c : Cf V B} (h : step S P orc c = .done) : P.exits c.b = true
   repeat' split at h
   all_goals first | (cases h; done) | simp_all [Term.exits]
 
+private theorem rootCover_of_gen (Vw : View S M) {τ : St Sh BSh} {s₁ s₂e s₂ : St V B}
+    (hl : LowEq Vw.agree Vw.bagree τ s₁ s₂e) (hroot : RootInv S P T s₂) {a n α : Nat} {o : Int}
+    (hacc : S.access (s₂.reg a) n = some (α, o))
+    (hreg_eq : ∀ Rs, rootsOf P T a = some Rs → ∀ x ∈ Rs, s₂.reg x = s₂e.reg x) :
+    rootCover S M P T τ s₁ a α = true := by
+  have hA := access_addr hacc
+  unfold rootCover; split
+  · next Rs hRs =>
+    split
+    · next hall =>
+      simp only [List.all_eq_true] at hall
+      rcases hroot a Rs hRs with h0 | ⟨x, hx, hxa⟩
+      · simp [Sem.allocOf, hA] at h0
+      · have h1 : s₁.reg x = s₂e.reg x := Vw.exact_eq _ _ _ (hall x hx) (hl.1 x)
+        simp only [List.any_eq_true, beq_iff_eq]
+        exact ⟨x, hx, by rw [h1, ← hreg_eq Rs hRs x hx, hxa]; simp [Sem.allocOf, hA]⟩
+    · rfl
+  · rfl
+
 /-- A store of the region writes only bytes the region's may-write set covers. -/
 theorem store_cover (Vw : View S M) (hR : RootsOK S P T) {τ : St Sh BSh} {s₁ s₂e s₂ : St V B}
     {inR : Nat → Bool} (hl : LowEq Vw.agree Vw.bagree τ s₁ s₂e) (hroot : RootInv S P T s₂)
@@ -880,32 +823,15 @@ theorem store_cover (Vw : View S M) (hR : RootsOK S P T) {τ : St Sh BSh} {s₁ 
   have hA := access_addr hacc
   by_cases hc : (!(P.regionRegs inR).contains a && M.exact (τ.reg a)) = true
   · simp only [Bool.and_eq_true, Bool.not_eq_true', List.contains_eq_mem, decide_eq_false_iff_not] at hc
-    have h2 : s₂.reg a = s₂e.reg a := (hfr a).resolve_left hc.1
-    have h1 : s₁.reg a = s₂e.reg a := Vw.exact_eq _ _ _ hc.2 (hl.1 a)
-    have : S.addr (s₁.reg a) = some (α, o) := by rw [h1, ← h2]; exact hA
+    have : S.addr (s₁.reg a) = some (α, o) := by
+      rw [Vw.exact_eq _ _ _ hc.2 (hl.1 a), ← (hfr a).resolve_left hc.1]; exact hA
     unfold cover
     simp only [hc.1, hc.2, List.contains_eq_mem, decide_false, Bool.not_false, Bool.and_true,
       ite_true, this, beq_self_eq_true, Bool.true_and, Bool.and_eq_true, decide_eq_true_eq]
     exact ⟨hp.1, hp.2⟩
-  · unfold cover
-    simp only [hc, Bool.false_eq_true, ite_false]
-    unfold rootCover
-    split
-    · next Rs hRs =>
-      split
-      · next hall =>
-        simp only [List.all_eq_true] at hall
-        rcases hroot a Rs hRs with h0 | ⟨x, hx, hxa⟩
-        · simp [Sem.allocOf, hA] at h0
-        · have hxu := roots_undef hR hRs x hx
-          have h2 : s₂.reg x = s₂e.reg x :=
-            (hfr x).resolve_left fun h => hxu (regionRegs_defs h)
-          have h1 : s₁.reg x = s₂e.reg x := Vw.exact_eq _ _ _ (hall x hx) (hl.1 x)
-          simp only [List.any_eq_true, beq_iff_eq]
-          refine ⟨x, hx, ?_⟩
-          rw [h1, ← h2, hxa]; simp [Sem.allocOf, hA]
-      · rfl
-    · rfl
+  · unfold cover; simp only [hc, Bool.false_eq_true, ite_false]
+    exact rootCover_of_gen Vw hl hroot hacc fun Rs hRs x hx =>
+      (hfr x).resolve_left fun h => roots_undef hR hRs x hx (regionRegs_defs h)
 
 /-- Run 2 from a tainted branch: it stops at a fault, the region has no junction, or it reaches
 the junction having changed only the region's registers, the junction's phis and the may-write
@@ -1017,9 +943,6 @@ section High
 variable {S : Sem V B K F} {M : Mon V B K Sh BSh} {P : Prog K} {T : Tabs}
   {orc : Nat → Nat → List V → V}
 
-theorem grow_refl (top : Sh) (btop : BSh) (τ : St Sh BSh) (s : St V B) : Grow top btop τ s τ s :=
-  ⟨fun _ => .inr ⟨rfl, rfl⟩, fun _ _ => .inr ⟨rfl, rfl⟩⟩
-
 theorem grow_trans {top : Sh} {btop : BSh} {τ₀ τ₁ τ₂ : St Sh BSh} {s₀ s₁ s₂ : St V B}
     (h₁ : Grow top btop τ₀ s₀ τ₁ s₁) (h₂ : Grow top btop τ₁ s₁ τ₂ s₂) : Grow top btop τ₀ s₀ τ₂ s₂ := by
   refine ⟨fun r => ?_, fun α o => ?_⟩
@@ -1048,23 +971,20 @@ theorem grow_wr (top : Sh) (btop : BSh) (τ : St Sh BSh) (s : St V B) (α : Nat)
   · exact .inl h
   · exact .inr ⟨h, wr_out α bs o s β p hn⟩
 
+private theorem setRegs_map_const (top : Sh) (ms : List (Nat × Nat)) (τ : St Sh BSh) (r : Nat)
+    (hr : r ∈ ms.map Prod.fst) : (τ.setRegs (ms.map fun x => (x.1, top))).reg r = top := by
+  have : (ms.map fun x => (x.1, top)) = (ms.map Prod.fst).map fun d => (d, top) := by simp [Function.comp_def]
+  rw [this]; exact setRegs_const top _ τ r hr
+
 theorem grow_setRegs (top : Sh) (btop : BSh) (τ : St Sh BSh) (s : St V B) (ms : List (Nat × Nat)) :
     Grow top btop τ s (τ.setRegs (ms.map fun x => (x.1, top))) (s.setRegs (ms.map fun x => (x.1, s.reg x.2))) := by
   refine ⟨fun r => ?_, fun α o => .inr ⟨by rw [setRegs_mem], by rw [setRegs_mem]⟩⟩
   rcases setRegs_reg (ms.map fun x => (x.1, s.reg x.2)) s r with h | h
   · by_cases hr : r ∈ ms.map Prod.fst
-    · refine .inl ?_
-      have : (ms.map fun x => (x.1, top)) = (ms.map Prod.fst).map fun d => (d, top) := by
-        simp [Function.comp_def]
-      rw [this]; exact setRegs_const top _ τ r hr
-    · refine .inr ⟨setRegs_out _ τ r (by simpa [Function.comp_def] using hr), h⟩
-  · refine .inl ?_
-    have hr : r ∈ ms.map Prod.fst := by
-      obtain ⟨m, hm, he⟩ := List.mem_map.1 h
-      exact List.mem_map.2 ⟨m, hm, (Prod.mk.inj he).1⟩
-    have : (ms.map fun x => (x.1, top)) = (ms.map Prod.fst).map fun d => (d, top) := by
-      simp [Function.comp_def]
-    rw [this]; exact setRegs_const top _ τ r hr
+    · exact .inl (setRegs_map_const top ms τ r hr)
+    · exact .inr ⟨setRegs_out _ τ r (by simpa [Function.comp_def] using hr), h⟩
+  · obtain ⟨m, hm, he⟩ := List.mem_map.1 h
+    exact .inl (setRegs_map_const top ms τ r (List.mem_map.2 ⟨m, hm, (Prod.mk.inj he).1⟩))
 
 theorem mjump_next {m : MCf V B Sh BSh} {τ : St Sh BSh} {pc' : Option (Option Nat)} {t : Nat}
     {m' : MCf V B Sh BSh} (h : mjump (F := F) M P m τ pc' t = .next m') :
@@ -1072,13 +992,8 @@ theorem mjump_next {m : MCf V B Sh BSh} {τ : St Sh BSh} {pc' : Option (Option N
       m' = { c := ⟨t, 0, m.c.s.setRegs (ms.map fun x => (x.1, m.c.s.reg x.2))⟩
              τ := τ.setRegs (ms.map fun x => (x.1, if pc'.isSome then M.top else τ.reg x.2))
              pc := if pc' = some (some t) then none else pc' } := by
-  unfold mjump at h
-  split at h
-  · cases h
-  · next X hX =>
-    split at h
-    · cases h
-    · next ms hms => cases h; exact ⟨X, ms, hX, hms, rfl⟩
+  unfold mjump at h; repeat' (first | cases h | split at h)
+  exact ⟨_, _, ‹_›, ‹_›, rfl⟩
 
 /-- A jump under path taint `some J`: registers and bytes grow; arriving at `J` clears the path
 taint with the junction's phis `top`. -/
@@ -1094,9 +1009,7 @@ theorem mjump_hi {m : MCf V B Sh BSh} {τ : St Sh BSh} {J : Option Nat} {t : Nat
   · subst hJ
     refine .inr ⟨by simp, by simp, by simp, fun r hr => ?_⟩
     simp only [Prog.phiDsts, hX, ← moves_fst hms] at hr
-    have : (ms.map fun x => (x.1, M.top)) = (ms.map Prod.fst).map fun d => (d, M.top) := by
-      simp [Function.comp_def]
-    rw [this]; exact setRegs_const M.top _ τ r hr
+    exact setRegs_map_const M.top ms τ r hr
   · exact .inl (by simp [hJ])
 
 theorem mstep_hi_flag {m : MCf V B Sh BSh} (hpc : m.pc.isSome = true) {b i : Nat} {f : Flt F V} :
@@ -1114,34 +1027,12 @@ theorem mstep_hi (hS : SemOK S) {m m' : MCf V B Sh BSh} {J : Option Nat} (hpc : 
         ∀ r ∈ P.phiDsts m'.c.b, m'.τ.reg r = M.top)) := by
   unfold mstep at h
   simp only [hpc, Option.isSome_some, Bool.true_or, ite_true] at h
-  split at h
-  · cases h
-  · split at h
-    · split at h
-      · cases h
-      · cases h; exact ⟨grow_setReg _ _ _ _ _ _, .inl rfl⟩
-    · split at h
-      · cases h
-      · cases h; exact ⟨grow_setReg _ _ _ _ _ _, .inl rfl⟩
-    · next a v n _ =>
-      split at h
-      · cases h
-      · next α o _ =>
-        split at h
-        · cases h
-        · cases h
-          refine ⟨?_, .inl rfl⟩
-          have := grow_wr M.top M.btop m.τ m.c.s α o (S.enc n (m.c.s.reg v))
-          rwa [hS.enc_len] at this
-    · split at h
-      · exact mjump_hi h
-      · split at h
-        · cases h
-        · split at h
-          · cases h
-          · exact mjump_hi h
-      · cases h
-      · cases h
+  repeat' split at h
+  all_goals first
+    | exact mjump_hi h
+    | (cases h; exact ⟨grow_setReg _ _ _ _ _ _, .inl rfl⟩)
+    | (cases h; exact ⟨by simpa [hS.enc_len] using grow_wr M.top M.btop m.τ m.c.s _ _ (S.enc _ _), .inl rfl⟩)
+    | cases h
 
 /-- With no junction the path taint is never cleared, so nothing after is DEFINITE. -/
 theorem no_definite_none (hS : SemOK S) {m : MCf V B Sh BSh} {r : Nat × Nat × Flt F V}
@@ -1167,40 +1058,14 @@ theorem okV_getD (r : Option V) (x : V) : OkV r (r.getD x) := by
 
 theorem rootCover_of (Vw : View S M) {τ : St Sh BSh} {s₁ s₂ : St V B}
     (hl : LowEq Vw.agree Vw.bagree τ s₁ s₂) (hroot : RootInv S P T s₂) {a n α : Nat} {o : Int}
-    (hacc : S.access (s₂.reg a) n = some (α, o)) : rootCover S M P T τ s₁ a α = true := by
-  have hA := access_addr hacc
-  unfold rootCover
-  split
-  · next Rs hRs =>
-    split
-    · next hall =>
-      simp only [List.all_eq_true] at hall
-      rcases hroot a Rs hRs with h0 | ⟨x, hx, hxa⟩
-      · simp [Sem.allocOf, hA] at h0
-      · have h1 : s₁.reg x = s₂.reg x := Vw.exact_eq _ _ _ (hall x hx) (hl.1 x)
-        simp only [List.any_eq_true, beq_iff_eq]
-        refine ⟨x, hx, ?_⟩
-        rw [h1, hxa]; simp [Sem.allocOf, hA]
-    · rfl
-  · rfl
+    (hacc : S.access (s₂.reg a) n = some (α, o)) : rootCover S M P T τ s₁ a α = true :=
+  rootCover_of_gen Vw hl hroot hacc fun _ _ _ _ => rfl
 
 theorem lowEq_regionTaint (Vw : View S M) {τ : St Sh BSh} {s₁ s₂ s : St V B} (bb : Nat)
     (hl : LowEq Vw.agree Vw.bagree τ s₁ s₂) :
-    LowEq Vw.agree Vw.bagree (regionTaint S M P T τ s bb) s₁ s₂ := by
-  refine ⟨fun r => ?_, fun α o => ?_⟩
-  · simp only [regionTaint]; split
-    · exact Vw.agree_top _ _
-    · exact hl.1 r
-  · simp only [regionTaint]; split
-    · exact Vw.bagree_top _ _
-    · exact hl.2 α o
-
-theorem lowEq_fill (Vw : View S M) {τ : St Sh BSh} {s₁ s₂ : St V B} (p : Nat → Bool)
-    (hl : LowEq Vw.agree Vw.bagree τ s₁ s₂) : LowEq Vw.agree Vw.bagree (τ.fill p M.btop) s₁ s₂ := by
-  refine ⟨hl.1, fun α o => ?_⟩
-  simp only [St.fill]; split
-  · exact Vw.bagree_top _ _
-  · exact hl.2 α o
+    LowEq Vw.agree Vw.bagree (regionTaint S M P T τ s bb) s₁ s₂ :=
+  ⟨fun r => by simp only [regionTaint]; split <;> first | exact Vw.agree_top _ _ | exact hl.1 r,
+   fun α o => by simp only [regionTaint]; split <;> first | exact Vw.bagree_top _ _ | exact hl.2 α o⟩
 
 /-- A jump both runs make with the path untainted. -/
 theorem low_jump (Vw : View S M) {m m' : MCf V B Sh BSh} {s₂ : St V B} {t : Nat}
@@ -1211,22 +1076,15 @@ theorem low_jump (Vw : View S M) {m m' : MCf V B Sh BSh} {s₂ : St V B} {t : Na
   obtain ⟨X, ms, hX, hms, rfl⟩ := mjump_next h
   refine ⟨by simp, s₂.setRegs (ms.map fun x => (x.1, s₂.reg x.2)), by simp [jump, hX, hms], ?_⟩
   have := lowEq_setRegs (ms.map fun x => (x.1, m.τ.reg x.2, m.c.s.reg x.2, s₂.reg x.2)) hl
-    (fun e he => by
-      obtain ⟨x, _, rfl⟩ := List.mem_map.1 he
-      exact hl.1 x.2)
+    fun e he => by obtain ⟨x, _, rfl⟩ := List.mem_map.1 he; exact hl.1 x.2
   simpa [List.map_map, Function.comp_def] using this
 
 theorem low_jump_fault {m : MCf V B Sh BSh} {τ : St Sh BSh} {pc' : Option (Option Nat)} {t : Nat}
     {s₂ : St V B} {b i : Nat} {f : Flt F V} {d : Bool}
     (h : mjump M P m τ pc' t = .fault b i f d) :
     jump (F := F) P ⟨m.c.b, m.c.i, s₂⟩ t = .fault b i f ∧ d = pc'.isNone := by
-  unfold mjump at h
-  split at h
-  · next hX => cases h; simp [jump, hX]
-  · next X hX =>
-    split at h
-    · next hms => cases h; simp [jump, hX, hms]
-    · cases h
+  unfold mjump at h; repeat' split at h
+  all_goals (cases h; try simp [jump, *])
 
 /-- One monitored step with the path untainted: the other run faults, or takes the same step to
 a low-equivalent state, or the step enters a tainted region. -/
@@ -1239,6 +1097,7 @@ theorem low_step (Vw : View S M) (hS : SemOK S) {m m' : MCf V B Sh BSh} (hpc : m
     (∃ bk x k ts t, P[m.c.b]? = some bk ∧ bk.body[m.c.i]? = none ∧ bk.term = .cond x k ts ∧
       t ∈ P.succ m.c.b ∧
       mjump (F := F) M P m (regionTaint S M P T m.τ m.c.s m.c.b) (some (T.rg m.c.b).2) t = .next m') := by
+  have hex_eq := fun r hx => Vw.exact_eq _ _ _ hx (hl.1 r)
   unfold mstep at h
   simp only [hpc, Option.isSome_none, Bool.false_or, Bool.not_false, Bool.true_and] at h
   split at h
@@ -1246,75 +1105,56 @@ theorem low_step (Vw : View S M) (hS : SemOK S) {m m' : MCf V B Sh BSh} (hpc : m
   · next bk hB =>
     split at h
     · next d k args hI =>
-      split at h
-      · cases h
-      · next r₁ hr₁ =>
-        cases h
-        cases hr₂ : S.sem k (args.map s₂.reg) with
-        | error g => exact .inl ⟨_, _, _, by simp [step, hB, hI, hr₂] <;> first | rfl | exact ⟨rfl, rfl, rfl⟩⟩
-        | ok r₂ =>
-          refine .inr (.inl ⟨rfl, _, by simp [step, hB, hI, hr₂] <;> first | rfl | exact ⟨rfl, rfl, rfl⟩, lowEq_setReg hl d ?_⟩)
-          simp only [Bool.false_eq_true, ite_false]
-          exact Vw.res_sound _ _ _ _ _ _ _ _ (agrees_map hl args) hr₁ hr₂ (okV_getD _ _) (okV_getD _ _)
+      split at h <;> cases h; next r₁ hr₁ =>
+      cases hr₂ : S.sem k (args.map s₂.reg) with
+      | error g => exact .inl ⟨_, _, _, by simp [step, hB, hI, hr₂] <;> first | rfl | exact ⟨rfl, rfl, rfl⟩⟩
+      | ok r₂ =>
+        refine .inr (.inl ⟨rfl, _, by simp [step, hB, hI, hr₂] <;> first | rfl | exact ⟨rfl, rfl, rfl⟩, lowEq_setReg hl d ?_⟩)
+        simp only [Bool.false_eq_true, ite_false]
+        exact Vw.res_sound _ _ _ _ _ _ _ _ (agrees_map hl args) hr₁ hr₂ (okV_getD _ _) (okV_getD _ _)
     · next d a n hI =>
-      split at h
-      · cases h
-      · next α o hA =>
-        cases h
-        cases hA₂ : S.access (s₂.reg a) n with
-        | none => exact .inl ⟨_, _, _, by simp [step, hB, hI, hA₂] <;> first | rfl | exact ⟨rfl, rfl, rfl⟩⟩
-        | some p₂ =>
-          obtain ⟨α₂, o₂⟩ := p₂
-          refine .inr (.inl ⟨rfl, _, by simp [step, hB, hI, hA₂] <;> first | rfl | exact ⟨rfl, rfl, rfl⟩, lowEq_setReg hl d ?_⟩)
-          by_cases hx : M.exact (m.τ.reg a) = true
-          · have he : m.c.s.reg a = s₂.reg a := Vw.exact_eq _ _ _ hx (hl.1 a)
-            rw [he, hA₂] at hA; cases hA
-            simp only [hx, Bool.not_true, Bool.false_eq_true, ite_false]
-            exact Vw.dsh_sound _ _ _ _ (agrees_rd hl α n o)
-          · simp only [Bool.not_eq_true] at hx
-            simp only [hx, Bool.not_false, ite_true]
-            exact Vw.agree_top _ _
+      split at h <;> cases h; next α o hA =>
+      cases hA₂ : S.access (s₂.reg a) n with
+      | none => exact .inl ⟨_, _, _, by simp [step, hB, hI, hA₂] <;> first | rfl | exact ⟨rfl, rfl, rfl⟩⟩
+      | some p₂ =>
+        refine .inr (.inl ⟨rfl, _, by simp [step, hB, hI, hA₂] <;> first | rfl | exact ⟨rfl, rfl, rfl⟩, lowEq_setReg hl d ?_⟩)
+        by_cases hx : M.exact (m.τ.reg a) = true
+        · rw [hex_eq a hx, hA₂] at hA; cases hA
+          simp only [hx, Bool.not_true, Bool.false_eq_true, ite_false]
+          exact Vw.dsh_sound _ _ _ _ (agrees_rd hl α n o)
+        · simp only [Bool.not_eq_true] at hx; simp only [hx, Bool.not_false, ite_true]; exact Vw.agree_top _ _
     · next a v n hI =>
       split at h
       · cases h
       · next α o hA =>
-        split at h
-        · cases h
-        · next hF =>
-          cases h
-          cases hA₂ : S.access (s₂.reg a) n with
-          | none => exact .inl ⟨_, _, _, by simp [step, hB, hI, hA₂] <;> first | rfl | exact ⟨rfl, rfl, rfl⟩⟩
-          | some p₂ =>
-            obtain ⟨α₂, o₂⟩ := p₂
-            cases hF₂ : S.stF (s₂.reg a) (s₂.reg v) with
-            | some g => exact .inl ⟨_, _, _, by simp [step, hB, hI, hA₂, hF₂] <;> first | rfl | exact ⟨rfl, rfl, rfl⟩⟩
-            | none =>
-              refine .inr (.inl ⟨rfl, _, by simp [step, hB, hI, hA₂, hF₂] <;> first | rfl | exact ⟨rfl, rfl, rfl⟩, ?_⟩)
-              simp only [Bool.false_eq_true, ite_false]
-              by_cases hx : M.exact (m.τ.reg a) = true
-              · have he : m.c.s.reg a = s₂.reg a := Vw.exact_eq _ _ _ hx (hl.1 a)
-                rw [he, hA₂] at hA; cases hA
-                simp only [hx, ite_true]
-                exact lowEq_wr hl (Vw.esh_sound _ _ _ _ (hl.1 v))
-              · simp only [Bool.not_eq_true] at hx
-                simp only [hx, Bool.false_eq_true, ite_false]
-                refine ⟨fun r => by simp only [wr_reg]; exact hl.1 r, fun β p => ?_⟩
-                have hcov := rootCover_of Vw hl hroot hA₂
-                rcases wr_replicate α M.btop n o (addrTaint S M P T m.τ m.c.s a) β p with h1 | ⟨h1, hn⟩
-                · rw [h1]; exact Vw.bagree_top _ _
-                · rw [h1, wr_out α _ o m.c.s β p (by rwa [hS.enc_len])]
-                  by_cases hw : β = α₂ ∧ o₂ ≤ p ∧ p < o₂ + (S.enc n (s₂.reg v)).length
-                  · obtain ⟨rfl, _⟩ := hw
-                    simp only [addrTaint, St.fill, hcov, ite_true]; exact Vw.bagree_top _ _
-                  · rw [wr_out α₂ _ o₂ s₂ β p hw]
-                    simp only [addrTaint, St.fill]; split
-                    · exact Vw.bagree_top _ _
-                    · exact hl.2 β p
+        split at h <;> cases h
+        cases hA₂ : S.access (s₂.reg a) n with
+        | none => exact .inl ⟨_, _, _, by simp [step, hB, hI, hA₂] <;> first | rfl | exact ⟨rfl, rfl, rfl⟩⟩
+        | some p₂ =>
+          obtain ⟨α₂, o₂⟩ := p₂
+          cases hF₂ : S.stF (s₂.reg a) (s₂.reg v) with
+          | some g => exact .inl ⟨_, _, _, by simp [step, hB, hI, hA₂, hF₂] <;> first | rfl | exact ⟨rfl, rfl, rfl⟩⟩
+          | none =>
+            refine .inr (.inl ⟨rfl, _, by simp [step, hB, hI, hA₂, hF₂] <;> first | rfl | exact ⟨rfl, rfl, rfl⟩, ?_⟩)
+            simp only [Bool.false_eq_true, ite_false]
+            by_cases hx : M.exact (m.τ.reg a) = true
+            · rw [hex_eq a hx, hA₂] at hA; cases hA
+              simp only [hx, ite_true]; exact lowEq_wr hl (Vw.esh_sound _ _ _ _ (hl.1 v))
+            · simp only [Bool.not_eq_true] at hx; simp only [hx, Bool.false_eq_true, ite_false]
+              refine ⟨fun r => by simp only [wr_reg]; exact hl.1 r, fun β p => ?_⟩
+              have hcov := rootCover_of Vw hl hroot hA₂
+              rcases wr_replicate α M.btop n o (addrTaint S M P T m.τ m.c.s a) β p with h1 | ⟨h1, hn⟩
+              · rw [h1]; exact Vw.bagree_top _ _
+              · rw [h1, wr_out α _ o m.c.s β p (by rwa [hS.enc_len])]
+                by_cases hw : β = α₂ ∧ o₂ ≤ p ∧ p < o₂ + (S.enc n (s₂.reg v)).length
+                · obtain ⟨rfl, _⟩ := hw; simp only [addrTaint, St.fill, hcov, ite_true]; exact Vw.bagree_top _ _
+                · rw [wr_out α₂ _ o₂ s₂ β p hw]; simp only [addrTaint, St.fill]
+                  split <;> first | exact Vw.bagree_top _ _ | exact hl.2 β p
     · next hI =>
       split at h
       · next t ht =>
         obtain ⟨hp, s₂', hj, hl'⟩ := low_jump Vw hl h
-        exact .inr (.inl ⟨hp, s₂', by simp [step, hB, hI, ht, hj] <;> first | rfl | exact ⟨rfl, rfl, rfl⟩, hl'⟩)
+        exact .inr (.inl ⟨hp, s₂', by simp [step, hB, hI, ht, hj], hl'⟩)
       · next x k ts ht =>
         split at h
         · cases h
@@ -1324,10 +1164,9 @@ theorem low_step (Vw : View S M) (hS : SemOK S) {m m' : MCf V B Sh BSh} (hpc : m
           · next t htj =>
             split at h
             · next hx =>
-              have he : m.c.s.reg x = s₂.reg x := Vw.exact_eq _ _ _ hx (hl.1 x)
               obtain ⟨hp, s₂', hjp, hl'⟩ := low_jump Vw hl h
-              rw [he] at hj
-              exact .inr (.inl ⟨hp, s₂', by simp [step, hB, hI, ht, hj, htj, hjp] <;> first | rfl | exact ⟨rfl, rfl, rfl⟩, hl'⟩)
+              rw [hex_eq x hx] at hj
+              exact .inr (.inl ⟨hp, s₂', by simp [step, hB, hI, ht, hj, htj, hjp], hl'⟩)
             · exact .inr (.inr ⟨bk, x, k, ts, t, hB, hI, ht,
                 by rw [succ_of hB, ht]; exact List.mem_of_getElem? htj, h⟩)
       · cases h
@@ -1337,6 +1176,7 @@ theorem low_step (Vw : View S M) (hS : SemOK S) {m m' : MCf V B Sh BSh} (hpc : m
 theorem low_fault (Vw : View S M) {m : MCf V B Sh BSh} (hpc : m.pc = none) {s₂ : St V B}
     (hl : LowEq Vw.agree Vw.bagree m.τ m.c.s s₂) {b i : Nat} {f : Flt F V}
     (h : mstep S M P T orc₁ m = .fault b i f true) : step S P orc₂ ⟨m.c.b, m.c.i, s₂⟩ = .fault b i f := by
+  have hex_eq := fun r hx => Vw.exact_eq _ _ _ hx (hl.1 r)
   unfold mstep at h
   simp only [hpc, Option.isSome_none, Bool.false_or, Bool.not_false, Bool.true_and] at h
   split at h
@@ -1347,62 +1187,44 @@ theorem low_fault (Vw : View S M) {m : MCf V B Sh BSh} (hpc : m.pc = none) {s₂
       split at h
       · next g hg =>
         obtain ⟨rfl, rfl, rfl, hex⟩ := MRes.fault.inj h
-        have := Vw.fault_sound _ _ _ _ _ hex (agrees_map hl args) hg
-        simp [step, hB, hI, this]
+        have := Vw.fault_sound _ _ _ _ _ hex (agrees_map hl args) hg; simp [step, hB, hI, this]
       · cases h
     · next d a n hI =>
       split at h
       · next hA =>
         obtain ⟨rfl, rfl, rfl, hex⟩ := MRes.fault.inj h
-        have he : m.c.s.reg a = s₂.reg a := Vw.exact_eq _ _ _ hex (hl.1 a)
-        rw [he] at hA ⊢
-        simp [step, hB, hI, hA]
+        rw [hex_eq a hex] at hA ⊢; simp [step, hB, hI, hA]
       · cases h
     · next a v n hI =>
       split at h
       · next hA =>
         obtain ⟨rfl, rfl, rfl, hex⟩ := MRes.fault.inj h
-        have he : m.c.s.reg a = s₂.reg a := Vw.exact_eq _ _ _ hex (hl.1 a)
-        rw [he] at hA ⊢
-        simp [step, hB, hI, hA]
+        rw [hex_eq a hex] at hA ⊢; simp [step, hB, hI, hA]
       · next α o hA =>
         split at h
         · next g hF =>
           obtain ⟨rfl, rfl, rfl, hex⟩ := MRes.fault.inj h
           simp only [Bool.and_eq_true] at hex
-          have he : m.c.s.reg a = s₂.reg a := Vw.exact_eq _ _ _ hex.1 (hl.1 a)
-          have hv : m.c.s.reg v = s₂.reg v := Vw.exact_eq _ _ _ hex.2 (hl.1 v)
-          rw [he] at hA; rw [he, hv] at hF
-          simp [step, hB, hI, hA, hF]
+          rw [hex_eq a hex.1] at hA hF; rw [hex_eq v hex.2] at hF; simp [step, hB, hI, hA, hF]
         · cases h
     · next hI =>
       split at h
-      · next t ht =>
-        have := low_jump_fault (s₂ := s₂) h
-        simp [step, hB, hI, ht, this.1]
+      · next t ht => simp [step, hB, hI, ht, (low_jump_fault (s₂ := s₂) h).1]
       · next x k ts ht =>
         split at h
         · next g hg =>
           obtain ⟨rfl, rfl, rfl, hex⟩ := MRes.fault.inj h
-          have he : m.c.s.reg x = s₂.reg x := Vw.exact_eq _ _ _ hex (hl.1 x)
-          rw [he] at hg
-          simp [step, hB, hI, ht, hg]
+          rw [hex_eq x hex] at hg; simp [step, hB, hI, ht, hg]
         · next j hj =>
           split at h
           · next htj =>
             obtain ⟨rfl, rfl, rfl, hex⟩ := MRes.fault.inj h
-            have he : m.c.s.reg x = s₂.reg x := Vw.exact_eq _ _ _ hex (hl.1 x)
-            rw [he] at hj
-            simp [step, hB, hI, ht, hj, htj]
+            rw [hex_eq x hex] at hj; simp [step, hB, hI, ht, hj, htj]
           · next t htj =>
             split at h
             · next hx =>
-              have he : m.c.s.reg x = s₂.reg x := Vw.exact_eq _ _ _ hx (hl.1 x)
-              have := low_jump_fault (s₂ := s₂) h
-              rw [he] at hj
-              simp [step, hB, hI, ht, hj, htj, this.1]
-            · have := (low_jump_fault (s₂ := s₂) h).2
-              simp at this
+              rw [hex_eq x hx] at hj; simp [step, hB, hI, ht, hj, htj, (low_jump_fault (s₂ := s₂) h).1]
+            · have := (low_jump_fault (s₂ := s₂) h).2; simp at this
       · cases h
       · next ht => cases h; simp [step, hB, hI, ht]
 
@@ -1487,6 +1309,21 @@ theorem reach_next {c c' : Cf V B} {r : Res V B F} (h : Reach S P orc₂ c r)
   rcases reach_inv h with ⟨h', _⟩ | ⟨b', i', g', h', rfl⟩ | ⟨c'', h', h''⟩ <;> rw [hs] at h' <;> cases h'
   exact h''
 
+private theorem rel_after_hi (Vw : View S M) {j : Nat} {τe : St Sh BSh} {s₁e s₂e s₂ : St V B}
+    {m' : MCf V B Sh BSh}
+    (hle : LowEq Vw.agree Vw.bagree τe s₁e s₂e)
+    (hgrow : Grow M.top M.btop τe s₁e m'.τ m'.c.s)
+    (hfr : ∀ r, τe.reg r = M.top ∨ r ∈ P.phiDsts j ∨ s₂.reg r = s₂e.reg r)
+    (hfm : ∀ α o, τe.mem α o = M.btop ∨ s₂.mem α o = s₂e.mem α o)
+    (hroot : RootInv S P T s₂)
+    (hpc' : m'.pc = some (some j) ∨ (m'.pc = none ∧ some j = some m'.c.b ∧ m'.c.i = 0 ∧
+      ∀ r ∈ P.phiDsts m'.c.b, m'.τ.reg r = M.top)) :
+    Rel P T Vw m' ⟨j, 0, s₂⟩ := by
+  rcases hpc' with hpc' | ⟨hpc', hjb, hi0, hphi⟩
+  · exact .inr ⟨j, τe, s₁e, s₂e, hpc', rfl, rfl, hle, hgrow, hfr, hfm, hroot⟩
+  · cases hjb
+    exact .inl ⟨hpc', rfl, hi0.symm, arrive Vw.agree_top Vw.bagree_top hle hgrow hfr hfm hphi, hroot⟩
+
 theorem ni_rel (Vw : View S M) (hS : SemOK S) (hR : RootsOK S P T) (hC : RegionsOK P T)
     {m : MCf V B Sh BSh} {res : Nat × Nat × Flt F V} (h₁ : MReach S M P T orc₁ m res) :
     ∀ {c₂ : Cf V B} {r₂ : Res V B F}, Rel P T Vw m c₂ → Reach S P orc₂ c₂ r₂ →
@@ -1497,8 +1334,7 @@ theorem ni_rel (Vw : View S M) (hS : SemOK S) (hR : RootsOK S P T) (hC : Regions
     rcases hrel with ⟨hpc, hb, hi, hl, _⟩ | ⟨j, _, _, _, hpc, _⟩
     · obtain ⟨b₂, i₂, s₂⟩ := c₂
       simp only at hb hi hl; subst hb hi
-      rw [reach_fault h₂ (low_fault Vw hpc hl hm)]
-      exact .exact
+      rw [reach_fault h₂ (low_fault Vw hpc hl hm)]; exact .exact
     · exact absurd hm (mstep_hi_flag (by simp [hpc]))
   | @next m m' res hm hr' ih =>
     rcases res with ⟨fb, fi, ff⟩
@@ -1508,52 +1344,29 @@ theorem ni_rel (Vw : View S M) (hS : SemOK S) (hR : RootsOK S P T) (hC : Regions
       simp only at hb hi hl hroot; subst hb hi
       rcases low_step Vw hS hpc hl hroot hm with ⟨b, i, g, hs⟩ | ⟨hpc', s₂', hs, hl'⟩ |
         ⟨bk, x, k, ts, t, hB, hI, hT, ht, hj⟩
-      · obtain ⟨rfl, rfl⟩ := step_fault_loc hs
-        rw [reach_fault h₂ hs]
-        exact .atStep hpc hm hr'
+      · obtain ⟨rfl, rfl⟩ := step_fault_loc hs; rw [reach_fault h₂ hs]; exact .atStep hpc hm hr'
       · exact .later hm (ih (c₂ := ⟨m'.c.b, m'.c.i, s₂'⟩)
           (.inl ⟨hpc', rfl, rfl, hl', step_rootInv hS hR hroot hs⟩) (reach_next h₂ hs))
-      · -- the branch enters a tainted region
-        have hCb := hC m.c.b
+      · have hCb := hC m.c.b
         have hex : P.exits m.c.b = false := by rw [exits_of hB, hT]; rfl
         rcases region_run Vw hS hR hCb (τ := m.τ) (s₁ := m.c.s) hl h₂
             (.inr ⟨rfl, hex, bk, hB, hI⟩) (fun _ => .inr rfl) (fun _ _ => .inr rfl) hroot with
           ⟨b', i', g, hr₂, hloc⟩ | hJ | ⟨j, s₂J, hJ, h₂J, hfr, hfm, hrootJ⟩
-        · rw [hr₂]
-          exact .inRegion hpc hm hr' hloc
-        · exfalso
-          obtain ⟨X, ms, _, _, rfl⟩ := mjump_next hj
-          refine no_definite_none hS hr' ?_
-          simp [hJ]
+        · rw [hr₂]; exact .inRegion hpc hm hr' hloc
+        · exfalso; obtain ⟨_, _, _, _, rfl⟩ := mjump_next hj; exact no_definite_none hS hr' (by simp [hJ])
         · have hle := lowEq_regionTaint (P := P) (T := T) Vw (s := m.c.s) m.c.b hl
           have hfr' : ∀ r, (regionTaint S M P T m.τ m.c.s m.c.b).reg r = M.top ∨ r ∈ P.phiDsts j ∨
-              s₂J.reg r = s₂.reg r := fun r => by
-            rcases hfr r with h | h | h
-            · left; simp [regionTaint, h]
-            · exact .inr (.inl h)
-            · exact .inr (.inr h)
+              s₂J.reg r = s₂.reg r := fun r =>
+            (hfr r).imp (fun h => by simp [regionTaint, h]) id
           have hfm' : ∀ α o, (regionTaint S M P T m.τ m.c.s m.c.b).mem α o = M.btop ∨
-              s₂J.mem α o = s₂.mem α o := fun α o => by
-            rcases hfm α o with h | h
-            · left; simp only [regionTaint] at h ⊢; simp [h]
-            · exact .inr h
-          rw [hJ] at hj
-          obtain ⟨hgrow, hpc'⟩ := mjump_hi hj
-          rcases hpc' with hpc' | ⟨hpc', hjb, hi0, hphi⟩
-          · exact .later hm (ih (c₂ := ⟨j, 0, s₂J⟩)
-              (.inr ⟨j, _, _, _, hpc', rfl, rfl, hle, hgrow, hfr', hfm', hrootJ⟩) h₂J)
-          · cases hjb
-            exact .later hm (ih (c₂ := ⟨m'.c.b, 0, s₂J⟩) (.inl ⟨hpc', rfl, hi0.symm,
-              arrive Vw.agree_top Vw.bagree_top hle hgrow hfr' hfm' hphi, hrootJ⟩) h₂J)
+              s₂J.mem α o = s₂.mem α o := fun α o =>
+            (hfm α o).imp (fun h => by simp only [regionTaint] at h ⊢; simp [h]) id
+          rw [hJ] at hj; obtain ⟨hgrow, hpc'⟩ := mjump_hi hj
+          exact .later hm (ih (rel_after_hi Vw hle hgrow hfr' hfm' hrootJ hpc') h₂J)
     · obtain ⟨b₂, i₂, s₂⟩ := c₂
       simp only at hb hi hfr hfm hroot; subst hb hi
       obtain ⟨hgrow, hpc'⟩ := mstep_hi hS hpc hm
-      rcases hpc' with hpc' | ⟨hpc', hjb, hi0, hphi⟩
-      · exact .later hm (ih (c₂ := ⟨b₂, 0, s₂⟩)
-          (.inr ⟨b₂, τe, s₁e, s₂e, hpc', rfl, rfl, hle, grow_trans hg hgrow, hfr, hfm, hroot⟩) h₂)
-      · cases hjb
-        exact .later hm (ih (c₂ := ⟨m'.c.b, 0, s₂⟩) (.inl ⟨hpc', rfl, hi0.symm,
-          arrive Vw.agree_top Vw.bagree_top hle (grow_trans hg hgrow) hfr hfm hphi, hroot⟩) h₂)
+      exact .later hm (ih (rel_after_hi Vw hle (grow_trans hg hgrow) hfr hfm hroot hpc') h₂)
 
 /-- **Noninterference of the hybrid monitor.** A monitored run (path untainted) that stops at a
 fault it calls DEFINITE, and a plain run from a state that agrees with the first on every exact

@@ -26,6 +26,17 @@ theorem litmusGate_zero_fp_allowed (obs : LitmusObservation)
   | true => simp
   | false => simp [hmsl, hprof]
 
+private theorem flagVerdict_confirmed_eq {c : LitmusClassification} {r : Bool} {s₁ s₂ : String}
+    (h : (flagVerdict c r s₁ s₂).tier = .confirmed) : r = true := by
+  cases r <;> simp [flagVerdict] at h ⊢
+
+private theorem repro_confirmed_parts {obs : LitmusObservation}
+    (hpos : obs.weakCount > 0) (hhw : obs.hardwareConfirmed = true)
+    (hrep : obs.reproducibleRuns ≥ 2) (hbound : obs.weakCount ≤ obs.totalIterations) :
+    (obs.weakCount == 0) = false ∧ isReproducibleConfirmed obs = true := by
+  refine ⟨by cases h : obs.weakCount <;> first | omega | rfl, ?_⟩
+  simp [isReproducibleConfirmed, hhw, hrep, hbound]
+
 /-- **Headline theorem 2 (Reproducibility gate)**: A `CONFIRMED` litmus verdict strictly requires
 `weakCount > 0`, `hardwareConfirmed = true`, `reproducibleRuns ≥ 2`, and
 `weakCount ≤ totalIterations`. -/
@@ -35,45 +46,24 @@ theorem litmusGate_confirmed_requires_repro (obs : LitmusObservation)
     obs.hardwareConfirmed = true ∧
     obs.reproducibleRuns ≥ 2 ∧
     obs.weakCount ≤ obs.totalIterations := by
-  unfold decideLitmus at hconf
-  cases hw : (obs.weakCount == 0) with
-  | true => simp [hw] at hconf
-  | false =>
-    have hwpos : obs.weakCount > 0 := by
-      have hne : obs.weakCount ≠ 0 := by
-        intro h0
-        simp [h0] at hw
-      omega
-    simp only [hw, Bool.false_eq_true, ↓reduceIte] at hconf
-    cases hmsl : allowedUnderMslSpec obs.test.kind obs.test.scope obs.test.order obs.test.fence obs.weakOutcome with
-    | false =>
-      simp only [hmsl, Bool.not_false, ↓reduceIte, flagVerdict] at hconf
-      cases hrep : isReproducibleConfirmed obs with
-      | false => simp [hrep] at hconf
-      | true =>
-        unfold isReproducibleConfirmed at hrep
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at hrep
-        exact ⟨hwpos, hrep.1.1, hrep.1.2, hrep.2⟩
-    | true =>
-      simp only [hmsl, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hconf
-      cases hprof : allowedUnderProfile obs.profile obs.test.kind obs.test.scope obs.test.order obs.test.fence obs.weakOutcome with
-      | true => simp [hprof] at hconf
-      | false =>
-        simp only [hprof, Bool.not_false, ↓reduceIte, flagVerdict] at hconf
-        cases hrep : isReproducibleConfirmed obs with
-        | false => simp [hrep] at hconf
-        | true =>
-          unfold isReproducibleConfirmed at hrep
-          simp only [Bool.and_eq_true, decide_eq_true_eq] at hrep
-          exact ⟨hwpos, hrep.1.1, hrep.1.2, hrep.2⟩
+  unfold decideLitmus at hconf; dsimp +zetaHave only at hconf
+  split at hconf; · cases hconf
+  rename_i hw
+  have hrep : isReproducibleConfirmed obs = true := by
+    split at hconf
+    · exact flagVerdict_confirmed_eq hconf
+    · split at hconf
+      · exact flagVerdict_confirmed_eq hconf
+      · cases hconf
+  unfold isReproducibleConfirmed at hrep
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hrep
+  exact ⟨by grind, hrep.1.1, hrep.1.2, hrep.2⟩
 
 /-- Corollary: a single flaky run (`reproducibleRuns < 2`) NEVER produces a `CONFIRMED` verdict. -/
 theorem litmusGate_single_run_never_confirmed (obs : LitmusObservation)
     (hsingle : obs.reproducibleRuns < 2) :
-    (decideLitmus obs).tier ≠ .confirmed := by
-  intro hconf
-  have hrepro := (litmusGate_confirmed_requires_repro obs hconf).2.2.1
-  omega
+    (decideLitmus obs).tier ≠ .confirmed := fun hconf => by
+  have := (litmusGate_confirmed_requires_repro obs hconf).2.2.1; omega
 
 /-- Zero weak observations always classify as `.consistent` and are never flagged. -/
 theorem litmusGate_consistent_when_zero (obs : LitmusObservation)
@@ -93,12 +83,7 @@ theorem litmusGate_mslViolation_confirmed (obs : LitmusObservation)
     (decideLitmus obs).classification = .mslSpecViolation ∧
     (decideLitmus obs).tier = .confirmed ∧
     (decideLitmus obs).flagged = true := by
-  have hwne : (obs.weakCount == 0) = false := by
-    cases h : obs.weakCount with
-    | zero => omega
-    | succ _ => rfl
-  have hrc : isReproducibleConfirmed obs = true := by
-    simp [isReproducibleConfirmed, hhw, hrep, hbound]
+  obtain ⟨hwne, hrc⟩ := repro_confirmed_parts hpos hhw hrep hbound
   simp [decideLitmus, flagVerdict, hwne, hmsl, hrc]
 
 /-- Reproducible hardware-confirmed profile drift yields `CONFIRMED profile-drift`. -/
@@ -112,12 +97,7 @@ theorem litmusGate_profileDrift_confirmed (obs : LitmusObservation)
     (decideLitmus obs).classification = .profileDrift ∧
     (decideLitmus obs).tier = .confirmed ∧
     (decideLitmus obs).flagged = true := by
-  have hwne : (obs.weakCount == 0) = false := by
-    cases h : obs.weakCount with
-    | zero => omega
-    | succ _ => rfl
-  have hrc : isReproducibleConfirmed obs = true := by
-    simp [isReproducibleConfirmed, hhw, hrep, hbound]
+  obtain ⟨hwne, hrc⟩ := repro_confirmed_parts hpos hhw hrep hbound
   simp [decideLitmus, flagVerdict, hwne, hmsl, hprof, hrc]
 
 /-- Every `CONFIRMED` verdict is either an `msl-spec-violation` or a `profile-drift`. -/
@@ -125,20 +105,10 @@ theorem litmusGate_confirmed_implies_violation_or_drift (obs : LitmusObservation
     (hconf : (decideLitmus obs).tier = .confirmed) :
     (decideLitmus obs).classification = .mslSpecViolation ∨
     (decideLitmus obs).classification = .profileDrift := by
-  unfold decideLitmus at hconf ⊢
-  cases hw : (obs.weakCount == 0) with
-  | true => simp [hw] at hconf
-  | false =>
-    simp only [hw, Bool.false_eq_true, ↓reduceIte] at hconf ⊢
-    cases hmsl : allowedUnderMslSpec obs.test.kind obs.test.scope obs.test.order obs.test.fence obs.weakOutcome with
-    | false =>
-      simp [flagVerdict]
-    | true =>
-      simp only [hmsl, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hconf ⊢
-      cases hprof : allowedUnderProfile obs.profile obs.test.kind obs.test.scope obs.test.order obs.test.fence obs.weakOutcome with
-      | true => simp [hprof] at hconf
-      | false =>
-        simp [flagVerdict]
+  unfold decideLitmus at hconf ⊢; dsimp +zetaHave only at hconf ⊢
+  split at hconf <;> simp_all [flagVerdict]
+  split at hconf <;> simp_all [flagVerdict]
+  split at hconf <;> simp_all [flagVerdict]
 
 /-- End-to-end corollary: any reproducible hardware-confirmed `CoRR` weak outcome is unconditionally
 classified as `CONFIRMED msl-spec-violation`. -/
@@ -151,11 +121,9 @@ theorem litmusGate_corr_weak_confirmed (obs : LitmusObservation)
     (hbound : obs.weakCount ≤ obs.totalIterations) :
     (decideLitmus obs).classification = .mslSpecViolation ∧
     (decideLitmus obs).tier = .confirmed ∧
-    (decideLitmus obs).flagged = true := by
-  have hmsl :
-      allowedUnderMslSpec obs.test.kind obs.test.scope obs.test.order obs.test.fence obs.weakOutcome = false := by
-    rw [hkind]
-    exact corr_never_reorders_under_msl obs.test.scope obs.test.order obs.test.fence obs.weakOutcome hweak
-  exact litmusGate_mslViolation_confirmed obs hpos hmsl hhw hrep hbound
+    (decideLitmus obs).flagged = true :=
+  litmusGate_mslViolation_confirmed obs hpos
+    (hkind ▸ corr_never_reorders_under_msl obs.test.scope obs.test.order obs.test.fence obs.weakOutcome hweak)
+    hhw hrep hbound
 
 end AIRLean.Verdict.LitmusGate

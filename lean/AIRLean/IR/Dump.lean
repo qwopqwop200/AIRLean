@@ -131,8 +131,6 @@ end
 
 def value (v : Value) : String := valueAux 10000 v
 
-def cexpr (e : ConstExpr) : String := cexprAux 10000 e
-
 def vals (vs : List Value) : String := ", ".intercalate (vs.map value)
 
 def optNat : Option Nat → String

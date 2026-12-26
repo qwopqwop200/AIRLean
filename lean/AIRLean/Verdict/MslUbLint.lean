@@ -81,13 +81,29 @@ def f32OrderKey (bits : Nat) : Int :=
   else
     Int.ofNat mag
 
+private def f32Cmp (rel : Int → Int → Prop) [DecidableRel rel] (aBits bBits : Nat) : Bool :=
+  !f32IsNaN aBits && !f32IsNaN bBits && decide (rel (f32OrderKey aBits) (f32OrderKey bBits))
+
 /-- Exact IEEE-754 `a > b` predicate on f32 bit patterns (false if either is NaN). -/
-def f32Gt (aBits bBits : Nat) : Bool :=
-  !f32IsNaN aBits && !f32IsNaN bBits && decide (f32OrderKey aBits > f32OrderKey bBits)
+def f32Gt (aBits bBits : Nat) : Bool := f32Cmp (· > ·) aBits bBits
 
 /-- Exact IEEE-754 `a >= b` predicate on f32 bit patterns (false if either is NaN). -/
-def f32Ge (aBits bBits : Nat) : Bool :=
-  !f32IsNaN aBits && !f32IsNaN bBits && decide (f32OrderKey aBits ≥ f32OrderKey bBits)
+def f32Ge (aBits bBits : Nat) : Bool := f32Cmp (· ≥ ·) aBits bBits
+
+private theorem emitIf_sound {p : Prop} [Decidable p] {v f : MslUbFinding}
+    (h : (if p then some v else none) = some f) : f = v ∧ p := by
+  split at h <;> first | exact ⟨(Option.some.inj h).symm, ‹_›⟩ | cases h
+
+private theorem emitIfBool_sound {b : Bool} {v f : MslUbFinding}
+    (h : (if b then some v else none) = some f) : f = v ∧ b = true := by
+  cases b <;> simp_all [eq_comm]
+
+private theorem f32Cmp_sound {rel : Int → Int → Prop} [DecidableRel rel] {a b : Nat} {v f : MslUbFinding}
+    (h : (if f32Cmp rel a b then some v else none) = some f) :
+    f = v ∧ f32IsNaN a = false ∧ f32IsNaN b = false ∧ rel (f32OrderKey a) (f32OrderKey b) := by
+  obtain ⟨hf, hc⟩ := emitIfBool_sound h
+  simp only [f32Cmp, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hc
+  exact ⟨hf, hc.1.1, hc.1.2, hc.2⟩
 
 /-! ## 1. `clamp(x, lo, hi)` with `lo > hi` -/
 
@@ -101,27 +117,13 @@ def checkClampF32 (fnName : String) (line : Nat) (loBits hiBits : Nat) : Option 
 
 theorem checkClampInt_sound (fnName : String) (line : Nat) (lo hi : Int) (f : MslUbFinding)
     (h : checkClampInt fnName line lo hi = some f) :
-    f = .clampInvertedBounds fnName line ∧ lo > hi := by
-  unfold checkClampInt at h
-  split at h
-  · rename_i hgt
-    injection h with hf
-    exact ⟨hf.symm, hgt⟩
-  · cases h
+    f = .clampInvertedBounds fnName line ∧ lo > hi := emitIf_sound h
 
 theorem checkClampF32_sound (fnName : String) (line : Nat) (loBits hiBits : Nat) (f : MslUbFinding)
     (h : checkClampF32 fnName line loBits hiBits = some f) :
     f = .clampInvertedBounds fnName line ∧
     f32IsNaN loBits = false ∧ f32IsNaN hiBits = false ∧
-    f32OrderKey loBits > f32OrderKey hiBits := by
-  unfold checkClampF32 at h
-  split at h
-  · rename_i hgt
-    injection h with hf
-    unfold f32Gt at hgt
-    simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hgt
-    exact ⟨hf.symm, hgt.1.1, hgt.1.2, hgt.2⟩
-  · cases h
+    f32OrderKey loBits > f32OrderKey hiBits := f32Cmp_sound h
 
 /-! ## 2. `smoothstep(edge0, edge1, x)` with `edge0 >= edge1` -/
 
@@ -135,27 +137,13 @@ def checkSmoothstepF32 (fnName : String) (line : Nat) (e0Bits e1Bits : Nat) : Op
 
 theorem checkSmoothstepInt_sound (fnName : String) (line : Nat) (edge0 edge1 : Int) (f : MslUbFinding)
     (h : checkSmoothstepInt fnName line edge0 edge1 = some f) :
-    f = .smoothstepInvertedEdges fnName line ∧ edge0 ≥ edge1 := by
-  unfold checkSmoothstepInt at h
-  split at h
-  · rename_i hge
-    injection h with hf
-    exact ⟨hf.symm, hge⟩
-  · cases h
+    f = .smoothstepInvertedEdges fnName line ∧ edge0 ≥ edge1 := emitIf_sound h
 
 theorem checkSmoothstepF32_sound (fnName : String) (line : Nat) (e0Bits e1Bits : Nat) (f : MslUbFinding)
     (h : checkSmoothstepF32 fnName line e0Bits e1Bits = some f) :
     f = .smoothstepInvertedEdges fnName line ∧
     f32IsNaN e0Bits = false ∧ f32IsNaN e1Bits = false ∧
-    f32OrderKey e0Bits ≥ f32OrderKey e1Bits := by
-  unfold checkSmoothstepF32 at h
-  split at h
-  · rename_i hge
-    injection h with hf
-    unfold f32Ge at hge
-    simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hge
-    exact ⟨hf.symm, hge.1.1, hge.1.2, hge.2⟩
-  · cases h
+    f32OrderKey e0Bits ≥ f32OrderKey e1Bits := f32Cmp_sound h
 
 /-! ## 3. `vector-lane-oob`: Vector Subscript >= Width -/
 
@@ -192,38 +180,19 @@ def scanVectorLaneOob (m : Module) : List MslUbFinding :=
 
 theorem checkVectorLaneOob_sound (fnName : String) (line width laneIdx : Nat) (f : MslUbFinding)
     (h : checkVectorLaneOob fnName line width laneIdx = some f) :
-    f = .vectorLaneOob fnName line width laneIdx ∧ laneIdx ≥ width := by
-  unfold checkVectorLaneOob at h
-  split at h
-  · rename_i hge
-    injection h with hf
-    exact ⟨hf.symm, hge⟩
-  · cases h
+    f = .vectorLaneOob fnName line width laneIdx ∧ laneIdx ≥ width := emitIf_sound h
 
 theorem scanVectorLaneOob_sound (m : Module) (f : MslUbFinding) (h : f ∈ scanVectorLaneOob m) :
     ∃ fn ∈ m.functions, ∃ blk ∈ fn.blocks.toList, ∃ i ∈ blk.instrs.toList,
       ∃ w lane, f = .vectorLaneOob fn.name i.line w lane ∧ lane ≥ w := by
-  unfold scanVectorLaneOob at h
-  rw [List.mem_flatMap] at h
-  obtain ⟨fn, hfn, hblk⟩ := h
-  rw [List.mem_flatMap] at hblk
-  obtain ⟨blk, hblkMem, hi⟩ := hblk
-  rw [List.mem_filterMap] at hi
-  obtain ⟨i, hiMem, hchk⟩ := hi
+  simp only [scanVectorLaneOob, List.mem_flatMap, List.mem_filterMap] at h
+  obtain ⟨fn, hfn, blk, hblk, i, hi, hchk⟩ := h
   unfold checkVecInstr at hchk
-  cases hop : i.op with
-  | extractelement vec idx | insertelement vec _ idx =>
-    simp only [hop] at hchk
-    cases hw : vecWidthOfValue vec with
-    | none => simp [hw] at hchk
-    | some w =>
-      cases hl : constNatOfValue idx with
-      | none => simp [hw, hl] at hchk
-      | some lane =>
-        simp only [hw, hl] at hchk
-        obtain ⟨hf, hge⟩ := checkVectorLaneOob_sound fn.name i.line w lane f hchk
-        exact ⟨fn, hfn, blk, hblkMem, i, hiMem, w, lane, hf, hge⟩
-  | _ => simp [hop] at hchk
+  split at hchk <;> try cases hchk
+  all_goals (split at hchk <;> try cases hchk)
+  all_goals
+    obtain ⟨hf, hge⟩ := checkVectorLaneOob_sound fn.name i.line _ _ f hchk
+    exact ⟨fn, hfn, blk, hblk, i, hi, _, _, hf, hge⟩
 
 /-! ## 4. `grid-attr-truncation`: `ushort`/`uint16_t` Grid Dim > 65535 -/
 
@@ -242,17 +211,11 @@ theorem checkGridAttrTruncation_sound (fnName : String) (attrBits gx gy gz : Nat
     f = .gridAttrTruncation fnName 16 (max gx (max gy gz)) ∧
     attrBits = 16 ∧
     (gx > 65535 ∨ gy > 65535 ∨ gz > 65535) := by
-  unfold checkGridAttrTruncation at h
-  dsimp +zetaHave only at h
-  split at h
-  · rename_i hcond
-    injection h with hf
-    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
-    rcases hcond with ⟨hbits, hgt⟩
-    subst hbits
-    unfold U16_MAX at hgt
-    exact ⟨hf.symm, rfl, by omega⟩
-  · cases h
+  unfold checkGridAttrTruncation at h; dsimp +zetaHave only at h
+  obtain ⟨hf, hc⟩ := emitIfBool_sound h
+  simp only [U16_MAX, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
+  obtain ⟨rfl, hgt⟩ := hc
+  exact ⟨hf, rfl, by simp [decide_eq_true_eq] at hgt; omega⟩
 
 /-! ## 5. `constant-addrspace-64k`: `addrspace(2)` > 65536 Bytes -/
 
@@ -279,14 +242,9 @@ theorem checkConstantAddrspace64k_sound (symbolName : String) (addrSpace : AddrS
     (byteSize : Nat) (f : MslUbFinding)
     (h : checkConstantAddrspace64k symbolName addrSpace byteSize = some f) :
     f = .constantAddrspace64k symbolName byteSize ∧ addrSpace = 2 ∧ byteSize > 65536 := by
-  unfold checkConstantAddrspace64k at h
-  split at h
-  · rename_i hcond
-    injection h with hf
-    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
-    unfold CONSTANT_AS_LIMIT at hcond
-    exact ⟨hf.symm, hcond.1, hcond.2⟩
-  · cases h
+  obtain ⟨hf, hc⟩ := emitIfBool_sound h
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
+  exact ⟨hf, hc.1, by simpa [CONSTANT_AS_LIMIT] using hc.2⟩
 
 /-! ## 6. `mul24-truncation`: 24-Bit Operand Overflow -/
 
@@ -313,17 +271,9 @@ theorem checkMul24Truncation_sound (fnName : String) (line : Nat) (isSigned : Bo
       (lhs < -8388608 ∨ lhs > 8388607) ∨ (rhs < -8388608 ∨ rhs > 8388607)
      else
       (lhs < 0 ∨ lhs > 16777215) ∨ (rhs < 0 ∨ rhs > 16777215)) := by
-  unfold checkMul24Truncation at h
-  split at h
-  · rename_i hcond
-    injection h with hf
-    refine ⟨hf.symm, ?_⟩
-    simp only [Bool.or_eq_true] at hcond
-    cases isSigned <;> (
-      unfold mul24OutOfRange MUL24_SMIN MUL24_SMAX MUL24_UMAX at hcond
-      simp only [↓reduceIte, Bool.false_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hcond ⊢
-      exact hcond)
-  · cases h
+  obtain ⟨hf, hc⟩ := emitIfBool_sound h
+  refine ⟨hf, ?_⟩
+  cases isSigned <;> (simp_all [mul24OutOfRange, MUL24_SMIN, MUL24_SMAX, MUL24_UMAX]; try grind)
 
 /-! ## 7. Recursive Call-Graph Cycles in Linked AIR -/
 
@@ -384,21 +334,17 @@ private theorem findPathTo_sound (cg : CallGraph) :
     ∀ (fuel : Nat) (target cur : String) (visited path : List String),
       findPathTo cg fuel target cur visited = some path →
       CallPath cg cur target
-  | 0, _, _, _, _, h => by simp [findPathTo] at h
+  | 0, _, _, _, _, h => by cases h
   | fuel + 1, target, cur, visited, path, h => by
-    unfold findPathTo at h
-    dsimp +zetaHave only at h
+    simp only [findPathTo] at h
     split at h
-    · rename_i hmem
-      exact CallPath.edge (List.contains_iff_mem.mp hmem)
+    · exact CallPath.edge (List.contains_iff_mem.mp ‹_›)
     · split at h
       · cases h
-      · have hsome := List.exists_of_findSome?_eq_some h
-        obtain ⟨nxt, hnxtMem, hnxtRes⟩ := hsome
-        cases hrec : findPathTo cg fuel target nxt (cur :: visited) with
-        | none => simp [hrec] at hnxtRes
-        | some rest =>
-          exact CallPath.step hnxtMem (findPathTo_sound cg fuel target nxt (cur :: visited) rest hrec)
+      · obtain ⟨nxt, hnxtMem, hnxtRes⟩ := List.exists_of_findSome?_eq_some h
+        split at hnxtRes
+        · exact CallPath.step hnxtMem (findPathTo_sound cg fuel target nxt (cur :: visited) _ ‹_›)
+        · cases hnxtRes
 
 /-- Soundness of `findCallCycleFrom`: every reported recursive cycle finding witnesses a genuine
 non-empty call cycle `CallPath cg start start`. -/
@@ -406,10 +352,8 @@ theorem findCallCycleFrom_sound (cg : CallGraph) (start : String) (f : MslUbFind
     (h : findCallCycleFrom cg start = some f) :
     (∃ path, f = .recursiveCallCycle start path) ∧ CallPath cg start start := by
   unfold findCallCycleFrom at h
-  cases hp : findPathTo cg (cg.length + 1) start start [] with
-  | none => simp [hp] at h
-  | some path =>
-    simp only [hp, Option.some.injEq] at h
-    exact ⟨⟨path, h.symm⟩, findPathTo_sound cg (cg.length + 1) start start [] path hp⟩
+  split at h
+  · exact ⟨⟨_, (Option.some.inj h).symm⟩, findPathTo_sound cg (cg.length + 1) start start [] _ ‹_›⟩
+  · cases h
 
 end AIRLean.Verdict.MslUbLint

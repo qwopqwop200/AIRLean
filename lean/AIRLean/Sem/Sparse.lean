@@ -233,14 +233,6 @@ def store (d s : Paged) (o : Nat) (bs : ByteArray) (st : Bool) : Paged × Paged 
 
 /-! ## Proofs: the pages refine the flat bytes -/
 
-theorem storeGo_wf (p : Paged) (h : p.WF) (o : Nat) (c : ByteArray) (i n : Nat) :
-    (storeGo p o c i n).WF ∧ (storeGo p o c i n).size = p.size := by
-  induction n generalizing p i with
-  | zero => exact ⟨h, rfl⟩
-  | succ n ih =>
-    obtain ⟨h1, h2⟩ := ih _ (Paged.setByte_wf p h _ _) (i + 1)
-    exact ⟨h1, by rw [storeGo, h2, Paged.setByte_size]⟩
-
 theorem flat_storeGo (p : Paged) (h : p.WF) (o : Nat) (c : ByteArray) (i n : Nat) :
     (storeGo p o c i n).flat = copyIn p.flat o c i n := by
   induction n generalizing p i with
@@ -298,7 +290,6 @@ theorem get_touch (p : Paged) (o n j : Nat) : (touch p o n).get j = p.get j := b
   induction ks generalizing p with
   | nil => rfl
   | cons k ks ih => rw [List.foldl_cons, ih, Paged.get_touch]
-
 
 /-! ## The paged shadow against the flat one
 

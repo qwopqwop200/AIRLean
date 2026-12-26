@@ -255,26 +255,12 @@ theorem validation_confirmed {exact late sure : Bool} {mfp : Option Bool} {kerne
     {r : Report} (h : validationTier exact late sure mfp kernel r = CONFIRMED) :
     findingKind r.op ∈ GPU_VALIDATION_KINDS ∧ exact ∧ (r.function = none ∨ r.function = some kernel) ∧ !late ∧
       sure ∧ (r.address = none ∨ mfp = some false) := by
-  unfold validationTier at h
-  split at h
-  · rename_i hc
-    simp only [Bool.and_eq_true, Bool.not_eq_true', Bool.and_eq_false_imp, List.contains_iff_mem] at hc
-    refine ⟨hc.1.1.1.1.1, hc.1.1.1.1.2, ?_, by simp [hc.1.1.2], hc.2, ?_⟩
-    · have := hc.1.1.1.2
-      unfold about at this
-      cases hf : r.function <;> simp_all
-    · have := hc.1.2
-      cases ha : r.address <;> simp_all
-  · simp [SUSPECT, CONFIRMED] at h
+  unfold validationTier about at h
+  cases hf : r.function <;> cases ha : r.address <;> simp_all [SUSPECT, CONFIRMED]
 
 theorem nondet_confirmed {exact plainOk differs fixups oob : Bool} {atomics : Option Bool}
     (h : nondetTier exact plainOk atomics differs fixups oob = some CONFIRMED) :
     exact ∧ plainOk ∧ atomics = some false ∧ differs ∧ !fixups ∧ !oob := by
-  unfold nondetTier at h
-  split at h
-  · rename_i hc
-    simp only [Bool.and_eq_true, beq_iff_eq] at hc
-    cases fixups <;> cases oob <;> simp_all [SUSPECT, CONFIRMED]
-  · cases h
+  unfold nondetTier at h; grind [SUSPECT, CONFIRMED]
 
 end AIRLean.Verdict

@@ -142,19 +142,13 @@ theorem srange_mem (w : Nat) (x : Int) : AV.mem (canonS w x) (srange w) := by
 
 /-! ### Operations that read numbers -/
 
-private theorem pw_eq_natCast (w : Nat) : pw w = ((2 ^ w : Nat) : Int) := by
-  unfold pw
-  induction w with
-  | zero => rfl
-  | succ n ih =>
-    rw [Int.pow_succ, Nat.pow_succ, ih]
-    rfl
+theorem pw_nat (w : Nat) : pw w = ((2 ^ w : Nat) : Int) := by unfold pw; simp
 
-private theorem canonU_ofNat_lt (w n : Nat) (h : n < 2 ^ w) : canonU w (Int.ofNat n) = Int.ofNat n := by
-  change canonU w (n : Int) = (n : Int)
-  apply canonU_eq (Int.natCast_nonneg n)
-  rw [pw_eq_natCast]
-  exact Int.ofNat_lt.mpr h
+theorem nat_lt_pw {w : Nat} {x : Int} (h0 : 0 ≤ x) (h1 : x < pw w) : x.toNat < 2 ^ w :=
+  (Int.toNat_lt h0).mpr (by rw [← pw_nat]; exact h1)
+
+private theorem canonU_ofNat_lt (w n : Nat) (h : n < 2 ^ w) : canonU w (Int.ofNat n) = Int.ofNat n :=
+  canonU_eq (Int.natCast_nonneg n) (by rw [pw_nat]; exact Int.ofNat_lt.mpr h)
 
 theorem avToKB_sound (w : Nat) {x : Int} {a : AV} (hx : AV.mem x a) :
     (avToKB w a).Sound (BitVec.ofNat w (canonU w x).toNat) := by
@@ -164,23 +158,11 @@ theorem avToKB_sound (w : Nat) {x : Int} {a : AV} (hx : AV.mem x a) :
     simp only [avToKB]
     split
     · next hc =>
-      obtain ⟨hI0, hIle, hIhi⟩ := hc
-      obtain ⟨hx1, hx2⟩ := hx
-      have hx0 : 0 ≤ x := Int.le_trans hI0 hx1
-      have hxp : x < pw w := Int.lt_of_le_of_lt hx2 hIhi
-      have hcu : canonU w x = x := canonU_eq hx0 hxp
-      have hpw := pw_eq_natCast w
-      have hhi : I.hi.toNat < 2 ^ w := by
-        have hlt : (I.hi.toNat : Int) < ((2 ^ w : Nat) : Int) := by
-          rw [Int.toNat_of_nonneg (Int.le_trans hI0 hIle), ← hpw]; exact hIhi
-        exact Int.ofNat_lt.mp hlt
-      have hxlt : x.toNat < 2 ^ w := by
-        have hlt : (x.toNat : Int) < ((2 ^ w : Nat) : Int) := by
-          rw [Int.toNat_of_nonneg hx0, ← hpw]; exact hxp
-        exact Int.ofNat_lt.mp hlt
+      obtain ⟨hI0, hIle, hIhi⟩ := hc; obtain ⟨hx1, hx2⟩ := hx
+      have hcu : canonU w x = x := canonU_eq (by omega) (by omega)
       have hbv : (BitVec.ofNat w (canonU w x).toNat).toNat = x.toNat := by
-        rw [BitVec.toNat_ofNat, hcu, Nat.mod_eq_of_lt hxlt]
-      exact AIRLean.KnownBits.sound_ofRange hhi (by rw [hbv]; omega) (by rw [hbv]; omega)
+        rw [BitVec.toNat_ofNat, hcu, Nat.mod_eq_of_lt (nat_lt_pw (by omega) (by omega))]
+      exact AIRLean.KnownBits.sound_ofRange (nat_lt_pw (by omega) hIhi) (by rw [hbv]; omega) (by rw [hbv]; omega)
     · exact AIRLean.KnownBits.sound_top _
 
 theorem kbToAV_mem {w : Nat} {kb : AIRLean.KnownBits w} {bv : BitVec w}
@@ -191,50 +173,35 @@ theorem kbToAV_mem {w : Nat} {kb : AIRLean.KnownBits w} {bv : BitVec w}
 private theorem canonU_bitvec_eq (w : Nat) (x : Int) :
     (BitVec.ofNat w (canonU w x).toNat).toNat = (canonU w x).toNat := by
   have hr := canonU_range w x
-  have hlt : (canonU w x).toNat < 2 ^ w := by
-    have h1 : ((canonU w x).toNat : Int) < ((2 ^ w : Nat) : Int) := by
-      rw [Int.toNat_of_nonneg hr.1, ← pw_eq_natCast]; exact hr.2
-    exact Int.ofNat_lt.mp h1
-  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt]
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (nat_lt_pw hr.1 hr.2)]
+
+private theorem kb_canonU_mem {w : Nat} {kb : AIRLean.KnownBits w} {bv : BitVec w} {n : Nat}
+    (hs : kb.Sound bv) (hn : bv.toNat = n) : AV.mem (canonU w (Int.ofNat n)) (kbToAV kb) := by
+  rw [canonU_ofNat_lt w n (hn ▸ BitVec.isLt bv), ← hn]; exact kbToAV_mem hs
+
+private theorem kb_bin_mem (w : Nat) {x y : Int} {a b : AV}
+    (bvOp : BitVec w → BitVec w → BitVec w) (natOp : Nat → Nat → Nat)
+    (kbOp : AIRLean.KnownBits w → AIRLean.KnownBits w → AIRLean.KnownBits w)
+    (hToNat : ∀ u v : BitVec w, (bvOp u v).toNat = natOp u.toNat v.toNat)
+    (hSound : ∀ {ka kb : AIRLean.KnownBits w} {u v : BitVec w},
+      ka.Sound u → kb.Sound v → (kbOp ka kb).Sound (bvOp u v))
+    (hx : AV.mem x a) (hy : AV.mem y b) :
+    AV.mem (canonU w (Int.ofNat (natOp (canonU w x).toNat (canonU w y).toNat)))
+      (kbToAV (kbOp (avToKB w a) (avToKB w b))) :=
+  kb_canonU_mem (hSound (avToKB_sound w hx) (avToKB_sound w hy))
+    (by rw [hToNat, canonU_bitvec_eq, canonU_bitvec_eq])
 
 theorem kb_and_mem (w : Nat) {x y h : Int} {a b : AV} (hx : AV.mem x a) (hy : AV.mem y b) :
-    AV.mem (AOp.and.f w x y h) (kbToAV (AIRLean.KnownBits.and (avToKB w a) (avToKB w b))) := by
-  have hs := AIRLean.KnownBits.sound_and (avToKB_sound w hx) (avToKB_sound w hy)
-  have hm := kbToAV_mem hs
-  have hbv : (BitVec.ofNat w (canonU w x).toNat &&& BitVec.ofNat w (canonU w y).toNat).toNat =
-      (canonU w x).toNat &&& (canonU w y).toNat := by
-    rw [BitVec.toNat_and, canonU_bitvec_eq, canonU_bitvec_eq]
-  have hlt : (canonU w x).toNat &&& (canonU w y).toNat < 2 ^ w := by
-    rw [← hbv]; exact BitVec.isLt _
-  simp only [AOp.f]
-  rw [canonU_ofNat_lt w _ hlt, ← hbv]
-  exact hm
+    AV.mem (AOp.and.f w x y h) (kbToAV (AIRLean.KnownBits.and (avToKB w a) (avToKB w b))) :=
+  kb_bin_mem w (· &&& ·) (· &&& ·) AIRLean.KnownBits.and BitVec.toNat_and AIRLean.KnownBits.sound_and hx hy
 
 theorem kb_or_mem (w : Nat) {x y h : Int} {a b : AV} (hx : AV.mem x a) (hy : AV.mem y b) :
-    AV.mem (AOp.or.f w x y h) (kbToAV (AIRLean.KnownBits.or (avToKB w a) (avToKB w b))) := by
-  have hs := AIRLean.KnownBits.sound_or (avToKB_sound w hx) (avToKB_sound w hy)
-  have hm := kbToAV_mem hs
-  have hbv : (BitVec.ofNat w (canonU w x).toNat ||| BitVec.ofNat w (canonU w y).toNat).toNat =
-      (canonU w x).toNat ||| (canonU w y).toNat := by
-    rw [BitVec.toNat_or, canonU_bitvec_eq, canonU_bitvec_eq]
-  have hlt : (canonU w x).toNat ||| (canonU w y).toNat < 2 ^ w := by
-    rw [← hbv]; exact BitVec.isLt _
-  simp only [AOp.f]
-  rw [canonU_ofNat_lt w _ hlt, ← hbv]
-  exact hm
+    AV.mem (AOp.or.f w x y h) (kbToAV (AIRLean.KnownBits.or (avToKB w a) (avToKB w b))) :=
+  kb_bin_mem w (· ||| ·) (· ||| ·) AIRLean.KnownBits.or BitVec.toNat_or AIRLean.KnownBits.sound_or hx hy
 
 theorem kb_xor_mem (w : Nat) {x y h : Int} {a b : AV} (hx : AV.mem x a) (hy : AV.mem y b) :
-    AV.mem (AOp.xor.f w x y h) (kbToAV (AIRLean.KnownBits.xor (avToKB w a) (avToKB w b))) := by
-  have hs := AIRLean.KnownBits.sound_xor (avToKB_sound w hx) (avToKB_sound w hy)
-  have hm := kbToAV_mem hs
-  have hbv : (BitVec.ofNat w (canonU w x).toNat ^^^ BitVec.ofNat w (canonU w y).toNat).toNat =
-      (canonU w x).toNat ^^^ (canonU w y).toNat := by
-    rw [BitVec.toNat_xor, canonU_bitvec_eq, canonU_bitvec_eq]
-  have hlt : (canonU w x).toNat ^^^ (canonU w y).toNat < 2 ^ w := by
-    rw [← hbv]; exact BitVec.isLt _
-  simp only [AOp.f]
-  rw [canonU_ofNat_lt w _ hlt, ← hbv]
-  exact hm
+    AV.mem (AOp.xor.f w x y h) (kbToAV (AIRLean.KnownBits.xor (avToKB w a) (avToKB w b))) :=
+  kb_bin_mem w (· ^^^ ·) (· ^^^ ·) AIRLean.KnownBits.xor BitVec.toNat_xor AIRLean.KnownBits.sound_xor hx hy
 
 theorem aop_base (op : AOp) (w : Nat) (x y h : Int) : AV.mem (op.f w x y h) (abase op w) := by
   cases op <;> simp only [AOp.f, AOp.signedRes, abase] <;>
@@ -244,133 +211,86 @@ theorem urem_c {w : Nat} {x y h : Int} {J : Itv} (hy : AV.mem y (some J))
     (hc : J.lo = J.hi ∧ 0 < J.lo ∧ J.lo < pw w) :
     AV.mem (AOp.urem.f w x y h) (some ⟨0, J.lo - 1⟩) := by
   simp only [AV.mem] at hy ⊢
-  have hy' : y = J.lo := by omega
-  have hb : canonU w y = J.lo := by rw [hy']; exact canonU_eq (by omega) hc.2.2
-  have ha := canonU_range w x
+  have hb : canonU w y = J.lo := by rw [show y = J.lo by omega]; exact canonU_eq (by omega) hc.2.2
   simp only [AOp.f, hb, show ¬ J.lo = 0 by omega, ite_false]
   have h1 := Int.emod_nonneg (canonU w x) (show J.lo ≠ 0 by omega)
   have h2 := Int.emod_lt_of_pos (canonU w x) hc.2.1
-  rw [canonU_eq h1 (by omega)]
-  omega
+  rw [canonU_eq h1 (by omega)]; omega
 
 theorem udiv_c {w : Nat} {x y h : Int} {I J : Itv} (hx : AV.mem x (some I))
     (hy : AV.mem y (some J)) (hc : J.lo = J.hi ∧ 0 < J.lo ∧ J.lo < pw w ∧ fitsU w (some I) = true) :
     AV.mem (AOp.udiv.f w x y h) (some ⟨I.lo / J.lo, I.hi / J.lo⟩) := by
-  have ha : canonU w x = x := fitsU_eq hc.2.2.2 hx
-  simp only [AV.mem] at hx hy ⊢
-  have hy' : y = J.lo := by omega
-  have hb : canonU w y = J.lo := by rw [hy']; exact canonU_eq (by omega) hc.2.2.1
-  simp only [fitsU, Bool.and_eq_true, decide_eq_true_eq] at hc
+  have ha := fitsU_eq hc.2.2.2 hx
+  simp only [AV.mem] at hx hy ⊢; simp only [fitsU, Bool.and_eq_true, decide_eq_true_eq] at hc
+  have hb : canonU w y = J.lo := by rw [show y = J.lo by omega]; exact canonU_eq (by omega) hc.2.2.1
   simp only [AOp.f, hb, ha, show ¬ J.lo = 0 by omega, ite_false]
   have h0 : 0 ≤ x := by omega
-  have hq0 := Int.ediv_nonneg h0 (show 0 ≤ J.lo by omega)
   have hq1 : x / J.lo ≤ x := Int.ediv_le_self _ h0
-  rw [canonU_eq hq0 (by omega)]
+  rw [canonU_eq (Int.ediv_nonneg h0 (by omega)) (by omega)]
   exact ⟨Int.ediv_le_ediv hc.2.1 hx.1, Int.ediv_le_ediv hc.2.1 hx.2⟩
-
-theorem and_c {w : Nat} {x y h : Int} {J : Itv} (hy : AV.mem y (some J))
-    (hc : J.lo = J.hi ∧ 0 ≤ J.lo ∧ J.lo < pw w) :
-    AV.mem (AOp.and.f w x y h) (some ⟨0, J.lo⟩) := by
-  simp only [AV.mem] at hy ⊢
-  have hy' : y = J.lo := by omega
-  have hb : canonU w y = J.lo := by rw [hy']; exact canonU_eq hc.2.1 hc.2.2
-  simp only [AOp.f, hb]
-  have hm : (Int.ofNat ((canonU w x).toNat &&& J.lo.toNat)) ≤ J.lo := by
-    have h1 := @Nat.and_le_right (canonU w x).toNat J.lo.toNat
-    have h2 : (Int.ofNat ((canonU w x).toNat &&& J.lo.toNat)) ≤ Int.ofNat J.lo.toNat :=
-      Int.ofNat_le.mpr h1
-    have h3 : Int.ofNat J.lo.toNat = J.lo := Int.toNat_of_nonneg hc.2.1
-    exact Int.le_trans h2 (Int.le_of_eq h3)
-  have hn : (0 : Int) ≤ Int.ofNat ((canonU w x).toNat &&& J.lo.toNat) := Int.natCast_nonneg _
-  rw [canonU_eq hn (by have := hc.2.2; omega)]
-  omega
 
 theorem uminmax_c {w : Nat} {x y h : Int} {I J : Itv} (hx : AV.mem x (some I))
     (hy : AV.mem y (some J)) (hc : fitsU w (some I) = true ∧ fitsU w (some J) = true) :
     AV.mem (AOp.umin.f w x y h) (some ⟨min I.lo J.lo, min I.hi J.hi⟩) ∧
     AV.mem (AOp.umax.f w x y h) (some ⟨max I.lo J.lo, max I.hi J.hi⟩) := by
-  have ha := fitsU_eq hc.1 hx
-  have hb := fitsU_eq hc.2 hy
-  simp only [fitsU, Bool.and_eq_true, decide_eq_true_eq] at hc
-  simp only [AV.mem] at hx hy
+  have ha := fitsU_eq hc.1 hx; have hb := fitsU_eq hc.2 hy
+  simp only [fitsU, Bool.and_eq_true, decide_eq_true_eq] at hc; simp only [AV.mem] at hx hy
   simp only [AOp.f, ha, hb, AV.mem]
-  rw [canonU_eq (by omega) (by omega), canonU_eq (by omega) (by omega)]
-  omega
+  rw [canonU_eq (by omega) (by omega), canonU_eq (by omega) (by omega)]; omega
 
 theorem sminmax_c {w : Nat} {x y h : Int} {I J : Itv} (hx : AV.mem x (some I))
     (hy : AV.mem y (some J)) (hc : fitsS w (some I) = true ∧ fitsS w (some J) = true) :
     AV.mem (AOp.smin.f w x y h) (some ⟨min I.lo J.lo, min I.hi J.hi⟩) ∧
     AV.mem (AOp.smax.f w x y h) (some ⟨max I.lo J.lo, max I.hi J.hi⟩) := by
-  have ha := fitsS_eq hc.1 hx
-  have hb := fitsS_eq hc.2 hy
-  simp only [fitsS, Bool.and_eq_true, decide_eq_true_eq] at hc
-  simp only [AV.mem] at hx hy
+  have ha := fitsS_eq hc.1 hx; have hb := fitsS_eq hc.2 hy
+  simp only [fitsS, Bool.and_eq_true, decide_eq_true_eq] at hc; simp only [AV.mem] at hx hy
   simp only [AOp.f, ha, hb, AV.mem]
-  rw [canonS_eq hc.1.1.1 (by omega) (by omega), canonS_eq hc.1.1.1 (by omega) (by omega)]
-  omega
+  rw [canonS_eq hc.1.1.1 (by omega) (by omega), canonS_eq hc.1.1.1 (by omega) (by omega)]; omega
 
 theorem pw_mono {a b : Nat} (h : a ≤ b) : pw a ≤ pw b := by
-  unfold pw
-  have : ((2 ^ a : Nat) : Int) ≤ ((2 ^ b : Nat) : Int) :=
-    Int.ofNat_le.mpr (Nat.pow_le_pow_right (by decide) h)
-  simpa using this
+  rw [pw_nat, pw_nat]; exact Int.ofNat_le.mpr (Nat.pow_le_pow_right (by decide) h)
 
 theorem nat_lt_pw_self (w : Nat) : (w : Int) < pw w := by
-  induction w with
-  | zero => decide
-  | succ n ih =>
-    have := pw_succ n
-    have := pw_pos n
-    omega
+  rw [pw_nat]; exact Int.ofNat_lt.mpr Nat.lt_two_pow_self
+
+private theorem shl_exact_bound {w : Nat} {x y : Int} {I J : Itv} (hx : AV.mem x (some I))
+    (hy : AV.mem y (some J))
+    (hc : 0 ≤ I.lo ∧ 0 ≤ J.lo ∧ J.hi < (w : Int) ∧ I.hi < pw w ∧ I.hi * pw J.hi.toNat < pw w) :
+    canonU w x = x ∧ canonU w y = y ∧ 0 ≤ y ∧ y < (w : Int) ∧
+      I.lo * pw J.lo.toNat ≤ x * pw y.toNat ∧ x * pw y.toNat ≤ I.hi * pw J.hi.toNat ∧
+      canonU w (x * (2 : Int) ^ y.toNat) = x * (2 : Int) ^ y.toNat := by
+  obtain ⟨hx1, hx2⟩ := hx; obtain ⟨hy1, hy2⟩ := hy; obtain ⟨hI0, hJ0, hJw, hIw, hmul⟩ := hc
+  have hw_pw := nat_lt_pw_self w
+  have hp0 : (0 : Int) ≤ pw y.toNat := Int.le_of_lt (pw_pos _)
+  have hlo : I.lo * pw J.lo.toNat ≤ x * pw y.toNat :=
+    Int.mul_le_mul hx1 (pw_mono (by omega)) (Int.le_of_lt (pw_pos _)) (by omega)
+  have hhi : x * pw y.toNat ≤ I.hi * pw J.hi.toNat :=
+    Int.mul_le_mul hx2 (pw_mono (by omega)) hp0 (by omega)
+  have hpow : (2 : Int) ^ y.toNat = pw y.toNat := rfl
+  exact ⟨canonU_eq (by omega) (by omega), canonU_eq (by omega) (by omega), by omega, by omega,
+    hlo, hhi, by rw [hpow]; exact canonU_eq (Int.mul_nonneg (by omega) hp0) (by omega)⟩
 
 theorem shl_c {w : Nat} {x y h : Int} {I J : Itv} (hx : AV.mem x (some I))
     (hy : AV.mem y (some J))
     (hc : 0 ≤ I.lo ∧ 0 ≤ J.lo ∧ J.hi < (w : Int) ∧ I.hi < pw w ∧
       I.hi * pw J.hi.toNat < pw w) :
     AV.mem (AOp.shl.f w x y h) (some ⟨I.lo * pw J.lo.toNat, I.hi * pw J.hi.toNat⟩) := by
-  obtain ⟨hx1, hx2⟩ := hx
-  obtain ⟨hy1, hy2⟩ := hy
-  obtain ⟨hI0, hJ0, hJw, hIw, hmul⟩ := hc
-  have ha : canonU w x = x := canonU_eq (by omega) (by omega)
-  have hltw : y < (w : Int) := by omega
-  have hw_pw : (w : Int) < pw w := nat_lt_pw_self w
-  have hb : canonU w y = y := canonU_eq (by omega) (by omega)
-  simp only [AOp.f, ha, hb, hltw, ite_true, AV.mem]
-  have hp_lo : pw J.lo.toNat ≤ pw y.toNat := pw_mono (by omega)
-  have hp_hi : pw y.toNat ≤ pw J.hi.toNat := pw_mono (by omega)
-  have hp0 : (0 : Int) ≤ pw y.toNat := Int.le_of_lt (pw_pos _)
-  have hp_lo0 : (0 : Int) ≤ pw J.lo.toNat := Int.le_of_lt (pw_pos _)
-  have hlo : I.lo * pw J.lo.toNat ≤ x * pw y.toNat :=
-    Int.mul_le_mul hx1 hp_lo hp_lo0 (by omega)
-  have hhi : x * pw y.toNat ≤ I.hi * pw J.hi.toNat :=
-    Int.mul_le_mul hx2 hp_hi hp0 (by omega)
-  have hpow : (2 : Int) ^ y.toNat = pw y.toNat := rfl
-  rw [hpow, canonU_eq (Int.mul_nonneg (by omega) hp0) (by omega)]
-  exact ⟨hlo, hhi⟩
+  obtain ⟨ha, hb, _, hltw, hlo, hhi, hcu⟩ := shl_exact_bound hx hy hc
+  simp only [AOp.f, ha, hb, hltw, ite_true, AV.mem, hcu]; exact ⟨hlo, hhi⟩
 
 theorem kb_lshr_mem {w : Nat} {x y h : Int} {a : AV} {J : Itv}
     (hx : AV.mem x a) (hy : AV.mem y (some J))
     (hc : J.lo = J.hi ∧ 0 ≤ J.lo ∧ J.lo < (w : Int)) :
     AV.mem (AOp.lshr.f w x y h) (kbToAV (AIRLean.KnownBits.lshr (avToKB w a) J.lo.toNat)) := by
-  have hs := AIRLean.KnownBits.sound_lshr J.lo.toNat (avToKB_sound w hx)
-  have hm := kbToAV_mem hs
   have hy' : y = J.lo := by have := hy.1; have := hy.2; omega
-  have hw_pw : (w : Int) < pw w := nat_lt_pw_self w
+  have hw_pw := nat_lt_pw_self w
   have hb : canonU w y = J.lo := by rw [hy']; exact canonU_eq hc.2.1 (by omega)
-  have hbv : (BitVec.ofNat w (canonU w x).toNat >>> J.lo.toNat).toNat =
-      (canonU w x).toNat / 2 ^ J.lo.toNat := by
-    rw [BitVec.toNat_ushiftRight, canonU_bitvec_eq, Nat.shiftRight_eq_div_pow]
-  have hr := canonU_range w x
   have hdiv : canonU w x / (2 : Int) ^ J.lo.toNat = Int.ofNat ((canonU w x).toNat / 2 ^ J.lo.toNat) := by
-    have hnn : 0 ≤ canonU w x := hr.1
     have hpow : ((2 : Int) ^ J.lo.toNat) = Int.ofNat (2 ^ J.lo.toNat) := rfl
-    rw [hpow, ← Int.toNat_of_nonneg hnn]
-    rfl
-  have hlt : (canonU w x).toNat / 2 ^ J.lo.toNat < 2 ^ w := by
-    rw [← hbv]; exact BitVec.isLt _
-  simp only [AOp.f, hb, hc.2.2, ite_true]
-  rw [hdiv, canonU_ofNat_lt w _ hlt, ← hbv]
-  exact hm
+    rw [hpow, ← Int.toNat_of_nonneg (canonU_range w x).1]; rfl
+  simp only [AOp.f, hb, hc.2.2, ite_true, hdiv]
+  exact kb_canonU_mem (AIRLean.KnownBits.sound_lshr J.lo.toNat (avToKB_sound w hx))
+    (by rw [BitVec.toNat_ushiftRight, canonU_bitvec_eq, Nat.shiftRight_eq_div_pow])
 
 theorem aav_mem (op : AOp) (w : Nat) {x y : Int} {a b : AV} (h : Int) (hx : AV.mem x a)
     (hy : AV.mem y b) : AV.mem (op.f w x y h) (aav op w a b) := by
@@ -502,53 +422,30 @@ theorem refine_sat {s : Regs} (c : Cond) : ∀ {A : AS} {pos : Bool}, Sat s A �
 
 theorem xfer_sat {s s' : Regs} {A : AS} {h : Int} (i : Ins) (hs : Sat s A)
     (he : execIns s h i = some s') : Sat s' (xfer A i) := by
-  cases i with
-  | ring op d a b =>
-    simp only [execIns, Option.some.injEq] at he; subst he
-    exact sat_put hs (rav_mem op (opnd_mem hs a) (opnd_mem hs b))
-  | sext d w a =>
-    simp only [execIns, Option.some.injEq] at he; subst he
-    apply sat_put hs
-    split
-    · next hf => rw [fitsS_eq hf (opnd_mem hs a)]; exact opnd_mem hs a
-    · exact srange_mem w _
-  | zext d w a =>
-    simp only [execIns, Option.some.injEq] at he; subst he
-    apply sat_put hs
-    split
-    · next hf => rw [fitsU_eq hf (opnd_mem hs a)]; exact opnd_mem hs a
-    · exact urange_mem w _
-  | anch op d w a b =>
-    simp only [execIns, Option.some.injEq] at he; subst he
-    exact sat_put hs (aav_mem op w h (opnd_mem hs a) (opnd_mem hs b))
-  | copy d a =>
-    simp only [execIns, Option.some.injEq] at he; subst he
-    exact sat_put hs (opnd_mem hs a)
-  | setc d c =>
-    simp only [execIns, Option.some.injEq] at he; subst he
-    apply sat_put hs
-    simp only [AV.mem, bit]; split <;> omega
-  | select d c a b =>
-    simp only [execIns, Option.some.injEq] at he; subst he
-    apply sat_put hs
-    split
-    · exact join_mem_l _ (opnd_mem hs a)
-    · exact join_mem_r _ (opnd_mem hs b)
-  | havoc d lo hi =>
-    simp only [execIns] at he
+  cases i <;> simp only [execIns] at he
+  case havoc =>
     split at he
-    · next hr => simp only [Option.some.injEq] at he; subst he; exact sat_put hs hr
-    · simp at he
-  | assume c =>
-    simp only [execIns] at he
+    · cases he; exact sat_put hs ‹_›
+    · cases he
+  case assume =>
     split at he
-    · next hc =>
-      simp only [Option.some.injEq] at he; subst he
-      obtain ⟨A', e, s1⟩ := refine_sat c hs hc
-      simp only [xfer, e, Option.getD_some]; exact s1
-    · simp at he
-  | acc id a =>
-    simp only [execIns, Option.some.injEq] at he; subst he; exact hs
+    · cases he; obtain ⟨A', e, s1⟩ := refine_sat _ hs ‹_›; simp only [xfer, e, Option.getD_some]; exact s1
+    · cases he
+  all_goals (simp only [Option.some.injEq] at he; subst he)
+  · exact sat_put hs (rav_mem _ (opnd_mem hs _) (opnd_mem hs _))
+  · apply sat_put hs; split
+    · rw [fitsS_eq ‹_› (opnd_mem hs _)]; exact opnd_mem hs _
+    · exact srange_mem _ _
+  · apply sat_put hs; split
+    · rw [fitsU_eq ‹_› (opnd_mem hs _)]; exact opnd_mem hs _
+    · exact urange_mem _ _
+  · exact sat_put hs (aav_mem _ _ h (opnd_mem hs _) (opnd_mem hs _))
+  · exact sat_put hs (opnd_mem hs _)
+  · apply sat_put hs; simp only [AV.mem, bit]; split <;> omega
+  · apply sat_put hs; split
+    · exact join_mem_l _ (opnd_mem hs _)
+    · exact join_mem_r _ (opnd_mem hs _)
+  · exact hs
 
 theorem absAt_zero (A : AS) (ins : Array Ins) : absAt A ins 0 = A := by simp [absAt]
 
@@ -601,56 +498,49 @@ theorem init_sat {p : Prog} {inv : Array AS} (hc : checkProg p inv = true) :
     cases (inv.getD 0 #[]).get i <;> simp [AV.memB, AV.mem]
   · rw [AS.get_ge _ i (by omega)]; trivial
 
+private theorem step_cases {p : Prog} {s t : St} {h : Int} {k : Nat} (hst : p.step s h k = some t) :
+    ∃ b : Blk, s.blk < p.blocks.size ∧ p.insOf s.blk = b.ins ∧
+      ((∃ i r, b.ins[s.pc]? = some i ∧ execIns s.regs h i = some r ∧
+          t = { s with pc := s.pc + 1, regs := r }) ∨
+       (∃ c e, (c, e) ∈ p.termOf s.blk ∧ s.pc = b.ins.size ∧ c.eval s.regs = true ∧
+          t = ⟨e.tgt, 0, applyMoves s.regs e.moves⟩)) := by
+  unfold Prog.step at hst
+  split at hst
+  · cases hst
+  · next b hb =>
+    have hbl : s.blk < p.blocks.size := (Array.getElem?_eq_some_iff.mp hb).1
+    have hins : p.insOf s.blk = b.ins := by simp [Prog.insOf, hb]
+    refine ⟨b, hbl, hins, ?_⟩
+    split at hst
+    · next i hi =>
+      cases he : execIns s.regs h i with
+      | none => simp [he] at hst
+      | some r => simp only [he, Option.map_some, Option.some.injEq] at hst; exact .inl ⟨i, r, hi, he, hst.symm⟩
+    · split at hst
+      · next c e hk =>
+        split at hst
+        · next hcond =>
+          cases hst
+          have hmem : (c, e) ∈ p.termOf s.blk := by
+            simp only [Prog.termOf, hb, Option.map_some, Option.getD_some]; exact List.mem_of_getElem? hk
+          exact .inr ⟨c, e, hmem, hcond.1, hcond.2, rfl⟩
+        · cases hst
+      · cases hst
+
 /-- Every reachable state satisfies the checked invariant at its program point. -/
 theorem inv_sound {p : Prog} {inv : Array AS} (hc : checkProg p inv = true) {s : St}
     (hr : Reach p s) : Sat s.regs (invAt p inv s) := by
   induction hr with
   | init => exact init_sat hc
   | @step s t h k _ hst ih =>
-    unfold Prog.step at hst
-    split at hst
-    · simp at hst
-    · next b hb =>
-      have hins : p.insOf s.blk = b.ins := by simp [Prog.insOf, hb]
-      split at hst
-      · next i hi =>
-        cases he : execIns s.regs h i with
-        | none => simp [he] at hst
-        | some r =>
-          simp only [he, Option.map_some, Option.some.injEq] at hst
-          subst hst
-          simp only [invAt] at ih ⊢
-          rw [hins] at ih ⊢
-          rw [absAt_succ _ _ _ i hi]
-          exact xfer_sat i ih he
-      · next hpc =>
-        split at hst
-        · next c e hk =>
-          split at hst
-          · next hcond =>
-            simp only [Option.some.injEq] at hst
-            subst hst
-            simp only [invAt] at ih ⊢
-            rw [hins, hcond.1] at ih
-            simp only [checkProg, Bool.and_eq_true, List.all_eq_true, List.mem_range] at hc
-            have hbl : s.blk < p.blocks.size := by
-              rcases Nat.lt_or_ge s.blk p.blocks.size with h | h
-              · exact h
-              · rw [Array.getElem?_eq_none h] at hb; simp at hb
-            have hmem : (c, e) ∈ p.termOf s.blk := by
-              simp only [Prog.termOf, hb, Option.map_some, Option.getD_some]
-              exact List.mem_of_getElem? hk
-            have hok := hc.2 s.blk hbl (c, e) hmem
-            rw [hins] at hok
-            obtain ⟨A', e1, s1⟩ := refine_sat c ih hcond.2
-            simp only [edgeOK, e1] at hok
-            rw [absAt_zero]
-            have hm : Sat (applyMoves s.regs e.moves) (moveAbs A' e.moves) :=
-              moves_sat s1 e.moves s1
-            exact leq_sat hm hok
-          · simp at hst
-        · simp at hst
-
+    obtain ⟨b, hbl, hins, ⟨i, r, hi, he, rfl⟩ | ⟨c, e, hmem, hpc, hcond, rfl⟩⟩ := step_cases hst
+    · simp only [invAt, hins] at ih ⊢; rw [absAt_succ _ _ _ i hi]; exact xfer_sat i ih he
+    · simp only [invAt, hins, hpc] at ih ⊢
+      simp only [checkProg, Bool.and_eq_true, List.all_eq_true, List.mem_range] at hc
+      have hok := hc.2 s.blk hbl (c, e) hmem; rw [hins] at hok
+      obtain ⟨A', e1, s1⟩ := refine_sat c ih hcond
+      simp only [edgeOK, e1] at hok; rw [absAt_zero]
+      exact leq_sat (moves_sat s1 e.moves s1) hok
 
 /-! ### Exact anchored operations -/
 
@@ -668,13 +558,7 @@ theorem fitsS_range {w : Nat} {x : Int} {X : AV} (hf : fitsS w X = true) (hx : A
 
 theorem pw_pred_le {w : Nat} (hw : 0 < w) : pw (w - 1) ≤ pw w := by
   obtain ⟨v, rfl⟩ : ∃ v, w = v + 1 := ⟨w - 1, by omega⟩
-  have := pw_succ v; have := pw_pos v
-  simp only [Nat.add_sub_cancel]; omega
-
-theorem pw_nat (w : Nat) : pw w = ((2 ^ w : Nat) : Int) := by unfold pw; simp
-
-theorem nat_lt_pw {w : Nat} {x : Int} (h0 : 0 ≤ x) (h1 : x < pw w) : x.toNat < 2 ^ w :=
-  (Int.toNat_lt h0).mpr (by rw [← pw_nat]; exact h1)
+  have := pw_succ v; have := pw_pos v; simp only [Nat.add_sub_cancel]; omega
 
 theorem fx_eq {op : AOp} {w : Nat} {x y h : Int} {X Y : AV} (hf : anchFits op w X Y = true)
     (hx : AV.mem x X) (hy : AV.mem y Y) : op.f w x y h = op.fx w x y h := by
@@ -688,21 +572,8 @@ theorem fx_eq {op : AOp} {w : Nat} {x y h : Int} {X Y : AV} (hf : anchFits op w 
       | some J =>
         simp only [anchFits, Bool.and_eq_true, decide_eq_true_eq] at hf
         obtain ⟨⟨⟨⟨hI0, hJ0⟩, hJw⟩, hIw⟩, hmul⟩ := hf
-        obtain ⟨hx1, hx2⟩ := hx
-        obtain ⟨hy1, hy2⟩ := hy
-        have ha : canonU w x = x := canonU_eq (by omega) (by omega)
-        have hltw : y < (w : Int) := by omega
-        have hw_pw : (w : Int) < pw w := nat_lt_pw_self w
-        have hb : canonU w y = y := canonU_eq (by omega) (by omega)
-        have hp_hi : pw y.toNat ≤ pw J.hi.toNat := pw_mono (by omega)
-        have hp0 : (0 : Int) ≤ pw y.toNat := Int.le_of_lt (pw_pos _)
-        have hhi : x * pw y.toNat ≤ I.hi * pw J.hi.toNat :=
-          Int.mul_le_mul hx2 hp_hi hp0 (by omega)
-        have hy0 : 0 ≤ y := by omega
-        simp only [AOp.f, AOp.fx, ha, hb, hltw, hy0, and_self, ite_true]
-        have hpow : (2 : Int) ^ y.toNat = pw y.toNat := rfl
-        rw [hpow]
-        exact canonU_eq (Int.mul_nonneg (by omega) hp0) (by omega)
+        obtain ⟨ha, hb, hy0, hltw, _, _, hcu⟩ := shl_exact_bound hx hy ⟨hI0, hJ0, hJw, hIw, hmul⟩
+        simp only [AOp.f, AOp.fx, ha, hb, hltw, hy0, and_self, ite_true, hcu]
   | udiv | urem | lshr | and | or | xor | umin | umax =>
     simp only [anchFits, Bool.and_eq_true] at hf
     have rx := fitsU_range hf.1 hx
@@ -817,106 +688,38 @@ theorem exact_moves {C : Array Bool} {s : Regs} (hx : Exact C s) (ms : List (Nat
 theorem exact_step {C : Array Bool} {s s' : Regs} {A : AS} {h : Int} (i : Ins) (hs : Sat s A)
     (hx : Exact C s) (hk : cleanIns A C i = true) (he : execIns s h i = some s') :
     Exact C s' := by
-  cases i with
-  | ring op d a b =>
-    simp only [execIns, Option.some.injEq] at he; subst he
-    apply exact_put hx; intro hd
-    simp only [cleanIns, hd, Bool.not_true, Bool.false_or, Bool.and_eq_true] at hk
-    simp [inC_exact hx hk.1, inC_exact hx hk.2]
-  | anch op d w a b =>
-    simp only [execIns, Option.some.injEq] at he; subst he
-    apply exact_put hx; intro hd
-    simp only [cleanIns, hd, Bool.not_true, Bool.false_or, Bool.and_eq_true] at hk
-    simp only
-    rw [fx_eq hk.2 (opnd_mem hs a) (opnd_mem hs b), inC_exact hx hk.1.1, inC_exact hx hk.1.2]
-  | select d c a b =>
-    simp only [execIns, Option.some.injEq] at he; subst he
-    apply exact_put hx; intro hd
-    simp only [cleanIns, hd, Bool.not_true, Bool.false_or, Bool.and_eq_true] at hk
-    split
-    · exact inC_exact hx hk.1
-    · exact inC_exact hx hk.2
-  | sext d w a =>
-    simp only [execIns, Option.some.injEq] at he; subst he
-    apply exact_put hx; intro hd
-    simp only [cleanIns, hd, Bool.not_true, Bool.false_or, Bool.and_eq_true] at hk
-    simp only
-    rw [fitsS_eq hk.2 (opnd_mem hs a), inC_exact hx hk.1]
-  | zext d w a =>
-    simp only [execIns, Option.some.injEq] at he; subst he
-    apply exact_put hx; intro hd
-    simp only [cleanIns, hd, Bool.not_true, Bool.false_or, Bool.and_eq_true] at hk
-    simp only
-    rw [fitsU_eq hk.2 (opnd_mem hs a), inC_exact hx hk.1]
-  | copy d a =>
-    simp only [execIns, Option.some.injEq] at he; subst he
-    apply exact_put hx; intro hd
-    simp only [cleanIns, hd, Bool.not_true, Bool.false_or] at hk
-    exact inC_exact hx hk
-  | setc d c =>
-    simp only [execIns, Option.some.injEq] at he; subst he
-    exact exact_put hx _ _ (fun _ => rfl)
-  | havoc d lo hi =>
-    simp only [execIns] at he
-    split at he
-    · simp only [Option.some.injEq] at he; subst he; exact exact_put hx _ _ (fun _ => rfl)
-    · simp at he
-  | assume c =>
-    simp only [execIns] at he
-    split at he
-    · simp only [Option.some.injEq] at he; subst he; exact hx
-    · simp at he
-  | acc id a =>
-    simp only [execIns, Option.some.injEq] at he; subst he; exact hx
+  cases i <;> simp only [execIns, cleanIns] at he hk <;> (try split at he) <;>
+    (try simp at he) <;> (try simp only [Option.some.injEq] at he) <;> subst he
+  all_goals first
+    | exact hx
+    | exact exact_put hx _ _ fun _ => rfl
+    | (apply exact_put hx; intro hd
+       simp only [hd, Bool.not_true, Bool.false_or, Bool.and_eq_true] at hk
+       first
+       | simp [inC_exact hx hk.1, inC_exact hx hk.2]
+       | (simp only; rw [fx_eq hk.2 (opnd_mem hs _) (opnd_mem hs _), inC_exact hx hk.1.1, inC_exact hx hk.1.2])
+       | (split; exact inC_exact hx hk.1; exact inC_exact hx hk.2)
+       | (simp only; rw [fitsS_eq hk.2 (opnd_mem hs _), inC_exact hx hk.1])
+       | (simp only; rw [fitsU_eq hk.2 (opnd_mem hs _), inC_exact hx hk.1])
+       | exact inC_exact hx hk)
 
 /-- The registers of a checked clean set hold their exact values in every reachable state. -/
 theorem clean_sound {p : Prog} {inv : Array AS} {C : Array Bool} (hc : checkProg p inv = true)
     (hk : cleanOK p inv C = true) {s : St} (hr : Reach p s) : Exact C s.regs := by
   induction hr with
   | init =>
-    intro r _
-    simp only [Prog.init, Regs.get]
-    by_cases hi : r < p.nregs <;> simp [hi]
+    intro r _; simp only [Prog.init, Regs.get]; by_cases hi : r < p.nregs <;> simp [hi]
   | @step s t h k hr0 hst ih =>
     have hsat := inv_sound hc hr0
-    unfold Prog.step at hst
-    split at hst
-    · simp at hst
-    · next b hb =>
-      have hins : p.insOf s.blk = b.ins := by simp [Prog.insOf, hb]
-      have hbl : s.blk < p.blocks.size := by
-        rcases Nat.lt_or_ge s.blk p.blocks.size with h | h
-        · exact h
-        · rw [Array.getElem?_eq_none h] at hb; simp at hb
-      simp only [cleanOK, Bool.and_eq_true, List.all_eq_true, List.mem_range] at hk
-      have hkb := hk s.blk hbl
-      rw [hins] at hkb
-      split at hst
-      · next i hi =>
-        cases he : execIns s.regs h i with
-        | none => simp [he] at hst
-        | some r =>
-          simp only [he, Option.map_some, Option.some.injEq] at hst
-          subst hst
-          have hpc : s.pc < b.ins.size := by
-            rcases Nat.lt_or_ge s.pc b.ins.size with h | h
-            · exact h
-            · rw [Array.getElem?_eq_none h] at hi; simp at hi
-          have hci := cleanScan_at C _ _ s.pc i hkb.1 (by simpa using hi)
-          simp only [invAt, hins] at hsat
-          exact exact_step i hsat ih hci he
-      · next hpc =>
-        split at hst
-        · next c e hk' =>
-          split at hst
-          · simp only [Option.some.injEq] at hst
-            subst hst
-            have hmem : (c, e) ∈ p.termOf s.blk := by
-              simp only [Prog.termOf, hb, Option.map_some, Option.getD_some]
-              exact List.mem_of_getElem? hk'
-            exact exact_moves ih e.moves (List.all_eq_true.mpr (hkb.2 (c, e) hmem)) ih
-          · simp at hst
-        · simp at hst
+    obtain ⟨b, hbl, hins, ⟨i, r, hi, he, rfl⟩ | ⟨c, e, hmem, _, _, rfl⟩⟩ := step_cases hst
+    · simp only [cleanOK, Bool.and_eq_true, List.all_eq_true, List.mem_range] at hk
+      have hkb := hk s.blk hbl; rw [hins] at hkb
+      have hci := cleanScan_at C _ _ s.pc i hkb.1 (by simpa using hi)
+      simp only [invAt, hins] at hsat
+      exact exact_step i hsat ih hci he
+    · simp only [cleanOK, Bool.and_eq_true, List.all_eq_true, List.mem_range] at hk
+      have hkb := hk s.blk hbl; rw [hins] at hkb
+      exact exact_moves ih e.moves (List.all_eq_true.mpr (hkb.2 (c, e) hmem)) ih
 
 /-- At an access the checker calls clean, the 64-bit offset the IR uses is the exact offset in
 every execution: no narrow index on its computation wrapped. -/

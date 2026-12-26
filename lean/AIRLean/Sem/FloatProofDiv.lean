@@ -21,6 +21,7 @@ open AIRLean.IR (FKind)
 open AIRLean.Sem.Float
 open AIRLean.Sem.FloatSpec (fmt)
 open AIRLean.Sem.FloatProof
+open AIRLean.Sem.ProofUtil (u64_shl_toNat)
 
 /-! ## Integer square root -/
 
@@ -122,6 +123,21 @@ theorem pack_eq_rneU {k : FKind} (u : UnpackedFloat) (ng : Bool) (N : Nat) (E : 
     FloatSpec.pack k u = rneU k ng N E := by
   simp only [FloatSpec.pack, rneU, h]
 
+private theorem cOf_sticky (t H b : Nat) (hH : 1 ≤ H) (hb : b ≤ 1) (ht : t < 2 * H) :
+    cOf (2 * t + b) (2 * (2 * H)) =
+      if t = 0 ∧ b = 0 then 0 else if t < H then 1 else if t = H ∧ b = 0 then 2 else 3 := by
+  unfold cOf; (repeat' split) <;> omega
+
+private theorem rounds_of_sticky {rnd : Rnd} {R : Bool → Nat → Int → UInt64} (hR : Rounds rnd R)
+    (s : Bool) (q : UInt64) (e : Int) (st : Bool) (P : Prop) [Decidable P]
+    (h29 : 2 ^ 29 ≤ q.toNat) (h63 : q.toNat < 2 ^ 63) (hst : st = decide (¬ P)) :
+    rnd s q e st = R s (2 * q.toNat + if P then 0 else 1) (e - 1) := by
+  by_cases hP : P
+  · rw [hst, decide_eq_false (fun h => h hP), hR.exact s q e h63]
+    simp only [hP, ite_true, Nat.add_zero]
+    rw [← hR.scale s q.toNat e 1, Nat.pow_one]; congr 1; omega
+  · rw [hst, decide_eq_true hP, hR.sticky s q e h29 h63, ite_eq_right hP]
+
 /-! ## Division -/
 
 /-- The sticky form of `m1 * 2^K / m2`: twice the quotient, plus one when inexact. -/
@@ -163,13 +179,11 @@ theorem div_class (N D j : Nat) (hD : 0 < D) (hj : 1 ≤ j) :
   refine ⟨2 * t + (if R' = 0 then 0 else 1), ?_, ?_, ?_⟩
   · split <;> omega
   · -- the class of `y` is the class of `R / D`
+    rw [hJ1, hH, cOf_sticky t H (if R' = 0 then 0 else 1) (by omega) (by split <;> omega) (by omega)]
     by_cases hR0 : R = 0
     · subst hR0
       have h0 : D * t = 0 ∧ R' = 0 := by simp at hR; omega
-      have : t = 0 := by
-        rcases Nat.mul_eq_zero.1 h0.1 with h | h
-        · omega
-        · exact h
+      have : t = 0 := (Nat.mul_eq_zero.1 h0.1).resolve_left (by omega)
       simp [cOf, this, h0.2]
     have hRP : R * 2 ^ j = D * t + R' := by omega
     have f1 : 2 * R < D ↔ 2 * (R * 2 ^ j) < D * 2 ^ j := by
@@ -177,46 +191,33 @@ theorem div_class (N D j : Nat) (hD : 0 < D) (hj : 1 ≤ j) :
     have f2 : 2 * R = D ↔ 2 * (R * 2 ^ j) = D * 2 ^ j := by
       rw [← Nat.mul_assoc]; exact (Nat.mul_right_cancel_iff hP).symm
     have f3 : 0 < R * 2 ^ j := Nat.mul_pos (by omega) hP
-    have g0 : t = 0 → D * t = 0 := fun h => by rw [h, Nat.mul_zero]
-    have g1 : t + 1 ≤ H → D * t + D ≤ D * H := fun h => by
-      have := Nat.mul_le_mul_left D h; rw [Nat.mul_add, Nat.mul_one] at this; exact this
-    have g2 : H + 1 ≤ t → D * H + D ≤ D * t := fun h => by
-      have := Nat.mul_le_mul_left D h; rw [Nat.mul_add, Nat.mul_one] at this; exact this
-    have g3 : t = H → D * t = D * H := fun h => by rw [h]
     have g4 : D * 2 ^ j = 2 * (D * H) := by rw [hH, Nat.mul_left_comm]
-    rw [hJ1, hH]
-    unfold cOf
-    simp only [f1, f2, hR0, ite_false]
+    unfold cOf; simp only [f1, f2, hR0, ite_false]
+    have hDt0 : t = 0 → D * t = 0 := fun h => by rw [h, Nat.mul_zero]
+    have hDtL : t < H → D * t + D ≤ D * H := fun h => by
+      have := Nat.mul_le_mul_left D (show t + 1 ≤ H by omega); rw [Nat.mul_add, Nat.mul_one] at this; exact this
+    have hDtG : H < t → D * H + D ≤ D * t := fun h => by
+      have := Nat.mul_le_mul_left D (show H + 1 ≤ t by omega); rw [Nat.mul_add, Nat.mul_one] at this; exact this
     generalize hb : (if R' = 0 then 0 else 1) = b
-    have hb1 : b = 0 ↔ R' = 0 := by
-      by_cases hr : R' = 0 <;> simp only [hr, ite_true, ite_false] at hb <;> omega
-    have hb2 : b ≤ 1 := by
-      by_cases hr : R' = 0 <;> simp only [hr, ite_true, ite_false] at hb <;> omega
-    generalize R * 2 ^ j = RP at *
-    generalize D * 2 ^ j = DP at *
-    generalize D * t = Dt at *
-    generalize D * H = DH at *
-    by_cases h1 : t + 1 ≤ H
-    · have := g1 h1
-      have hy0 : ¬ (2 * t + b = 0) := by
-        intro h; have := g0 (by omega); have := hb1.1 (by omega); omega
-      simp only [hy0, show 2 * (2 * t + b) < 2 * (2 * H) by omega, show 2 * RP < DP by omega,
-        ite_true, ite_false]
-    · by_cases h2 : H + 1 ≤ t
-      · have := g2 h2
-        simp only [show ¬ (2 * t + b = 0) by omega, show ¬ 2 * (2 * t + b) < 2 * (2 * H) by omega,
-          show ¬ 2 * (2 * t + b) = 2 * (2 * H) by omega, show ¬ 2 * RP < DP by omega,
-          show ¬ 2 * RP = DP by omega, ite_false]
-      · have := g3 (by omega)
-        have hH1 : 1 ≤ H := by omega
-        by_cases hR' : R' = 0
-        · have := hb1.2 hR'
-          simp only [show ¬ (2 * t + b = 0) by omega, show 2 * (2 * t + b) = 2 * (2 * H) by omega,
-            show 2 * RP = DP by omega, Nat.lt_irrefl, ite_false, ite_true]
-        · have : b = 1 := by have := mt hb1.1 hR'; omega
-          simp only [show ¬ (2 * t + b = 0) by omega, show ¬ 2 * (2 * t + b) < 2 * (2 * H) by omega,
-            show ¬ 2 * (2 * t + b) = 2 * (2 * H) by omega, show ¬ 2 * RP < DP by omega,
-            show ¬ 2 * RP = DP by omega, ite_false]
+    have hb0 : b = 0 ↔ R' = 0 := by by_cases h : R' = 0 <;> simp [h] at hb <;> omega
+    by_cases h0 : t = 0 ∧ b = 0
+    · have := hDt0 h0.1; have := hb0.1 h0.2; omega
+    · simp only [h0, ite_false]
+      by_cases h1 : t < H
+      · have := hDtL h1; simp only [h1, ite_true, show 2 * (R * 2 ^ j) < D * 2 ^ j by omega]
+      · simp only [h1, ite_false]
+        by_cases h2 : t = H ∧ b = 0
+        · rw [h2.1] at hRP; have := hb0.1 h2.2
+          simp only [h2, and_self, ite_true, show 2 * (R * 2 ^ j) = D * 2 ^ j by omega,
+            Nat.lt_irrefl, ite_false]
+        · simp only [h2, ite_false]
+          by_cases hEq : t = H
+          · rw [hEq] at hRP; have : R' ≠ 0 := fun e => h2 ⟨hEq, hb0.2 e⟩
+            simp only [show ¬ 2 * (R * 2 ^ j) < D * 2 ^ j by omega,
+              show ¬ 2 * (R * 2 ^ j) = D * 2 ^ j by omega, ite_false]
+          · have := hDtG (by omega)
+            simp only [show ¬ 2 * (R * 2 ^ j) < D * 2 ^ j by omega,
+              show ¬ 2 * (R * 2 ^ j) = D * 2 ^ j by omega, ite_false]
   · unfold Xdiv; rw [hdiv, hmod, hJ1, Nat.mul_add]
     have : Q * (2 * 2 ^ j) = 2 * (Q * 2 ^ j) := by rw [Nat.mul_left_comm]
     rw [this]; split <;> omega
@@ -296,37 +297,21 @@ theorem div_leaf {rnd : Rnd} {R : Bool → Nat → Int → UInt64} (hR : Rounds 
   have hA62 : ma.toNat * 2 ^ K < 2 ^ 62 := by
     have := Nat.mul_lt_mul_of_pos_right hhi (Nat.two_pow_pos K)
     rw [← Nat.pow_add, show ma.toNat.log2 + 1 + K = 62 by omega] at this; exact this
-  have hA : (ma <<< K.toUInt64).toNat = ma.toNat * 2 ^ K := by
-    simp only [UInt64.toNat_shiftLeft, Nat.toUInt64_eq, UInt64.toNat_ofNat', Nat.shiftLeft_eq]
-    rw [Nat.mod_eq_of_lt (show K < 2 ^ 64 by omega), Nat.mod_eq_of_lt (show K < 64 by omega),
-      Nat.mod_eq_of_lt (by omega)]
+  have hA : (ma <<< K.toUInt64).toNat = ma.toNat * 2 ^ K := u64_shl_toNat ma K (by omega) (by omega)
   have hA61 : 2 ^ 61 ≤ ma.toNat * 2 ^ K := by
     have := Nat.mul_le_mul_right (2 ^ K) hlo
     rw [← Nat.pow_add, show ma.toNat.log2 + K = 61 by omega] at this; exact this
-  have hq : ((ma <<< K.toUInt64) / mb).toNat = ma.toNat * 2 ^ K / mb.toNat := by
-    rw [UInt64.toNat_div, hA]
+  have hq : ((ma <<< K.toUInt64) / mb).toNat = ma.toNat * 2 ^ K / mb.toNat := by rw [UInt64.toNat_div, hA]
   have hq29 : 2 ^ 29 ≤ ma.toNat * 2 ^ K / mb.toNat := by
     apply (Nat.le_div_iff_mul_le hb0).2
     have := Nat.mul_le_mul_left (2 ^ 29) (Nat.le_of_lt hb)
     have : 2 ^ 29 * 2 ^ 24 ≤ 2 ^ 61 := by decide
     omega
-  have hq63 : ma.toNat * 2 ^ K / mb.toNat < 2 ^ 63 :=
-    Nat.lt_of_le_of_lt (Nat.div_le_self _ _) (by omega)
-  have hr : ((ma <<< K.toUInt64) % mb).toNat = ma.toNat * 2 ^ K % mb.toNat := by
-    rw [UInt64.toNat_mod, hA]
-  unfold Xdiv
-  by_cases h0 : ma.toNat * 2 ^ K % mb.toNat = 0
-  · have : ((ma <<< K.toUInt64) % mb != 0) = false := by
-      simp [← UInt64.toNat_inj, hr, h0]
-    rw [this, hR.exact _ _ _ (by rw [hq]; exact hq63), hq, h0]
-    simp only [ite_true, Nat.add_zero]
-    rw [← hR.scale _ _ _ 1, Nat.pow_one]
-    congr 1 <;> omega
-  · have : ((ma <<< K.toUInt64) % mb != 0) = true := by
-      simp [← UInt64.toNat_inj, hr, h0]
-    rw [this, hR.sticky _ _ _ (by rw [hq]; exact hq29) (by rw [hq]; exact hq63), hq,
-      ite_eq_right h0]
-    congr 1; omega
+  have hq63 : ma.toNat * 2 ^ K / mb.toNat < 2 ^ 63 := Nat.lt_of_le_of_lt (Nat.div_le_self _ _) (by omega)
+  have hr : ((ma <<< K.toUInt64) % mb).toNat = ma.toNat * 2 ^ K % mb.toNat := by rw [UInt64.toNat_mod, hA]
+  rw [rounds_of_sticky hR s _ _ _ (ma.toNat * 2 ^ K % mb.toNat = 0) (by rw [hq]; exact hq29)
+    (by rw [hq]; exact hq63) (by apply Bool.eq_iff_iff.2; simp [← UInt64.toNat_inj, hr])]
+  unfold Xdiv; rw [hq]; congr 1; omega
 
 /-- `divR` on bit patterns is `divU` of the decoded operands, for any rounding with `Rounds`. -/
 theorem div_exec {k : FKind} (hk : Fits k) (h24 : (fmt k).mantissaBits ≤ 24) {rnd : Rnd}
@@ -469,27 +454,19 @@ theorem sqrt_class (n j : Nat) (hj : 1 ≤ j) :
     by_cases h : r * r = N <;> simp only [h, ite_true, ite_false] at hb <;> omega
   refine ⟨2 * (r - 2 * (a * H)) + b, by omega, ?_, by
     rw [show a * (2 * (2 * H)) = 4 * (a * H) by grind]; omega⟩
-  unfold cOf
+  rw [cOf_sticky (r - 2 * (a * H)) H b hH1 hb2 (by omega)]
   by_cases hex : n = a * a
-  · have := K0 hex
-    have : b = 0 := hb1.2 ((hEq this).2 hex)
+  · have := K0 hex; have : b = 0 := hb1.2 ((hEq this).2 hex)
     simp [hex, this, cAcc]; omega
   have hn0 : ¬ n - a * a = 0 := by omega
+  have hnb0 : ¬ (r - 2 * (a * H) = 0 ∧ b = 0) := fun ⟨hr0, hb0⟩ =>
+    K3 hex (by rw [← show r = 2 * (a * H) by omega]; exact hb1.1 hb0)
+  have hnbH : ¬ (r - 2 * (a * H) = H ∧ b = 0) := fun ⟨hrH, hb0⟩ =>
+    K2 (by rw [← show r = 2 * (a * H) + H by omega]; exact hb1.1 hb0)
+  simp only [hnb0, hnbH, hn0, ite_false, cAcc]
   by_cases hlt : n - a * a ≤ a
-  · have hr := K1.2 (by omega)
-    have hy0 : ¬ (2 * (r - 2 * (a * H)) + b = 0) := by
-      intro h
-      have hr0 : r = 2 * (a * H) := by omega
-      exact K3 hex (by rw [← hr0]; exact hb1.1 (by omega))
-    simp only [hy0, hn0, hlt, ite_false, ite_true, cAcc,
-      show 2 * (2 * (r - 2 * (a * H)) + b) < 2 * (2 * H) by omega]
-  · have hr := mt K1.1 (by omega)
-    have hne : ¬ 2 * (2 * (r - 2 * (a * H)) + b) = 2 * (2 * H) := by
-      intro h
-      have hr0 : r = 2 * (a * H) + H := by omega
-      exact K2 (by rw [← hr0]; exact hb1.1 (by omega))
-    simp only [show ¬ (2 * (r - 2 * (a * H)) + b = 0) by omega, hn0, hlt, ite_false, cAcc, hne,
-      show ¬ 2 * (2 * (r - 2 * (a * H)) + b) < 2 * (2 * H) by omega]
+  · have := K1.2 (by omega); simp [hlt, show r - 2 * (a * H) < H by omega]
+  · have := mt K1.1 (by omega); simp [hlt, show ¬ r - 2 * (a * H) < H by omega]
 
 /-- The specification's square root of a positive value (any representation), packed, is `rneN`
 of the sticky form of `√(m * 2^s)` for an even `e - s` and `s` large enough. -/
@@ -567,10 +544,7 @@ theorem sqrt_leaf {rnd : Rnd} {R : Bool → Nat → Int → UInt64} (hR : Rounds
     have := Nat.mul_le_mul_right (2 ^ s) hlo
     rw [← Nat.pow_add] at this
     exact Nat.le_trans (Nat.pow_le_pow_right (by decide) (by omega)) this
-  have hM : (m <<< s.toUInt64).toNat = m.toNat * 2 ^ s := by
-    simp only [UInt64.toNat_shiftLeft, Nat.toUInt64_eq, UInt64.toNat_ofNat', Nat.shiftLeft_eq]
-    rw [Nat.mod_eq_of_lt (show s < 2 ^ 64 by omega), Nat.mod_eq_of_lt (show s < 64 by omega),
-      Nat.mod_eq_of_lt (by omega)]
+  have hM : (m <<< s.toUInt64).toNat = m.toNat * 2 ^ s := u64_shl_toNat m s (by omega) (by omega)
   rw [isqrt_eq, hM]
   generalize m <<< s.toUInt64 = M at hM
   generalize m.toNat * 2 ^ s = n at hM hM60 hM62
@@ -581,17 +555,9 @@ theorem sqrt_leaf {rnd : Rnd} {R : Bool → Nat → Int → UInt64} (hR : Rounds
   have hrr : (n.sqrt.toUInt64 * n.sqrt.toUInt64).toNat = n.sqrt * n.sqrt := by
     rw [UInt64.toNat_mul, hr, Nat.mod_eq_of_lt]
     exact Nat.lt_of_le_of_lt (Nat.mul_le_mul (Nat.le_of_lt r31) (Nat.le_of_lt r31)) (by decide)
-  unfold Xsq
-  by_cases hex : n.sqrt * n.sqrt = n
-  · have : (n.sqrt.toUInt64 * n.sqrt.toUInt64 != M) = false := by
-      simp [← UInt64.toNat_inj, hrr, hM, hex]
-    rw [this, hR.exact _ _ _ (by omega), hr]
-    simp only [hex, ite_true, Nat.add_zero]
-    rw [← hR.scale _ _ _ 1, Nat.pow_one]
-    congr 1 <;> omega
-  · have : (n.sqrt.toUInt64 * n.sqrt.toUInt64 != M) = true := by
-      simp [← UInt64.toNat_inj, hrr, hM, hex]
-    rw [this, hR.sticky _ _ _ (by omega) (by omega), hr, ite_eq_right hex]
+  rw [rounds_of_sticky hR false _ _ _ (n.sqrt * n.sqrt = n) (by omega) (by omega)
+    (by apply Bool.eq_iff_iff.2; simp [← UInt64.toNat_inj, hrr, hM])]
+  unfold Xsq; rw [hr]
 
 /-- `sqrtR` on bit patterns is `sqrtU` of the decoded operand, for any rounding with `Rounds`. -/
 theorem sqrt_exec {k : FKind} (hk : Fits k) (h24 : (fmt k).mantissaBits ≤ 24) {rnd : Rnd}

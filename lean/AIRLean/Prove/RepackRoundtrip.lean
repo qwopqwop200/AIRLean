@@ -248,17 +248,6 @@ def validSimd4BitLayout : PackLayout :=
     unpackElem := fun p _ e => (p >>> ((e % 2) * 4)) &&& 0xF
     laneMap := fun l e => l * 2 + e }
 
-/-- Buggy 4-bit weight repacking layout where `unpackElem` uses a 3-bit mask (`0x7`) instead of
-`0xF`, silently dropping the MSB of every weight `w ≥ 8`. -/
-def buggyMaskSimd4BitLayout : PackLayout :=
-  { validSimd4BitLayout with
-    unpackElem := fun p _ e => (p >>> ((e % 2) * 4)) &&& 0x7 }
-
-/-- Buggy lane mapping where adjacent lanes collide on `l / 2 * 2 + e`. -/
-def collidingSimd4BitLayout : PackLayout :=
-  { validSimd4BitLayout with
-    laneMap := fun l e => (l / 2) * 2 + e }
-
 theorem validSimd4BitLayout_roundtrip : checkRepackRoundtrip validSimd4BitLayout = true := by
   decide
 

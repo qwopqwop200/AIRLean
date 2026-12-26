@@ -531,3 +531,12 @@ import AIRLean.Prove.SpinDeadlockDefs
 import AIRLean.Symb.SolveProofs
 import AIRLean.Verdict.LitmusGateProofs
 import AIRLean.Verdict.PrecisionLintDefs
+
+-- Added in PR-2 (shared ProofUtil & decoupled *Proofs modules)
+import AIRLean.Api.ApiRulesProofs
+import AIRLean.Hazard.FrameRingProofs
+import AIRLean.IR.ProofUtil
+import AIRLean.Prove.ProofUtil
+import AIRLean.Rec.RedactProofs
+import AIRLean.Sem.ProofUtil
+import AIRLean.Symb.ProofUtil

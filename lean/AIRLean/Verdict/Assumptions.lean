@@ -157,10 +157,6 @@ def isKnown (id : String) : Bool := validIds.contains id
 def lookup (id : String) : Option AssumptionSpec :=
   registry.find? (·.id == id)
 
-/-- JSON serialization of the full assumption registry. -/
-def registryJson : Json :=
-  .arr (registry.map AssumptionSpec.toJson).toArray
-
 theorem registry_nonempty : registry ≠ [] := by decide
 
 theorem registry_count : registry.length = 25 := by decide

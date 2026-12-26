@@ -277,105 +277,89 @@ def engineFindingLe (a b : EngineFinding) : Bool :=
   else if a.kernel != b.kernel then a.kernel < b.kernel
   else a.line ≤ b.line
 
+private def insertSortedBy {α : Type} (le : α → α → Bool) (x : α) : List α → List α
+  | [] => [x]
+  | y :: ys => if le x y then x :: y :: ys else y :: insertSortedBy le x ys
+
+private def sortBy {α : Type} (le : α → α → Bool) : List α → List α
+  | [] => []
+  | x :: xs => insertSortedBy le x (sortBy le xs)
+
+private theorem mem_insertSortedBy_imp {α : Type} {le : α → α → Bool} {x w : α} {ys : List α}
+    (h : w ∈ insertSortedBy le x ys) : w = x ∨ w ∈ ys := by
+  induction ys with
+  | nil => simp only [insertSortedBy, List.mem_singleton] at h; exact .inl h
+  | cons y _ ih =>
+    simp only [insertSortedBy] at h
+    split at h <;> rcases List.mem_cons.mp h with rfl | hmem
+    · exact .inl rfl
+    · exact .inr hmem
+    · exact .inr List.mem_cons_self
+    · rcases ih hmem with rfl | hr; exact .inl rfl; exact .inr (List.mem_cons_of_mem _ hr)
+
+private theorem pairwise_insertSortedBy {α : Type} {le : α → α → Bool} {R : α → α → Prop}
+    (hT : ∀ a b, le a b = true → R a b) (hF : ∀ a b, le a b = false → R b a)
+    (hTrans : ∀ {a b c}, R a b → R b c → R a c)
+    (x : α) (ys : List α) (hp : List.Pairwise R ys) :
+    List.Pairwise R (insertSortedBy le x ys) := by
+  induction ys with
+  | nil => simp [insertSortedBy]
+  | cons y rest ih =>
+    simp only [insertSortedBy]
+    rcases List.pairwise_cons.mp hp with ⟨hyAll, hrest⟩
+    cases hcmp : le x y
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      refine List.pairwise_cons.mpr ⟨fun w hw => ?_, ih hrest⟩
+      rcases mem_insertSortedBy_imp hw with rfl | hm
+      · exact hF w y hcmp
+      · exact hyAll w hm
+    · simp only [↓reduceIte]
+      refine List.pairwise_cons.mpr ⟨fun w hw => ?_, List.pairwise_cons.mpr ⟨hyAll, hrest⟩⟩
+      rcases List.mem_cons.mp hw with rfl | hm
+      · exact hT x w hcmp
+      · exact hTrans (hT x y hcmp) (hyAll w hm)
+
+private theorem pairwise_sortBy {α : Type} {le : α → α → Bool} {R : α → α → Prop}
+    (hT : ∀ a b, le a b = true → R a b) (hF : ∀ a b, le a b = false → R b a)
+    (hTrans : ∀ {a b c}, R a b → R b c → R a c) (xs : List α) :
+    List.Pairwise R (sortBy le xs) := by
+  induction xs with
+  | nil => exact List.Pairwise.nil
+  | cons x _ ih => exact pairwise_insertSortedBy hT hF hTrans x _ ih
+
+private theorem length_insertSortedBy {α : Type} (le : α → α → Bool) (x : α) (ys : List α) :
+    (insertSortedBy le x ys).length = ys.length + 1 := by
+  induction ys with
+  | nil => rfl
+  | cons _ _ ih => simp only [insertSortedBy]; split <;> simp [ih]
+
+private theorem length_sortBy {α : Type} (le : α → α → Bool) (xs : List α) :
+    (sortBy le xs).length = xs.length := by
+  induction xs with
+  | nil => rfl
+  | cons x _ ih => simp only [sortBy, List.length_cons, length_insertSortedBy, ih]
+
 private theorem engineFindingLe_true_tier (a b : EngineFinding)
     (h : engineFindingLe a b = true) : a.tier.rank ≤ b.tier.rank := by
-  unfold engineFindingLe at h
-  by_cases hne : (a.tier.rank != b.tier.rank) = true
-  · simp only [hne, ↓reduceIte] at h
-    have hlt : a.tier.rank < b.tier.rank := of_decide_eq_true h
-    omega
-  · simp only [bne_iff_ne] at hne
-    omega
+  unfold engineFindingLe at h; split at h <;> simp_all <;> omega
 
 private theorem engineFindingLe_false_tier (a b : EngineFinding)
     (h : engineFindingLe a b = false) : b.tier.rank ≤ a.tier.rank := by
-  unfold engineFindingLe at h
-  by_cases hne : (a.tier.rank != b.tier.rank) = true
-  · simp only [hne, ↓reduceIte] at h
-    have hge : ¬(a.tier.rank < b.tier.rank) := of_decide_eq_false h
-    omega
-  · simp only [bne_iff_ne] at hne
-    omega
-
-/-- Total insertion sort step for `EngineFinding`. -/
-def insertSortedEngineFinding (x : EngineFinding) : List EngineFinding → List EngineFinding
-  | [] => [x]
-  | y :: ys =>
-    if engineFindingLe x y then x :: y :: ys else y :: insertSortedEngineFinding x ys
+  unfold engineFindingLe at h; split at h <;> simp_all <;> omega
 
 /-- Deterministically sort findings by `(tierRank, kind, kernel, line)`. -/
-def sortFindings : List EngineFinding → List EngineFinding
-  | [] => []
-  | x :: xs => insertSortedEngineFinding x (sortFindings xs)
-
-private theorem mem_insertSortedEngineFinding_imp {x w : EngineFinding} {ys : List EngineFinding}
-    (h : w ∈ insertSortedEngineFinding x ys) : w = x ∨ w ∈ ys := by
-  induction ys with
-  | nil =>
-    simp only [insertSortedEngineFinding, List.mem_singleton] at h
-    exact Or.inl h
-  | cons y rest ih =>
-    simp only [insertSortedEngineFinding] at h
-    split at h
-    · cases List.mem_cons.mp h with
-      | inl heq => exact Or.inl heq
-      | inr hmem => exact Or.inr hmem
-    · cases List.mem_cons.mp h with
-      | inl heq => exact Or.inr (heq ▸ List.mem_cons_self)
-      | inr hmem =>
-        cases ih hmem with
-        | inl hwx => exact Or.inl hwx
-        | inr hwr => exact Or.inr (List.mem_cons_of_mem _ hwr)
-
-private theorem pairwise_insertSortedEngineFinding (x : EngineFinding) (ys : List EngineFinding)
-    (hp : List.Pairwise (fun a b => a.tier.rank ≤ b.tier.rank) ys) :
-    List.Pairwise (fun a b => a.tier.rank ≤ b.tier.rank) (insertSortedEngineFinding x ys) := by
-  induction ys with
-  | nil =>
-    simp [insertSortedEngineFinding]
-  | cons y rest ih =>
-    simp only [insertSortedEngineFinding]
-    rcases List.pairwise_cons.mp hp with ⟨hyAll, hrest⟩
-    cases hcmp : engineFindingLe x y
-    · simp only [Bool.false_eq_true, ↓reduceIte]
-      have hyx : y.tier.rank ≤ x.tier.rank := engineFindingLe_false_tier x y hcmp
-      refine List.pairwise_cons.mpr ⟨?_, ih hrest⟩
-      intro w hw
-      cases mem_insertSortedEngineFinding_imp hw with
-      | inl heq => subst heq; exact hyx
-      | inr hmem => exact hyAll w hmem
-    · simp only [↓reduceIte]
-      have hxy : x.tier.rank ≤ y.tier.rank := engineFindingLe_true_tier x y hcmp
-      refine List.pairwise_cons.mpr ⟨?_, List.pairwise_cons.mpr ⟨hyAll, hrest⟩⟩
-      intro w hw
-      cases List.mem_cons.mp hw with
-      | inl heq => subst heq; exact hxy
-      | inr hmem => exact Nat.le_trans hxy (hyAll w hmem)
+def sortFindings (fs : List EngineFinding) : List EngineFinding :=
+  sortBy engineFindingLe fs
 
 /-- **Headline Theorem 4**: `sortFindings` always produces a tier-ordered list
     (`confirmed` before `definite` before `suspect`, i.e., non-decreasing `tier.rank`). -/
 theorem sortFindings_tier_ordered (fs : List EngineFinding) :
-    List.Pairwise (fun a b => a.tier.rank ≤ b.tier.rank) (sortFindings fs) := by
-  induction fs with
-  | nil => exact List.Pairwise.nil
-  | cons x xs ih =>
-    exact pairwise_insertSortedEngineFinding x (sortFindings xs) ih
+    List.Pairwise (fun a b => a.tier.rank ≤ b.tier.rank) (sortFindings fs) :=
+  pairwise_sortBy engineFindingLe_true_tier engineFindingLe_false_tier Nat.le_trans fs
 
 theorem sortFindings_length (fs : List EngineFinding) :
-    (sortFindings fs).length = fs.length := by
-  induction fs with
-  | nil => rfl
-  | cons x xs ih =>
-    simp only [sortFindings, List.length_cons]
-    have hlen : ∀ (a : EngineFinding) (ys : List EngineFinding),
-        (insertSortedEngineFinding a ys).length = ys.length + 1 := by
-      intro a ys
-      induction ys with
-      | nil => rfl
-      | cons y rest ihy =>
-        simp only [insertSortedEngineFinding]
-        split <;> simp [ihy]
-    rw [hlen, ih]
+    (sortFindings fs).length = fs.length :=
+  length_sortBy engineFindingLe fs
 
 /-! ## Journal & telemetry aggregation (`mean` / `p50` / `p95` / `max` stage timings) -/
 
@@ -416,14 +400,8 @@ structure TelemetrySummary where
   stopReasonCounts : List (String × Nat)
   deriving DecidableEq, Repr, Inhabited
 
-/-- Insertion sort on `Nat` (total, clean ordering proofs). -/
-def insertSortedNat (x : Nat) : List Nat → List Nat
-  | [] => [x]
-  | y :: ys => if x ≤ y then x :: y :: ys else y :: insertSortedNat x ys
-
-def sortNats : List Nat → List Nat
-  | [] => []
-  | x :: xs => insertSortedNat x (sortNats xs)
+def sortNats (xs : List Nat) : List Nat :=
+  sortBy (fun a b => decide (a ≤ b)) xs
 
 /-- Indexed lookup on a list returning `0` if out of bounds. -/
 private def nthD0 (xs : List Nat) (i : Nat) : Nat :=
@@ -452,80 +430,19 @@ def computeStats (xs : List Nat) : TimingStats :=
       p95 := nthD0 sorted idx95
       max := nthD0 sorted (n - 1) }
 
-private theorem mem_insertSortedNat_imp {x w : Nat} {ys : List Nat}
-    (hw : w ∈ insertSortedNat x ys) : w = x ∨ w ∈ ys := by
-  induction ys with
-  | nil =>
-    simp only [insertSortedNat, List.mem_singleton] at hw
-    exact Or.inl hw
-  | cons z zs ihz =>
-    simp only [insertSortedNat] at hw
-    split at hw
-    · cases List.mem_cons.mp hw with
-      | inl h => exact Or.inl h
-      | inr h => exact Or.inr h
-    · cases List.mem_cons.mp hw with
-      | inl h => exact Or.inr (h ▸ List.mem_cons_self)
-      | inr h =>
-        cases ihz h with
-        | inl h1 => exact Or.inl h1
-        | inr h2 => exact Or.inr (List.mem_cons_of_mem _ h2)
-
-private theorem pairwise_insertSortedNat (x : Nat) (ys : List Nat)
-    (hp : List.Pairwise (· ≤ ·) ys) : List.Pairwise (· ≤ ·) (insertSortedNat x ys) := by
-  induction ys with
-  | nil => simp [insertSortedNat]
-  | cons y rest ih =>
-    simp only [insertSortedNat]
-    rcases List.pairwise_cons.mp hp with ⟨hyAll, hrest⟩
-    split
-    · rename_i hle
-      refine List.pairwise_cons.mpr ⟨?_, List.pairwise_cons.mpr ⟨hyAll, hrest⟩⟩
-      intro w hw
-      cases List.mem_cons.mp hw with
-      | inl heq => subst heq; exact hle
-      | inr hmem => exact Nat.le_trans hle (hyAll w hmem)
-    · rename_i hgt
-      have hyx : y ≤ x := by omega
-      refine List.pairwise_cons.mpr ⟨?_, ih hrest⟩
-      intro w hw
-      cases mem_insertSortedNat_imp hw with
-      | inl heq => subst heq; exact hyx
-      | inr hmem => exact hyAll w hmem
-
-private theorem sortNats_pairwise (xs : List Nat) : List.Pairwise (· ≤ ·) (sortNats xs) := by
-  induction xs with
-  | nil => exact List.Pairwise.nil
-  | cons x rest ih => exact pairwise_insertSortedNat x (sortNats rest) ih
-
-private theorem pairwise_le_getElem {xs : List Nat} (hp : List.Pairwise (· ≤ ·) xs)
-    {i j : Nat} (hi : i < xs.length) (hj : j < xs.length) (hij : i ≤ j) :
-    xs[i] ≤ xs[j] := by
-  induction xs generalizing i j with
-  | nil => simp at hi
-  | cons a rest ih =>
-    rcases List.pairwise_cons.mp hp with ⟨haAll, hrest⟩
-    cases i with
-    | zero =>
-      cases j with
-      | zero => exact Nat.le_refl _
-      | succ j' =>
-        have hj' : j' < rest.length := by simp at hj; omega
-        simp only [List.getElem_cons_zero, List.getElem_cons_succ]
-        exact haAll (rest[j']'hj') (List.getElem_mem hj')
-    | succ i' =>
-      cases j with
-      | zero => omega
-      | succ j' =>
-        simp only [List.getElem_cons_succ]
-        exact ih hrest (by simp at hi; omega) (by simp at hj; omega) (by omega)
+private theorem sortNats_pairwise (xs : List Nat) : List.Pairwise (· ≤ ·) (sortNats xs) :=
+  pairwise_sortBy (le := fun a b => decide (a ≤ b)) (R := (· ≤ ·))
+    (fun _ _ h => of_decide_eq_true h)
+    (fun _ _ h => Nat.le_of_not_ge (of_decide_eq_false h)) Nat.le_trans xs
 
 private theorem nthD0_le_of_pairwise {xs : List Nat} (hp : List.Pairwise (· ≤ ·) xs)
     {i j : Nat} (hi : i < xs.length) (hj : j < xs.length) (hij : i ≤ j) :
     nthD0 xs i ≤ nthD0 xs j := by
   unfold nthD0
   rw [List.getElem?_eq_getElem hi, List.getElem?_eq_getElem hj]
-  exact pairwise_le_getElem hp hi hj hij
+  by_cases h : i = j
+  · subst h; exact Nat.le_refl _
+  · exact List.pairwise_iff_getElem.mp hp i j hi hj (by omega)
 
 /-- Percentile monotonicity: `min ≤ p50 ≤ p95 ≤ max` for every input timing sample list. -/
 theorem computeStats_percentile_monotone (xs : List Nat) :
@@ -603,30 +520,6 @@ structure JournalSummary where
   resumedCount : Nat
   complete : Bool
   deriving DecidableEq, Repr, Inhabited
-
-/-- Validate a journal header against the expected schema, context hash, and recording stamp. -/
-def validateJournalHeader (hdr : JournalHeader) (expectedCtx expectedPath : String)
-    (expectedSize : Nat) (expectedSha : String) : Bool :=
-  hdr.schema == "airlean-journal" &&
-  hdr.schemaVersion == 1 &&
-  hdr.context == expectedCtx &&
-  hdr.recordingPath == expectedPath &&
-  hdr.recordingSize == expectedSize &&
-  hdr.recordingSha256 == expectedSha
-
-/-- Summarize journal entries (deduplicating keys per stage, matching `RunJournal._load_or_reset`). -/
-def summarizeJournal (hdrValid : Bool) (entries : List JournalEntry) : JournalSummary :=
-  if !hdrValid then
-    { headerValid := false, stageACount := 0, stageBCount := 0, resumedCount := 0, complete := false }
-  else
-    let aKeys := ((entries.filter (fun e => e.stage == "a")).map (·.key)).eraseDups
-    let bKeys := ((entries.filter (fun e => e.stage == "b")).map (·.key)).eraseDups
-    let comp := entries.any (fun e => e.stage == "complete")
-    { headerValid := true
-      stageACount := aKeys.length
-      stageBCount := bKeys.length
-      resumedCount := aKeys.length + bKeys.length
-      complete := comp }
 
 /-! ## JSON codecs for `EngineCmd` -/
 

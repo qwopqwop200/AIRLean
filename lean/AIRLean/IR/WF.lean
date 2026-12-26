@@ -105,20 +105,13 @@ theorem wfCFG_terminators_sound {f : Function} (h : wfCFG f = true) :
     ∀ b ∈ f.blocks.toList,
       (∃ last, b.instrs.back? = some last ∧ isTerminator last.op = true) ∧
       (∀ ins ∈ b.instrs.toList, ∀ tgt ∈ targets ins.op, hasBlock f tgt = true) := by
-  unfold wfCFG at h
-  rw [Array.all_eq_true_iff_forall_mem] at h
+  simp only [wfCFG, Array.all_eq_true_iff_forall_mem, Bool.and_eq_true, List.all_eq_true] at h
   intro b hb
-  have h1 := h b (Array.mem_toList_iff.mp hb)
-  simp only [Bool.and_eq_true] at h1
-  obtain ⟨⟨_, hlast⟩, hall⟩ := h1
-  constructor
-  · cases hb' : b.instrs.back? with
-    | none => rw [hb'] at hlast; cases hlast
-    | some last => rw [hb'] at hlast; exact ⟨last, rfl, hlast⟩
-  · intro ins hins tgt htgt
-    rw [Array.all_eq_true_iff_forall_mem] at hall
-    have ht := hall ins (Array.mem_toList_iff.mp hins)
-    exact List.all_eq_true.mp ht tgt htgt
+  obtain ⟨⟨_, hlast⟩, hall⟩ := h b (Array.mem_toList_iff.mp hb)
+  refine ⟨?_, fun ins hins tgt htgt => hall ins (Array.mem_toList_iff.mp hins) tgt htgt⟩
+  cases hb' : b.instrs.back? with
+  | none => simp [hb'] at hlast
+  | some last => exact ⟨last, rfl, by simpa [hb'] using hlast⟩
 
 /-- **Module well-formedness soundness**: when `isWF m = true`, every block of every function in
 `m` ends with a terminator and every branch/switch target names an existing block of that
@@ -127,18 +120,11 @@ theorem isWF_sound {m : Module} (h : isWF m = true) :
     ∀ f ∈ m.functions, ∀ b ∈ f.blocks.toList,
       (∃ last, b.instrs.back? = some last ∧ isTerminator last.op = true) ∧
       (∀ ins ∈ b.instrs.toList, ∀ tgt ∈ targets ins.op, hasBlock f tgt = true) := by
-  unfold isWF wfModule at h
-  rw [List.isEmpty_iff, List.flatMap_eq_nil_iff] at h
+  simp only [isWF, wfModule, List.isEmpty_iff, List.flatMap_eq_nil_iff] at h
   intro f hf
   have hfn := h f hf
-  dsimp only at hfn
   cases hcfg : wfCFG f with
   | true => exact wfCFG_terminators_sound hcfg
-  | false =>
-    split at hfn
-    · cases hfn
-    · rename_i hne
-      simp only [hcfg, Bool.not_false, Bool.and_true] at hne
-      rw [hfn] at hne; simp at hne
+  | false => simp [hcfg] at hfn; split at hfn <;> simp_all
 
 end AIRLean.IR.WF

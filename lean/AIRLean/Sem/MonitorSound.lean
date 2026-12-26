@@ -1,4 +1,5 @@
 import AIRLean.Sem.Monitor
+import AIRLean.Sem.ProofUtil
 
 /-!
 # Soundness of the monitor's DEFINITE
@@ -49,28 +50,21 @@ theorem mslow_o (ctl : Bool) (mf : MFn) (t : Thread) (m : σ) (ts : TSh) (ms : M
     (mslow env ops p ctl mf t m ts ms out ins).o = step ops p (fun _ _ _ _ => ()) t m () := by
   unfold mslow
   cases ctl
-  · dsimp only
-    repeat' (first | rfl | split)
+  · dsimp only; repeat' (first | rfl | split)
   · have ht := mpre_t env ops p mf t m ins ts ms
     generalize mpre env ops p mf t m ins ts ms = pre at ht ⊢
-    obtain ⟨t', _, _, _, _, _, _, _, _, _⟩ := pre
-    subst ht
-    dsimp only
-    repeat' (first | rfl | split)
+    obtain ⟨t', _, _, _, _, _, _, _, _, _⟩ := pre; subst ht; dsimp only; repeat' (first | rfl | split)
 
 theorem mfast_o (t : Thread) (m : σ) (ts : TSh) (ms : MemShs) (out : Array Finding) (ins : PI)
     (l : Lvl) : (mfast env ops p t m ts ms out ins l).o = step ops p (fun _ _ _ _ => ()) t m () := by
-  unfold mfast; dsimp only
-  repeat' (first | rfl | split)
+  unfold mfast; dsimp only; repeat' (first | rfl | split)
 
 theorem mstep_o (t : Thread) (m : σ) (ts : TSh) (ms : MemShs) (out : Array Finding) :
     (mstep env ops p mp t m ts ms out).o = step ops p (fun _ _ _ _ => ()) t m () ∨
       ((mp.fns[t.fn]?).getD none = none ∧ ∃ e, (mstep env ops p mp t m ts ms out).o = .stop e t m ()) := by
-  unfold mstep; dsimp only
-  split
+  unfold mstep; dsimp only; split
   · next h => exact .inr ⟨h, _, rfl⟩
-  · left
-    split
+  · left; split
     · exact mfast_o ..
     · split <;> exact mslow_o ..
 
@@ -79,36 +73,20 @@ end Run
 /-! ## Bits that are the same in every run -/
 
 theorem join_bitsExact {a b : Sh} (h : (a.join b).bitsExact = true) :
-    a.bitsExact = true ∧ b.bitsExact = true := by
-  obtain ⟨la, ba⟩ := a
-  obtain ⟨lb, bb⟩ := b
-  unfold Sh.join at h
-  split at h
-  · next h' =>
-    simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none] at h'
-    simp_all [Sh.bitsExact]
-  · split at h
-    · next h' =>
-      simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none] at h'
-      simp_all [Sh.bitsExact]
-    · simp only [Sh.bitsExact, Bool.and_eq_true, beq_iff_eq] at h ⊢
-      obtain ⟨hl, hb⟩ := h
-      cases ba <;> cases bb <;>
-        simp only [Option.all_some, Option.all_none, Bad.comb, Bool.and_eq_true,
-          Bool.or_eq_false_iff, bne_eq_false_iff_eq, Option.map_some, Option.getD_some,
-          Option.map_none, Option.getD_none, Bool.not_eq_eq_eq_not, Bool.not_true]
-          at hl hb ⊢ <;>
-        (cases la <;> cases lb <;> simp_all [Lvl.join])
+    a.bitsExact = true ∧ b.bitsExact = true :=
+  ProofUtil.sh_join_bitsExact_iff.1 h
+
+private theorem foldl_join_bitsExact_iff : ∀ (l : List Sh) (init : Sh),
+    (l.foldl Sh.join init).bitsExact = true ↔ init.bitsExact = true ∧ ∀ a ∈ l, a.bitsExact = true
+  | [], _ => by simp
+  | a :: l, init => by
+    simp only [List.foldl_cons, foldl_join_bitsExact_iff l, ProofUtil.sh_join_bitsExact_iff,
+      List.mem_cons, forall_eq_or_imp, and_assoc]
 
 theorem foldl_join_bitsExact (l : List Sh) (init : Sh)
     (h : (l.foldl Sh.join init).bitsExact = true) :
-    init.bitsExact = true ∧ ∀ a ∈ l, a.bitsExact = true := by
-  induction l generalizing init with
-  | nil => simpa using h
-  | cons a l ih =>
-    obtain ⟨h1, h2⟩ := ih _ h
-    obtain ⟨h3, h4⟩ := join_bitsExact h1
-    exact ⟨h3, by simp only [List.mem_cons, forall_eq_or_imp]; exact ⟨h4, h2⟩⟩
+    init.bitsExact = true ∧ ∀ a ∈ l, a.bitsExact = true :=
+  (foldl_join_bitsExact_iff l init).1 h
 
 /-! ## The proof's monitor with the evaluator's scalar shadows -/
 
@@ -163,19 +141,16 @@ def bagree {X : Type} (s : Sh) (v w : X) : Prop := s.bitsExact = true → v = w
 theorem agrees_length {X Y : Type} {ag : X → Y → Y → Prop} :
     ∀ {xs : List X} {vs ws : List Y}, Agrees ag xs vs ws → vs.length = ws.length ∧ xs.length = vs.length
   | [], [], [], _ => ⟨rfl, rfl⟩
-  | _ :: _, _ :: _, _ :: _, h => by
-    obtain ⟨h1, h2⟩ := agrees_length h.2; simp [h1, h2]
-  | [], _ :: _, _, h | [], [], _ :: _, h | _ :: _, [], _, h | _ :: _, _ :: _, [], h => by
-    simp [Agrees] at h
+  | _ :: _, _ :: _, _ :: _, h => by obtain ⟨h1, h2⟩ := agrees_length h.2; simp [h1, h2]
+  | [], _ :: _, _, h | [], [], _ :: _, h | _ :: _, [], _, h | _ :: _, _ :: _, [], h => by simp [Agrees] at h
 
 theorem agrees_get {X : Type} :
     ∀ {shs : List Sh} {vs ws : List X}, Agrees bagree shs vs ws →
       ∀ (i : Nat) (s : Sh), shs[i]? = some s → s.bitsExact = true → vs[i]? = ws[i]?
   | [], [], [], _, _, _, h, _ => by simp at h
-  | x :: xs, v :: vs, w :: ws, ⟨h1, h2⟩, i, s, hs, he => by
-    cases i with
-    | zero => simp only [List.getElem?_cons_zero, Option.some.injEq] at hs ⊢; subst hs; rw [h1 he]
-    | succ i => exact agrees_get h2 i s hs he
+  | x :: xs, v :: vs, w :: ws, ⟨h1, h2⟩, 0, s, hs, he => by
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at hs ⊢; subst hs; rw [h1 he]
+  | _ :: _, _ :: _, _ :: _, ⟨_, h2⟩, i + 1, s, hs, he => agrees_get h2 i s hs he
   | [], _ :: _, _, h, _, _, _, _ | [], [], _ :: _, h, _, _, _, _ | _ :: _, [], _, h, _, _, _, _
   | _ :: _, _ :: _, [], h, _, _, _, _ => by simp [Agrees] at h
 
@@ -191,10 +166,10 @@ theorem agrees_replicate_b {X : Type} (s : Sh) :
     ∀ (n : Nat) (xs ys : List X), xs.length = n → ys.length = n → (s.bitsExact = true → xs = ys) →
       Agrees bagree (List.replicate n s) xs ys
   | 0, [], [], _, _, _ => trivial
-  | n + 1, x :: xs, y :: ys, hx, hy, h =>
-    ⟨fun e => by have := h e; simp at this; exact this.1,
+  | n + 1, _ :: xs, _ :: ys, hx, hy, h =>
+    ⟨fun e => by simpa using congrArg List.head? (h e),
      agrees_replicate_b s n xs ys (by simpa using hx) (by simpa using hy)
-       (fun e => by have := h e; simp at this; exact this.2)⟩
+       (fun e => by simpa using congrArg List.tail (h e))⟩
 
 /-- `bitsMon` is sound for every semantics: two runs may differ in generated bytes, in what the
 GPU returns for approximate operations and undetermined results, and in every poison-like value
@@ -208,20 +183,13 @@ def bitsView (S : Sem V B K F) (hS : SemOK S) (D : Deps S) (cls : K → Lvl)
   exact_eq := fun _ _ _ he h => h he
   res_sound := by
     intro k shs vs ws r₁ r₂ v w hA h₁ h₂ hv hw he
-    simp only [bitsMon] at he
-    split at he
+    simp only [bitsMon] at he; split at he
     · next hd =>
-      have hvw := agrees_all hA (joinAll_bitsExact he)
-      subst hvw
-      rw [h₁] at h₂; cases h₂
-      rw [h₁] at hd
+      have hvw := agrees_all hA (joinAll_bitsExact he); subst hvw; rw [h₁] at h₂ hd; cases h₂
       rcases hv with rfl | rfl
-      · rcases hw with h | h
-        · cases h; rfl
-        · cases h
+      · rcases hw with h | h <;> cases h; rfl
       · simp [det] at hd
-    · have := (join_bitsExact he).2
-      simp [Sh.bitsExact, hcls k] at this
+    · have := (join_bitsExact he).2; simp [Sh.bitsExact, hcls k] at this
   fault_sound := by
     intro k shs vs ws f he hA h
     simp only [bitsMon, h, List.all_eq_true] at he
@@ -230,12 +198,9 @@ def bitsView (S : Sem V B K F) (hS : SemOK S) (D : Deps S) (cls : K → Lvl)
     cases hs : shs[i]? with
     | none => simp [hs] at this
     | some s => exact agrees_get hA i s hs (by simpa [hs] using this)
-  dsh_sound := by
-    intro n bs bs₁ bs₂ hA he
-    rw [agrees_all hA (joinAll_bitsExact he)]
-  esh_sound := by
-    intro n sh v w h
-    exact agrees_replicate_b sh n _ _ (hS.enc_len n v) (hS.enc_len n w) (fun e => by rw [h e])
+  dsh_sound := fun _ _ _ _ hA he => congrArg _ (agrees_all hA (joinAll_bitsExact he))
+  esh_sound := fun n sh _ _ h =>
+    agrees_replicate_b sh n _ _ (hS.enc_len n _) (hS.enc_len n _) (fun e => by rw [h e])
 
 /-- `TaintNIFull.ni` for the evaluator's scalar shadows: a DEFINITE fault is reached (or a fault
 before it) by every run that agrees on the registers and bytes whose bits are exact, whatever
@@ -265,13 +230,12 @@ theorem gepOob_join_uninit (l₁ l₂ : Nat) :
 
 theorem markNew1_bitsExact {line : Nat} {x : Sh} {v : Val} (h : (markNew1 line x v).bitsExact = true) :
     x.bitsExact = true := by
-  unfold markNew1 at h
-  split at h
+  unfold markNew1 at h; split at h
   · next hb _ => simp_all [Sh.bitsExact]
   · exact h
 
-theorem approx_not_bitsExact (s : Sh) : s.approx.bitsExact = false := by
-  simp only [Sh.approx, Sh.bitsExact]; cases s.lvl <;> rfl
+theorem approx_not_bitsExact (s : Sh) : s.approx.bitsExact = false :=
+  ProofUtil.sh_approx_bitsExact s
 
 /-- Scalar integer and float operations, comparisons and casts (`scalarSh`, the evaluator's
 `resSh` on scalars): the result has exact bits only when every operand has and the operation is
@@ -282,44 +246,20 @@ theorem scalarSh_refines_bits (S : Sem V B K F) (D : Deps S) (cls : K → Lvl) (
     (hdet : det (S.sem k vs) = false → ap = true)
     (h : (scalarSh line args res ap).bitsExact = true) :
     ((bitsMon S D cls).rsh k args.toList vs).bitsExact = true := by
-  unfold scalarSh at h
-  have h := markNew1_bitsExact h
+  unfold scalarSh at h; have h := markNew1_bitsExact h
   cases ap
-  · have hd : det (S.sem k vs) = true := by
-      cases hc : det (S.sem k vs)
-      · exact absurd (hdet hc) (by simp)
-      · rfl
+  · have hd : det (S.sem k vs) = true := by cases hc : det (S.sem k vs) <;> grind
     simp only [Bool.false_eq_true, ite_false] at h
-    simp only [bitsMon, hd, ite_true, joinAll]
-    rwa [Array.foldl_toList]
+    simp only [bitsMon, hd, ite_true, joinAll]; rwa [Array.foldl_toList]
   · simp [approx_not_bitsExact] at h
 
 theorem join_of_bitsExact {a b : Sh} (ha : a.bitsExact = true) (hb : b.bitsExact = true) :
-    (a.join b).bitsExact = true := by
-  obtain ⟨la, ba⟩ := a
-  obtain ⟨lb, bb⟩ := b
-  simp only [Sh.bitsExact, Bool.and_eq_true, beq_iff_eq] at ha hb
-  obtain ⟨rfl, ha⟩ := ha
-  obtain ⟨rfl, hb⟩ := hb
-  unfold Sh.join
-  split
-  · simp [Sh.bitsExact, ha]
-  · split
-    · simp [Sh.bitsExact, hb]
-    · cases ba <;> cases bb <;>
-        simp_all [Sh.bitsExact, Bad.comb, Lvl.join]
+    (a.join b).bitsExact = true :=
+  ProofUtil.sh_join_bitsExact_iff.2 ⟨ha, hb⟩
 
 theorem joinAll_of_bitsExact {l : List Sh} (h : ∀ a ∈ l, a.bitsExact = true) :
-    (joinAll l).bitsExact = true := by
-  unfold joinAll
-  suffices ∀ init : Sh, init.bitsExact = true → (l.foldl Sh.join init).bitsExact = true from
-    this {} rfl
-  induction l with
-  | nil => intro init hi; exact hi
-  | cons a l ih =>
-    intro init hi
-    simp only [List.mem_cons, forall_eq_or_imp] at h
-    exact ih h.2 _ (join_of_bitsExact hi h.1)
+    (joinAll l).bitsExact = true :=
+  (foldl_join_bitsExact_iff l {}).2 ⟨rfl, h⟩
 
 /-- The evaluator's result shadow of a scalar operation on scalar operands (`resSh`: the shared
 exact shadow, else `scalarSh`) refines `bitsMon`'s. -/
@@ -328,19 +268,15 @@ theorem resSh_refines_bits (S : Sem V B K F) (D : Deps S) (cls : K → Lvl) (k :
     (hdet : det (S.sem k vs) = false → ap = true) (hs : isScalarVal res = true)
     (h : resSh line (xs.map .one) res ap = .one s) (he : s.bitsExact = true) :
     ((bitsMon S D cls).rsh k xs.toList vs).bitsExact = true := by
-  have hd (hap : ap = false) : det (S.sem k vs) = true := by
-    cases hc : det (S.sem k vs)
-    · exact absurd (hdet hc) (by simp [hap])
-    · rfl
   have hfast (hap : ap = false) (hc : ∀ (i : Nat) (_ : i < xs.size),
       xs[i].isExact = true ∧ xs[i].bad = none) :
       ((bitsMon S D cls).rsh k xs.toList vs).bitsExact = true := by
-    simp only [bitsMon, hd hap, ite_true]
+    have hd : det (S.sem k vs) = true := by cases hc' : det (S.sem k vs) <;> grind
+    simp only [bitsMon, hd, ite_true]
     refine joinAll_of_bitsExact fun a ha => ?_
     obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem ha
     have := hc i (by simpa using hi)
-    simp only [Sh.isExact, beq_iff_eq] at this
-    simp [Sh.bitsExact, this.1, this.2]
+    simp only [Sh.isExact, beq_iff_eq] at this; simp [Sh.bitsExact, this.1, this.2]
   have hslow (h' : scalarSh line xs res ap = s) :
       ((bitsMon S D cls).rsh k xs.toList vs).bitsExact = true := by
     subst h'; exact scalarSh_refines_bits S D cls k vs hdet he
@@ -359,19 +295,16 @@ theorem mulSh_bitsExact {x y : Sh} {xz yz : Bool} (h : (mulSh x y xz yz).bitsExa
   have key : ∀ (c₁ c₂ : Bool) (A B : Option Bad),
       (if c₁ then ({ lvl := .gen, bad := A } : Sh) else if c₂ then { lvl := .gen, bad := B }
         else x.join y).bitsExact = true → (x.join y).bitsExact = true := by
-    intro c₁ c₂ A B; cases c₁ <;> cases c₂ <;> simp [Sh.bitsExact]
+    intro c₁ c₂ _ _; cases c₁ <;> cases c₂ <;> simp [Sh.bitsExact]
   exact join_bitsExact (key _ _ _ _ h)
 
 /-- `fma`/`fmuladd` on scalars (`fmaSh`): the product's `mulSh` joined with the addend's. -/
 theorem fmaSh_bitsExact {x y z s : Sh} {a b : Val} (h : fmaSh (.one x) (.one y) (.one z) a b = .one s)
     (he : s.bitsExact = true) : x.bitsExact = true ∧ y.bitsExact = true ∧ z.bitsExact = true := by
-  unfold fmaSh at h
-  split at h
+  unfold fmaSh at h; split at h
   · cases h
-  · simp only [Shd.one.injEq] at h
-    subst h
-    obtain ⟨h1, h2⟩ := join_bitsExact he
-    exact ⟨(mulSh_bitsExact h1).1, (mulSh_bitsExact h1).2, h2⟩
+  · simp only [Shd.one.injEq] at h; subst h
+    obtain ⟨h1, h2⟩ := join_bitsExact he; exact ⟨(mulSh_bitsExact h1).1, (mulSh_bitsExact h1).2, h2⟩
 
 /-- `freeze` of a scalar (`freezeSh`'s element rule): exact bits only for a value that is not
 poison-like (garbage that `freeze` keeps varies), so `bitsMon` gives exact bits too when the
@@ -383,24 +316,14 @@ theorem freeze_refines_bits (S : Sem V B K F) (D : Deps S) (cls : K → Lvl) (k 
       | none => x : Sh).bitsExact = true) :
     ((bitsMon S D cls).rsh k [x] [v]).bitsExact = true := by
   have hx : x.bitsExact = true ∧ x.bad = none := by
-    split at h
-    · next b hb =>
-      split at h
-      · next hk =>
-        have : b.kind.varies = true := by cases hb' : b.kind <;> simp_all [Kind.keptByFreeze, Kind.varies]
-        simp [not_bitsExact_of_varies hb this] at h
+    cases hb : x.bad <;> simp only [hb] at h
+    · exact ⟨h, rfl⟩
+    · rename_i b; split at h
+      · cases hbk : b.kind <;> simp_all [Kind.keptByFreeze, Kind.varies, Sh.bitsExact]
       · simp [Sh.bitsExact] at h
-    · next hb => exact ⟨h, hb⟩
-  have hd : det (S.sem k [v]) = true := by
-    cases hc : det (S.sem k [v])
-    · have := hdet hc; simp [hx.2] at this
-    · rfl
-  simp only [bitsMon, hd, ite_true, joinAll, List.foldl]
-  exact (by
-    obtain ⟨hb, hn⟩ := hx
-    unfold Sh.join
-    simp [hn, Sh.bitsExact] at hb ⊢
-    simp [hb])
+  have hd : det (S.sem k [v]) = true := by cases hc : det (S.sem k [v]) <;> grind
+  simp only [bitsMon, hd, ite_true]
+  exact joinAll_of_bitsExact (by simpa using hx.1)
 
 /-! ### Tiers: a DEFINITE fault is one `bitsMon` flags -/
 
@@ -459,58 +382,49 @@ result is poison-like of its first poison-like operand's kind. -/
 theorem join_tagAgree (op : X → X → X) (hop : ∀ x y, tag (op x y) = (tag x).or (tag y))
     {a b : Sh} {va wa vb wb : X} (ha : TagAgree tag a va wa) (hb : TagAgree tag b vb wb) :
     TagAgree tag (a.join b) (op va vb) (op wa wb) := by
-  obtain ⟨ha1, ha2⟩ := ha
-  obtain ⟨hb1, hb2⟩ := hb
-  obtain ⟨la, ba⟩ := a
-  obtain ⟨lb, bb⟩ := b
-  simp only at ha1 ha2 hb1 hb2
-  unfold Sh.join
+  obtain ⟨ha1, ha2⟩ := ha; obtain ⟨hb1, hb2⟩ := hb
+  obtain ⟨la, ba⟩ := a; obtain ⟨lb, bb⟩ := b
+  simp only at ha1 ha2 hb1 hb2; unfold Sh.join
   split
   · next h =>
     simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none] at h
-    obtain ⟨⟨hl, hn⟩, -⟩ := h
-    obtain ⟨hv, hw⟩ := hb2 hl hn
-    refine ⟨fun x hx ht => ?_, fun hl' hn' => ?_⟩
-    · obtain ⟨h1, h2⟩ := ha1 x hx ht; simp [hop, h1, h2]
-    · obtain ⟨h1, h2⟩ := ha2 hl' hn'; simp [hop, h1, h2, hv, hw]
+    obtain ⟨hv, hw⟩ := hb2 h.1.1 h.1.2
+    exact ⟨fun x hx ht => by obtain ⟨h1, h2⟩ := ha1 x hx ht; simp [hop, h1, h2],
+      fun hl' hn' => by obtain ⟨h1, h2⟩ := ha2 hl' hn'; simp [hop, h1, h2, hv, hw]⟩
   · split
     · next h =>
       simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none] at h
-      obtain ⟨⟨hl, hn⟩, -⟩ := h
-      obtain ⟨hv, hw⟩ := ha2 hl hn
-      refine ⟨fun x hx ht => ?_, fun hl' hn' => ?_⟩
-      · obtain ⟨h1, h2⟩ := hb1 x hx ht; simp [hop, h1, h2, hv, hw]
-      · obtain ⟨h1, h2⟩ := hb2 hl' hn'; simp [hop, h1, h2, hv, hw]
+      obtain ⟨hv, hw⟩ := ha2 h.1.1 h.1.2
+      exact ⟨fun x hx ht => by obtain ⟨h1, h2⟩ := hb1 x hx ht; simp [hop, h1, h2, hv, hw],
+        fun hl' hn' => by obtain ⟨h1, h2⟩ := hb2 hl' hn'; simp [hop, h1, h2, hv, hw]⟩
     · refine ⟨fun x hx ht => ?_, fun hl' hn' => ?_⟩
       · cases ba with
         | some y =>
           simp only [Option.some.injEq] at hx; subst hx
           simp only [Bad.comb, Bool.or_eq_false_iff] at ht
-          obtain ⟨h1, h2⟩ := ha1 y rfl ht.1.1
-          simp [hop, h1, h2, Bad.comb]
+          obtain ⟨h1, h2⟩ := ha1 y rfl ht.1.1; simp [hop, h1, h2, Bad.comb]
         | none =>
           cases bb with
           | some y =>
             simp only [Option.some.injEq] at hx; subst hx
             simp only [Bad.comb, Bool.or_eq_false_iff, bne_eq_false_iff_eq, Option.map_none,
               Option.getD_none, and_true] at ht
-            obtain ⟨h1, h2⟩ := hb1 y rfl ht.1
-            obtain ⟨h3, h4⟩ := ha2 ht.2 rfl
+            obtain ⟨h1, h2⟩ := hb1 y rfl ht.1; obtain ⟨h3, h4⟩ := ha2 ht.2 rfl
             simp [hop, h1, h2, h3, h4, Bad.comb]
           | none => simp at hx
       · cases ba <;> cases bb <;> simp at hn'
-        obtain ⟨h1, h2⟩ := ha2 (by revert hl'; split <;> cases la <;> cases lb <;> simp [Lvl.join]) rfl
-        obtain ⟨h3, h4⟩ := hb2 (by revert hl'; split <;> cases la <;> cases lb <;> simp [Lvl.join]) rfl
-        simp [hop, h1, h2, h3, h4]
+        dsimp only at hl'; split at hl'
+        · cases hl'
+        · obtain ⟨h1, h2⟩ := ha2 (ProofUtil.lvl_join_eq_exact_iff.1 hl').1 rfl
+          obtain ⟨h3, h4⟩ := hb2 (ProofUtil.lvl_join_eq_exact_iff.1 hl').2 rfl
+          simp [hop, h1, h2, h3, h4]
 
 /-- An approximate result promises nothing about being poison-like (what the GPU returns for
 garbage need not be garbage): it agrees with any values. It did not before 2026-12-14
 (`Sh.approx` kept the poison-like value untainted). -/
 theorem approx_tagAgree (s : Sh) (v w : X) : TagAgree tag s.approx v w := by
-  refine ⟨fun b hb ht => ?_, fun hl _ => ?_⟩
-  · simp only [Sh.approx, Option.map_eq_some_iff] at hb
-    obtain ⟨x, _, rfl⟩ := hb
-    cases ht
+  refine ⟨fun _ hb ht => ?_, fun hl _ => ?_⟩
+  · simp only [Sh.approx, Option.map_eq_some_iff] at hb; obtain ⟨_, _, rfl⟩ := hb; cases ht
   · simp only [Sh.approx] at hl; cases h : s.lvl <;> simp [h, Lvl.join] at hl
 
 /-- A DEFINITE use of a poison-like value (`Rules.badUseTier`) uses one in both runs, of the

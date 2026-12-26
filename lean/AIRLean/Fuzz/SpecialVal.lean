@@ -26,10 +26,6 @@ theorem special_confirmed_ne {f : Option Fmt} {es : List FV} {g : FV} {what : St
     ∀ e ∈ es, vmEq f g e = false :=
   decideExact_confirmed_ne hc
 
-def fvIsInf : FV → Bool
-  | .inf _ => true
-  | _ => false
-
 def fvIsNonFinite : FV → Bool
   | .num _ => false
   | _ => true

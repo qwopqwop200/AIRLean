@@ -44,13 +44,6 @@ theorem rel_step_signed {x x' y t e ρ : Rat} (h : ab (x' - x) ≤ t * ab x) (h�
   unfold relStep
   grind
 
-/-- Monotonicity of `roundOut E A u = E + u * (A + E)` in `E`. -/
-theorem roundOut_mono {E₁ E₂ A u : Rat} (hu : 0 ≤ u) (hE : E₁ ≤ E₂) :
-    roundOut E₁ A u ≤ roundOut E₂ A u := by
-  unfold roundOut
-  have := mul_le_l (show A + E₁ ≤ A + E₂ by grind) hu
-  grind
-
 /-- Monotonicity of `roundRel e u = e + u * (1 + e)` in `e`. -/
 theorem roundRel_mono {e₁ e₂ u : Rat} (hu : 0 ≤ u) (he : e₁ ≤ e₂) :
     roundRel e₁ u ≤ roundRel e₂ u := by

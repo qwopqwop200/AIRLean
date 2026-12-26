@@ -98,9 +98,6 @@ def byteMem : Mem (Loc → UInt8) where
   load m l n := pure ⟨((List.range n).map fun i => m (l.add i)).toArray⟩
   store m l bs := pure ((List.range bs.size).foldl (fun f i => upd f (l.add i) bs.data[i]!) m)
 
-theorem byteMem_lawful : Lawful byteMem id :=
-  ⟨fun _ _ _ _ h => (Except.ok.inj h).symm, fun _ _ _ _ h => (Except.ok.inj h).symm⟩
-
 end Model
 
 /-! ## Access tables -/
@@ -135,26 +132,80 @@ theorem Covered.mono {L L' : List Row} {tg e j k a} (h : Covered L tg e j k a)
   obtain ⟨r, hr, h⟩ := h
   exact ⟨r, hs r hr, h⟩
 
+/-- Generic footprint invariant parameterized by a per-thread, per-history-prefix coverage predicate. -/
+def FootInvP {T : Type} (K : Kernel T Loc UInt8 Nat Nat CA Out Nat) (S0 : Nat → T)
+    (m0 : Loc → UInt8) (cov : Nat → List (Ev UInt8 Nat CA Nat) → AccessSets.Kind → Loc → Prop)
+    (H : Nat → List (Ev UInt8 Nat CA Nat)) : Prop :=
+  ∀ i q ev p s mi, H i = q ++ ev :: p → replay K i (S0 i, m0) p = some (s, mi) →
+    (∀ a k, K.step s = .rd a k → cov i p .r a) ∧
+    (∀ a v nx, K.step s = .wr a v nx → cov i p .w a)
+
 /-- The footprints of the recorded histories are in the table. -/
 def FootInv {T : Type} (K : Kernel T Loc UInt8 Nat Nat CA Out Nat) (S0 : Nat → T)
     (m0 : Loc → UInt8) (log : List Row) (tg e : Nat) (H : Nat → List (Ev UInt8 Nat CA Nat)) :
     Prop :=
-  ∀ i q ev p s mi, H i = q ++ ev :: p → replay K i (S0 i, m0) p = some (s, mi) →
-    (∀ a k, K.step s = .rd a k → Covered log tg e i .r a) ∧
-    (∀ a v nx, K.step s = .wr a v nx → Covered log tg e i .w a)
+  FootInvP K S0 m0 (fun i _ k a => Covered log tg e i k a) H
 
 section Foot
 variable {T : Type} (K : Kernel T Loc UInt8 Nat Nat CA Out Nat) {S0 : Nat → T}
   {m0 : Loc → UInt8}
 
-theorem FootInv.mono {L L' : List Row} {tg e H} (h : FootInv K S0 m0 L tg e H)
-    (hs : ∀ r ∈ L, r ∈ L') : FootInv K S0 m0 L' tg e H := fun i q ev p s mi h1 h2 =>
+theorem FootInvP.mono {cov cov' : Nat → List (Ev UInt8 Nat CA Nat) → AccessSets.Kind → Loc → Prop}
+    {H} (h : FootInvP K S0 m0 cov H) (hs : ∀ i p k a, cov i p k a → cov' i p k a) :
+    FootInvP K S0 m0 cov' H := fun i q ev p s mi h1 h2 =>
   let ⟨a, b⟩ := h i q ev p s mi h1 h2
-  ⟨fun x k hk => (a x k hk).mono hs, fun x v n hk => (b x v n hk).mono hs⟩
+  ⟨fun x k hk => hs _ _ _ _ (a x k hk), fun x v n hk => hs _ _ _ _ (b x v n hk)⟩
+
+theorem footInvP_start (cov : Nat → List (Ev UInt8 Nat CA Nat) → AccessSets.Kind → Loc → Prop) :
+    FootInvP K S0 m0 cov (XCfg.start S0 m0 : XCfg T Loc UInt8 Nat CA Nat).H := by
+  intro i q ev p s mi h; simp [XCfg.start] at h
+
+theorem footP_step {cov : Nat → List (Ev UInt8 Nat CA Nat) → AccessSets.Kind → Loc → Prop}
+    {x : XCfg T Loc UInt8 Nat CA Nat} (hW : Wf K S0 m0 x) (hF : FootInvP K S0 m0 cov x.H)
+    (H' : Nat → List (Ev UInt8 Nat CA Nat))
+    (hH : ∀ j, H' j = x.H j ∨ (j ∈ K.ids ∧ ∃ ev, H' j = ev :: x.H j ∧
+      (∀ a k, K.step (x.S j) = .rd a k → cov j (x.H j) .r a) ∧
+      (∀ a v nx, K.step (x.S j) = .wr a v nx → cov j (x.H j) .w a))) :
+    FootInvP K S0 m0 cov H' := by
+  intro j q e' p s mi hq hr
+  rcases hH j with h | ⟨hj, ev, h, hc⟩
+  · exact hF j q e' p s mi (h ▸ hq) hr
+  · rw [h] at hq
+    rcases cons_eq_append_cons hq with ⟨_, _, hp⟩ | ⟨q', _, hq'⟩
+    · subst hp; obtain ⟨⟨_, hrep⟩, _⟩ := hW j hj; rw [hrep] at hr; cases hr; exact hc
+    · exact hF j q' e' p s mi hq' hr
+
+theorem footP_cons {cov : Nat → List (Ev UInt8 Nat CA Nat) → AccessSets.Kind → Loc → Prop}
+    {x : XCfg T Loc UInt8 Nat CA Nat} (hW : Wf K S0 m0 x) (hF : FootInvP K S0 m0 cov x.H)
+    {i : Nat} (hi : i ∈ K.ids) (ev : Ev UInt8 Nat CA Nat)
+    (H' : Nat → List (Ev UInt8 Nat CA Nat))
+    (hH : ∀ j, H' j = x.H j ∨ (j = i ∧ H' j = ev :: x.H j))
+    (hc : (∀ a k, K.step (x.S i) = .rd a k → cov i (x.H i) .r a) ∧
+      (∀ a v nx, K.step (x.S i) = .wr a v nx → cov i (x.H i) .w a)) :
+    FootInvP K S0 m0 cov H' :=
+  footP_step K hW hF H' fun j => by
+    rcases hH j with h | ⟨rfl, h⟩
+    · exact .inl h
+    · exact .inr ⟨hi, ev, h, hc⟩
+
+theorem footP_coll {cov : Nat → List (Ev UInt8 Nat CA Nat) → AccessSets.Kind → Loc → Prop}
+    {x : XCfg T Loc UInt8 Nat CA Nat} (hW : Wf K S0 m0 x) (hF : FootInvP K S0 m0 cov x.H)
+    (g t : Nat) : FootInvP K S0 m0 cov (fireH K x.S x.H g t) :=
+  footP_step K hW hF _ fun j => by
+    cases hp : part K x.S g j with
+    | none => exact .inl (fireH_of_none K hp)
+    | some c =>
+      obtain ⟨hj, _, _, _, hst⟩ := part_eq_some K hp
+      exact .inr ⟨hj, _, fireH_of_some K hp,
+        (fun _ _ h => by rw [hst] at h; cases h), (fun _ _ _ h => by rw [hst] at h; cases h)⟩
+
+theorem FootInv.mono {L L' : List Row} {tg e H} (h : FootInv K S0 m0 L tg e H)
+    (hs : ∀ r ∈ L, r ∈ L') : FootInv K S0 m0 L' tg e H :=
+  FootInvP.mono K h fun _ _ _ _ hc => hc.mono hs
 
 theorem footInv_start (L : List Row) (tg e : Nat) :
-    FootInv K S0 m0 L tg e (XCfg.start S0 m0 : XCfg T Loc UInt8 Nat CA Nat).H := by
-  intro i q ev p s mi h; simp [XCfg.start] at h
+    FootInv K S0 m0 L tg e (XCfg.start S0 m0 : XCfg T Loc UInt8 Nat CA Nat).H :=
+  footInvP_start K _
 
 /-- A thread that acted from its current state: the new split of its history is covered when
 its action is. -/
@@ -164,36 +215,14 @@ theorem foot_cons {L : List Row} {tg e : Nat} {x : XCfg T Loc UInt8 Nat CA Nat}
     (hH : ∀ j, H' j = x.H j ∨ (j = i ∧ H' j = ev :: x.H j))
     (hc : (∀ a k, K.step (x.S i) = .rd a k → Covered L tg e i .r a) ∧
       (∀ a v nx, K.step (x.S i) = .wr a v nx → Covered L tg e i .w a)) :
-    FootInv K S0 m0 L tg e H' := by
-  intro j q e' p s mi hq hr
-  rcases hH j with h | ⟨rfl, h⟩
-  · exact hF j q e' p s mi (h ▸ hq) hr
-  · rw [h] at hq
-    rcases cons_eq_append_cons hq with ⟨_, _, hp⟩ | ⟨q', _, hq'⟩
-    · subst hp
-      obtain ⟨⟨mi', hrep⟩, _⟩ := hW j hi
-      rw [hrep] at hr
-      cases hr
-      exact hc
-    · exact hF j q' e' p s mi hq' hr
+    FootInv K S0 m0 L tg e H' :=
+  footP_cons K hW hF hi ev H' hH hc
 
 /-- A collective step adds collective events only: the footprint obligations are void. -/
 theorem foot_coll {L : List Row} {tg e : Nat} {x : XCfg T Loc UInt8 Nat CA Nat}
     (hW : Wf K S0 m0 x) (hF : FootInv K S0 m0 L tg e x.H) (g t : Nat) :
-    FootInv K S0 m0 L tg e (fireH K x.S x.H g t) := by
-  intro j q e' p s mi hq hr
-  cases hp : part K x.S g j with
-  | none => rw [fireH_of_none K hp] at hq; exact hF j q e' p s mi hq hr
-  | some c =>
-    rw [fireH_of_some K hp] at hq
-    obtain ⟨hj, _, t', k, hst⟩ := part_eq_some K hp
-    rcases cons_eq_append_cons hq with ⟨_, _, hp'⟩ | ⟨q', _, hq'⟩
-    · subst hp'
-      obtain ⟨⟨mi', hrep⟩, _⟩ := hW j hj
-      rw [hrep] at hr
-      cases hr
-      exact ⟨fun a k' h => (by rw [hst] at h; cases h), fun a v nx h => (by rw [hst] at h; cases h)⟩
-    · exact hF j q' e' p s mi hq' hr
+    FootInv K S0 m0 L tg e (fireH K x.S x.H g t) :=
+  footP_coll K hW hF g t
 
 end Foot
 
@@ -272,23 +301,25 @@ theorem eq_of_sorted : ∀ {l1 l2 : List Nat}, l1.Pairwise (· < ·) → l2.Pair
   | a :: _, [], _, _, hm => absurd ((hm a).1 List.mem_cons_self) (by simp)
   | a :: l1, b :: l2, h1, h2, hm => by
     rw [List.pairwise_cons] at h1 h2
+    have ha := (hm a).1 List.mem_cons_self
+    have hb := (hm b).2 List.mem_cons_self
     have hab : a = b := by
-      rcases List.mem_cons.mp ((hm a).1 List.mem_cons_self) with h | h
-      · exact h
-      rcases List.mem_cons.mp ((hm b).2 List.mem_cons_self) with h' | h'
-      · exact h'.symm
-      exact absurd (Nat.lt_trans (h2.1 a h) (h1.1 b h')) (Nat.lt_irrefl _)
+      simp only [List.mem_cons] at ha hb
+      rcases ha with rfl | ha
+      · rfl
+      rcases hb with rfl | hb
+      · rfl
+      have := h2.1 a ha; have := h1.1 b hb; omega
     subst hab
-    rw [eq_of_sorted h1.2 h2.2 fun x => ?_]
-    constructor
-    · intro hx
-      rcases List.mem_cons.mp ((hm x).1 (List.mem_cons_of_mem _ hx)) with h | h
-      · exact absurd (h ▸ h1.1 x hx) (Nat.lt_irrefl _)
-      · exact h
-    · intro hx
-      rcases List.mem_cons.mp ((hm x).2 (List.mem_cons_of_mem _ hx)) with h | h
-      · exact absurd (h ▸ h2.1 x hx) (Nat.lt_irrefl _)
-      · exact h
+    rw [eq_of_sorted h1.2 h2.2 fun x => by
+      have hmx := hm x; simp only [List.mem_cons] at hmx
+      constructor <;> intro hx
+      · rcases hmx.1 (.inr hx) with rfl | h'
+        · exact absurd (h1.1 x hx) (Nat.lt_irrefl _)
+        · exact h'
+      · rcases hmx.2 (.inr hx) with rfl | h'
+        · exact absurd (h2.1 x hx) (Nat.lt_irrefl _)
+        · exact h']
 
 /-- The lanes of SIMD group `g`, as the model's `ids` filtered by `gid`. -/
 theorem sgLanes_eq (n g : Nat) : sgLanes n g = (List.range n).filter (fun j => j / SIMD = g) := by
@@ -319,6 +350,69 @@ theorem readN_succ (m : Loc → UInt8) (l : Loc) (i : Nat) :
     readN m l (i + 1) = (readN m l i).push (m (l.add i)) := by
   simp [readN, List.range_succ, List.push_toArray]
 
+/-- Generic bounded multi-byte step induction parameterized by footprint coverage and a
+history invariant preserved by each byte step. -/
+theorem byte_steps {cov : Nat → List (Ev UInt8 Nat CA Nat) → AccessSets.Kind → Loc → Prop}
+    {Inv : (Nat → List (Ev UInt8 Nat CA Nat)) → Prop}
+    {x : Cfg σ M} {j cnt : Nat} (hj : j < n)
+    (stF : Nat → MTh σ M) (memF : Nat → Loc → UInt8)
+    (h0S : stF 0 = x.S j) (h0m : memF 0 = x.m)
+    (hstar : XStar (kernel next n) (XCfg.start S0 m0) x)
+    (hF : FootInvP (kernel next n) S0 m0 cov x.H) (hI0 : Inv x.H)
+    (hstep : ∀ i < cnt, ∀ (S : Nat → MTh σ M) (m : Loc → UInt8) (H : Nat → List (Ev UInt8 Nat CA Nat)),
+      S j = stF i → m = memF i → Inv H →
+      ∃ ev, XStep (kernel next n) ⟨S, m, H⟩ ⟨upd S j (stF (i + 1)), memF (i + 1), upd H j (ev :: H j)⟩ ∧
+        Inv (upd H j (ev :: H j)) ∧
+        (∀ a k, (kernel next n).step (S j) = .rd a k → cov j (H j) .r a) ∧
+        (∀ a v nx, (kernel next n).step (S j) = .wr a v nx → cov j (H j) .w a)) :
+    ∃ y, XStar (kernel next n) x y ∧ y.S = upd x.S j (stF cnt) ∧ y.m = memF cnt ∧
+      FootInvP (kernel next n) S0 m0 cov y.H ∧ Inv y.H := by
+  have hj' : j ∈ (kernel next n).ids := List.mem_range.mpr hj
+  suffices h : ∀ i ≤ cnt, ∃ y, XStar (kernel next n) x y ∧ y.S = upd x.S j (stF i) ∧
+      y.m = memF i ∧ FootInvP (kernel next n) S0 m0 cov y.H ∧ Inv y.H from h cnt (Nat.le_refl _)
+  intro i; induction i with
+  | zero => exact fun _ => ⟨x, Star.refl _, by rw [h0S, upd_eq_self rfl], h0m.symm, hF, hI0⟩
+  | succ i ih =>
+    intro hi
+    obtain ⟨⟨S, m, H⟩, hxy, hS, hm, hFy, hIy⟩ := ih (Nat.le_of_succ_le hi)
+    simp only at hS hm hFy hIy
+    obtain ⟨ev, hxs, hI', hcovR, hcovW⟩ := hstep i hi S m H (by rw [hS, upd_same]) hm hIy
+    have hW := (xstar_inv _ S0 m0 (hstar.trans hxy)).1
+    exact ⟨_, Star.tail hxy hxs, by simp [hS, upd_upd], rfl,
+      footP_cons _ hW hFy hj' ev _ (hist_upd H j ev) ⟨hcovR, hcovW⟩, hI'⟩
+
+/-- Parameterized `load_steps` over `FootInvP` and a history invariant preserved by `.rd` events. -/
+theorem load_stepsP {cov : Nat → List (Ev UInt8 Nat CA Nat) → AccessSets.Kind → Loc → Prop}
+    {Inv : (Nat → List (Ev UInt8 Nat CA Nat)) → Prop}
+    {x : Cfg σ M} {j : Nat} (hj : j < n)
+    {l : Loc} {cnt line : Nat} {s : σ} {k : σ → ByteArray → σ}
+    (hx : x.S j = ⟨.load l cnt line s k, 0, #[]⟩) (hpos : 0 < cnt)
+    (hstar : XStar (kernel next n) (XCfg.start S0 m0) x)
+    (hF : FootInvP (kernel next n) S0 m0 cov x.H) (hI0 : Inv x.H)
+    (hIrd : ∀ H v, Inv H → Inv (upd H j (.rd v :: H j)))
+    (hcov : ∀ i < cnt, ∀ H, Inv H → cov j (H j) .r (l.add i)) :
+    ∃ y, XStar (kernel next n) x y ∧ y.S = upd x.S j ⟨next (k s ⟨readN x.m l cnt⟩), 0, #[]⟩ ∧
+      y.m = x.m ∧ FootInvP (kernel next n) S0 m0 cov y.H ∧ Inv y.H := by
+  let ld (i : Nat) : MTh σ M := if i < cnt then ⟨.load l cnt line s k, i, readN x.m l i⟩
+    else ⟨next (k s ⟨readN x.m l cnt⟩), 0, #[]⟩
+  have hj' : j ∈ (kernel next n).ids := List.mem_range.mpr hj
+  obtain ⟨y, h1, h2, h3, h4, h5⟩ := byte_steps next n (cnt := cnt) hj ld (fun _ => x.m)
+    (by simp [ld, hpos, hx, readN]) rfl hstar hF hI0 fun i hi S m H hSj hm hIH => by
+      have hst : (kernel next n).step (S j) = .rd (l.add i) fun v =>
+          if i + 1 < cnt then ⟨.load l cnt line s k, i + 1, (readN x.m l i).push v⟩
+          else ⟨next (k s ⟨(readN x.m l i).push v⟩), 0, #[]⟩ := by simp [hSj, ld, hi, kernel, kstep]
+      have hnx : (if i + 1 < cnt then ⟨.load l cnt line s k, i + 1, (readN x.m l i).push (x.m (l.add i))⟩
+          else ⟨next (k s ⟨(readN x.m l i).push (x.m (l.add i))⟩), 0, #[]⟩) = ld (i + 1) := by
+        by_cases h2 : i + 1 < cnt
+        · simp [ld, h2, readN_succ]
+        · have hc : cnt = i + 1 := by omega
+          simp [ld, hc, readN_succ]
+      refine ⟨.rd (m (l.add i)), ?_, hIrd H _ hIH,
+        (fun a k' h => by rw [hst] at h; cases h; exact hcov i hi H hIH),
+        (fun a v nx h => by rw [hst] at h; cases h)⟩
+      subst hm; simpa [hnx] using XStep.rd (H := H) (m := x.m) hj' hst
+  exact ⟨y, h1, by simpa [ld] using h2, h3, h4, h5⟩
+
 /-- A load of `cnt ≥ 1` bytes by thread `j` is `cnt` steps of the model. -/
 theorem load_steps {L : List Row} {tg e : Nat} {x : Cfg σ M} {j : Nat} (hj : j < n)
     {l : Loc} {cnt line : Nat} {s : σ} {k : σ → ByteArray → σ}
@@ -328,40 +422,10 @@ theorem load_steps {L : List Row} {tg e : Nat} {x : Cfg σ M} {j : Nat} (hj : j 
     (hF : FootInv (kernel next n) S0 m0 L tg e x.H)
     (hcov : ∀ i < cnt, Covered L tg e j .r (l.add i)) :
     ∃ y, XStar (kernel next n) x y ∧ y.S = upd x.S j ⟨next (k s ⟨readN x.m l cnt⟩), 0, #[]⟩ ∧
-      y.m = x.m ∧ FootInv (kernel next n) S0 m0 L tg e y.H := by
-  let ld (i : Nat) : MTh σ M := if i < cnt then ⟨.load l cnt line s k, i, readN x.m l i⟩
-    else ⟨next (k s ⟨readN x.m l cnt⟩), 0, #[]⟩
-  have hj' : j ∈ (kernel next n).ids := List.mem_range.mpr hj
-  suffices h : ∀ i ≤ cnt, ∃ y, XStar (kernel next n) x y ∧ y.S = upd x.S j (ld i) ∧
-      y.m = x.m ∧ FootInv (kernel next n) S0 m0 L tg e y.H by
-    obtain ⟨y, h1, h2, h3, h4⟩ := h cnt (Nat.le_refl _)
-    exact ⟨y, h1, by simpa [ld] using h2, h3, h4⟩
-  intro i
-  induction i with
-  | zero =>
-    intro _
-    refine ⟨x, Star.refl _, ?_, rfl, hF⟩
-    rw [upd_eq_self]; simp [ld, hpos, hx, readN]
-  | succ i ih =>
-    intro hi
-    obtain ⟨⟨S, m, H⟩, hxy, hS, hm, hFy⟩ := ih (Nat.le_of_succ_le hi)
-    simp only at hS hm hFy
-    have hlt : i < cnt := hi
-    have hstep : (kernel next n).step (S j) = .rd (l.add i) fun v =>
-        if i + 1 < cnt then ⟨.load l cnt line s k, i + 1, (readN x.m l i).push v⟩
-        else ⟨next (k s ⟨(readN x.m l i).push v⟩), 0, #[]⟩ := by
-      simp [hS, ld, hlt, kernel, kstep]
-    refine ⟨_, Star.tail hxy (XStep.rd hj' hstep), ?_, hm, ?_⟩
-    · simp only [hS, hm, upd_upd]
-      congr 1
-      by_cases h2 : i + 1 < cnt
-      · simp [ld, h2, readN_succ]
-      · have hc : cnt = i + 1 := by omega
-        simp [ld, hc, readN_succ]
-    · have hW := (xstar_inv _ S0 m0 (hstar.trans hxy)).1
-      refine foot_cons _ hW hFy hj' _ _ (hist_upd H j _) ⟨?_, ?_⟩
-      · intro a k' h; rw [hstep] at h; cases h; exact hcov i hlt
-      · intro a v nx h; rw [hstep] at h; cases h
+      y.m = x.m ∧ FootInv (kernel next n) S0 m0 L tg e y.H :=
+  let ⟨y, h1, h2, h3, h4, _⟩ := load_stepsP next n (Inv := fun _ => True) hj hx hpos hstar hF trivial
+    (fun _ _ _ => trivial) (fun i hi _ _ => hcov i hi)
+  ⟨y, h1, h2, h3, h4⟩
 
 /-- Memory after writing the first `i` bytes of `bs` at `l`. -/
 def writeN (m : Loc → UInt8) (l : Loc) (bs : ByteArray) (i : Nat) : Loc → UInt8 :=
@@ -370,6 +434,31 @@ def writeN (m : Loc → UInt8) (l : Loc) (bs : ByteArray) (i : Nat) : Loc → UI
 theorem writeN_succ (m : Loc → UInt8) (l : Loc) (bs : ByteArray) (i : Nat) :
     writeN m l bs (i + 1) = upd (writeN m l bs i) (l.add i) bs.data[i]! := by
   simp [writeN, List.range_succ]
+
+/-- Parameterized `store_steps` over `FootInvP` and a history invariant preserved by `.wr` events. -/
+theorem store_stepsP {cov : Nat → List (Ev UInt8 Nat CA Nat) → AccessSets.Kind → Loc → Prop}
+    {Inv : (Nat → List (Ev UInt8 Nat CA Nat)) → Prop}
+    {x : Cfg σ M} {j : Nat} (hj : j < n)
+    {l : Loc} {bs : ByteArray} {line : Nat} {nx : σ}
+    (hx : x.S j = ⟨.store l bs line nx, 0, #[]⟩) (hpos : 0 < bs.size)
+    (hstar : XStar (kernel next n) (XCfg.start S0 m0) x)
+    (hF : FootInvP (kernel next n) S0 m0 cov x.H) (hI0 : Inv x.H)
+    (hIwr : ∀ H, Inv H → Inv (upd H j (.wr :: H j)))
+    (hcov : ∀ i < bs.size, ∀ H, Inv H → cov j (H j) .w (l.add i)) :
+    ∃ y, XStar (kernel next n) x y ∧ y.S = upd x.S j ⟨next nx, 0, #[]⟩ ∧
+      y.m = writeN x.m l bs bs.size ∧ FootInvP (kernel next n) S0 m0 cov y.H ∧ Inv y.H := by
+  let wt (i : Nat) : MTh σ M := if i < bs.size then ⟨.store l bs line nx, i, #[]⟩
+    else ⟨next nx, 0, #[]⟩
+  have hj' : j ∈ (kernel next n).ids := List.mem_range.mpr hj
+  obtain ⟨y, h1, h2, h3, h4, h5⟩ := byte_steps next n (cnt := bs.size) hj wt (writeN x.m l bs)
+    (by simp [wt, hpos, hx]) rfl hstar hF hI0 fun i hi S m H hSj hm hIH => by
+      have hst : (kernel next n).step (S j) = .wr (l.add i) bs.data[i]! (wt (i + 1)) := by
+        simp [hSj, wt, hi, kernel, kstep]
+      refine ⟨.wr, ?_, hIwr H hIH,
+        (fun a k' h => by rw [hst] at h; cases h),
+        (fun a v nx' h => by rw [hst] at h; cases h; exact hcov i hi H hIH)⟩
+      simpa [hm, writeN_succ] using XStep.wr (H := H) (m := m) hj' hst
+  exact ⟨y, h1, by simpa [wt] using h2, h3, h4, h5⟩
 
 /-- A store of `bs` (at least one byte) by thread `j` is `bs.size` steps of the model. -/
 theorem store_steps {L : List Row} {tg e : Nat} {x : Cfg σ M} {j : Nat} (hj : j < n)
@@ -380,35 +469,10 @@ theorem store_steps {L : List Row} {tg e : Nat} {x : Cfg σ M} {j : Nat} (hj : j
     (hF : FootInv (kernel next n) S0 m0 L tg e x.H)
     (hcov : ∀ i < bs.size, Covered L tg e j .w (l.add i)) :
     ∃ y, XStar (kernel next n) x y ∧ y.S = upd x.S j ⟨next nx, 0, #[]⟩ ∧
-      y.m = writeN x.m l bs bs.size ∧ FootInv (kernel next n) S0 m0 L tg e y.H := by
-  let wt (i : Nat) : MTh σ M := if i < bs.size then ⟨.store l bs line nx, i, #[]⟩
-    else ⟨next nx, 0, #[]⟩
-  have hj' : j ∈ (kernel next n).ids := List.mem_range.mpr hj
-  suffices h : ∀ i ≤ bs.size, ∃ y, XStar (kernel next n) x y ∧ y.S = upd x.S j (wt i) ∧
-      y.m = writeN x.m l bs i ∧ FootInv (kernel next n) S0 m0 L tg e y.H by
-    obtain ⟨y, h1, h2, h3, h4⟩ := h bs.size (Nat.le_refl _)
-    exact ⟨y, h1, by simpa [wt] using h2, h3, h4⟩
-  intro i
-  induction i with
-  | zero =>
-    intro _
-    refine ⟨x, Star.refl _, ?_, rfl, hF⟩
-    rw [upd_eq_self]; simp [wt, hpos, hx]
-  | succ i ih =>
-    intro hi
-    obtain ⟨⟨S, m, H⟩, hxy, hS, hm, hFy⟩ := ih (Nat.le_of_succ_le hi)
-    simp only at hS hm hFy
-    have hlt : i < bs.size := hi
-    have hstep : (kernel next n).step (S j) = .wr (l.add i) bs.data[i]!
-        (if i + 1 < bs.size then ⟨.store l bs line nx, i + 1, #[]⟩ else ⟨next nx, 0, #[]⟩) := by
-      simp [hS, wt, hlt, kernel, kstep]
-    refine ⟨_, Star.tail hxy (XStep.wr hj' hstep), ?_, by rw [hm, writeN_succ], ?_⟩
-    · simp only [hS, upd_upd]
-      congr 1
-    · have hW := (xstar_inv _ S0 m0 (hstar.trans hxy)).1
-      refine foot_cons _ hW hFy hj' _ _ (hist_upd H j _) ⟨?_, ?_⟩
-      · intro a k' h; rw [hstep] at h; cases h
-      · intro a v nx' h; rw [hstep] at h; cases h; exact hcov i hlt
+      y.m = writeN x.m l bs bs.size ∧ FootInv (kernel next n) S0 m0 L tg e y.H :=
+  let ⟨y, h1, h2, h3, h4, _⟩ := store_stepsP next n (Inv := fun _ => True) hj hx hpos hstar hF trivial
+    (fun _ _ => trivial) (fun i hi _ _ => hcov i hi)
+  ⟨y, h1, h2, h3, h4⟩
 
 end Bytes
 
@@ -448,7 +512,7 @@ theorem modify_eq {α : Type} [Inhabited α] (a : Array α) (j : Nat) (f : α �
   · simp
   · intro i h1 h2
     rw [Array.getElem_modify]
-    simp only [Array.set!, Array.getElem_setIfInBounds]
+    simp only [Array.set!]
     by_cases h : j = i
     · subst h; simp [getElem!_def, getElem?_pos a j (by simpa using h1)]
     · rw [Array.getElem_setIfInBounds]; simp [h]; simpa using h1
@@ -470,10 +534,6 @@ theorem St.store_ok {st st' : St σ M} {l : Loc} {bs : ByteArray} (h : st.store 
   split at h
   · rename_i m' hm; cases h; exact ⟨m', hm, rfl⟩
   · cases h
-
-theorem row_log (st : St σ M) (j : Nat) (l : Loc) (cnt : Nat) (k : AccessSets.Kind) (v : ByteArray) :
-    (st.row j l cnt k v).log.toList = st.log.toList ++ [⟨st.tg, st.epoch, l, cnt, k, v, j⟩] := by
-  simp [St.row]
 
 theorem covered_row (L : List Row) (tg e j : Nat) (l : Loc) (cnt : Nat) (k : AccessSets.Kind)
     (v : ByteArray) : ∀ i < cnt, Covered (L ++ [⟨tg, e, l, cnt, k, v, j⟩]) tg e j k (l.add i) :=
@@ -540,20 +600,11 @@ theorem act_sim {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8} {st st' :
     · simpa [St.answer_eq, St.ev, St.row] using hyF
     · intro r hr; simp [St.answer_eq, St.ev, St.row, hr]
   · -- atomic
-    split at h
-    · simp at h
-    split at h
-    · simp at h
-    split at h
-    · simp only [Except.ok.injEq] at h; subst h; simp [St.answer_eq, St.ev, St.rowA] at hsy
-    split at h
-    · simp at h
-    split at h
-    · simp at h
-    rename_i st1 hst
-    simp only [Except.ok.injEq] at h; subst h
-    obtain ⟨m', -, rfl⟩ := St.store_ok mem hst
-    simp [St.answer_eq, St.ev, St.rowA] at hsy
+    (repeat' split at h) <;> first
+      | (simp at h; done)
+      | (simp only [Except.ok.injEq] at h; subst h; simp [St.answer_eq, St.ev, St.rowA] at hsy; done)
+      | (rename_i hst; simp only [Except.ok.injEq] at h; subst h
+         obtain ⟨_, -, rfl⟩ := St.store_ok mem hst; simp [St.answer_eq, St.ev, St.rowA] at hsy)
   · simp only [Except.ok.injEq] at h; subst h; simp [St.answer_eq] at hsy
   · simp at h
   · simp at h
@@ -606,6 +657,82 @@ theorem foldl_modify {α : Type} [Inhabited α] (F : Nat → α → α) (l : Lis
     funext a j; exact modify_eq a j (F j)
   rw [this]; exact foldl_set F l a hl
 
+/-- Core step witness for `fireSg`: either no collective was ready (`st' = st`), or `fireSg`
+executed one `XStep.coll` at `site` with every lane of `g` either halted or at `site`. -/
+theorem fireSg_core {n : Nat} {st st' : St σ M} {x : Cfg σ M} {g : Nat}
+    (hsize : st.ths.size = n) (hS0 : x.S = toS st.ths) (hm0 : x.m = get st.mem)
+    (h : fireSg next st g = .ok st') (hno : st'.notes.size ≤ st.notes.size) :
+    (bestSite st.ths (sgLanes st.ths.size g) = none ∧ st' = st) ∨
+    (∃ site, bestSite st.ths (sgLanes st.ths.size g) = some site ∧
+      let y : Cfg σ M := ⟨fire (kernel next n) x.S g site, x.m, fireH (kernel next n) x.S x.H g site⟩
+      XStep (kernel next n) x y ∧ st'.ths.size = n ∧ y.S = toS st'.ths ∧ y.m = get st'.mem ∧
+      st'.tg = st.tg ∧ st'.epoch = st.epoch ∧ st'.notes = st.notes ∧ st'.log = st.log ∧
+      st'.syncs = st.syncs ∧
+      ∀ j < n, j / SIMD = g → (∃ s, st.ths[j]! = .done s) ∨
+        ∃ prio c a s k, st.ths[j]! = .coll site prio c a s k) := by
+  let K := kernel next n
+  dsimp only [fireSg] at h
+  split at h
+  · rename_i hnone; cases h; exact .inl ⟨hnone, rfl⟩
+  rename_i site hbest
+  split at h; · cases h
+  rename_i outs hcomb
+  simp only [Except.ok.injEq] at h; subst h
+  dsimp only [St.sev] at hno
+  split at hno; · simp only [Array.size_push] at hno; omega
+  rename_i hpart
+  have hlane : ∀ j < n, j / SIMD = g → (∃ s, st.ths[j]! = .done s) ∨
+      ∃ prio c a s k, st.ths[j]! = .coll site prio c a s k := by
+    intro j hj hg
+    have hm : j ∈ sgLanes st.ths.size g := by rw [sgLanes_eq]; simp [hsize, hj, hg]
+    have := fun h' => hpart (List.any_eq_true.mpr ⟨j, hm, h'⟩)
+    revert this; cases st.ths[j]! <;> simp
+  have hS : ∀ j, x.S j = ⟨st.ths[j]!, 0, #[]⟩ := fun j => by rw [hS0]; rfl
+  obtain ⟨j0, hj0, prio0, c0, a0, s0, k0, hy0⟩ := bestSite_mem hbest
+  have hj0' : j0 < n ∧ j0 / SIMD = g := by rw [sgLanes_eq] at hj0; simpa [hsize] using hj0
+  have hex : ∃ j ∈ K.ids, K.gid j = g ∧ ∃ c k, K.step (x.S j) = .coll site c k :=
+    ⟨j0, List.mem_range.mpr hj0'.1, hj0'.2, _, _, by rw [hS j0, hy0]; rfl⟩
+  have hall : ∀ j ∈ K.ids, K.gid j = g → K.step (x.S j) = .halt ∨
+      ∃ c k, K.step (x.S j) = .coll site c k := by
+    intro j hj hg
+    have hj := List.mem_range.mp hj; rw [hS j]
+    rcases hlane j hj hg with ⟨_, h⟩ | ⟨_, _, _, _, _, h⟩ <;> rw [h]
+    · exact .inl rfl
+    · exact .inr ⟨_, _, rfl⟩
+  obtain ⟨S, m, H⟩ := x; dsimp only at hS
+  have hxs := XStep.coll (K := K) (H := H) (m := m) hex hall
+  have hfold := foldl_modify (fireSlot next site outs) _ st.ths (sgLanes_nodup st.ths.size g)
+  refine .inr ⟨site, hbest, hxs, by simpa [hsize] using hfold.1, ?_, hm0,
+    rfl, rfl, by simp only [St.sev_notes]; split <;> first | contradiction | rfl, rfl, rfl, hlane⟩
+  funext j; simp only [toS, St.sev_ths]; rw [hfold.2 j]
+  have hcontribs : contribs K (part K S g) = collLanes st.ths (sgLanes st.ths.size g) site := by
+    simp only [contribs, collLanes, sgLanes_eq, List.filterMap_filter, hsize]
+    refine filterMap_congr' (l := List.range n) fun j hj => ?_
+    have hj := List.mem_range.mp hj
+    by_cases hg : j / SIMD = g
+    · simp only [part, K, kernel, List.mem_range, hj, hg, true_and, decide_true, ↓reduceIte]; rw [hS j]
+      rcases hlane j hj hg with ⟨_, h⟩ | ⟨_, _, _, _, _, h⟩ <;> rw [h] <;> simp [kstep, PAct.collC]
+    · simp [part, K, kernel, hg]
+  split
+  · rename_i hjl
+    have hjn : j < n := hsize ▸ hjl.2
+    have hg : j / SIMD = g := by
+      have := hjl.1; rw [sgLanes_eq] at this; exact (List.mem_filter.mp this).2 |> of_decide_eq_true
+    rcases hlane j hjn hg with ⟨s', h⟩ | ⟨p', c', a', s', k', h⟩
+    · rw [fire_of_none K (part_none_of_halt K (by rw [hS j, h]; rfl)), hS j, h]; rfl
+    · have hk : K.step (S j) = .coll site (c', a') fun o => ⟨next (k' s' o), 0, #[]⟩ := by rw [hS j, h]; rfl
+      rw [fire_of_coll K (List.mem_range.mpr hjn) hg hk]
+      have hc : K.comb site (contribs K (part K S g)) j = outs[j % SIMD]! := by
+        show (match combine (contribs K (part K S g)) with
+          | .ok o => o[j % SIMD]! | .error _ => default) = _
+        rw [hcontribs, hcomb]
+      simp only [h, fireSlot, ↓reduceIte, hc]
+  · rename_i hjl
+    have hp : part K S g j = none := part_none_of_not K fun ⟨hj, hg⟩ => hjl
+      ⟨by rw [sgLanes_eq]; simp [hsize, List.mem_range.mp hj, show j / SIMD = g from hg],
+       hsize ▸ List.mem_range.mp hj⟩
+    rw [fire_of_none K hp, hS j]
+
 /-- **A collective firing is one model step** (when every live lane of the SIMD group waits at
 the collective that fires: no `partialColl` note). -/
 theorem fireSg_sim {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8} {st st' : St σ M}
@@ -613,90 +740,12 @@ theorem fireSg_sim {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8} {st st
     (hno : st'.notes.size ≤ st.notes.size) :
     ∃ y, XStar (kernel next n) x y ∧ Rel next get n S0 m0 st' y ∧ st'.tg = st.tg ∧
       st'.epoch = st.epoch ∧ st'.notes = st.notes ∧ st'.log = st.log ∧ st'.syncs = st.syncs := by
-  let K := kernel next n
-  dsimp only [fireSg] at h
-  split at h
-  · cases h; exact ⟨x, Star.refl _, hR, rfl, rfl, rfl, rfl, rfl⟩
-  rename_i site hbest
-  split at h
-  · cases h
-  rename_i outs hcomb
-  simp only [Except.ok.injEq] at h
-  subst h
-  -- no lane of the group is live elsewhere
-  dsimp only [St.sev] at hno
-  split at hno
-  · simp only [Array.size_push] at hno; omega
-  rename_i hpart
-  have hlane : ∀ j, j < n → j / SIMD = g → (∃ s, st.ths[j]! = .done s) ∨
-      ∃ prio c a s k, st.ths[j]! = .coll site prio c a s k := by
-    intro j hj hg
-    have hm : j ∈ sgLanes st.ths.size g := by
-      rw [sgLanes_eq]; simp [hR.size, hj, hg]
-    have := fun h' => hpart (List.any_eq_true.mpr ⟨j, hm, h'⟩)
-    revert this
-    cases st.ths[j]! <;> simp
-  have hS : ∀ j, x.S j = ⟨st.ths[j]!, 0, #[]⟩ := fun j => by rw [hR.hS]; rfl
-  -- the model's collective
-  obtain ⟨j0, hj0, prio0, c0, a0, s0, k0, hy0⟩ := bestSite_mem hbest
-  have hj0' : j0 < n ∧ j0 / SIMD = g := by
-    rw [sgLanes_eq] at hj0; simpa [hR.size] using hj0
-  have hex : ∃ j ∈ K.ids, K.gid j = g ∧ ∃ c k, K.step (x.S j) = .coll site c k :=
-    ⟨j0, List.mem_range.mpr hj0'.1, hj0'.2, _, _, by rw [hS j0, hy0]; rfl⟩
-  have hall : ∀ j ∈ K.ids, K.gid j = g → K.step (x.S j) = .halt ∨
-      ∃ c k, K.step (x.S j) = .coll site c k := by
-    intro j hj hg
-    have hj := List.mem_range.mp hj
-    rw [hS j]
-    rcases hlane j hj hg with ⟨_, h⟩ | ⟨_, _, _, _, _, h⟩ <;> rw [h]
-    · exact Or.inl rfl
-    · exact Or.inr ⟨_, _, rfl⟩
-  obtain ⟨S, m, H⟩ := x
-  dsimp only at hS
-  have hxs := XStep.coll (K := K) (H := H) (m := m) hex hall
-  have hfold := foldl_modify (fireSlot next site outs) _ st.ths (sgLanes_nodup st.ths.size g)
-  refine ⟨_, Star.tail (Star.refl _) hxs, ⟨?_, ?_, hR.hm, hR.star.tail hxs, ?_⟩,
-    rfl, rfl, by simp only [St.sev_notes]; split <;> first | contradiction | rfl, rfl, rfl⟩
-  · simpa [hR.size] using hfold.1
-  · -- the thread states
-    funext j
-    simp only [toS, St.sev_ths]
-    rw [hfold.2 j]
-    have hcontribs : contribs K (part K S g) = collLanes st.ths (sgLanes st.ths.size g) site := by
-      simp only [contribs, collLanes, sgLanes_eq, List.filterMap_filter, hR.size]
-      refine filterMap_congr' (l := List.range n) fun j hj => ?_
-      have hj := List.mem_range.mp hj
-      by_cases hg : j / SIMD = g
-      · simp only [part, K, kernel, List.mem_range, hj, hg, true_and, decide_true, ↓reduceIte]
-        rw [hS j]
-        rcases hlane j hj hg with ⟨_, h⟩ | ⟨_, _, _, _, _, h⟩ <;> rw [h] <;> simp [kstep, PAct.collC]
-      · simp [part, K, kernel, hg]
-    split
-    · rename_i hjl
-      have hjn : j < n := hR.size ▸ hjl.2
-      have hg : j / SIMD = g := by
-        have := hjl.1; rw [sgLanes_eq] at this; exact (List.mem_filter.mp this).2 |> of_decide_eq_true
-      rcases hlane j hjn hg with ⟨s', h⟩ | ⟨p', c', a', s', k', h⟩
-      · have hp : part K S g j = none := part_none_of_halt K (by rw [hS j, h]; rfl)
-        rw [fire_of_none K hp, hS j, h]
-        rfl
-      · have hk : K.step (S j) = .coll site (c', a') fun o => ⟨next (k' s' o), 0, #[]⟩ := by
-          rw [hS j, h]; rfl
-        rw [fire_of_coll K (List.mem_range.mpr hjn) hg hk]
-        have hc : K.comb site (contribs K (part K S g)) j = outs[j % SIMD]! := by
-          show (match combine (contribs K (part K S g)) with
-            | .ok o => o[j % SIMD]! | .error _ => default) = _
-          rw [hcontribs, hcomb]
-        simp only [h, fireSlot, ↓reduceIte, hc]
-    · rename_i hjl
-      have hp : part K S g j = none := by
-        apply part_none_of_not
-        intro ⟨hj, hg⟩
-        apply hjl
-        refine ⟨?_, hR.size ▸ List.mem_range.mp hj⟩
-        rw [sgLanes_eq]; simp [hR.size, List.mem_range.mp hj, show j / SIMD = g from hg]
-      rw [fire_of_none K hp, hS j]
-  · exact foot_coll K (xstar_inv K S0 m0 hR.star).1 hR.foot g site
+  rcases fireSg_core next get hR.size hR.hS hR.hm h hno with
+    ⟨_, rfl⟩ | ⟨site, _, hxs, hsz, hS, hm, htg, hep, hnt, hlg, hsy, _⟩
+  · exact ⟨x, Star.refl _, hR, rfl, rfl, rfl, rfl, rfl⟩
+  · exact ⟨_, Star.tail (Star.refl _) hxs,
+      ⟨hsz, hS, hm, hR.star.tail hxs, htg ▸ hep ▸ hlg ▸ foot_coll _ (xstar_inv _ S0 m0 hR.star).1 hR.foot g site⟩,
+      htg, hep, hnt, hlg, hsy⟩
 
 /-! ### What every move keeps -/
 
@@ -767,26 +816,29 @@ theorem wake_syncs {st st' : St σ M} (h : wake next mem st = some st') :
   · simp only [Option.some.injEq] at h; subst h
     exact ⟨⟨rfl, Nat.le_succ _, Nat.le_refl _, List.prefix_refl _⟩, Nat.lt_succ_self _⟩
 
-theorem move_ext {st st' : St σ M} {sch sch' : List Choice}
-    (h : move next mem st sch = .ok (.step st' sch')) : Ext st st' := by
-  unfold move at h
-  simp only [pick] at h
+private theorem move_cases_wake {st st' : St σ M} {sch sch' : List Choice}
+    (h : move next mem st sch = .ok (.step st' sch')) :
+    (∃ c j, act next mem { st with cur := c } j = .ok st') ∨ (∃ g, fireSg next st g = .ok st') ∨
+      fireRound next st = .ok st' ∨ fireBarrier next st = .ok st' ∨ wake next mem st = some st' := by
+  unfold move at h; simp only [pick] at h
   repeat' split at h
   all_goals first
     | (simp at h; done)
     | (simp only [Except.ok.injEq, Move.step.injEq] at h
-       obtain ⟨rfl, -⟩ := h
-       rename_i hw
-       exact (wake_syncs next mem hw).1)
-    | (obtain ⟨a, ha, he⟩ := map_ok h
-       simp only [Move.step.injEq] at he
-       obtain ⟨rfl, -⟩ := he
-       first
-         | exact act_ext next mem ha
-         | exact (act_ext next mem ha : Ext { st with cur := _ } a)
-         | exact fireSg_ext next ha
-         | exact fireRound_ext next ha
-         | exact fireBarrier_ext next ha)
+       obtain ⟨rfl, -⟩ := h; rename_i hw; exact .inr (.inr (.inr (.inr hw))))
+    | (obtain ⟨a, ha, he⟩ := map_ok h; simp only [Move.step.injEq] at he; obtain ⟨rfl, -⟩ := he
+       first | exact .inl ⟨_, _, ha⟩ | exact .inl ⟨st.cur, _, ha⟩
+             | exact .inr (.inl ⟨_, ha⟩) | exact .inr (.inr (.inl ha))
+             | exact .inr (.inr (.inr (.inl ha))))
+
+theorem move_ext {st st' : St σ M} {sch sch' : List Choice}
+    (h : move next mem st sch = .ok (.step st' sch')) : Ext st st' := by
+  rcases move_cases_wake next mem h with ⟨_, _, ha⟩ | ⟨_, hg⟩ | hr | hb | hw
+  · exact (act_ext next mem ha : Ext { st with cur := _ } st')
+  · exact fireSg_ext next hg
+  · exact fireRound_ext next hr
+  · exact fireBarrier_ext next hb
+  · exact (wake_syncs next mem hw).1
 
 theorem move_done {st st' : St σ M} {sch : List Choice} {b : Bool}
     (h : move next mem st sch = .ok (.stop st' b)) :
@@ -888,25 +940,9 @@ theorem fireBarrier_sim {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8} {
 theorem move_cases {st st' : St σ M} {sch sch' : List Choice}
     (h : move next mem st sch = .ok (.step st' sch')) :
     (∃ c j, act next mem { st with cur := c } j = .ok st') ∨ (∃ g, fireSg next st g = .ok st') ∨
-      fireRound next st = .ok st' ∨ fireBarrier next st = .ok st' ∨ st.syncs < st'.syncs := by
-  unfold move at h
-  simp only [pick] at h
-  repeat' split at h
-  all_goals first
-    | (simp at h; done)
-    | (simp only [Except.ok.injEq, Move.step.injEq] at h
-       obtain ⟨rfl, -⟩ := h
-       rename_i hw
-       exact Or.inr (Or.inr (Or.inr (Or.inr (wake_syncs next mem hw).2))))
-    | (obtain ⟨a, ha, he⟩ := map_ok h
-       simp only [Move.step.injEq] at he
-       obtain ⟨rfl, -⟩ := he
-       first
-         | exact Or.inl ⟨_, _, ha⟩
-         | exact Or.inl ⟨st.cur, _, ha⟩
-         | exact Or.inr (Or.inl ⟨_, ha⟩)
-         | exact Or.inr (Or.inr (Or.inl ha))
-         | exact Or.inr (Or.inr (Or.inr (Or.inl ha))))
+      fireRound next st = .ok st' ∨ fireBarrier next st = .ok st' ∨ st.syncs < st'.syncs :=
+  (move_cases_wake next mem h).imp id <| .imp id <| .imp id <| .imp id fun hw =>
+    (wake_syncs next mem hw).2
 
 theorem halt_of_done {y : Yield σ M} (h : y.isDone = true) (i : Nat) (acc : Array UInt8) :
     kstep next ⟨y, i, acc⟩ = .halt := by

@@ -60,11 +60,6 @@ def ArgKind.needsResidency : ArgKind → Bool
   | .buffer | .texture | .accel | .vft | .ift => true
   | .sampler | .constant => false
 
-/-- `MTLResourceUsage` bit constants. -/
-def usageRead : Nat := 1
-def usageWrite : Nat := 2
-def usageSample : Nat := 4
-
 /-- One encoded slot in a Metal argument buffer (`MTLArgumentEncoder` or direct GPU pointer write). -/
 structure ArgBufSlot where
   argbufUid : Nat

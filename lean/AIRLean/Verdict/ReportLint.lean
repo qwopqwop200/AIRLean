@@ -30,9 +30,6 @@ integrity verifier for `airlean verify-opt` receipts (`AIRLean.Verdict.OptGate`)
 namespace AIRLean.Verdict.ReportLint
 open Lean AIRLean.JsonUtil
 
-/-- Canonical assumption IDs mirroring `AIRLean.Verdict.Assumptions.validIds` (25 IDs). -/
-abbrev canonicalAssumptionIds : List String := AIRLean.Verdict.Assumptions.validIds
-
 /-- Authoritative ground truth extracted from an `airlean-findings` schema-v1 JSON document. -/
 structure GroundTruth where
   confirmed : Nat := 0
@@ -181,26 +178,12 @@ private theorem mem_dedupAux_of_mem (seen xs : List String) (x : String)
   | cons y ys ih =>
     simp only [dedupAux]
     rcases List.mem_cons.mp hMem with rfl | hTail
-    · have hC : seen.contains x = false := by
-        cases h : seen.contains x with
-        | false => rfl
-        | true => exact absurd (List.contains_iff_mem.mp h) hNotSeen
-      rw [hC]
-      simp
-    · by_cases hSeenY : seen.contains y = true
-      · rw [hSeenY]
-        simp only [↓reduceIte]
-        exact ih seen hTail hNotSeen
-      · have hSeenYFalse : seen.contains y = false := Bool.eq_false_iff.mpr hSeenY
-        rw [hSeenYFalse]
-        simp only [Bool.false_eq_true, ↓reduceIte, List.mem_cons]
-        by_cases hxy : x = y
-        · exact Or.inl hxy
-        · refine Or.inr (ih (y :: seen) hTail ?_)
-          intro hIn
-          rcases List.mem_cons.mp hIn with rfl | hInSeen
-          · exact hxy rfl
-          · exact hNotSeen hInSeen
+    · split <;> simp_all [List.contains_iff_mem]
+    · split
+      · exact ih seen hTail hNotSeen
+      · by_cases hxy : x = y
+        · simp [hxy]
+        · exact List.mem_cons_of_mem y (ih (y :: seen) hTail (by simp [hxy, hNotSeen]))
 
 theorem mem_dedupStrings_of_mem (xs : List String) (x : String) (h : x ∈ xs) :
     x ∈ dedupStrings xs :=
@@ -222,9 +205,6 @@ private inductive Tok where
   | other (c : Char)
   deriving Repr, BEq, DecidableEq
 
-private def isAtomChar (c : Char) : Bool :=
-  isAsciiAlpha c || isAsciiDigit c || c == '_' || c == '-'
-
 private def flushAtom (cur : List Char) (acc : List Tok) : List Tok :=
   if cur.isEmpty then acc else .atom (String.ofList cur.reverse) :: acc
 
@@ -235,7 +215,7 @@ private def punctTokTable : List (Char × Tok) :=
 private def tokenizeChars : List Char → List Char → List Tok → List Tok
   | [], cur, acc => (flushAtom cur acc).reverse
   | c :: cs, cur, acc =>
-    if isAtomChar c then
+    if isIdBoundaryChar c then
       tokenizeChars cs (c :: cur) acc
     else
       let acc' := flushAtom cur acc
@@ -735,29 +715,16 @@ def verifyOptReceipt (json : Json) : Except String ReceiptCheck := do
 
 /-! ## Soundness theorems -/
 
+private theorem except_bind_ok {ε α β : Type} {x : Except ε α} {f : α → Except ε β} {v : β}
+    (h : (x >>= f) = .ok v) : ∃ a, x = .ok a ∧ f a = .ok v := by
+  cases x <;> simp_all [bind, Except.bind]
+
 private theorem unknownAssumptionErrors_nil_implies (prose : String)
     (h : unknownAssumptionErrors prose = []) :
-    ∀ aid ∈ extractAssumptionIds prose, aid ∈ AIRLean.Verdict.Assumptions.validIds := by
-  intro aid hMem
-  have hDedup : aid ∈ dedupStrings (extractAssumptionIds prose) :=
-    mem_dedupStrings_of_mem (extractAssumptionIds prose) aid hMem
-  have hKnown : AIRLean.Verdict.Assumptions.isKnown aid = true := by
-    by_cases hk : AIRLean.Verdict.Assumptions.isKnown aid = true
-    · exact hk
-    · have hkf : AIRLean.Verdict.Assumptions.isKnown aid = false := Bool.eq_false_iff.mpr hk
-      have hSome : ∃ e, e ∈ unknownAssumptionErrors prose := by
-        unfold unknownAssumptionErrors
-        refine ⟨{
-          code := "unknown-assumption-id"
-          message := s!"Report cites assumption ID '{aid}', which is not in AIRLean.Verdict.Assumptions.validIds."
-          evidence := aid
-        }, ?_⟩
-        rw [List.mem_filterMap]
-        exact ⟨aid, hDedup, by simp [hkf]⟩
-      rcases hSome with ⟨e, he⟩
-      rw [h] at he
-      cases he
-  exact (AIRLean.Verdict.Assumptions.isKnown_iff_mem aid).mp hKnown
+    ∀ aid ∈ extractAssumptionIds prose, aid ∈ AIRLean.Verdict.Assumptions.validIds := fun aid hMem => by
+  rw [unknownAssumptionErrors, List.filterMap_eq_nil_iff] at h
+  have := h aid (mem_dedupStrings_of_mem _ aid hMem)
+  split at this <;> simp_all [AIRLean.Verdict.Assumptions.isKnown_iff_mem]
 
 /-- **Soundness of `checkReportGT` on assumption IDs**: if `checkReportGT` emits zero lint
 errors, every standalone `A-*` assumption ID cited outside fenced code blocks in `reportText`
@@ -766,8 +733,7 @@ theorem checkReportGT_ok_implies_valid_assumptions (reportText : String) (gt : G
     (h : checkReportGT reportText gt = []) :
     ∀ aid ∈ extractAssumptionIds (stripFencedCode reportText),
       aid ∈ AIRLean.Verdict.Assumptions.validIds := by
-  unfold checkReportGT at h
-  simp only [List.append_eq_nil_iff] at h
+  unfold checkReportGT at h; simp only [List.append_eq_nil_iff] at h
   exact unknownAssumptionErrors_nil_implies (stripFencedCode reportText) h.1.1.2
 
 /-- **Soundness of `checkReport` on assumption IDs**: if `checkReport` succeeds with zero lint
@@ -777,54 +743,26 @@ theorem checkReport_ok_implies_valid_assumptions (reportText : String) (doc : Js
     (h : checkReport reportText doc = .ok []) :
     ∀ aid ∈ extractAssumptionIds (stripFencedCode reportText),
       aid ∈ AIRLean.Verdict.Assumptions.validIds := by
-  unfold checkReport at h
-  cases hGt : extractGroundTruth doc with
-  | error e => simp [hGt, bind, Except.bind] at h
-  | ok gt =>
-    simp [hGt, bind, Except.bind, pure, Except.pure] at h
-    exact checkReportGT_ok_implies_valid_assumptions reportText gt h
+  obtain ⟨gt, _, hgt⟩ := except_bind_ok h
+  exact checkReportGT_ok_implies_valid_assumptions reportText gt (Except.ok.inj hgt)
 
 private theorem validateOptReceipt_ok_invariants (raw rc : ReceiptCheck) (exp : Option String)
     (h : validateOptReceipt raw exp = .ok rc) :
     rc = raw ∧ checkBadgeConsistency rc = none ∧
       rc.assumptions.all AIRLean.Verdict.Assumptions.isKnown = true := by
   unfold validateOptReceipt at h
-  cases hExp : expectedOptExitCode raw.verdict with
-  | none => rw [hExp] at h; cases h
-  | some expectedExit =>
-    rw [hExp] at h
-    dsimp only at h
-    split at h; · cases h
-    split at h; · cases h
-    cases hBadge : checkBadgeConsistency raw with
-    | some err => rw [hBadge] at h; cases h
-    | none =>
-      rw [hBadge] at h
-      dsimp only at h
-      cases hAll : raw.assumptions.all AIRLean.Verdict.Assumptions.isKnown with
-      | false =>
-        rw [hAll] at h
-        simp at h
-      | true =>
-        rw [hAll] at h
-        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
-        cases exp with
-        | none =>
-          cases h
-          exact ⟨rfl, hBadge, hAll⟩
-        | some e =>
-          cases hSpec : raw.specSha256 with
-          | none =>
-            rw [hSpec] at h
-            cases h
-            exact ⟨rfl, hBadge, hAll⟩
-          | some act =>
-            rw [hSpec] at h
-            dsimp only at h
-            split at h
-            · cases h
-            · cases h
-              exact ⟨rfl, hBadge, hAll⟩
+  split at h; · cases h
+  split at h; · cases h
+  split at h; · cases h
+  split at h; · cases h
+  rename_i hBadge
+  split at h; · cases h
+  rename_i hAll
+  have hAll' : raw.assumptions.all AIRLean.Verdict.Assumptions.isKnown = true := by
+    cases hb : raw.assumptions.all AIRLean.Verdict.Assumptions.isKnown <;> simp_all
+  split at h
+  · split at h <;> cases h; exact ⟨rfl, hBadge, hAll'⟩
+  · cases h; exact ⟨rfl, hBadge, hAll'⟩
 
 private theorem validateOptReceipt_ok_badge_clean (raw rc : ReceiptCheck) (exp : Option String)
     (h : validateOptReceipt raw exp = .ok rc)
@@ -836,30 +774,14 @@ private theorem validateOptReceipt_ok_badge_clean (raw rc : ReceiptCheck) (exp :
   split at hCons
   · cases hCons
   · rename_i hNot
-    have hAcc : rc.accepted = true := by
-      cases ha : rc.accepted with
-      | true => rfl
-      | false => exfalso; apply hNot; simp [ha]
-    have hTaint : rc.tainted = false := by
-      cases ht : rc.tainted with
-      | false => rfl
-      | true => exfalso; apply hNot; simp [ht]
-    have hExit : rc.exitCode = 0 := by
-      by_cases he : rc.exitCode = 0
-      · exact he
-      · exfalso; apply hNot
-        have hNe : (rc.exitCode != 0) = true := bne_iff_ne.mpr he
-        simp [hNe]
-    exact ⟨hAcc, hTaint, hExit⟩
+    simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne] at hNot
+    grind
 
 private theorem validateOptReceipt_ok_assumptions (raw rc : ReceiptCheck) (exp : Option String)
     (h : validateOptReceipt raw exp = .ok rc) :
-    ∀ aid ∈ rc.assumptions, aid ∈ AIRLean.Verdict.Assumptions.validIds := by
-  have ⟨_, _, hAll⟩ := validateOptReceipt_ok_invariants raw rc exp h
-  intro aid hMem
-  have hKnown : AIRLean.Verdict.Assumptions.isKnown aid = true :=
-    (List.all_eq_true.mp hAll) aid hMem
-  exact (AIRLean.Verdict.Assumptions.isKnown_iff_mem aid).mp hKnown
+    ∀ aid ∈ rc.assumptions, aid ∈ AIRLean.Verdict.Assumptions.validIds := fun aid hMem =>
+  (AIRLean.Verdict.Assumptions.isKnown_iff_mem aid).mp
+    ((List.all_eq_true.mp (validateOptReceipt_ok_invariants raw rc exp h).2.2) aid hMem)
 
 /-- **Soundness of `[OK]` receipt verification**: if `verifyOptReceipt` accepts a JSON receipt
 whose `assuranceBadge` is `"[OK]"`, then `accepted = true`, `tainted = false`, and
@@ -868,23 +790,15 @@ theorem verifyOptReceipt_ok_badge_implies_clean (json : Json) (rc : ReceiptCheck
     (h : verifyOptReceipt json = .ok rc)
     (hBadge : rc.assuranceBadge = "[OK]") :
     rc.accepted = true ∧ rc.tainted = false ∧ rc.exitCode = 0 := by
-  unfold verifyOptReceipt at h
-  cases hParse : parseOptReceiptRaw json with
-  | error e => simp [hParse, bind, Except.bind] at h
-  | ok p =>
-    simp [hParse, bind, Except.bind] at h
-    exact validateOptReceipt_ok_badge_clean p.1 rc p.2 h hBadge
+  obtain ⟨⟨raw, exp⟩, _, hVal⟩ := except_bind_ok h
+  exact validateOptReceipt_ok_badge_clean raw rc exp hVal hBadge
 
 /-- **Soundness of receipt assumption validation**: if `verifyOptReceipt` succeeds, every
 assumption ID listed in the receipt is a canonical ID in `AIRLean.Verdict.Assumptions.validIds`. -/
 theorem verifyOptReceipt_ok_assumptions_valid (json : Json) (rc : ReceiptCheck)
     (h : verifyOptReceipt json = .ok rc) :
     ∀ aid ∈ rc.assumptions, aid ∈ AIRLean.Verdict.Assumptions.validIds := by
-  unfold verifyOptReceipt at h
-  cases hParse : parseOptReceiptRaw json with
-  | error e => simp [hParse, bind, Except.bind] at h
-  | ok p =>
-    simp [hParse, bind, Except.bind] at h
-    exact validateOptReceipt_ok_assumptions p.1 rc p.2 h
+  obtain ⟨⟨raw, exp⟩, _, hVal⟩ := except_bind_ok h
+  exact validateOptReceipt_ok_assumptions raw rc exp hVal
 
 end AIRLean.Verdict.ReportLint

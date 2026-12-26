@@ -51,9 +51,6 @@ def narrowKind? : Ty → Option FKind
   | .vec _ (.float .bfloat) => some .bfloat
   | _ => none
 
-/-- Whether `ty` is a 16-bit float scalar or vector (`half` or `bfloat`). -/
-def isNarrowFloatTy (ty : Ty) : Bool := (narrowKind? ty).isSome
-
 /-- Whether `op` is a narrowing `fptrunc` into `half` or `bfloat`. -/
 def isNarrowingCast : Op → Option FKind
   | .cast .fptrunc _ dst => narrowKind? dst

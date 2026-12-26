@@ -131,12 +131,6 @@ def reqArr (j : Json) (k : String) : Except String (List Json) := do
   | some xs => .ok xs
   | none => .error s!"'{k}': expected array, got {v.compress}"
 
-def reqObj (j : Json) (k : String) : Except String Json := do
-  let v ← reqField j k
-  match v with
-  | .obj _ => .ok v
-  | _ => .error s!"'{k}': expected object, got {v.compress}"
-
 /-! ## Constructors and serializers -/
 
 def jStrArr (xs : List String) : Json := .arr (xs.map .str).toArray

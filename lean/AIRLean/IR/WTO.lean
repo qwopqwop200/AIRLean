@@ -47,22 +47,15 @@ private theorem allUniqueInBoundsB_go_nodup (n : Nat) :
   | [], _, _ => ⟨List.nodup_nil, fun _ h => nomatch h⟩
   | x :: rest, seen, h => by
     unfold allUniqueInBoundsB.go at h
-    simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h
-    obtain ⟨⟨hxLt, hxNotSeenB⟩, hrest⟩ := h
-    have hxNotSeen : x ∉ seen := by
-      intro hmem
-      have ht := List.contains_iff_mem.mpr hmem
-      rw [ht] at hxNotSeenB
-      cases hxNotSeenB
+    simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true',
+      Bool.eq_false_iff, ne_eq, List.contains_iff_mem] at h
+    obtain ⟨⟨hxLt, hxNotSeen⟩, hrest⟩ := h
     obtain ⟨hnd, hall⟩ := allUniqueInBoundsB_go_nodup n rest (x :: seen) hrest
-    refine ⟨List.nodup_cons.mpr ⟨?_, hnd⟩, ?_⟩
-    · intro hxMem
-      exact (hall x hxMem).2 (List.mem_cons_self ..)
-    · intro y hy
-      rcases List.mem_cons.mp hy with rfl | hyr
-      · exact ⟨hxLt, hxNotSeen⟩
-      · obtain ⟨hyLt, hyNot⟩ := hall y hyr
-        exact ⟨hyLt, fun hIn => hyNot (List.mem_cons_of_mem x hIn)⟩
+    refine ⟨List.nodup_cons.mpr ⟨fun hxMem => (hall x hxMem).2 (List.mem_cons_self ..), hnd⟩, ?_⟩
+    intro y hy
+    rcases List.mem_cons.mp hy with rfl | hyr
+    · exact ⟨hxLt, hxNotSeen⟩
+    · exact ⟨(hall y hyr).1, fun hIn => (hall y hyr).2 (List.mem_cons_of_mem x hIn)⟩
 
 private theorem find?_eq_some_of_nodup {α β : Type} [BEq α] [LawfulBEq α]
     (xs : List (α × β)) (hnd : (xs.map Prod.fst).Nodup) {a : α} {b : β}
@@ -74,28 +67,8 @@ private theorem find?_eq_some_of_nodup {α β : Type} [BEq α] [LawfulBEq α]
     simp only [List.map_cons, List.nodup_cons] at hnd
     rcases List.mem_cons.mp hmem with rfl | hrest
     · simp [List.find?]
-    · have hne : p.1 ≠ a := by
-        intro heq
-        apply hnd.1
-        rw [heq]
-        exact List.mem_map.mpr ⟨(a, b), hrest, rfl⟩
-      have hbeq : (p.1 == a) = false := beq_false_of_ne hne
-      simp [List.find?, hbeq, ih hnd.2 hrest]
-
-private theorem indexOf?_go_some_of_mem (xs : List Nat) (b : Nat) :
-    ∀ k, b ∈ xs → ∃ i, indexOf?.go b xs k = some i := by
-  induction xs with
-  | nil => intro _ h; cases h
-  | cons x rest ih =>
-    intro k h
-    unfold indexOf?.go
-    by_cases hx : x = b
-    · subst hx; simp
-    · have hbeq : (x == b) = false := beq_false_of_ne hx
-      simp only [hbeq, Bool.false_eq_true, ↓reduceIte]
-      rcases List.mem_cons.mp h with rfl | hr
-      · exact absurd rfl hx
-      · exact ih (k + 1) hr
+    · have hne : p.1 ≠ a := fun heq => hnd.1 (heq ▸ List.mem_map.mpr ⟨(a, b), hrest, rfl⟩)
+      simp [List.find?, beq_false_of_ne hne, ih hnd.2 hrest]
 
 /-- **Theorem `checkWtoB_backedge_to_head`**: if `checkWtoB g reachable wto = true`, then:
 1. `flattenList wto` has no duplicates (`Nodup`) and contains every reachable block `b < g.size`
@@ -123,13 +96,9 @@ theorem checkWtoB_backedge_to_head (g : Graph) (reachable : Array Bool) (wto : L
     have hcb := (allBelow_iff g.size _).mp hcover b hbLt
     simp only [hbReach, Bool.not_true, Bool.false_or] at hcb
     exact List.contains_iff_mem.mp hcb
-  · intro u huLt v huMem hvMem
+  · intro u _ v huMem hvMem
     have hmap := collectHeads_map_fst_eq_flatten.collectHeadsList_map_fst_eq_flatten wto []
-    have hmemMap : u ∈ (collectHeadsList [] wto).map Prod.fst := by rw [hmap]; exact huMem
-    rcases List.mem_map.mp hmemMap with ⟨⟨u', enc⟩, hpairMem, huEq⟩
-    dsimp only at huEq
-    subst huEq
-    unfold checkEdgesAnnotatedB at hedges
+    rcases List.mem_map.mp (hmap ▸ huMem) with ⟨⟨u', enc⟩, hpairMem, rfl⟩
     have huAll := (List.all_eq_true.mp hedges) (u', enc) hpairMem
     simp only [Bool.and_eq_true, decide_eq_true_eq] at huAll
     have hvAll := (List.all_eq_true.mp huAll.2) v hvMem
@@ -146,8 +115,7 @@ theorem checkWtoB_backedge_to_head (g : Graph) (reachable : Array Bool) (wto : L
         · right
           simp only [hlt, ↓reduceIte] at hvAll
           unfold IsEnclosingHead enclosingHeads
-          have hndAnn : ((collectHeadsList [] wto).map Prod.fst).Nodup := by rw [hmap]; exact hnd
-          rw [find?_eq_some_of_nodup (collectHeadsList [] wto) hndAnn hpairMem]
+          rw [find?_eq_some_of_nodup (collectHeadsList [] wto) (hmap ▸ hnd) hpairMem]
           exact List.contains_iff_mem.mp hvAll
 
 /-! ## Wrapped-Interval + KnownBits Fixpoint Post-Condition Soundness -/
@@ -157,21 +125,11 @@ the known-bits masks. -/
 def AbsVal.mem {w : Nat} (a : AbsVal w) (x : BitVec w) : Prop :=
   a.wint.mem x ∧ a.kb.Sound x
 
-private theorem bv_and_zero_of_submask {w : Nat} {x m1 m2 : BitVec w}
-    (h1 : (x &&& m1) = 0#w) (hsub : (m1 &&& m2) = m2) : (x &&& m2) = 0#w := by
-  calc
-    x &&& m2 = x &&& (m1 &&& m2) := by rw [hsub]
+private theorem bv_and_of_submask {w : Nat} {x m1 m2 r : BitVec w}
+    (h1 : (x &&& m1) = r) (hsub : (m1 &&& m2) = m2) : (x &&& m2) = (r &&& m2) := by
+  calc x &&& m2 = x &&& (m1 &&& m2) := by rw [hsub]
     _ = (x &&& m1) &&& m2 := by rw [BitVec.and_assoc]
-    _ = 0#w &&& m2 := by rw [h1]
-    _ = 0#w := by simp
-
-private theorem bv_and_eq_of_submask {w : Nat} {x m1 m2 : BitVec w}
-    (h1 : (x &&& m1) = m1) (hsub : (m1 &&& m2) = m2) : (x &&& m2) = m2 := by
-  calc
-    x &&& m2 = x &&& (m1 &&& m2) := by rw [hsub]
-    _ = (x &&& m1) &&& m2 := by rw [BitVec.and_assoc]
-    _ = m1 &&& m2 := by rw [h1]
-    _ = m2 := hsub
+    _ = r &&& m2 := by rw [h1]
 
 /-- Soundness of `AbsVal.leB`: if `a.leB b = true` and `a.mem x`, then `b.mem x`. -/
 theorem AbsVal.leB_sound {w : Nat} {a b : AbsVal w}
@@ -179,25 +137,19 @@ theorem AbsVal.leB_sound {w : Nat} {a b : AbsVal w}
   unfold AbsVal.leB at h
   simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at h
   obtain ⟨hw, hzMask, hoMask⟩ := h
-  constructor
-  · rcases hw with haBot | ⟨hbBot, hbTop | ⟨haTop, hcov⟩⟩
-    · have h1 := hx.1
-      unfold WInt.mem at h1
-      simp [haBot] at h1
-    · unfold WInt.mem
-      simp [hbBot, hbTop]
-    · cases haBot : a.wint.isBot with
-      | true =>
-        have h1 := hx.1
-        unfold WInt.mem at h1
-        simp [haBot] at h1
-      | false =>
-        cases hbTop : b.wint.isTop with
-        | true =>
-          unfold WInt.mem
-          simp [hbBot, hbTop]
-        | false => exact WInt.arcCoversB_sound hbBot hbTop haBot haTop hcov hx.1
-  · exact ⟨bv_and_zero_of_submask hx.2.1 hzMask, bv_and_eq_of_submask hx.2.2 hoMask⟩
+  refine ⟨?_, ?_, ?_⟩
+  · cases haBot : a.wint.isBot
+    · cases hbTop : b.wint.isTop
+      · rcases hw with h | ⟨hbBot, h | ⟨haTop, hcov⟩⟩
+        · simp [haBot] at h
+        · simp [hbTop] at h
+        · exact WInt.arcCoversB_sound hbBot hbTop haBot haTop hcov hx.1
+      · rcases hw with h | ⟨hbBot, _⟩
+        · simp [haBot] at h
+        · simp [WInt.mem, hbBot, hbTop]
+    · have := hx.1; simp [WInt.mem, haBot] at this
+  · simpa using bv_and_of_submask hx.2.1 hzMask
+  · simpa [hoMask] using bv_and_of_submask hx.2.2 hoMask
 
 theorem LoopStepOp.absEval_sound {w : Nat} (op : LoopStepOp w) (a : AbsVal w) (x : BitVec w)
     (hx : a.mem x) : (op.absEval a).mem (op.eval x) := by

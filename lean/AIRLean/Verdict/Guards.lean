@@ -588,8 +588,7 @@ def HardwareProfile.supports (p : HardwareProfile) (f : Finding) : Bool :=
 def hwGateWith (f : Finding) (prof : Option HardwareProfile) : Bool × String :=
   match prof with
   | some p =>
-    if p.supports f then (false, f.tier)
-    else if f.tier == CONFIRMED || f.tier == DEFINITE then (true, SUSPECT)
+    if !p.supports f && (f.tier == CONFIRMED || f.tier == DEFINITE) then (true, SUSPECT)
     else (false, f.tier)
   | none =>
     if usesMeasuredEvidence f && (f.tier == CONFIRMED || f.tier == DEFINITE) then (true, SUSPECT)
@@ -613,15 +612,13 @@ assumption blocks `CONFIRMED` and `DEFINITE`, capping the verdict at `SUSPECT`. 
 def assumptionGate (f : Finding) (states : List (String × Assumptions.TriggerState)) : Bool × String :=
   if states.any (fun p => p.2 == .violated) && (f.tier == CONFIRMED || f.tier == DEFINITE) then
     (true, SUSPECT)
-  else
-    (false, f.tier)
+  else (false, f.tier)
 
 /-- JSON-level assumption-violation gate reading `details.trust.assumption_states`. -/
 def assumptionGateJson (f : Finding) : Bool × String :=
   if hasViolatedAssumptionJson f && (f.tier == CONFIRMED || f.tier == DEFINITE) then
     (true, SUSPECT)
-  else
-    (false, f.tier)
+  else (false, f.tier)
 
 /-! ## Known-bug labels (`findings.label_known`)
 
@@ -932,38 +929,45 @@ theorem known_mem {table : List KnownBug} {f : Finding} {macos : String} {kb : K
 
 /-! ## Theorems -/
 
+private theorem not_strong_false {t : String} (ht : t = CONFIRMED ∨ t = DEFINITE) :
+    (t != CONFIRMED && t != DEFINITE) = false := by
+  rcases ht with rfl | rfl <;> simp [CONFIRMED, DEFINITE]
+
+private theorem capIf_rank (cond : Bool) (f : Finding) :
+    rank f.tier ≤ rank (if cond && (f.tier == CONFIRMED || f.tier == DEFINITE) then (true, SUSPECT) else (false, f.tier)).2 := by
+  split
+  · rename_i h; simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+    rcases h.2 with ht | ht <;> simp [ht, rank, CONFIRMED, DEFINITE, SUSPECT]
+  · exact Nat.le_refl _
+
+private theorem capIf_blocks_strong {cond : Bool} {f : Finding}
+    (hc : cond = true) (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
+    (if cond && (f.tier == CONFIRMED || f.tier == DEFINITE) then (true, SUSPECT) else (false, f.tier)) = (true, SUSPECT) := by
+  rcases ht with h | h <;> simp [hc, h]
+
 theorem violation_suspect (f : Finding) (h : f.tier ≠ CONFIRMED ∧ f.tier ≠ DEFINITE) :
-    violation f = none := by
-  simp [violation, h.1, h.2]
+    violation f = none := by simp [violation, h.1, h.2]
 
 theorem violation_apple (f : Finding) (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE)
     (h : appleCode f = true) : (violation f).isSome := by
-  have h1 : (f.tier != CONFIRMED && f.tier != DEFINITE) = false := by
-    rcases ht with h | h <;> simp [h, CONFIRMED, DEFINITE]
-  simp [violation, h1, h]
+  simp [violation, not_strong_false ht, h]
 
 /-- For a CONFIRMED or DEFINITE finding that is not Apple code, the guard is its producer's rule. -/
 theorem violation_rule (f : Finding) (s : String) (r : Finding → Option String)
     (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) (ha : appleCode f = false)
     (hs : source f = .str s) (hr : ((rules.find? fun p => p.1 == s).map fun p => p.2) = some r) :
     violation f = r f := by
-  have h1 : (f.tier != CONFIRMED && f.tier != DEFINITE) = false := by
-    rcases ht with h | h <;> simp [h, CONFIRMED, DEFINITE]
-  simp only [violation, h1, ha, hs, hr, Bool.false_eq_true, ite_false]
+  simp only [violation, not_strong_false ht, ha, hs, hr, Bool.false_eq_true, ite_false]
 
 /-- A producer without an allow-rule never passes a CONFIRMED or DEFINITE finding. -/
 theorem violation_unknown_source (f : Finding) (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE)
     (h : ∀ s, source f = .str s → ∀ p ∈ rules, p.1 ≠ s) : (violation f).isSome := by
-  have h1 : (f.tier != CONFIRMED && f.tier != DEFINITE) = false := by
-    rcases ht with h | h <;> simp [h, CONFIRMED, DEFINITE]
   cases ha : appleCode f
-  · simp only [violation, h1, ha, Bool.false_eq_true, ite_false]
+  · simp only [violation, not_strong_false ht, ha, Bool.false_eq_true, ite_false]
     cases hs : source f with
     | str s =>
-      have : (rules.find? fun p => p.1 == s) = none := by
-        rw [List.find?_eq_none]
-        intro p hp
-        simpa using h s hs p hp
+      have : (rules.find? fun p => p.1 == s) = none :=
+        List.find?_eq_none.mpr fun p hp => by simpa using h s hs p hp
       simp [this]
     | _ => simp
   · exact violation_apple f ht ha
@@ -974,24 +978,18 @@ theorem decideTier_rank (f : Finding) : rank f.tier ≤ rank (decideTier f) := b
   split
   · exact Nat.le_refl _
   · rename_i r h
-    have : f.tier = CONFIRMED ∨ f.tier = DEFINITE := by
-      by_cases h1 : f.tier = CONFIRMED
-      · exact .inl h1
-      by_cases h2 : f.tier = DEFINITE
-      · exact .inr h2
-      rw [violation_suspect f ⟨h1, h2⟩] at h
-      cases h
-    rcases this with h' | h' <;> simp [h', rank, CONFIRMED, DEFINITE, SUSPECT]
+    by_cases h1 : f.tier = CONFIRMED
+    · simp [h1, rank, CONFIRMED, DEFINITE, SUSPECT]
+    · by_cases h2 : f.tier = DEFINITE
+      · simp [h2, rank, CONFIRMED, DEFINITE, SUSPECT]
+      · simp [violation_suspect f ⟨h1, h2⟩] at h
 
 /-- The preview gate never makes a verdict stronger. -/
 theorem gate_rank (f : Finding) (p : Bool) : rank f.tier ≤ rank (gate f p).2 := by
-  unfold gate
-  by_cases h1 : (!previewMade f && !inPreview (f.d "observed")) = true
-  · simp [h1]
-  · by_cases h2 : (!p && decide (rank f.tier < rank (previewCap f))) = true
-    · simp only [h1, h2, ite_true, Bool.false_eq_true, ite_false]
-      simp at h2; exact Nat.le_of_lt h2.2
-    · simp [h1, h2]
+  unfold gate; split; · exact Nat.le_refl _
+  split
+  · rename_i _ h2; simp only [Bool.and_eq_true, decide_eq_true_eq] at h2; exact Nat.le_of_lt h2.2
+  · exact Nat.le_refl _
 
 /-- An interpreter DEFINITE out-of-bounds access needs an access outside its allocation (or a
 dead allocation, or a write to read-only constant memory). -/
@@ -1014,24 +1012,18 @@ theorem diffexec_pass (f : Finding) (hs : source f = .str "diffexec") (ha : appl
       ((pyEq (f.d "path") (.str "exact") = true ∧ capList f.details = some []) ∨
        truthy (f.d "signature") = true ∨ isTrue (get (f.d "misaligned_models") "confirmed") = true) := by
   rw [violation_rule f "diffexec" diffexecRule ht ha hs (by simp [rules])] at h
-  by_cases hc : f.tier = CONFIRMED
-  · refine ⟨hc, ?_⟩
-    simp only [diffexecRule, hc, hk, bne_self_eq_false, Bool.false_eq_true, ite_false,
-      show ("gpu-interp-mismatch" == "misaligned") = false by decide] at h
-    cases hcl : capList f.details with
-    | none => simp [hcl, malformed] at h
-    | some caps =>
-      simp only [hcl] at h
-      by_cases he : (pyEq (f.d "path") (.str "exact") && caps.isEmpty) = true
-      · simp only [Bool.and_eq_true, List.isEmpty_iff] at he
-        exact .inl ⟨he.1, by rw [he.2]⟩
-      · simp only [he, Bool.false_eq_true, ite_false] at h
-        by_cases hsig : truthy (f.d "signature") = true
-        · exact .inr (.inl hsig)
-        · by_cases hm : isTrue (get (f.d "misaligned_models") "confirmed") = true
-          · exact .inr (.inr hm)
-          · simp [hsig, hm] at h
-  · simp [diffexecRule, hc] at h
+  unfold diffexecRule at h
+  split at h; · cases h
+  have hc : f.tier = CONFIRMED := by simp_all
+  simp only [hc, hk, show ("gpu-interp-mismatch" == "misaligned") = false by decide,
+    Bool.false_eq_true, ↓reduceIte] at h
+  cases hcl : capList f.details with
+  | none => simp [hcl, malformed] at h
+  | some caps =>
+    simp only [hcl] at h
+    refine ⟨hc, ?_⟩
+    split at h <;> simp_all [List.isEmpty_iff]
+    grind
 
 /-- Stage A's shader-validation CONFIRMED passes only for a parsed validation kind with exact
 inputs and a validation message. -/
@@ -1043,21 +1035,16 @@ theorem gpu_validation_pass (f : Finding) (hs : source f = .str "gpu-validation"
   have hall := firstFail_eq_none h
   simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq,
     Bool.and_eq_true, List.contains_iff_mem, beq_iff_eq] at hall
-  exact ⟨hall.1.1, hall.1.2, hall.2.1, hall.2.2⟩
+  grind
 
 /-- Every loss `gridLosses` names comes from an axis of the launch (one of its first three)
 whose thread count is at least 2^32. -/
 theorem gridLosses_wrap {g t : List Int} {th : Bool} {p : Int × Int} (hp : p ∈ gridLosses g t th) :
     ∃ n ∈ (if th then g else List.zipWith (· * ·) g t).take 3, gridAxisWrap ≤ n := by
-  unfold gridLosses at hp
-  split at hp
-  · cases hp
-  · rw [List.mem_filterMap] at hp
-    obtain ⟨⟨n, T⟩, hm, he⟩ := hp
-    refine ⟨n, (List.of_mem_zip hm).1, ?_⟩
-    by_cases hn : n ≥ gridAxisWrap
-    · exact hn
-    · simp [hn] at he
+  unfold gridLosses at hp; split at hp; · cases hp
+  obtain ⟨⟨n, T⟩, hm, he⟩ := List.mem_filterMap.mp hp
+  refine ⟨n, (List.of_mem_zip hm).1, ?_⟩
+  by_cases hn : n ≥ gridAxisWrap <;> first | exact hn | simp [hn] at he
 
 /-- A grid-axis-wrap DEFINITE passes only when the recorded grid has an axis of at least 2^32
 threads on which fewer threadgroups execute than are launched, and the finding reports those
@@ -1071,30 +1058,20 @@ theorem launch_pass (f : Finding) (hs : source f = .str "launch") (ha : appleCod
           pyEq (.num p.2) (f.d "threadgroups_launched") = true := by
   rw [violation_rule f "launch" launchRule ht ha hs (by simp [rules])] at h
   unfold launchRule at h
+  split at h; · cases h
+  rename_i h1
+  split at h; · cases h
+  split at h; · cases h
   split at h
-  · cases h
-  · rename_i h1
-    simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at h1
-    refine ⟨h1.1, h1.2, ?_⟩
+  · rename_i g t hg htp
+    split at h; · cases h
     split at h
+    · obtain ⟨p, hp, hq⟩ := List.any_eq_true.mp ‹_›
+      simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at h1
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hq
+      exact ⟨h1.1, h1.2, g, t, hg, htp, p, hp, hq.2, hq.1.1, hq.1.2⟩
     · cases h
-    · rename_i _hrule
-      split at h
-      · cases h
-      · rename_i _hkind
-        split at h
-        · rename_i g t hg htp
-          refine ⟨g, t, hg, htp, ?_⟩
-          split at h
-          · cases h
-          · rename_i _hpos
-            split at h
-            · rename_i hl
-              obtain ⟨p, hp, hq⟩ := List.any_eq_true.mp hl
-              simp only [Bool.and_eq_true, decide_eq_true_eq] at hq
-              exact ⟨p, hp, hq.2, hq.1.1, hq.1.2⟩
-            · cases h
-        · cases h
+  · cases h
 
 /-- The nondeterminism race passes only with exact inputs and a buffer that differed. -/
 theorem gpu_nondeterminism_pass (f : Finding) (hs : source f = .str "gpu-nondeterminism")
@@ -1106,7 +1083,7 @@ theorem gpu_nondeterminism_pass (f : Finding) (hs : source f = .str "gpu-nondete
   have hall := firstFail_eq_none h
   simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq,
     Bool.and_eq_true, beq_iff_eq] at hall
-  exact ⟨hall.1.1, hall.1.2, hall.2.1, hall.2.2⟩
+  grind
 
 /-- An inter-dispatch race passes only for a relation observed unordered on M4 in one of its
 directions, with conflicting bytes. -/
@@ -1116,61 +1093,23 @@ theorem hazard_pass (f : Finding) (hs : source f = .str "hazard") (ha : appleCod
       truthy (f.d "bytes") = true := by
   rw [violation_rule f "hazard" hazardRule ht ha hs (by simp [rules])] at h
   have hall := firstFail_eq_none h
-  simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq,
-    beq_iff_eq] at hall
-  exact ⟨hall.1, hall.2.1, hall.2.2.2.1⟩
+  simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq, beq_iff_eq] at hall
+  grind
 
 /-- Any specification-only finding (`usesMeasuredEvidence = false`) is supported by every profile. -/
 theorem HardwareProfile.supports_unmeasured (p : HardwareProfile) (f : Finding)
     (hm : usesMeasuredEvidence f = false) : p.supports f = true := by
   simp only [usesMeasuredEvidence, usesMeasuredRule, usesMeasuredSource,
     Bool.or_eq_false_iff] at hm
-  rcases hm with ⟨hrule, ⟨hsrc, hmtag⟩, hmtab⟩
   unfold HardwareProfile.supports
-  have hr : (match f.d "rule" with
-      | .str r => !measuredRules.contains r || p.verifiedRules.contains r
-      | _ => true) = true := by
-    cases h : f.d "rule" <;> simp only [h] at hrule ⊢
-    rw [hrule]; rfl
-  have hs : (match f.d "source" with
-      | .str s => !measuredSources.contains s || p.verifiedSources.contains s
-      | _ => true) = true := by
-    cases h : f.d "source" <;> simp only [h] at hsrc ⊢
-    rw [hsrc]; rfl
-  have htg : (match f.d "rule" with
-      | .str "launch-tg-memory" =>
-        match strictNatOr0 (f.d "static"), strictNatOr0 (f.d "dynamic") with
-        | some s, some y => decide (p.tgMemoryWorks < s + y)
-        | _, _ => true
-      | _ => true) = true := by
-    cases h : f.d "rule" <;> simp only [h] at hrule ⊢
-    rename_i r
-    split
-    · rename_i heq; injection heq with hr'; subst hr'; simp [measuredRules] at hrule
-    · rfl
-  simp only [hr, hs, hmtag, hmtab, htg, Bool.or_self, Bool.not_false, Bool.true_or, Bool.and_self]
+  cases hr : f.d "rule" <;> cases hs : f.d "source" <;> simp_all
+  all_goals split <;> first | rfl | (rename_i heq; injection heq with hr'; subst hr'; simp [measuredRules] at hm)
 
 /-- The hardware build gate never makes a verdict stronger. -/
 theorem hwGate_rank (f : Finding) (fam mac bld chip : String) :
     rank f.tier ≤ rank (hwGate f fam mac bld chip).2 := by
   unfold hwGate hwGateWith
-  cases profileFor fam mac bld chip with
-  | none =>
-    dsimp only
-    split
-    · rename_i h
-      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
-      rcases h.2 with ht | ht <;> simp [ht, rank, CONFIRMED, DEFINITE, SUSPECT]
-    · exact Nat.le_refl _
-  | some p =>
-    dsimp only
-    split
-    · exact Nat.le_refl _
-    · split
-      · rename_i h
-        simp only [Bool.or_eq_true, beq_iff_eq] at h
-        rcases h with ht | ht <;> simp [ht, rank, CONFIRMED, DEFINITE, SUSPECT]
-      · exact Nat.le_refl _
+  cases profileFor fam mac bld chip <;> exact capIf_rank _ f
 
 /-- On a tested build whose profile supports `f`, the hardware build gate leaves `f` unchanged. -/
 theorem hwGate_tested (f : Finding) (fam mac bld chip : String) (p : HardwareProfile)
@@ -1183,9 +1122,7 @@ theorem hwGate_partial_caps_unverified (f : Finding) (fam mac bld chip : String)
     (hp : profileFor fam mac bld chip = some p) (hs : p.supports f = false)
     (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
     hwGate f fam mac bld chip = (true, SUSPECT) := by
-  have htier : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
-    rcases ht with h | h <;> simp [h]
-  simp [hwGate, hwGateWith, hp, hs, htier]
+  simp only [hwGate, hwGateWith, hp]; exact capIf_blocks_strong (by simp [hs]) ht
 
 /-- On an untested build every CONFIRMED/DEFINITE finding resting on measured hardware evidence
 (rule, source, or measurement tag) becomes SUSPECT. -/
@@ -1194,11 +1131,8 @@ theorem hwGate_untested_measured_evidence (f : Finding) (fam mac bld chip : Stri
     (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
     hwGate f fam mac bld chip = (true, SUSPECT) := by
   have hnone : profileFor fam mac bld chip = none := by
-    unfold buildTested at hu
-    cases h : profileFor fam mac bld chip <;> simp [h] at hu ⊢
-  have htier : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
-    rcases ht with h | h <;> simp [h]
-  simp [hwGate, hwGateWith, hnone, hm, htier]
+    unfold buildTested at hu; cases h : profileFor fam mac bld chip <;> simp_all
+  simp only [hwGate, hwGateWith, hnone]; exact capIf_blocks_strong hm ht
 
 /-- On an untested build every CONFIRMED/DEFINITE finding resting on a MEASURED rule becomes SUSPECT. -/
 theorem hwGate_untested_measured (f : Finding) (fam mac bld chip : String)
@@ -1218,13 +1152,7 @@ theorem hwGate_unmeasured (f : Finding) (fam mac bld chip : String)
 
 /-- The assumption-violation gate never makes a verdict stronger. -/
 theorem assumptionGate_rank (f : Finding) (states : List (String × Assumptions.TriggerState)) :
-    rank f.tier ≤ rank (assumptionGate f states).2 := by
-  unfold assumptionGate
-  split
-  · rename_i h
-    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
-    rcases h.2 with ht | ht <;> simp [ht, rank, CONFIRMED, DEFINITE, SUSPECT]
-  · exact Nat.le_refl _
+    rank f.tier ≤ rank (assumptionGate f states).2 := capIf_rank _ f
 
 /-- **Soundness of `.violated` assumption gating in `Guards`**: whenever any assumption in `states`
 is `.violated`, every `CONFIRMED` or `DEFINITE` finding is blocked and capped at `SUSPECT`. -/
@@ -1232,20 +1160,7 @@ theorem assumptionGate_violated_blocks_strong (f : Finding)
     (states : List (String × Assumptions.TriggerState)) (id : String)
     (hv : (id, .violated) ∈ states)
     (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
-    assumptionGate f states = (true, SUSPECT) := by
-  have hhas : states.any (fun p => p.2 == .violated) = true :=
-    List.any_eq_true.mpr ⟨(id, .violated), hv, rfl⟩
-  have htier : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
-    rcases ht with h | h <;> simp [h]
-  simp [assumptionGate, hhas, htier]
-
-/-- JSON-level `.violated` assumption gating blocks `CONFIRMED` and `DEFINITE`. -/
-theorem assumptionGateJson_violated_blocks_strong (f : Finding)
-    (hv : hasViolatedAssumptionJson f = true)
-    (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
-    assumptionGateJson f = (true, SUSPECT) := by
-  have htier : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
-    rcases ht with h | h <;> simp [h]
-  simp [assumptionGateJson, hv, htier]
+    assumptionGate f states = (true, SUSPECT) :=
+  capIf_blocks_strong (List.any_eq_true.mpr ⟨(id, .violated), hv, rfl⟩) ht
 
 end AIRLean.Verdict

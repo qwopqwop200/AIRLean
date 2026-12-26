@@ -49,16 +49,17 @@ def evalTable (d : Dag) (inp : Nat) (out : Arg) (inW outW : Nat) : Array Nat :=
 
 /-! ## Linear-time pure single-variable structural check (`SingleVarOnly`) -/
 
+private def singleVarArgOK (ok : Array Bool) (k : Nat) : Arg → Bool
+  | .imm _ => true
+  | .node i => i < k && ok.getD i false
+
 /-- Step function for bottom-up linear-time check: node `k` is a pure BV sub-DAG whose only
 `.var` leaf is `inp` (with width `≤ inW`), with all edges pointing strictly backwards. -/
 def singleVarStep (d : Dag) (inp inW : Nat) (ok : Array Bool) (k : Nat) : Bool :=
   let n := d.nodes[k]!
-  let argOK : Arg → Bool
-    | .imm _ => true
-    | .node i => i < k && ok.getD i false
   match n.op with
   | .var => k == inp && n.w ≤ inW
-  | _ => argOK n.a && argOK n.b && argOK n.c
+  | _ => singleVarArgOK ok k n.a && singleVarArgOK ok k n.b && singleVarArgOK ok k n.c
 
 /-- Prefix array of `singleVarStep` results for `0 .. n - 1`. Runs in O(`n`) time regardless of
 DAG sharing. -/
@@ -117,35 +118,6 @@ def fp8E4M3F32Table : Array Nat :=
 def fp8E5M2F32Table : Array Nat :=
   (Array.range 256).map fun i => (PackedFloat.fp8E5M2ToF32 (UInt8.ofNat i)).toNat
 
-/-- 256-entry OCP FP8 UE8M0 → binary32 reference decode table (exact `UInt32` bit patterns as `Nat`). -/
-def fp8UE8M0F32Table : Array Nat :=
-  (Array.range 256).map fun i => (PackedFloat.fp8UE8M0ToF32 (UInt8.ofNat i)).toNat
-
-theorem fp4E2M1F32Table_getElem {i : Nat} (hi : i < 16) :
-    fp4E2M1F32Table[i]'(by simp [fp4E2M1F32Table, hi]) =
-      (PackedFloat.fp4E2M1ToF32 (UInt8.ofNat i)).toNat := by
-  simp [fp4E2M1F32Table]
-
-theorem int4SignedTable_getElem (outW : Nat) {i : Nat} (hi : i < 16) :
-    (int4SignedTable outW)[i]'(by simp [int4SignedTable, hi]) =
-      ((BitVec.ofNat 4 i).signExtend outW).toNat := by
-  simp [int4SignedTable]
-
-theorem fp8E4M3F32Table_getElem {i : Nat} (hi : i < 256) :
-    fp8E4M3F32Table[i]'(by simp [fp8E4M3F32Table, hi]) =
-      (PackedFloat.fp8E4M3ToF32 (UInt8.ofNat i)).toNat := by
-  simp [fp8E4M3F32Table]
-
-theorem fp8E5M2F32Table_getElem {i : Nat} (hi : i < 256) :
-    fp8E5M2F32Table[i]'(by simp [fp8E5M2F32Table, hi]) =
-      (PackedFloat.fp8E5M2ToF32 (UInt8.ofNat i)).toNat := by
-  simp [fp8E5M2F32Table]
-
-theorem fp8UE8M0F32Table_getElem {i : Nat} (hi : i < 256) :
-    fp8UE8M0F32Table[i]'(by simp [fp8UE8M0F32Table, hi]) =
-      (PackedFloat.fp8UE8M0ToF32 (UInt8.ofNat i)).toNat := by
-  simp [fp8UE8M0F32Table]
-
 /-! ## Soundness proofs -/
 
 private theorem singleVarPre_succ (d : Dag) (inp inW n : Nat) :
@@ -195,14 +167,12 @@ private theorem evalDagAt_eq_of_singleVar {d : Dag} {inp inW limit : Nat} {V : N
   intro k
   refine Nat.strongRecOn (motive := fun k => k < limit →
       (singleVarPre d inp inW limit).getD k false = true →
-      getA (evalDagAt d inp v limit) k = V k) k ?_
-  intro k ih hk hok
+      getA (evalDagAt d inp v limit) k = V k) k fun k ih hk hok => ?_
   have hk_sz : k < d.nodes.size := Nat.lt_of_lt_of_le hk hlim
   have hmin : min limit d.nodes.size = limit := Nat.min_eq_left hlim
   rw [evalDagAt, hmin, preVals_getA _ hk]
   rw [singleVarPre_getD d inp inW hk] at hok
-  unfold singleVarStep at hok
-  dsimp only at hok
+  unfold singleVarStep at hok; dsimp only at hok
   change (⟨d.nodes[k]!.sem k (fun j => if j == inp then v else 0)
     (getA (preVals (stepAt d inp v) k))⟩ : PBV) = V k
   rw [getElem!_pos d.nodes k hk_sz] at hok ⊢
@@ -211,69 +181,41 @@ private theorem evalDagAt_eq_of_singleVar {d : Dag} {inp inW limit : Nat} {V : N
   · rw [hop] at hok
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hok
     obtain ⟨rfl, hle⟩ := hok
-    have hv_lt : (V k).bv.toNat < 2 ^ inW :=
-      Nat.lt_of_lt_of_le (V k).bv.isLt (Nat.pow_le_pow_right (by omega) (by omega))
-    have hv_eq : v = (V k).bv.toNat := Nat.mod_eq_of_lt hv_lt
-    have hnv : d.nodes[k].sem k (fun j => if j == k then v else 0)
-        (getA (preVals (stepAt d k v) k)) = BitVec.ofNat d.nodes[k].w (V k).bv.toNat := by
-      cases hn : d.nodes[k] with
-      | mk op w aw a b c =>
-        simp only [hn] at hop
-        subst hop
+    have hv_eq : v = (V k).bv.toNat := Nat.mod_eq_of_lt
+      (Nat.lt_of_lt_of_le (V k).bv.isLt (Nat.pow_le_pow_right (by omega) (by omega)))
+    cases hn : d.nodes[k] with
+    | mk op w aw a b c =>
+      simp only [hn] at hop hw; subst hop
+      cases hvk : V k with
+      | mk bv =>
+        simp only [hvk] at hw; subst hw
         simp only [Node.sem, beq_self_eq_true, ↓reduceIte, hv_eq]
-    rw [hnv]
-    cases hvk : V k with
-    | mk bv =>
-      rw [hvk] at hw
-      dsimp only at hw ⊢
-      subst hw
-      simp only [BitVec.ofNat_toNat, BitVec.setWidth_eq]
+        rw [hvk]; simp only [BitVec.ofNat_toNat, BitVec.setWidth_eq]
   · have hok' :
-        (match d.nodes[k].a with
-          | .imm _ => true | .node i => i < k && (singleVarPre d inp inW k).getD i false) = true ∧
-        (match d.nodes[k].b with
-          | .imm _ => true | .node i => i < k && (singleVarPre d inp inW k).getD i false) = true ∧
-        (match d.nodes[k].c with
-          | .imm _ => true | .node i => i < k && (singleVarPre d inp inW k).getD i false) = true := by
+        singleVarArgOK (singleVarPre d inp inW k) k d.nodes[k].a = true ∧
+        singleVarArgOK (singleVarPre d inp inW k) k d.nodes[k].b = true ∧
+        singleVarArgOK (singleVarPre d inp inW k) k d.nodes[k].c = true := by
       cases h : d.nodes[k].op with
       | var => exact absurd h hop
-      | _ =>
-        rw [h] at hok
-        simp only [Bool.and_eq_true] at hok
-        exact ⟨hok.1.1, hok.1.2, hok.2⟩
-    obtain ⟨ha_ok, hb_ok, hc_ok⟩ := hok'
-    have harg : ∀ (x : Arg) (w : Nat),
-        (match x with | .imm _ => true | .node i => i < k && (singleVarPre d inp inW k).getD i false) = true →
-        x.val (getA (preVals (stepAt d inp v) k)) w = x.val V w := by
-      intro x w hx
+      | _ => rw [h] at hok; simp only [Bool.and_eq_true] at hok; exact ⟨hok.1.1, hok.1.2, hok.2⟩
+    have harg : ∀ (x : Arg) (w : Nat), singleVarArgOK (singleVarPre d inp inW k) k x = true →
+        x.val (getA (preVals (stepAt d inp v) k)) w = x.val V w := fun x w hx => by
       cases x with
-      | imm u => rfl
+      | imm _ => rfl
       | node i =>
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at hx
-        obtain ⟨hik, hiok⟩ := hx
-        have hi_lim : i < limit := Nat.lt_trans hik hk
-        have hi_ok_lim : (singleVarPre d inp inW limit).getD i false = true := by
-          rw [singleVarPre_getD_le d inp inW hik (Nat.le_of_lt hk)]
-          exact hiok
-        have heq_i := ih i hik hi_lim hi_ok_lim
-        rw [evalDagAt, hmin, preVals_getA_le _ hik (Nat.le_of_lt hk)] at heq_i
-        simp only [Arg.val]
-        rw [heq_i]
-    have hnode_eq :
-        d.nodes[k].sem k (fun j => if j == inp then v else 0)
-            (getA (preVals (stepAt d inp v) k)) =
-          d.nodes[k].sem k (fun _ => 0) V := by
-      rw [node_sem_env_irrel _ hop k _ (fun _ => 0)]
-      have ha' : ∀ w, d.nodes[k].a.val (getA (preVals (stepAt d inp v) k)) w = d.nodes[k].a.val V w :=
-        fun w => harg d.nodes[k].a w ha_ok
-      have hb' : ∀ w, d.nodes[k].b.val (getA (preVals (stepAt d inp v) k)) w = d.nodes[k].b.val V w :=
-        fun w => harg d.nodes[k].b w hb_ok
-      have hc' : ∀ w, d.nodes[k].c.val (getA (preVals (stepAt d inp v) k)) w = d.nodes[k].c.val V w :=
-        fun w => harg d.nodes[k].c w hc_ok
+        simp only [singleVarArgOK, Bool.and_eq_true, decide_eq_true_eq] at hx
+        have heq_i := ih i hx.1 (Nat.lt_trans hx.1 hk)
+          (by rw [singleVarPre_getD_le d inp inW hx.1 (Nat.le_of_lt hk)]; exact hx.2)
+        rw [evalDagAt, hmin, preVals_getA_le _ hx.1 (Nat.le_of_lt hk)] at heq_i
+        simp only [Arg.val]; rw [heq_i]
+    rw [node_sem_env_irrel _ hop k _ (fun _ => 0)]
+    have hnode_eq : d.nodes[k].sem k (fun _ => 0) (getA (preVals (stepAt d inp v) k)) =
+        d.nodes[k].sem k (fun _ => 0) V := by
+      have ha' := fun w => harg _ w hok'.1
+      have hb' := fun w => harg _ w hok'.2.1
+      have hc' := fun w => harg _ w hok'.2.2
       cases hn : d.nodes[k] with
-      | mk op w aw a b c =>
-        simp only [hn] at ha' hb' hc'
-        simp only [Node.sem, ha', hb', hc']
+      | mk op w aw a b c => simp only [hn] at ha' hb' hc'; simp only [Node.sem, ha', hb', hc']
     rw [hnode_eq, ← hsem hop]
 
 /-- Soundness of `evalTable`: if `inW ≤ 8` and `out` passes `SingleVarOnly d inp inW`, then

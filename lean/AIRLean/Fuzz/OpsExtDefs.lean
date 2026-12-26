@@ -234,8 +234,6 @@ def atan2IvSigned (y x : Rat) (yNeg : Bool) : Option Iv :=
 def atan2Iv (y x : Rat) : Option Iv :=
   if y = 0 ∧ x < 0 then none else atan2IvSigned y x false
 
-def powRatNat (x : Rat) (n : Nat) : Rat := x ^ n
-
 def powIv (x y : Rat) : Option Iv := do
   if y = 0 then return Iv.pt 1
   if y.den = 1 ∧ ab y ≤ 64 then

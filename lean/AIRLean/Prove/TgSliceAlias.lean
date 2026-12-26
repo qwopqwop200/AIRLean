@@ -44,10 +44,6 @@ structure TgWindow where
   slices : List TgSlice
   deriving Repr, DecidableEq, Inhabited
 
-/-- Exclusive upper byte offset of slice `s`. -/
-def TgSlice.byteEnd (s : TgSlice) : Nat :=
-  s.base + s.size
-
 /-- Whether slice `s` writes bytes. -/
 def TgSlice.isWriter (s : TgSlice) : Bool :=
   s.access != .readOnly

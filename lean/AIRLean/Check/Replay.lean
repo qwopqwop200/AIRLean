@@ -71,19 +71,16 @@ into its backing buffer (`aliasPtr al p n = p`), so `Mem.access` faults on it as
 aliasing into an earlier offset of the backing buffer. -/
 theorem aliasLoc_neg_off {al : Array Alias} {p : Ptr} {n : Nat} (hneg : p.off < 0) :
     aliasPtr al p n = p := by
-  unfold aliasPtr
-  cases al.find? (·.view == p.alloc) with
+  unfold aliasPtr; cases al.find? (·.view == p.alloc) with
   | none => rfl
-  | some a =>
-    simp only [show ¬ (0 ≤ p.off ∧ p.off + (n : Int) ≤ (a.size : Int)) by omega, ↓reduceIte]
+  | some a => simp [show ¬ (0 ≤ p.off ∧ p.off + (n : Int) ≤ (a.size : Int)) by omega]
 
 /-- Corollary: `Mem.access` on a live view pointer with negative offset always faults `.oob` on the
 view's own bounds even after `aliasPtr`. -/
 theorem aliasPtr_neg_off_oob {al : Array Alias} {m : Mem} {p : Ptr} {n : Nat} {w : Bool}
     {a : Alloc} (hneg : p.off < 0) (ha : m.get? p.alloc = some a) (hl : a.live = true) :
     m.access (aliasPtr al p n) n w = .error (.oob p.alloc p.off n a.size w) := by
-  rw [aliasLoc_neg_off hneg, access_oob_iff m p n w a ha hl]
-  omega
+  rw [aliasLoc_neg_off hneg, access_oob_iff m p n w a ha hl]; omega
 
 /-- **Exact `MTLHeap` cross-buffer aliasing (`P0-8b`)**: when `HeapAlias.aliasOverlap r1 r2 = some ov`
 with `ov.exact = true` and `al` maps `a1` and `a2` into their shared backing allocation `base` at
@@ -100,20 +97,16 @@ theorem heapAlias_shared_byte {r1 r2 : HeapAlias.BufRange} {ov : HeapAlias.Alias
     (hk : k < ov.span) :
     aliasLoc al ⟨sp1, a1, ov.offA + k⟩ 1 = aliasLoc al ⟨sp2, a2, ov.offB + k⟩ 1 := by
   obtain ⟨_, b1', b2', hb', hall⟩ := HeapAlias.aliasOverlap_exact_sound hov hex
-  rw [hb] at hb'
-  injection hb' with hpair
-  cases hpair
+  rw [hb] at hb'; cases hb'
   obtain ⟨hphys, hlt1, hlt2⟩ := hall k hk
   rw [aliasLoc_view hf1 (Nat.zero_le _) (by dsimp; omega) hs1,
       aliasLoc_view hf2 (Nat.zero_le _) (by dsimp; omega) hs2]
-  have hoff : b1 - lo + (ov.offA + k) = b2 - lo + (ov.offB + k) := by omega
-  rw [hoff]
+  congr 1; dsimp only; omega
 
 theorem memcpyStrictOps_memmove {P : Type} (o : Ops P) (ctx : ThreadCtx) (name : String)
     (rty : Ty) (args : Array Val) (m : P) (h : name.startsWith "llvm.memcpy" = false) :
     (memcpyStrictOps o).call ctx name rty args m = o.call ctx name rty args m := by
-  unfold memcpyStrictOps
-  simp only [h, Bool.false_eq_true, ↓reduceIte]
+  simp only [memcpyStrictOps, h, Bool.false_eq_true, ↓reduceIte]
 
 theorem memcpyStrictOps_overlap_err {P : Type} (o : Ops P) (ctx : ThreadCtx) (name : String)
     (rty : Ty) (asD asS : AddrSpace) (dst src : Ptr) (w n : Nat) (m : P)
@@ -123,26 +116,15 @@ theorem memcpyStrictOps_overlap_err {P : Type} (o : Ops P) (ctx : ThreadCtx) (na
     (memcpyStrictOps o).call ctx name rty
       #[.ptr asD dst, .ptr asS src, .int w (UInt64.ofNat n)] m =
       .error (.poisonUse "overlapping llvm.memcpy") := by
-  have hnt : (UInt64.ofNat n).toNat = n := by
-    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
-  have h0 : (#[Val.ptr asD dst, Val.ptr asS src, Val.int w (UInt64.ofNat n)])[0]? =
-      some (.ptr asD dst) := rfl
-  have h1 : (#[Val.ptr asD dst, Val.ptr asS src, Val.int w (UInt64.ofNat n)])[1]? =
-      some (.ptr asS src) := rfl
-  have h2 : (#[Val.ptr asD dst, Val.ptr asS src, Val.int w (UInt64.ofNat n)])[2]? =
-      some (.int w (UInt64.ofNat n)) := rfl
-  unfold memcpyStrictOps
-  simp only [hmc, ↓reduceIte, h0, h1, h2, GroupEval.natArg, hnt, hov]
+  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
+  simp only [memcpyStrictOps, hmc, ↓reduceIte, GroupEval.natArg]; simp [hnt, hov]
 
 /-- Memory with views reads (and writes) every access at `aliasLoc`. -/
 theorem aliasMem_load {M : Type} (al : Array Alias) (mm : Group.Mem M) (m : M) (l : Group.Loc) (n : Nat) :
     (aliasMem al mm).load m l n = mm.load m (aliasLoc al l n) n := by
-  unfold aliasMem
-  split
-  · rename_i h
-    have : al = #[] := by simpa using h
-    subst this
-    rfl
+  unfold aliasMem; split
+  · have : al = #[] := Array.isEmpty_iff.mp ‹_›
+    subst this; rfl
   · rfl
 
 /-- **Stored pointers are read only as pointers.** A load the replay makes as usual (`slotAt`
@@ -160,40 +142,26 @@ are kept. -/
 theorem mmaUnknown_elems (k k' : FKind) (a b : UInt64) (rest : Array Val) (ia ap : Bool) :
     (mmaUnknown ⟨.vec (#[.flt k a, .flt k' b] ++ rest), ia, ap⟩).val =
       .vec (#[.poison (.float k), .poison (.float k')] ++ rest) := by
-  simp only [mmaUnknown, Array.mapIdx_append]
-  simp only [unknownElem, Val.vec.injEq]
-  congr 1
-  apply Array.ext
-  · simp
+  simp only [mmaUnknown, Array.mapIdx_append, unknownElem, Val.vec.injEq]
+  congr 1; apply Array.ext; · simp
   · intro i _ _; simp; omega
+
+local macro "peel_outcome" h:ident : tactic =>
+  `(tactic| repeat' (first | contradiction | (split at $h:ident)))
 
 theorem judgeBarrier_confirmed {P : Type} {c : Claim} {ths : Array (RTh P)}
     {notes : Array Group.Note} {finished : Bool} {w : String}
     (h : judgeBarrier c ths notes finished = .confirmed w) :
     knownValues ths = none ∧ ∃ n ∈ notes, divergesAt c.line n = true := by
-  unfold judgeBarrier at h
-  split at h
-  · cases h
-  · rename_i hv
-    split at h
-    · rename_i ha
-      obtain ⟨i, hi, hp⟩ := Array.any_eq_true.mp ha
-      exact ⟨hv, _, Array.getElem_mem hi, hp⟩
-    · split at h <;> cases h
+  unfold judgeBarrier at h; peel_outcome h
+  obtain ⟨i, hi, hp⟩ := Array.any_eq_true.mp ‹_›
+  exact ⟨‹_›, _, Array.getElem_mem hi, hp⟩
 
 theorem judgeSimdBarrier_confirmed {P : Type} {c : Claim} {wit : Nat} {ths : Array (RTh P)}
     {finished : Bool} {w : String} (h : judgeSimdBarrier c wit ths finished = .confirmed w) :
     knownValues ths = none ∧ ∃ r, ths[wit]? = some r ∧ r.sgbar.contains c.line = true := by
-  unfold judgeSimdBarrier at h
-  split at h
-  · cases h
-  · cases h
-  · rename_i _ _ r hv hr
-    split at h
-    · exact ⟨hv, r, hr, by assumption⟩
-    · split at h
-      · cases h
-      · split at h <;> cases h
+  unfold judgeSimdBarrier at h; peel_outcome h
+  exact ⟨‹_›, _, ‹_›, ‹_›⟩
 
 theorem judgeTexRace_confirmed {P : Type} {c : Claim} {wit texIdx : Nat} {coord : Array Nat}
     {lod slice : Nat} {ths : Array (RTh P)} {notes : Array Group.Note} {syncs : Nat}
@@ -206,98 +174,49 @@ theorem judgeTexRace_confirmed {P : Type} {c : Claim} {wit texIdx : Nat} {coord 
         a.thread = wit ∧ a.line = c.line ∧ a.texIdx = texIdx ∧
         a.coord = coord ∧ a.lod = lod ∧ a.slice = slice ∧
         texConflict a b = true := by
-  unfold judgeTexRace at h
-  split at h
-  · cases h
-  · rename_i hv
-    split at h
-    · cases h
-    · rename_i hndiv
-      simp only [Bool.not_eq_true] at hndiv
-      split at h
-      · cases h
-      · rename_i hns
-        simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not,
-          Array.any_eq_true, not_exists] at hns
-        have hsync0 : syncs = 0 := hns.1
-        have hord : ∀ r ∈ ths, r.orders = 0 ∧ r.sgSync = false := by
-          intro r hr
-          obtain ⟨i, hi, rfl⟩ := Array.getElem_of_mem hr
-          have := hns.2 i hi
-          simp only [Bool.not_eq_true] at this
-          exact this
-        dsimp only at h
-        split at h
-        · rename_i ha
-          obtain ⟨i, hi, hb⟩ := List.any_eq_true.mp ha
-          obtain ⟨j, hj, hp⟩ := List.any_eq_true.mp hb
-          have hi' := List.mem_range.mp hi
-          have hj' := List.mem_range.mp hj
-          simp only [Array.getElem?_eq_getElem hi', Array.getElem?_eq_getElem hj',
-            Bool.and_eq_true, beq_iff_eq] at hp
-          obtain ⟨⟨⟨⟨⟨⟨⟨ht, hl⟩, hti⟩, hco⟩, hlo⟩, hsl⟩, hcb⟩, _⟩ := hp
-          exact ⟨hv, hndiv, hsync0, hord, _, Array.getElem_mem hi', _, Array.getElem_mem hj',
-            ht, hl, hti, hco, hlo, hsl, hcb⟩
-        · split at h <;> cases h
+  unfold judgeTexRace at h; dsimp only at h; peel_outcome h
+  rename_i hv hndiv hns ha
+  simp only [Bool.not_eq_true] at hndiv
+  simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not,
+    Array.any_eq_true, not_exists] at hns
+  obtain ⟨i, hi, hb⟩ := List.any_eq_true.mp ha
+  obtain ⟨j, hj, hp⟩ := List.any_eq_true.mp hb
+  have hi' := List.mem_range.mp hi; have hj' := List.mem_range.mp hj
+  simp only [Array.getElem?_eq_getElem hi', Array.getElem?_eq_getElem hj',
+    Bool.and_eq_true, beq_iff_eq] at hp
+  obtain ⟨⟨⟨⟨⟨⟨⟨ht, hl⟩, hti⟩, hco⟩, hlo⟩, hsl⟩, hcb⟩, _⟩ := hp
+  refine ⟨hv, hndiv, hns.1, fun r hr => ?_, _, Array.getElem_mem hi', _, Array.getElem_mem hj',
+    ht, hl, hti, hco, hlo, hsl, hcb⟩
+  obtain ⟨k, hk, rfl⟩ := Array.getElem_of_mem hr
+  simpa [Bool.not_eq_true] using hns.2 k hk
 
 theorem judgeMisaligned_confirmed {P : Type} {c : Claim} {wit : Nat} {ths : Array (RTh P)}
     {finished : Bool} {w : String} (h : judgeMisaligned c wit ths finished = .confirmed w) :
     knownValues ths = none ∧ ∃ r, ths[wit]? = some r ∧ 0 < r.hits := by
-  unfold judgeMisaligned at h
-  split at h
-  · cases h
-  · cases h
-  · rename_i _ _ r hv hr
-    split at h
-    · exact ⟨hv, r, hr, by assumption⟩
-    · split at h <;> cases h
+  unfold judgeMisaligned at h; peel_outcome h
+  exact ⟨‹_›, _, ‹_›, ‹_›⟩
 
 theorem judgeTensorScope_confirmed {P : Type} {c : Claim} {wit ss ls : Nat} {ths : Array (RTh P)}
     {finished : Bool} {w : String} (h : judgeTensorScope c wit ss ls ths finished = .confirmed w) :
     knownValues ths = none ∧ ∃ r, ths[wit]? = some r ∧ r.tscope = some (c.line, ss, ls) := by
-  unfold judgeTensorScope at h
-  split at h
-  · cases h
-  · cases h
-  · rename_i _ _ r hv hr
-    split at h
-    · rename_i line gotSs gotLs hts
-      split at h
-      · rename_i heq
-        simp only [Bool.and_eq_true, beq_iff_eq] at heq
-        obtain ⟨⟨rfl, rfl⟩, rfl⟩ := heq
-        exact ⟨hv, r, hr, hts⟩
-      · split at h <;> cases h
-    · split at h <;> cases h
+  unfold judgeTensorScope at h; peel_outcome h
+  rename_i heq
+  simp only [Bool.and_eq_true, beq_iff_eq] at heq
+  obtain ⟨⟨rfl, rfl⟩, rfl⟩ := heq
+  exact ⟨‹_›, _, ‹_›, ‹_›⟩
 
 theorem judgeTensorUniform_confirmed {P : Type} {c : Claim} {wit : Nat} {ths : Array (RTh P)}
     {finished : Bool} {w : String} (h : judgeTensorUniform c wit ths finished = .confirmed w) :
     knownValues ths = none ∧ ∃ r, ths[wit]? = some r ∧ r.tuniform = some (c.line, true) := by
-  unfold judgeTensorUniform at h
-  split at h
-  · cases h
-  · cases h
-  · rename_i _ _ r hv hr
-    split at h
-    · rename_i site htu
-      split at h
-      · rename_i heq
-        simp only [beq_iff_eq] at heq
-        subst heq
-        exact ⟨hv, r, hr, htu⟩
-      · split at h <;> cases h
-    · cases h
-    · split at h <;> cases h
+  unfold judgeTensorUniform at h; peel_outcome h
+  rename_i heq
+  simp only [beq_iff_eq] at heq; subst heq
+  exact ⟨‹_›, _, ‹_›, ‹_›⟩
 
 theorem judgeDiffWith_confirmed {what values w : String} {a b : Except String (Array (Array UInt8))}
     (h : judgeDiffWith what values a b = .confirmed w) : ∃ x y, a = .ok x ∧ b = .ok y ∧ x ≠ y := by
-  unfold judgeDiffWith at h
-  split at h
-  · split at h
-    · rename_i x y hne; exact ⟨x, y, rfl, rfl, by simpa using hne⟩
-    · cases h
-  · cases h
-  · cases h
+  unfold judgeDiffWith at h; peel_outcome h
+  rename_i hne; exact ⟨_, _, rfl, rfl, by simpa [bne_iff_ne] using hne⟩
 
 theorem judgeDiff_confirmed {what w : String} {a b : Except String (Array (Array UInt8))}
     (h : judgeDiff what a b = .confirmed w) : ∃ x y, a = .ok x ∧ b = .ok y ∧ x ≠ y :=
@@ -307,55 +226,21 @@ theorem judgeRaceScoped_confirmed {t : Array Race.Item} {orders devOrders : Nat}
     {exact : Option String} {complete : Bool} {every : Unit → Option String} {w : String}
     (h : judgeRaceScoped t orders devOrders rc exact complete every = .confirmed w) :
     exact = none ∧ ∃ p, Race.judgeScoped t orders devOrders complete rc = .confirmed p := by
-  unfold judgeRaceScoped at h
-  split at h
-  · cases h
-  · split at h
-    · split at h
-      · cases h
-      · exact ⟨rfl, _, by assumption⟩
-    · split at h
-      · cases h
-      · split at h <;> cases h
-    all_goals cases h
+  unfold judgeRaceScoped at h; peel_outcome h; exact ⟨rfl, _, ‹_›⟩
 
 theorem judgeRaceScoped_refuted {t : Array Race.Item} {orders devOrders : Nat} {rc : Race.Claim}
     {exact : Option String} {complete : Bool} {every : Unit → Option String} {w : String}
     (h : judgeRaceScoped t orders devOrders rc exact complete every = .refuted w) :
     exact = none ∧ complete = true ∧ every () = none ∧
       Race.judgeScoped t orders devOrders complete rc = .none w := by
-  unfold judgeRaceScoped at h
-  split at h
-  · cases h
-  · rename_i hex
-    split at h
-    · split at h <;> cases h
-    · rename_i why hj
-      split at h
-      · cases h
-      · rename_i hc
-        split at h
-        · cases h
-        · rename_i he
-          cases h
-          exact ⟨rfl, by simpa using hc, he, hj⟩
-    all_goals cases h
+  unfold judgeRaceScoped at h; peel_outcome h
+  cases h; rename_i hnc _ _ _; exact ⟨rfl, by cases complete <;> simp_all, ‹_›, ‹_›⟩
 
 theorem judgeRace_confirmed {t : Array Race.Item} {orders : Nat} {rc : Race.Claim}
     {exact : Option String} {complete : Bool} {every : Unit → Option String} {w : String}
     (h : judgeRace t orders rc exact complete every = .confirmed w) :
     exact = none ∧ ∃ p, Race.judge t orders complete rc = .confirmed p := by
-  unfold judgeRace at h
-  split at h
-  · cases h
-  · split at h
-    · split at h
-      · cases h
-      · exact ⟨rfl, _, by assumption⟩
-    · split at h
-      · cases h
-      · split at h <;> cases h
-    all_goals cases h
+  unfold judgeRace at h; peel_outcome h; exact ⟨rfl, _, ‹_›⟩
 
 /-- **What a refutation means.** The run is exact and complete, it is evidence for every schedule
 (`every` gives none: `Group.loop_raceFree_all` applies), and the judge found no access
@@ -364,22 +249,8 @@ theorem judgeRace_refuted {t : Array Race.Item} {orders : Nat} {rc : Race.Claim}
     {exact : Option String} {complete : Bool} {every : Unit → Option String} {w : String}
     (h : judgeRace t orders rc exact complete every = .refuted w) :
     exact = none ∧ complete = true ∧ every () = none ∧ Race.judge t orders complete rc = .none w := by
-  unfold judgeRace at h
-  split at h
-  · cases h
-  · rename_i hex
-    split at h
-    · split at h <;> cases h
-    · rename_i why hj
-      split at h
-      · cases h
-      · rename_i hc
-        split at h
-        · cases h
-        · rename_i he
-          cases h
-          exact ⟨rfl, by simpa using hc, he, hj⟩
-    all_goals cases h
+  unfold judgeRace at h; peel_outcome h
+  cases h; rename_i hnc _ _ _; exact ⟨rfl, by cases complete <;> simp_all, ‹_›, ‹_›⟩
 
 theorem judgeRaceSync_confirmed {t : Array Race.Item} {u : Array SyncRace.SyncItem}
     {orders : Nat} {rc : Race.Claim} {exact : Option String}
@@ -392,25 +263,11 @@ theorem judgeRaceSync_confirmed {t : Array Race.Item} {u : Array SyncRace.SyncIt
   unfold judgeRaceSync at h
   split at h
   · rename_i ho
-    have h0 : orders = 0 := by simpa using ho
     obtain ⟨hex, p, hp⟩ := judgeRace_confirmed h
-    exact ⟨hex, .inl ⟨h0, p, hp⟩⟩
-  · rename_i ho
-    have hne : orders ≠ 0 := by simpa using ho
-    split at h
-    · cases h
-    · split at h
-      · cases h
-      · rename_i had
-        split at h
-        · cases h
-        · rename_i htr
-          split at h
-          · rename_i p hp
-            split at h
-            · exact ⟨rfl, .inr ⟨hne, by simpa using had, by simpa using htr, p, hp⟩⟩
-            · cases h
-          all_goals cases h
+    exact ⟨hex, .inl ⟨by simpa using ho, p, hp⟩⟩
+  · rename_i ho; peel_outcome h
+    rename_i had htr _ p hp _ _ _
+    exact ⟨rfl, .inr ⟨by simpa using ho, by simpa using had, by simpa using htr, p, hp⟩⟩
 
 theorem judgeRaceSync_refuted {t : Array Race.Item} {u : Array SyncRace.SyncItem}
     {orders : Nat} {rc : Race.Claim} {exact : Option String}
@@ -421,35 +278,52 @@ theorem judgeRaceSync_refuted {t : Array Race.Item} {u : Array SyncRace.SyncItem
   unfold judgeRaceSync at h
   split at h
   · rename_i ho
-    have h0 : orders = 0 := by simpa using ho
     obtain ⟨hex, hc, he, hj⟩ := judgeRace_refuted h
-    exact ⟨h0, hex, hc, he, hj⟩
-  · split at h
-    · cases h
-    · split at h
-      · cases h
-      · split at h
-        · cases h
-        · split at h
-          · split at h <;> cases h
-          all_goals cases h
+    exact ⟨by simpa using ho, hex, hc, he, hj⟩
+  · peel_outcome h
 
 /-- A confirmation: both runs are evidence, a load at the line read slack, and the tensor storage
 they leave differs. -/
 theorem judgeStale_confirmed {a b : Except String (Array (Array UInt8) × Nat × Nat)} {w : String}
     (h : judgeStale a b = .confirmed w) :
     ∃ x y seen hits s' h', a = .ok (x, seen, hits) ∧ b = .ok (y, s', h') ∧ 0 < hits ∧ x ≠ y := by
-  unfold judgeStale at h
+  unfold judgeStale at h; peel_outcome h
+  rename_i x seen hits y s' h' h0 hne
+  exact ⟨x, y, seen, hits, s', h', rfl, rfl, by simp at h0; omega, by simpa using hne⟩
+
+private theorem judgeNonResident_pre {P : Type} {c : Claim} {wit : Nat} {ths : Array (RTh P)}
+    {notes : Array Group.Note} {fin : Bool} {out : Outcome}
+    (h : judgeNonResident c wit ths notes fin = out)
+    (hns : ∀ s, out ≠ .unsupported s) :
+    choices ths notes = none ∧ (∀ r ∈ ths, r.past = #[]) ∧
+      ∃ r, ths[wit]? = some r ∧
+        ((0 < r.hits ∧ out = .confirmed s!"thread {wit} accesses a non-resident GPU address at line {c.line}") ∨
+         (r.hits = 0 ∧ fin = true ∧ out = .refuted s!"thread {wit} completed without accessing a non-resident GPU address at line {c.line}")) := by
+  unfold judgeNonResident at h
   split at h
-  · rename_i x seen hits y s' h'
+  · exact absurd h.symm (hns _)
+  · next hch =>
+    have hch' : choices ths notes = none := by
+      cases hc : choices ths notes with
+      | none => rfl
+      | some why => exact absurd hc (hch why)
     split at h
-    · split at h <;> cases h
-    · split at h
-      · rename_i h0 hne
-        exact ⟨x, y, seen, hits, s', h', rfl, rfl, by simp at h0; omega, by simpa using hne⟩
-      · cases h
-  · cases h
-  · cases h
+    · exact absurd h.symm (hns _)
+    · next hp =>
+      have hp' : ∀ r ∈ ths, r.past = #[] := fun r hr => by
+        cases hpe : r.past.isEmpty with
+        | true => exact Array.isEmpty_iff.mp hpe
+        | false =>
+          obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hr
+          exact absurd (Array.any_eq_true.mpr ⟨i, hi, by simp [hpe]⟩) hp
+      split at h
+      · exact absurd h.symm (hns _)
+      · next r hr =>
+        split at h
+        · exact ⟨hch', hp', r, hr, .inl ⟨‹_›, h.symm⟩⟩
+        · split at h
+          · exact ⟨hch', hp', r, hr, .inr ⟨by omega, ‹_›, h.symm⟩⟩
+          · exact absurd h.symm (hns _)
 
 /-- `judgeNonResident` confirms only when there are no choices or earlier faults gone past and
 the witness thread hit a non-resident GPU address at the claimed line. -/
@@ -458,31 +332,9 @@ theorem judgeNonResident_confirmed {P : Type} (c : Claim) (wit : Nat) (ths : Arr
     (h : judgeNonResident c wit ths notes fin = .confirmed w) :
     choices ths notes = none ∧ (∀ r ∈ ths, r.past = #[]) ∧
       ∃ r, ths[wit]? = some r ∧ 0 < r.hits := by
-  unfold judgeNonResident at h
-  split at h
-  · cases h
-  · next hch =>
-    have hch' : choices ths notes = none := by
-      cases hc : choices ths notes with
-      | none => rfl
-      | some why => exact absurd hc (hch why)
-    split at h
-    · cases h
-    · next hp =>
-      have hp' : ∀ r ∈ ths, r.past = #[] := by
-        intro r hr
-        cases hpe : r.past.isEmpty with
-        | true => exact Array.isEmpty_iff.mp hpe
-        | false =>
-          exfalso
-          obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hr
-          exact hp (Array.any_eq_true.mpr ⟨i, hi, by simp [hpe]⟩)
-      split at h
-      · cases h
-      · next r hr =>
-        split at h
-        · next hh => exact ⟨hch', hp', r, hr, hh⟩
-        · split at h <;> cases h
+  obtain ⟨hch, hp, r, hr, ⟨hh, _⟩ | ⟨_, _, hc⟩⟩ := judgeNonResident_pre h (fun _ hc => by cases hc)
+  · exact ⟨hch, hp, r, hr, hh⟩
+  · cases hc
 
 /-- `judgeNonResident` refutes only when there are no choices or earlier faults gone past, the
 threadgroup completed cleanly (`fin = true`), and the witness thread had zero non-resident hits. -/
@@ -491,34 +343,9 @@ theorem judgeNonResident_refuted {P : Type} (c : Claim) (wit : Nat) (ths : Array
     (h : judgeNonResident c wit ths notes fin = .refuted w) :
     choices ths notes = none ∧ (∀ r ∈ ths, r.past = #[]) ∧
       fin = true ∧ ∃ r, ths[wit]? = some r ∧ r.hits = 0 := by
-  unfold judgeNonResident at h
-  split at h
-  · cases h
-  · next hch =>
-    have hch' : choices ths notes = none := by
-      cases hc : choices ths notes with
-      | none => rfl
-      | some why => exact absurd hc (hch why)
-    split at h
-    · cases h
-    · next hp =>
-      have hp' : ∀ r ∈ ths, r.past = #[] := by
-        intro r hr
-        cases hpe : r.past.isEmpty with
-        | true => exact Array.isEmpty_iff.mp hpe
-        | false =>
-          exfalso
-          obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hr
-          exact hp (Array.any_eq_true.mpr ⟨i, hi, by simp [hpe]⟩)
-      split at h
-      · cases h
-      · next r hr =>
-        split at h
-        · cases h
-        · next hh =>
-          split at h
-          · next hfin => exact ⟨hch', hp', hfin, r, hr, by omega⟩
-          · cases h
+  obtain ⟨hch, hp, r, hr, ⟨_, hc⟩ | ⟨h0, hfin, _⟩⟩ := judgeNonResident_pre h (fun _ hc => by cases hc)
+  · cases hc
+  · exact ⟨hch, hp, hfin, r, hr, h0⟩
 
 /-- `proveCycleLoop` confirms only when it observes a block entry whose `(pc, regs)` matches the
 active Brent snapshot under `replayValEq` and whose private loads are disjoint from its private
@@ -534,59 +361,18 @@ theorem proveCycleLoop_confirmed {P M : Type} (ops : Ops P) (q : Eval.Prog) (byt
         (∀ a ∈ loaded.toList, stored.contains a = false)
   | 0, _, _, h => by rw [proveCycleLoop] at h; cases h
   | fuel + 1, st, w, h => by
-    rw [proveCycleLoop] at h
-    dsimp only at h
-    split at h
-    · cases h
-    · next loaded stored _ =>
-      split at h
-      · next t' pm' u _ =>
-        split at h
-        · cases h
-        · split at h
-          · cases h
-          · split at h
-            · split at h
-              · exact proveCycleLoop_confirmed ops q bytes cd ga al vol wkeys mem0 line wit maxEntries fuel _ w h
-              · split at h
-                · next hmatch =>
-                  split at h
-                  · cases h
-                  · next hdisj =>
-                    simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range] at hmatch
-                    have hdisj' : ∀ a ∈ loaded.toList, stored.contains a = false := by
-                      intro a ha
-                      cases hc : stored.contains a with
-                      | false => rfl
-                      | true => exfalso; exact hdisj (List.any_eq_true.mpr ⟨a, ha, hc⟩)
-                    exact ⟨t', st.snapPc, st.snap, loaded, stored, hmatch.1.1, hmatch.1.2, hmatch.2, hdisj'⟩
-                · split at h
-                  · cases h
-                  · exact proveCycleLoop_confirmed ops q bytes cd ga al vol wkeys mem0 line wit maxEntries fuel _ w h
-            · exact proveCycleLoop_confirmed ops q bytes cd ga al vol wkeys mem0 line wit maxEntries fuel _ w h
-      · next ev t' pm' u _ =>
-        split at h
-        · cases h
-        · split at h
-          · split at h
-            · cases h
-            · split at h
-              · cases h
-              · split at h
-                · cases h
-                · split at h
-                  · cases h
-                  · split at h
-                    · cases h
-                    · split at h
-                      · cases h
-                      · exact proveCycleLoop_confirmed ops q bytes cd ga al vol wkeys mem0 line wit maxEntries fuel _ w h
-          · split at h
-            · cases h
-            · split at h
-              · cases h
-              · exact proveCycleLoop_confirmed ops q bytes cd ga al vol wkeys mem0 line wit maxEntries fuel _ w h
-          · cases h
+    rw [proveCycleLoop] at h; dsimp only at h
+    repeat' (first
+      | contradiction
+      | exact proveCycleLoop_confirmed ops q bytes cd ga al vol wkeys mem0 line wit maxEntries fuel _ w h
+      | (split at h))
+    all_goals (
+      rename_i loaded stored _ _ t' _ _ _ _ _ _ _ hmatch hdisj _
+      simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range] at hmatch
+      refine ⟨t', st.snapPc, st.snap, loaded, stored, hmatch.1.1, hmatch.1.2, hmatch.2, fun a ha => ?_⟩
+      cases hc : stored.contains a with
+      | false => rfl
+      | true => exact absurd (List.any_eq_true.mpr ⟨a, ha, hc⟩) hdisj)
 
 /-- `proveCycleReplay` confirms only when the witness thread starts at the kernel's top frame
 (`t0.stack = []`) and repeats a `(pc, regs)` state under `replayValEq` without reading any
@@ -601,14 +387,13 @@ theorem proveCycleReplay_confirmed {P M : Type} (ops : Ops P) (q : Eval.Prog)
         t.pc = snapPc ∧ t.regs.size = snap.size ∧
         (∀ i < snap.size, replayValEq t.regs[i]! snap[i]! = true) ∧
         (∀ a ∈ loaded.toList, stored.contains a = false) := by
-  unfold proveCycleReplay at h
-  split at h
+  unfold proveCycleReplay at h; split at h
   · cases h
-  · next hst =>
+  · rename_i hne
     have hstack : t0.stack = [] := by
       cases hs : t0.stack with
       | nil => rfl
-      | cons _ _ => simp [hs] at hst
+      | cons _ _ => simp [hs] at hne
     exact ⟨hstack, proveCycleLoop_confirmed ops q bytes cd ga al (replayVolatileLines f) wkeys mem0 line wit _ _ _ w h⟩
 
 /-! ## What a confirmation means -/
@@ -622,9 +407,7 @@ theorem judge_confirmed {P : Type} (names : Array (Nat × String)) (priv : Nat �
     (h : judge names priv c wit ths notes stop = .confirmed w) :
     choices ths notes = none ∧ ∃ tg f, stop = some (.fault tg (some wit) c.line f) ∧
       same names priv c.expect f = true := by
-  unfold judge at h
-  dsimp only at h
-  repeat' (first | contradiction | (split at h))
+  unfold judge at h; dsimp only at h; peel_outcome h
   all_goals (simp_all <;> exact ⟨_, _, ⟨rfl, rfl⟩, by assumption⟩)
 
 end AIRLean.Check.Replay

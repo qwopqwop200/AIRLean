@@ -53,13 +53,6 @@ theorem soloN_add (c : σ × (α → V)) (k1 : Nat) :
 theorem Steps.refl (c : σ × (α → V)) (W R : α → Prop) : Steps step c 0 c W R :=
   ⟨rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩
 
-theorem Steps.mono {c c' : σ × (α → V)} {k : Nat} {W R W' R' : α → Prop}
-    (h : Steps step c k c' W R) (hW : ∀ a, W a → W' a) (hR : ∀ a, R a → R' a) :
-    Steps step c k c' W' R' :=
-  ⟨h.1, fun j hj s m hs =>
-    let ⟨h1, h2⟩ := h.2 j hj s m hs
-    ⟨fun a v n e => hW a (h1 a v n e), fun a kk e => hR a (h2 a kk e)⟩⟩
-
 theorem Steps.trans {c1 c2 c3 : σ × (α → V)} {k1 k2 : Nat} {W1 R1 W2 R2 : α → Prop}
     (h1 : Steps step c1 k1 c2 W1 R1) (h2 : Steps step c2 k2 c3 W2 R2) :
     Steps step c1 (k1 + k2) c3 (fun a => W1 a ∨ W2 a) (fun a => R1 a ∨ R2 a) := by
@@ -198,16 +191,6 @@ theorem writeN_off (m : Loc → UInt8) (l : Loc) (bs : ByteArray) {a : Loc}
       rw [writeN_succ, upd_other _ _ (ha j (by omega)), ih (by omega)]
   exact this _ (Nat.le_refl _)
 
-theorem halt_barrier (site prio flags : Nat) (s : σ) (i : Nat) (acc : Array UInt8) :
-    proj (kstep nx) ⟨.barrier site prio flags s, i, acc⟩ = .halt := rfl
-
-theorem halt_coll (site prio : Nat) (c : Coll) (args : Array AIRLean.Sem.Val) (s : σ)
-    (k : σ → Out → σ) (i : Nat) (acc : Array UInt8) :
-    proj (kstep nx) ⟨.coll site prio c args s k, i, acc⟩ = .halt := rfl
-
-theorem halt_done (s : σ) (i : Nat) (acc : Array UInt8) :
-    proj (kstep nx) ⟨.done s, i, acc⟩ = .halt := rfl
-
 end Model
 
 /-! ## `GroupEval.next`, one evaluator step at a time -/
@@ -271,122 +254,159 @@ theorem runEvent_stop {σ α : Type} {ops : Ops σ} {p : Prog} {hook : Hook α} 
 section
 variable {P M : Type} [Inhabited P] (ops : Ops P) (p : Prog) (cd : Codec) (cap : Nat)
 
-/-- An evaluator step that continues: the thread's request is the request after it. -/
-theorem next_step {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
-    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
-    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () = .next t' pm' ()) :
-    GroupEval.next (M := M) ops p cd cap th =
-      GroupEval.next (M := M) ops p cd cap { th with t := t', pm := pm' } := by
-  have hs := steps_of_next h
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h hs ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next, GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t'.steps) + 1 by omega, runEvent_next h]
-  rfl
+private abbrev NoOtherCall (name : String) : Prop :=
+  name.startsWith "llvm.lifetime" = false ∧
+  name.startsWith "air.simdgroup_matrix_8x8_load" = false ∧
+  name.startsWith "air.simdgroup_matrix_8x8_store" = false ∧
+  name.startsWith "air.frexp" = false ∧ name.startsWith "___metal_frexp_" = false ∧
+  name.startsWith "air.sincos." = false ∧ name.startsWith "air.fast_sincos." = false ∧
+  name.startsWith "air.precise_sincos." = false
 
-/-- An evaluator stop at a shared load is the scheduler's load of its bytes; its continuation
-answers the thread with the decoded value (and runs `next` again). -/
-theorem next_load {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
-    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P} {ty : Ty}
-    {as al : Nat} {off : Int} {algn : Option Nat} {line : Nat}
-    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
-      .stop (.load ty (.ptr as ⟨al, off⟩) algn line) t' pm' ())
-    (has : 0 < as) (has3 : as ≤ 3) (hoff : 0 ≤ off) :
-    GroupEval.next (M := M) ops p cd cap th =
-      .load ⟨as, al, off.toNat⟩ (cd.size ty) line { th with t := t', pm := pm' }
-        (fun th bs => GroupEval.answer cd th ty line bs) := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next, GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+private theorem go_stop_eq {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {e : ThreadEvent} {t' : Thread} {pm' : P}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () = .stop e t' pm' ())
+    (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      match request (M := M) ops cd { th with t := t', pm := pm' } e with
+      | .inl y => y
+      | .inr th' => GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } k th' := by
+  rcases th with ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩
+  simp only at hst hsp hsc hcap h ⊢; subst hst hsp hsc
+  simp only [GroupEval.next.go, Bool.false_eq_true, ↓reduceIte]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]; rfl
+
+private theorem next_stop_inl {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {e : ThreadEvent} {t' : Thread} {pm' : P}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () = .stop e t' pm' ())
+    {y : Yield (Th P) M}
+    (hreq : request (M := M) ops cd { th with t := t', pm := pm' } e = .inl y) :
+    GroupEval.next (M := M) ops p cd cap th = y := by
+  rw [GroupEval.next, go_stop_eq ops p cd cap hst hsp hsc hcap h cap, hreq]
+
+private theorem go_eq_next_inl {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {e : ThreadEvent} {t' : Thread} {pm' : P}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () = .stop e t' pm' ())
+    {y : Yield (Th P) M}
+    (hreq : request (M := M) ops cd { th with t := t', pm := pm' } e = .inl y) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next (M := M) ops p cd cap th := by
+  rw [GroupEval.next, go_stop_eq ops p cd cap hst hsp hsc hcap h k,
+    go_stop_eq ops p cd cap hst hsp hsc hcap h cap, hreq]
+
+private theorem go_stop_inr {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {e : ThreadEvent} {t' : Thread} {pm' : P}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () = .stop e t' pm' ())
+    {th' : Th P}
+    (hreq : request (M := M) ops cd { th with t := t', pm := pm' } e = .inr th') (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } k th' := by
+  rw [go_stop_eq ops p cd cap hst hsp hsc hcap h k, hreq]
+
+private theorem sharedPtr_pos {as al : Nat} {off : Int}
+    (hcd_g : ∀ a, cd.generic a = false) (hcd_s : ∀ a, cd.allocSpace a = none)
+    (has : 0 < as) (has3 : as ≤ 3) : sharedPtr cd (.ptr as ⟨al, off⟩) = true := by
+  simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp has, show as ≠ 4 by omega]
+
+private theorem sharedPtr_zero {al : Nat} {off : Int}
+    (hcd_g : ∀ a, cd.generic a = false) (hcd_s : ∀ a, cd.allocSpace a = none) :
+    sharedPtr cd (.ptr 0 ⟨al, off⟩) = false := by
+  simp [sharedPtr, hcd_g, hcd_s]
+
+private theorem req_load {th : Th P} {ty : Ty} {as al : Nat} {off : Int} {algn : Option Nat}
+    {line : Nat} (has : 0 < as) (has3 : as ≤ 3) (hoff : 0 ≤ off) :
+    request (M := M) ops cd th (.load ty (.ptr as ⟨al, off⟩) algn line) =
+      .inl (.load ⟨as, al, off.toNat⟩ (cd.size ty) line th (fun th bs => GroupEval.answer cd th ty line bs)) := by
   simp [request, locAt, locOf, hoff, Int.not_lt.mpr hoff, Nat.pos_iff_ne_zero.mp has,
     Nat.not_lt.mpr has3, bind, Except.bind, pure, Except.pure]
 
-/-- An evaluator stop at a shared store of a value whose bytes the codec gives (no byte
-states) is the scheduler's store of those bytes; then the thread resumes and runs `next`. -/
-theorem next_store {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
-    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P} {ty : Ty}
-    {v : Val} {as al : Nat} {off : Int} {algn : Option Nat} {line : Nat} {bs : ByteArray}
-    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
-      .stop (.store ty v (.ptr as ⟨al, off⟩) algn line) t' pm' ())
-    (has : 0 < as) (has3 : as ≤ 3) (hoff : 0 ≤ off) (henc : cd.enc ty v = .ok bs)
-    (hsz : bs.size ≤ cd.size ty) :
-    GroupEval.next (M := M) ops p cd cap th =
-      .store ⟨as, al, off.toNat⟩ bs line (resumed { th with t := t', pm := pm' } none) := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next, GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+private theorem req_store {th : Th P} {ty : Ty} {v : Val} {as al : Nat} {off : Int}
+    {algn : Option Nat} {line : Nat} {bs : ByteArray} (has : 0 < as) (has3 : as ≤ 3)
+    (hoff : 0 ≤ off) (henc : cd.enc ty v = .ok bs) (hsz : bs.size ≤ cd.size ty) :
+    request (M := M) ops cd th (.store ty v (.ptr as ⟨al, off⟩) algn line) =
+      .inl (.store ⟨as, al, off.toNat⟩ bs line (resumed th none)) := by
   simp [request, locAt, locOf, hoff, Int.not_lt.mpr hoff, Nat.pos_iff_ne_zero.mp has,
     Nat.not_lt.mpr has3, bind, Except.bind, pure, Except.pure, henc, storeOf, storesOf,
     Nat.not_lt.mpr hsz, storesY]
 
-/-- An evaluator stop at a threadgroup barrier is the scheduler's barrier; then the thread
-resumes and runs `next`. -/
-theorem next_barrier {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
-    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
-    {args : Array Val} {prio line : Nat}
-    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
-      .stop (.barrier false args prio line) t' pm' ()) :
-    GroupEval.next (M := M) ops p cd cap th =
-      .barrier line prio ((natArg args[0]?).getD 3) (resumed { th with t := t', pm := pm' } none) := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next, GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  rfl
+private theorem req_memset {th : Th P} {name : String} {rty : Ty} {vs : Array Val}
+    {line as al n w : Nat} {off : Int} {c : UInt64} (hms : name.startsWith "llvm.memset" = true)
+    (hno : NoOtherCall name) (h0 : vs[0]? = some (.ptr as ⟨al, off⟩)) (h1 : vs[1]? = some (.int 8 c))
+    (h2 : vs[2]? = some (.int w (UInt64.ofNat n))) (hn0 : 0 < n) (hn64 : n < 2 ^ 64)
+    (has : 0 < as) (has3 : as ≤ 3) (hoff : 0 ≤ off) :
+    request (M := M) ops cd th (.call name rty vs line) =
+      .inl (.store ⟨as, al, off.toNat⟩ ⟨Array.replicate n c.toUInt8⟩ line (resumed th none)) := by
+  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
+  simp [request, callY, hms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
+    hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, hnt,
+    Nat.ne_of_gt hn0, locOf, hoff, Nat.pos_iff_ne_zero.mp has, Nat.not_lt.mpr has3,
+    bind, Except.bind, pure, Except.pure]
 
-/-- An evaluator stop at a SIMD-group barrier is the scheduler's `.sync` collective. -/
-theorem next_coll_barrier {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
-    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
-    {args : Array Val} {prio line : Nat}
-    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
-      .stop (.barrier true args prio line) t' pm' ()) :
-    GroupEval.next (M := M) ops p cd cap th =
-      .coll line prio { kind := .sync } #[] { th with t := t', pm := pm' }
-        (fun th _ => resumed th none) := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next, GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  rfl
+private theorem req_memcpy_ss {th : Th P} {name : String} {rty : Ty} {vs : Array Val}
+    {line asD alD asS alS n w : Nat} {offD offS : Int}
+    (hmc : name.startsWith "llvm.memcpy" = true ∨ name.startsWith "llvm.memmove" = true)
+    (hnms : name.startsWith "llvm.memset" = false) (hno : NoOtherCall name)
+    (hcd_g : ∀ a, cd.generic a = false) (hcd_s : ∀ a, cd.allocSpace a = none)
+    (h0 : vs[0]? = some (.ptr asD ⟨alD, offD⟩)) (h1 : vs[1]? = some (.ptr asS ⟨alS, offS⟩))
+    (h2 : vs[2]? = some (.int w (UInt64.ofNat n))) (hn0 : 0 < n) (hn64 : n < 2 ^ 64)
+    (hasD : 0 < asD) (hasD3 : asD ≤ 3) (hoffD : 0 ≤ offD)
+    (hasS : 0 < asS) (hasS3 : asS ≤ 3) (hoffS : 0 ≤ offS) :
+    request (M := M) ops cd th (.call name rty vs line) =
+      .inl (.load ⟨asS, alS, offS.toNat⟩ n line th
+        (fun th bs => { th with stage := .stores (storesOf ⟨asD, alD, offD.toNat⟩ n bs) line })) := by
+  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
+  have hshD := sharedPtr_pos cd hcd_g hcd_s hasD hasD3 (al := alD) (off := offD)
+  have hshS := sharedPtr_pos cd hcd_g hcd_s hasS hasS3 (al := alS) (off := offS)
+  rcases hmc with hm | hm <;>
+    simp [request, callY, hm, hnms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
+      hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, hnt,
+      Nat.ne_of_gt hn0, hshD, hshS, locOf, hoffD, hoffS, hcd_g,
+      Nat.pos_iff_ne_zero.mp hasD, Nat.not_lt.mpr hasD3,
+      Nat.pos_iff_ne_zero.mp hasS, Nat.not_lt.mpr hasS3, bind, Except.bind, pure, Except.pure]
 
-/-- An evaluator stop at a SIMD collective is the scheduler's `.coll` request. -/
-theorem next_coll_simd {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
-    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
-    {op : String} {ty : Ty} {args : Array Val} {consts : Array Bool} {prio line : Nat}
-    {c : Coll}
-    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
-      .stop (.simd op ty args consts prio line) t' pm' ())
-    (hc : collOf op ty consts cd.ftz = .ok c) :
-    GroupEval.next (M := M) ops p cd cap th =
-      .coll line prio c args { th with t := t', pm := pm' }
-        (fun th o => withOut (resumed th (if ty == .void then none else some o.val)) line o) := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next, GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  simp [request, hc, bind, Except.bind, pure, Except.pure]
+private theorem req_memcpy_ps {th : Th P} {name : String} {rty : Ty} {vs : Array Val}
+    {line asD alD alS n w : Nat} {offD offS : Int} {v : Val} {bs : ByteArray}
+    (hmc : name.startsWith "llvm.memcpy" = true ∨ name.startsWith "llvm.memmove" = true)
+    (hnms : name.startsWith "llvm.memset" = false) (hno : NoOtherCall name)
+    (hcd_g : ∀ a, cd.generic a = false) (hcd_s : ∀ a, cd.allocSpace a = none)
+    (h0 : vs[0]? = some (.ptr asD ⟨alD, offD⟩)) (h1 : vs[1]? = some (.ptr 0 ⟨alS, offS⟩))
+    (h2 : vs[2]? = some (.int w (UInt64.ofNat n))) (hn0 : 0 < n) (hn64 : n < 2 ^ 64)
+    (hasD : 0 < asD) (hasD3 : asD ≤ 3) (hoffD : 0 ≤ offD)
+    (hld : ops.load th.pm (bytesTy n) (.ptr 0 ⟨alS, offS⟩) none = .ok v)
+    (henc : cd.enc (bytesTy n) v = .ok bs) (hbs : bs.size = n) :
+    request (M := M) ops cd th (.call name rty vs line) =
+      .inl (.store ⟨asD, alD, offD.toNat⟩ bs line (resumed th none)) := by
+  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
+  have hshD := sharedPtr_pos cd hcd_g hcd_s hasD hasD3 (al := alD) (off := offD)
+  have hshS := sharedPtr_zero cd hcd_g hcd_s (al := alS) (off := offS)
+  rcases hmc with hm | hm <;>
+    simp [request, callY, hm, hnms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
+      hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, hnt,
+      Nat.ne_of_gt hn0, hshD, hshS, hld, henc, locOf, hoffD, hcd_g,
+      Nat.pos_iff_ne_zero.mp hasD, Nat.not_lt.mpr hasD3, storesOf, hbs, storesY,
+      bind, Except.bind, pure, Except.pure]
 
-/-- An evaluator stop at its return is the scheduler's `done`. -/
-theorem next_done {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
-    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
-    {rv : Option Val}
-    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
-      .stop (.done rv) t' pm' ()) :
-    GroupEval.next (M := M) ops p cd cap th = .done { th with t := t', pm := pm' } := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next, GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  rfl
+private theorem req_memcpy_sp {th : Th P} {name : String} {rty : Ty} {vs : Array Val}
+    {line alD asS alS n w : Nat} {offD offS : Int}
+    (hmc : name.startsWith "llvm.memcpy" = true ∨ name.startsWith "llvm.memmove" = true)
+    (hnms : name.startsWith "llvm.memset" = false) (hno : NoOtherCall name)
+    (hcd_g : ∀ a, cd.generic a = false) (hcd_s : ∀ a, cd.allocSpace a = none)
+    (h0 : vs[0]? = some (.ptr 0 ⟨alD, offD⟩)) (h1 : vs[1]? = some (.ptr asS ⟨alS, offS⟩))
+    (h2 : vs[2]? = some (.int w (UInt64.ofNat n))) (hn0 : 0 < n) (hn64 : n < 2 ^ 64)
+    (hasS : 0 < asS) (hasS3 : asS ≤ 3) (hoffS : 0 ≤ offS) :
+    request (M := M) ops cd th (.call name rty vs line) =
+      .inl (.load ⟨asS, alS, offS.toNat⟩ n line th
+        (fun th bs =>
+          match cd.dec (bytesTy n) bs >>= fun v => ops.store th.pm (bytesTy n) v (.ptr 0 ⟨alD, offD⟩) none with
+          | .ok pm => resumed { th with pm } none
+          | .error f => failed th f line)) := by
+  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
+  have hshD := sharedPtr_zero cd hcd_g hcd_s (al := alD) (off := offD)
+  have hshS := sharedPtr_pos cd hcd_g hcd_s hasS hasS3 (al := alS) (off := offS)
+  rcases hmc with hm | hm <;>
+    (simp [request, callY, hm, hnms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
+      hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, hnt,
+      Nat.ne_of_gt hn0, hshD, hshS, locOf, hoffS,
+      Nat.pos_iff_ne_zero.mp hasS, Nat.not_lt.mpr hasS3, bind, Except.bind, pure, Except.pure]; rfl)
 
 /-- Fuel-parametric versions of `next_*`, plus `go_lifetime` for `llvm.lifetime.*` on shared
 pointers (which `GroupEval.callY` answers inline in one `go` iteration). -/
@@ -398,12 +418,88 @@ theorem go_step {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
       GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1)
         { th with t := t', pm := pm' } := by
   have hs := steps_of_next h
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h hs ⊢
-  subst hst hsp hsc
+  rcases th with ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩
+  simp only at hst hsp hsc hcap h hs ⊢; subst hst hsp hsc
   simp only [GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t'.steps) + 1 by omega, runEvent_next h]
-  rfl
+  rw [show cap - t.steps = (cap - t'.steps) + 1 by omega, runEvent_next h]; rfl
+
+/-- An evaluator step that continues: the thread's request is the request after it. -/
+theorem next_step {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () = .next t' pm' ()) :
+    GroupEval.next (M := M) ops p cd cap th =
+      GroupEval.next (M := M) ops p cd cap { th with t := t', pm := pm' } :=
+  go_step ops p cd cap hst hsp hsc hcap h cap
+
+/-- An evaluator stop at a shared load is the scheduler's load of its bytes; its continuation
+answers the thread with the decoded value (and runs `next` again). -/
+theorem next_load {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P} {ty : Ty}
+    {as al : Nat} {off : Int} {algn : Option Nat} {line : Nat}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.load ty (.ptr as ⟨al, off⟩) algn line) t' pm' ())
+    (has : 0 < as) (has3 : as ≤ 3) (hoff : 0 ≤ off) :
+    GroupEval.next (M := M) ops p cd cap th =
+      .load ⟨as, al, off.toNat⟩ (cd.size ty) line { th with t := t', pm := pm' }
+        (fun th bs => GroupEval.answer cd th ty line bs) :=
+  next_stop_inl ops p cd cap hst hsp hsc hcap h (req_load ops cd has has3 hoff)
+
+/-- An evaluator stop at a shared store of a value whose bytes the codec gives (no byte
+states) is the scheduler's store of those bytes; then the thread resumes and runs `next`. -/
+theorem next_store {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P} {ty : Ty}
+    {v : Val} {as al : Nat} {off : Int} {algn : Option Nat} {line : Nat} {bs : ByteArray}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.store ty v (.ptr as ⟨al, off⟩) algn line) t' pm' ())
+    (has : 0 < as) (has3 : as ≤ 3) (hoff : 0 ≤ off) (henc : cd.enc ty v = .ok bs)
+    (hsz : bs.size ≤ cd.size ty) :
+    GroupEval.next (M := M) ops p cd cap th =
+      .store ⟨as, al, off.toNat⟩ bs line (resumed { th with t := t', pm := pm' } none) :=
+  next_stop_inl ops p cd cap hst hsp hsc hcap h (req_store ops cd has has3 hoff henc hsz)
+
+/-- An evaluator stop at a threadgroup barrier is the scheduler's barrier; then the thread
+resumes and runs `next`. -/
+theorem next_barrier {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {args : Array Val} {prio line : Nat}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.barrier false args prio line) t' pm' ()) :
+    GroupEval.next (M := M) ops p cd cap th =
+      .barrier line prio ((natArg args[0]?).getD 3) (resumed { th with t := t', pm := pm' } none) :=
+  next_stop_inl ops p cd cap hst hsp hsc hcap h rfl
+
+/-- An evaluator stop at a SIMD-group barrier is the scheduler's `.sync` collective. -/
+theorem next_coll_barrier {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {args : Array Val} {prio line : Nat}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.barrier true args prio line) t' pm' ()) :
+    GroupEval.next (M := M) ops p cd cap th =
+      .coll line prio { kind := .sync } #[] { th with t := t', pm := pm' }
+        (fun th _ => resumed th none) :=
+  next_stop_inl ops p cd cap hst hsp hsc hcap h rfl
+
+/-- An evaluator stop at a SIMD collective is the scheduler's `.coll` request. -/
+theorem next_coll_simd {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {op : String} {ty : Ty} {args : Array Val} {consts : Array Bool} {prio line : Nat}
+    {c : Coll}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.simd op ty args consts prio line) t' pm' ())
+    (hc : collOf op ty consts cd.ftz = .ok c) :
+    GroupEval.next (M := M) ops p cd cap th =
+      .coll line prio c args { th with t := t', pm := pm' }
+        (fun th o => withOut (resumed th (if ty == .void then none else some o.val)) line o) :=
+  next_stop_inl ops p cd cap hst hsp hsc hcap h (by simp [request, hc, bind, Except.bind, pure, Except.pure])
+
+/-- An evaluator stop at its return is the scheduler's `done`. -/
+theorem next_done {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {rv : Option Val}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.done rv) t' pm' ()) :
+    GroupEval.next (M := M) ops p cd cap th = .done { th with t := t', pm := pm' } :=
+  next_stop_inl ops p cd cap hst hsp hsc hcap h rfl
 
 theorem go_lifetime {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
     (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
@@ -413,13 +509,8 @@ theorem go_lifetime {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = fal
     (hl : name.startsWith "llvm.lifetime" = true) (k : Nat) :
     GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
       GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } k
-        (resumed { th with t := t', pm := pm' } none) := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  simp [request, callY, hl, pure, Except.pure]
+        (resumed { th with t := t', pm := pm' } none) :=
+  go_stop_inr ops p cd cap hst hsp hsc hcap h (by simp [request, callY, hl, pure, Except.pure]) k
 
 /-- Zero-length `llvm.memcpy`/`memmove`/`memset` on shared pointers is answered inline in one `go` step. -/
 theorem go_mem_zero {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
@@ -438,17 +529,12 @@ theorem go_mem_zero {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = fal
     (hn0 : vs[2]? = some (.int w 0)) (k : Nat) :
     GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
       GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } k
-        (resumed { th with t := t', pm := pm' } none) := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  have hdisj : (name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove" ||
-      name.startsWith "llvm.memset") = true := by
-    rcases hmem with h1 | h1 | h1 <;> simp [h1]
-  simp [request, callY, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
-    hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, hdisj, hn0, natArg, pure, Except.pure, bind, Except.bind]
+        (resumed { th with t := t', pm := pm' } none) :=
+  go_stop_inr ops p cd cap hst hsp hsc hcap h (by
+    have hdisj : (name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove" ||
+        name.startsWith "llvm.memset") = true := by rcases hmem with h1 | h1 | h1 <;> simp [h1]
+    simp [request, callY, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
+      hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, hdisj, hn0, pure, Except.pure, bind, Except.bind]) k
 
 /-- Shared `air.simdgroup_matrix_8x8_load` transitions in one `go` step into `.mload` for its
 two element locations. -/
@@ -464,16 +550,12 @@ theorem go_matLoad {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = fals
     (has : 0 < as) (has3 : as ≤ 3) (hpo0 : 0 ≤ po + d0) (hpo1 : 0 ≤ po + d1) (k : Nat) :
     GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
       GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } k
-        { th with t := t', pm := pm', stage := .mload ety n line [⟨as, al, (po + d0).toNat⟩, ⟨as, al, (po + d1).toNat⟩] #[] } := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  simp [request, callY, hnl, hml, h0, hmat, offsetPtr, locAt, locOf,
-    hpo0, hpo1, Int.not_lt.mpr hpo0, Int.not_lt.mpr hpo1,
-    Nat.pos_iff_ne_zero.mp has, Nat.not_lt.mpr has3,
-    bind, Except.bind, pure, Except.pure, List.mapM, List.mapM.loop]
+        { th with t := t', pm := pm', stage := .mload ety n line [⟨as, al, (po + d0).toNat⟩, ⟨as, al, (po + d1).toNat⟩] #[] } :=
+  go_stop_inr ops p cd cap hst hsp hsc hcap h (by
+    simp [request, callY, hnl, hml, h0, hmat, offsetPtr, locAt, locOf,
+      hpo0, hpo1, Int.not_lt.mpr hpo0, Int.not_lt.mpr hpo1,
+      Nat.pos_iff_ne_zero.mp has, Nat.not_lt.mpr has3,
+      bind, Except.bind, pure, Except.pure, List.mapM, List.mapM.loop]) k
 
 theorem go_mload_cons {th : Th P} (hsp : th.spinning = false) {ety : Ty} {n line : Nat}
     {l : Loc} {rest : List Loc} {got : Array Val}
@@ -484,20 +566,14 @@ theorem go_mload_cons {th : Th P} (hsp : th.spinning = false) {ety : Ty} {n line
         match cd.dec ety bs with
         | .ok v => { th with stage := .mload ety n line rest (got.push v) }
         | .error f => failed th f line := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hsp hst ⊢
-  subst hsp hst
-  rfl
+  cases th; simp only at hsp hst ⊢; subst hsp hst; rfl
 
 theorem go_mload_nil {th : Th P} (hsp : th.spinning = false) {ety : Ty} {n line : Nat}
     {got : Array Val} (hst : th.stage = .mload ety n line [] got) (k : Nat) :
     GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
       GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } k
         (resumed th (some (.vec (got ++ Array.replicate (n - got.size) (.undef ety))))) := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hsp hst ⊢
-  subst hsp hst
-  rfl
+  cases th; simp only at hsp hst ⊢; subst hsp hst; rfl
 
 /-- Shared `air.simdgroup_matrix_8x8_store` yields a store of element 0, continuing into
 `.stores [(l1, bs1)] line`. -/
@@ -520,31 +596,23 @@ theorem go_matStore {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = fal
     GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
       .store ⟨as, al, (po + d0).toNat⟩ bs0 line
         { th with t := t', pm := pm', stage := .stores [(⟨as, al, (po + d1).toNat⟩, bs1)] line } := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  rw [go_stop_eq ops p cd cap hst hsp hsc hcap h k]
   have h1' : vs[1]?.getD default = .ptr as ⟨al, po⟩ := by simp [h1]
   have h0' : vs[0]?.getD default = .vec es := by simp [h0]
-  have hlo0 : locAt cd (offsetPtr (.ptr as ⟨al, po⟩) d0) (cd.size ety) true = .ok ⟨as, al, (po + d0).toNat⟩ := by
-    simp [offsetPtr, locAt, locOf, hpo0, Int.not_lt.mpr hpo0, Nat.pos_iff_ne_zero.mp has, Nat.not_lt.mpr has3, pure, Except.pure]
-  have hlo1 : locAt cd (offsetPtr (.ptr as ⟨al, po⟩) d1) (cd.size ety) true = .ok ⟨as, al, (po + d1).toNat⟩ := by
-    simp [offsetPtr, locAt, locOf, hpo1, Int.not_lt.mpr hpo1, Nat.pos_iff_ne_zero.mp has, Nat.not_lt.mpr has3, pure, Except.pure]
+  have hlo : ∀ d : Int, 0 ≤ po + d →
+      locAt cd (offsetPtr (.ptr as ⟨al, po⟩) d) (cd.size ety) true = .ok ⟨as, al, (po + d).toNat⟩ :=
+    fun d hd => by simp [offsetPtr, locAt, locOf, hd, Int.not_lt.mpr hd, Nat.pos_iff_ne_zero.mp has,
+      Nat.not_lt.mpr has3, pure, Except.pure]
   simp only [request, callY, hnl, hnml, hms, h0', hleaf, h1', hmat, bind, Except.bind, pure, Except.pure,
-    List.forIn_cons, List.forIn_nil, hlo0, hlo1, henc0, henc1, storeOf, storesOf,
+    List.forIn_cons, List.forIn_nil, hlo d0 hpo0, hlo d1 hpo1, henc0, henc1, storeOf, storesOf,
     Nat.not_lt.mpr hsz0, Nat.not_lt.mpr hsz1, storesY, List.nil_append, decide_false,
-    Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-  rfl
+    Bool.false_and, Bool.false_eq_true, ↓reduceIte]; rfl
 
 theorem go_stores_single {th : Th P} (hsp : th.spinning = false) {l : Loc} {bs : ByteArray}
     {line : Nat} (hst : th.stage = .stores [(l, bs)] line) (k : Nat) :
     GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
       .store l bs line (resumed th none) := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hsp hst ⊢
-  subst hsp hst
-  rfl
+  cases th; simp only at hsp hst ⊢; subst hsp hst; rfl
 
 /-- Shared `llvm.memset` of `n > 0` bytes yields one scheduler store of `n` copies of `c`. -/
 theorem next_memset {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
@@ -564,17 +632,8 @@ theorem next_memset {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = fal
     (hn0 : 0 < n) (hn64 : n < 2 ^ 64) (has : 0 < as) (has3 : as ≤ 3) (hoff : 0 ≤ off) :
     GroupEval.next (M := M) ops p cd cap th =
       .store ⟨as, al, off.toNat⟩ ⟨Array.replicate n c.toUInt8⟩ line
-        (resumed { th with t := t', pm := pm' } none) := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next, GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
-  simp [request, callY, hms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
-    hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, natArg, hnt,
-    Nat.ne_of_gt hn0, locOf, hoff, Nat.pos_iff_ne_zero.mp has, Nat.not_lt.mpr has3,
-    bind, Except.bind, pure, Except.pure]
+        (resumed { th with t := t', pm := pm' } none) :=
+  next_stop_inl ops p cd cap hst hsp hsc hcap h (req_memset ops cd hms hno h0 h1 h2 hn0 hn64 has has3 hoff)
 
 theorem go_memset {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
     (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
@@ -592,27 +651,14 @@ theorem go_memset {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false
     (h2 : vs[2]? = some (.int w (UInt64.ofNat n)))
     (hn0 : 0 < n) (hn64 : n < 2 ^ 64) (has : 0 < as) (has3 : as ≤ 3) (hoff : 0 ≤ off) (k : Nat) :
     GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
-      GroupEval.next (M := M) ops p cd cap th := by
-  rw [next_memset ops p cd cap hst hsp hsc hcap h hms hno h0 h1 h2 hn0 hn64 has has3 hoff]
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
-  simp [request, callY, hms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
-    hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, natArg, hnt,
-    Nat.ne_of_gt hn0, locOf, hoff, Nat.pos_iff_ne_zero.mp has, Nat.not_lt.mpr has3,
-    bind, Except.bind, pure, Except.pure]
+      GroupEval.next (M := M) ops p cd cap th :=
+  go_eq_next_inl ops p cd cap hst hsp hsc hcap h (req_memset ops cd hms hno h0 h1 h2 hn0 hn64 has has3 hoff) k
 
 /-- A `.stores [(l, bs)] line` continuation yields a single scheduler `.store`. -/
 theorem next_stores_one {th : Th P} {l : Loc} {bs : ByteArray} {line : Nat}
     (hst : th.stage = .stores [(l, bs)] line) (hsp : th.spinning = false) :
-    GroupEval.next (M := M) ops p cd cap th = .store l bs line (resumed th none) := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp ⊢
-  subst hst hsp
-  simp [GroupEval.next, GroupEval.next.go, storesY]
+    GroupEval.next (M := M) ops p cd cap th = .store l bs line (resumed th none) :=
+  go_stores_single ops p cd cap hsp hst cap
 
 /-- Shared-to-shared `llvm.memcpy`/`memmove` yields `.load` followed by `.stores`. -/
 theorem next_memcpy_ss {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
@@ -636,24 +682,9 @@ theorem next_memcpy_ss {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = 
     (hasS : 0 < asS) (hasS3 : asS ≤ 3) (hoffS : 0 ≤ offS) :
     GroupEval.next (M := M) ops p cd cap th =
       .load ⟨asS, alS, offS.toNat⟩ n line { th with t := t', pm := pm' }
-        (fun th bs => { th with stage := .stores (storesOf ⟨asD, alD, offD.toNat⟩ n bs) line }) := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next, GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
-  have hshD : sharedPtr cd (.ptr asD ⟨alD, offD⟩) = true := by
-    simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp hasD, show asD ≠ 4 by omega]
-  have hshS : sharedPtr cd (.ptr asS ⟨alS, offS⟩) = true := by
-    simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp hasS, show asS ≠ 4 by omega]
-  rcases hmc with hm | hm <;>
-    simp [request, callY, hm, hnms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
-      hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, natArg, hnt,
-      Nat.ne_of_gt hn0, hshD, hshS, locOf, hoffD, hoffS, hcd_g,
-      Nat.pos_iff_ne_zero.mp hasD, Nat.not_lt.mpr hasD3,
-      Nat.pos_iff_ne_zero.mp hasS, Nat.not_lt.mpr hasS3,
-      bind, Except.bind, pure, Except.pure]
+        (fun th bs => { th with stage := .stores (storesOf ⟨asD, alD, offD.toNat⟩ n bs) line }) :=
+  next_stop_inl ops p cd cap hst hsp hsc hcap h
+    (req_memcpy_ss ops cd hmc hnms hno hcd_g hcd_s h0 h1 h2 hn0 hn64 hasD hasD3 hoffD hasS hasS3 hoffS)
 
 theorem go_memcpy_ss {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
     (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
@@ -675,26 +706,9 @@ theorem go_memcpy_ss {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = fa
     (hasD : 0 < asD) (hasD3 : asD ≤ 3) (hoffD : 0 ≤ offD)
     (hasS : 0 < asS) (hasS3 : asS ≤ 3) (hoffS : 0 ≤ offS) (k : Nat) :
     GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
-      GroupEval.next (M := M) ops p cd cap th := by
-  rw [next_memcpy_ss ops p cd cap hst hsp hsc hcap h hmc hnms hno hcd_g hcd_s h0 h1 h2 hn0 hn64
-    hasD hasD3 hoffD hasS hasS3 hoffS]
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
-  have hshD : sharedPtr cd (.ptr asD ⟨alD, offD⟩) = true := by
-    simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp hasD, show asD ≠ 4 by omega]
-  have hshS : sharedPtr cd (.ptr asS ⟨alS, offS⟩) = true := by
-    simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp hasS, show asS ≠ 4 by omega]
-  rcases hmc with hm | hm <;>
-    simp [request, callY, hm, hnms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
-      hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, natArg, hnt,
-      Nat.ne_of_gt hn0, hshD, hshS, locOf, hoffD, hoffS, hcd_g,
-      Nat.pos_iff_ne_zero.mp hasD, Nat.not_lt.mpr hasD3,
-      Nat.pos_iff_ne_zero.mp hasS, Nat.not_lt.mpr hasS3,
-      bind, Except.bind, pure, Except.pure]
+      GroupEval.next (M := M) ops p cd cap th :=
+  go_eq_next_inl ops p cd cap hst hsp hsc hcap h
+    (req_memcpy_ss ops cd hmc hnms hno hcd_g hcd_s h0 h1 h2 hn0 hn64 hasD hasD3 hoffD hasS hasS3 hoffS) k
 
 /-- Private-to-shared `llvm.memcpy`/`memmove` loads `bytesTy n` from private memory and yields `.store`. -/
 theorem next_memcpy_ps {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
@@ -719,23 +733,9 @@ theorem next_memcpy_ps {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = 
     (hld : ops.load pm' (bytesTy n) (.ptr 0 ⟨alS, offS⟩) none = .ok v)
     (henc : cd.enc (bytesTy n) v = .ok bs) (hbs : bs.size = n) :
     GroupEval.next (M := M) ops p cd cap th =
-      .store ⟨asD, alD, offD.toNat⟩ bs line (resumed { th with t := t', pm := pm' } none) := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next, GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
-  have hshD : sharedPtr cd (.ptr asD ⟨alD, offD⟩) = true := by
-    simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp hasD, show asD ≠ 4 by omega]
-  have hshS : sharedPtr cd (.ptr 0 ⟨alS, offS⟩) = false := by
-    simp [sharedPtr, hcd_g, hcd_s]
-  rcases hmc with hm | hm <;>
-    simp [request, callY, hm, hnms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
-      hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, natArg, hnt,
-      Nat.ne_of_gt hn0, hshD, hshS, hld, henc, locOf, hoffD, hcd_g,
-      Nat.pos_iff_ne_zero.mp hasD, Nat.not_lt.mpr hasD3, storesOf, hbs, storesY,
-      bind, Except.bind, pure, Except.pure]
+      .store ⟨asD, alD, offD.toNat⟩ bs line (resumed { th with t := t', pm := pm' } none) :=
+  next_stop_inl ops p cd cap hst hsp hsc hcap h
+    (req_memcpy_ps ops cd hmc hnms hno hcd_g hcd_s h0 h1 h2 hn0 hn64 hasD hasD3 hoffD hld henc hbs)
 
 theorem go_memcpy_ps {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
     (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
@@ -759,25 +759,9 @@ theorem go_memcpy_ps {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = fa
     (hld : ops.load pm' (bytesTy n) (.ptr 0 ⟨alS, offS⟩) none = .ok v)
     (henc : cd.enc (bytesTy n) v = .ok bs) (hbs : bs.size = n) (k : Nat) :
     GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
-      GroupEval.next (M := M) ops p cd cap th := by
-  rw [next_memcpy_ps ops p cd cap hst hsp hsc hcap h hmc hnms hno hcd_g hcd_s h0 h1 h2 hn0 hn64
-    hasD hasD3 hoffD hld henc hbs]
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
-  have hshD : sharedPtr cd (.ptr asD ⟨alD, offD⟩) = true := by
-    simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp hasD, show asD ≠ 4 by omega]
-  have hshS : sharedPtr cd (.ptr 0 ⟨alS, offS⟩) = false := by
-    simp [sharedPtr, hcd_g, hcd_s]
-  rcases hmc with hm | hm <;>
-    simp [request, callY, hm, hnms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
-      hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, natArg, hnt,
-      Nat.ne_of_gt hn0, hshD, hshS, hld, henc, locOf, hoffD, hcd_g,
-      Nat.pos_iff_ne_zero.mp hasD, Nat.not_lt.mpr hasD3, storesOf, hbs, storesY,
-      bind, Except.bind, pure, Except.pure]
+      GroupEval.next (M := M) ops p cd cap th :=
+  go_eq_next_inl ops p cd cap hst hsp hsc hcap h
+    (req_memcpy_ps ops cd hmc hnms hno hcd_g hcd_s h0 h1 h2 hn0 hn64 hasD hasD3 hoffD hld henc hbs) k
 
 /-- Shared-to-private `llvm.memcpy`/`memmove` yields `.load` whose continuation stores `bytesTy n` into private memory. -/
 theorem next_memcpy_sp {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
@@ -803,23 +787,9 @@ theorem next_memcpy_sp {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = 
         (fun th bs =>
           match cd.dec (bytesTy n) bs >>= fun v => ops.store th.pm (bytesTy n) v (.ptr 0 ⟨alD, offD⟩) none with
           | .ok pm => resumed { th with pm } none
-          | .error f => failed th f line) := by
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next, GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
-  have hshD : sharedPtr cd (.ptr 0 ⟨alD, offD⟩) = false := by
-    simp [sharedPtr, hcd_g, hcd_s]
-  have hshS : sharedPtr cd (.ptr asS ⟨alS, offS⟩) = true := by
-    simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp hasS, show asS ≠ 4 by omega]
-  rcases hmc with hm | hm <;>
-    (simp [request, callY, hm, hnms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
-      hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, natArg, hnt,
-      Nat.ne_of_gt hn0, hshD, hshS, locOf, hoffS,
-      Nat.pos_iff_ne_zero.mp hasS, Nat.not_lt.mpr hasS3,
-      bind, Except.bind, pure, Except.pure]; rfl)
+          | .error f => failed th f line) :=
+  next_stop_inl ops p cd cap hst hsp hsc hcap h
+    (req_memcpy_sp ops cd hmc hnms hno hcd_g hcd_s h0 h1 h2 hn0 hn64 hasS hasS3 hoffS)
 
 theorem go_memcpy_sp {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
     (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
@@ -840,25 +810,9 @@ theorem go_memcpy_sp {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = fa
     (hn0 : 0 < n) (hn64 : n < 2 ^ 64)
     (hasS : 0 < asS) (hasS3 : asS ≤ 3) (hoffS : 0 ≤ offS) (k : Nat) :
     GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
-      GroupEval.next (M := M) ops p cd cap th := by
-  rw [next_memcpy_sp ops p cd cap hst hsp hsc hcap h hmc hnms hno hcd_g hcd_s h0 h1 h2 hn0 hn64
-    hasS hasS3 hoffS]
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
-  have hshD : sharedPtr cd (.ptr 0 ⟨alD, offD⟩) = false := by
-    simp [sharedPtr, hcd_g, hcd_s]
-  have hshS : sharedPtr cd (.ptr asS ⟨alS, offS⟩) = true := by
-    simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp hasS, show asS ≠ 4 by omega]
-  rcases hmc with hm | hm <;>
-    (simp [request, callY, hm, hnms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
-      hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, natArg, hnt,
-      Nat.ne_of_gt hn0, hshD, hshS, locOf, hoffS,
-      Nat.pos_iff_ne_zero.mp hasS, Nat.not_lt.mpr hasS3,
-      bind, Except.bind, pure, Except.pure]; rfl)
+      GroupEval.next (M := M) ops p cd cap th :=
+  go_eq_next_inl ops p cd cap hst hsp hsc hcap h
+    (req_memcpy_sp ops cd hmc hnms hno hcd_g hcd_s h0 h1 h2 hn0 hn64 hasS hasS3 hoffS) k
 
 theorem go_load {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
     (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P} {ty : Ty}
@@ -867,15 +821,8 @@ theorem go_load {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
       .stop (.load ty (.ptr as ⟨al, off⟩) algn line) t' pm' ())
     (has : 0 < as) (has3 : as ≤ 3) (hoff : 0 ≤ off) (k : Nat) :
     GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
-      GroupEval.next (M := M) ops p cd cap th := by
-  rw [next_load ops p cd cap hst hsp hsc hcap h has has3 hoff]
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  simp [request, locAt, locOf, hoff, Int.not_lt.mpr hoff, Nat.pos_iff_ne_zero.mp has,
-    Nat.not_lt.mpr has3, bind, Except.bind, pure, Except.pure]
+      GroupEval.next (M := M) ops p cd cap th :=
+  go_eq_next_inl ops p cd cap hst hsp hsc hcap h (req_load ops cd has has3 hoff) k
 
 theorem go_store {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
     (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P} {ty : Ty}
@@ -885,16 +832,8 @@ theorem go_store {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
     (has : 0 < as) (has3 : as ≤ 3) (hoff : 0 ≤ off) (henc : cd.enc ty v = .ok bs)
     (hsz : bs.size ≤ cd.size ty) (k : Nat) :
     GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
-      GroupEval.next (M := M) ops p cd cap th := by
-  rw [next_store ops p cd cap hst hsp hsc hcap h has has3 hoff henc hsz]
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  simp [request, locAt, locOf, hoff, Int.not_lt.mpr hoff, Nat.pos_iff_ne_zero.mp has,
-    Nat.not_lt.mpr has3, bind, Except.bind, pure, Except.pure, henc, storeOf, storesOf,
-    Nat.not_lt.mpr hsz, storesY]
+      GroupEval.next (M := M) ops p cd cap th :=
+  go_eq_next_inl ops p cd cap hst hsp hsc hcap h (req_store ops cd has has3 hoff henc hsz) k
 
 theorem go_barrier {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
     (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
@@ -902,14 +841,8 @@ theorem go_barrier {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = fals
     (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
       .stop (.barrier false args prio line) t' pm' ()) (k : Nat) :
     GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
-      GroupEval.next (M := M) ops p cd cap th := by
-  rw [next_barrier ops p cd cap hst hsp hsc hcap h]
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  rfl
+      GroupEval.next (M := M) ops p cd cap th :=
+  go_eq_next_inl ops p cd cap hst hsp hsc hcap h rfl k
 
 theorem go_coll_barrier {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
     (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
@@ -917,14 +850,8 @@ theorem go_coll_barrier {th : Th P} (hst : th.stage = .run) (hsp : th.spinning =
     (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
       .stop (.barrier true args prio line) t' pm' ()) (k : Nat) :
     GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
-      GroupEval.next (M := M) ops p cd cap th := by
-  rw [next_coll_barrier ops p cd cap hst hsp hsc hcap h]
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  rfl
+      GroupEval.next (M := M) ops p cd cap th :=
+  go_eq_next_inl ops p cd cap hst hsp hsc hcap h rfl k
 
 theorem go_coll_simd {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
     (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
@@ -934,14 +861,9 @@ theorem go_coll_simd {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = fa
       .stop (.simd op ty args consts prio line) t' pm' ())
     (hc : collOf op ty consts cd.ftz = .ok c) (k : Nat) :
     GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
-      GroupEval.next (M := M) ops p cd cap th := by
-  rw [next_coll_simd ops p cd cap hst hsp hsc hcap h hc]
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  simp [request, hc, bind, Except.bind, pure, Except.pure]
+      GroupEval.next (M := M) ops p cd cap th :=
+  go_eq_next_inl ops p cd cap hst hsp hsc hcap h
+    (by simp [request, hc, bind, Except.bind, pure, Except.pure]; rfl) k
 
 theorem go_done {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
     (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
@@ -949,14 +871,8 @@ theorem go_done {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
     (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
       .stop (.done rv) t' pm' ()) (k : Nat) :
     GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
-      GroupEval.next (M := M) ops p cd cap th := by
-  rw [next_done ops p cd cap hst hsp hsc hcap h]
-  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
-  simp only at hst hsp hsc hcap h ⊢
-  subst hst hsp hsc
-  simp only [GroupEval.next.go]
-  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
-  rfl
+      GroupEval.next (M := M) ops p cd cap th :=
+  go_eq_next_inl ops p cd cap hst hsp hsc hcap h rfl k
 
 /-- A load's answer without uninitialised bytes that decodes resumes the thread with the
 value. -/
@@ -1056,22 +972,22 @@ theorem dec_leaf (L : Layout) (ftz : Bool) (t : Ty) (bs : ByteArray) (hs : bs.si
     simp [hl, hp, hu, hpf]
   | _ => simp [hl, hp, hu]
 
+private theorem leNat_lt_of_size_le_8 {bs : ByteArray} (hb : bs.size ≤ 8) :
+    leNat bs < 2 ^ 64 :=
+  Nat.lt_of_lt_of_le (leAt_lt bs 0 bs.size)
+    (by rw [show (2 : Nat) ^ 64 = 256 ^ 8 by decide]; exact Nat.pow_le_pow_right (by omega) hb)
+
 /-- Decoding `w`-bit integer bytes. -/
 theorem dec_int (L : Layout) (ftz : Bool) {w : Nat} (hw : w ≤ 64) {bs : ByteArray}
     (hs : bs.size = size L (.int w)) :
     (codec L ftz).dec (.int w) bs = .ok (.int w (UInt64.ofNat (leNat bs % 2 ^ w))) := by
   rw [size_int] at hs
-  rw [dec_leaf L ftz _ bs (by rw [hs]; rfl) (by rw [hs]; rfl) rfl (by intro _ _ h; cases h)
-    (by intro _ _ h; cases h) (by intro _ _ h; cases h)]
+  rw [dec_leaf L ftz _ bs (by rw [hs]; rfl) (by rw [hs]; rfl) rfl (by simp) (by simp) (by simp)]
   have hb : bs.size ≤ 8 := by omega
-  have hg := toNat_getLE bs 0 bs.size hb
-  have hlt : leNat bs < 2 ^ 64 := Nat.lt_of_lt_of_le (leAt_lt bs 0 bs.size)
-    (by rw [show (2:Nat) ^ 64 = 256 ^ 8 by decide]; exact Nat.pow_le_pow_right (by omega) hb)
   simp only [readLeaf, hw, ite_true, ← hs]
-  congr 2
-  apply UInt64.toNat_inj.mp
-  rw [toNat_and_mask _ _ hw, hg, UInt64.toNat_ofNat',
-    Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.mod_le (leNat bs) (2 ^ w)) hlt)]
+  congr 2; apply UInt64.toNat_inj.mp
+  rw [toNat_and_mask _ _ hw, toNat_getLE bs 0 bs.size hb, UInt64.toNat_ofNat',
+    Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.mod_le (leNat bs) (2 ^ w)) (leNat_lt_of_size_le_8 hb))]
   rfl
 
 /-- Decoding float bytes: the bit pattern is their little-endian number. -/
@@ -1079,15 +995,11 @@ theorem dec_flt (L : Layout) (ftz : Bool) {k : FKind} {bs : ByteArray}
     (hs : bs.size = size L (.float k)) :
     (codec L ftz).dec (.float k) bs = .ok (.flt k (UInt64.ofNat (leNat bs))) := by
   rw [size_float] at hs
-  rw [dec_leaf L ftz _ bs (by rw [hs]; rfl) (by rw [hs]; rfl) rfl (by intro _ _ h; cases h)
-    (by intro _ _ h; cases h) (by intro _ _ h; cases h)]
+  rw [dec_leaf L ftz _ bs (by rw [hs]; rfl) (by rw [hs]; rfl) rfl (by simp) (by simp) (by simp)]
   have hb : bs.size ≤ 8 := by rw [hs]; cases k <;> decide
-  have hlt : leNat bs < 2 ^ 64 := Nat.lt_of_lt_of_le (leAt_lt bs 0 bs.size)
-    (by rw [show (2:Nat) ^ 64 = 256 ^ 8 by decide]; exact Nat.pow_le_pow_right (by omega) hb)
   simp only [readLeaf, ← hs]
-  congr 2
-  apply UInt64.toNat_inj.mp
-  rw [toNat_getLE bs 0 bs.size hb, UInt64.toNat_ofNat', Nat.mod_eq_of_lt hlt]
+  congr 2; apply UInt64.toNat_inj.mp
+  rw [toNat_getLE bs 0 bs.size hb, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (leNat_lt_of_size_le_8 hb)]
   rfl
 
 /-- The encoding of a scalar whose bits `x` the leaf stores: the `n` little-endian bytes of

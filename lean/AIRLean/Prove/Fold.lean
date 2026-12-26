@@ -1,5 +1,6 @@
 import AIRLean.Prove.DagSem
 import AIRLean.Prove.AtomicCell
+import AIRLean.Prove.ProofUtil
 
 /-!
 # Indexed exact integer `Fold` reductions and `OutputFamily` tensor descriptors
@@ -44,17 +45,6 @@ inductive IntRedOp where
   | smin
   | smax
   deriving BEq, Repr, Inhabited
-
-/-- Embed an `AtomicRedOp` into `IntRedOp`. -/
-def IntRedOp.ofAtomic : AtomicRedOp → IntRedOp
-  | .add => .add
-  | .and => .and
-  | .or => .or
-  | .xor => .xor
-  | .umin => .umin
-  | .umax => .umax
-  | .smin => .smin
-  | .smax => .smax
 
 /-- Exact `BitVec w` semantics of each `IntRedOp`. -/
 def IntRedOp.eval {w : Nat} : IntRedOp → BitVec w → BitVec w → BitVec w
@@ -125,11 +115,6 @@ def splitFold (f : IntFold) (k : Nat) : IntFold × IntFold :=
   ({ f with terms := f.terms.take k },
    { f with init := f.op.identArg f.width, terms := f.terms.drop k })
 
-/-- Concatenate two `IntFold`s by appending their term lists (keeping `f1`'s `width`, `op`, and
-`init`). -/
-def concatFold (f1 f2 : IntFold) : IntFold :=
-  { f1 with terms := f1.terms ++ f2.terms }
-
 /-- Evaluate a split `IntFold` by reducing both halves independently and combining with `f.op`. -/
 def evalSplitFold (d : Dag) (f : IntFold) (k : Nat) : Dag × Arg :=
   let (f1, f2) := splitFold f k
@@ -185,9 +170,8 @@ where
     omega
 
 /-- Pure semantic fold over `BitVec w`. -/
-def foldBV {w : Nat} (op : IntRedOp) (init : BitVec w) : List (BitVec w) → BitVec w
-  | [] => init
-  | x :: xs => foldBV op (op.eval init x) xs
+def foldBV {w : Nat} (op : IntRedOp) (init : BitVec w) (xs : List (BitVec w)) : BitVec w :=
+  xs.foldl op.eval init
 
 /-- Evaluate a list of symbolic `Dag` operands under valuation `V` at width `w`. -/
 def evalFoldTerms (V : Nat → PBV) (w : Nat) (ts : List Arg) : List (BitVec w) :=
@@ -195,63 +179,52 @@ def evalFoldTerms (V : Nat → PBV) (w : Nat) (ts : List Arg) : List (BitVec w) 
 
 /-! ## Algebraic properties of `IntRedOp.eval` at arbitrary width `w` -/
 
-private theorem bitvec0_eq' (a b : BitVec 0) : a = b := by
-  apply BitVec.eq_of_toNat_eq
-  have ha := a.isLt
-  have hb := b.isLt
-  omega
+private def IntRedOp.toAtomic? : IntRedOp → Option AtomicRedOp
+  | .add => some .add | .and => some .and | .or => some .or | .xor => some .xor
+  | .umin => some .umin | .umax => some .umax | .smin => some .smin | .smax => some .smax
+  | .mul => none
 
-/-- `IntRedOp.ofAtomic` preserves evaluation semantics. -/
-theorem IntRedOp.eval_ofAtomic {w : Nat} (op : AtomicRedOp) (a b : BitVec w) :
-    (IntRedOp.ofAtomic op).eval a b = op.eval a b := by
-  cases op <;> rfl
+private theorem IntRedOp.eval_of_toAtomic? {op : IntRedOp} {a : AtomicRedOp}
+    (h : op.toAtomic? = some a) {w : Nat} (x y : BitVec w) : op.eval x y = a.eval x y := by
+  cases op <;> cases h <;> rfl
+
+private theorem IntRedOp.ident_of_toAtomic? {op : IntRedOp} {a : AtomicRedOp}
+    (h : op.toAtomic? = some a) (w : Nat) : op.ident w = a.ident w := by
+  cases op <;> cases h <;> rfl
+
+private theorem IntRedOp.dagApply_of_toAtomic? {op : IntRedOp} {a : AtomicRedOp}
+    (h : op.toAtomic? = some a) (d : Dag) (w : Nat) (x y : Arg) :
+    op.dagApply d w x y = a.dagApply d w x y := by
+  cases op <;> cases h <;> rfl
+
+private theorem IntRedOp.eq_mul_of_toAtomic?_none {op : IntRedOp} (h : op.toAtomic? = none) :
+    op = .mul := by
+  cases op <;> first | rfl | cases h
 
 /-- All 9 `IntRedOp` operations are commutative at every bit width `w` (including `mul`). -/
 theorem IntRedOp.eval_comm {w : Nat} (op : IntRedOp) (a b : BitVec w) :
     op.eval a b = op.eval b a := by
-  cases op with
-  | add => exact AtomicRedOp.eval_comm .add a b
-  | mul => exact BitVec.mul_comm a b
-  | and => exact AtomicRedOp.eval_comm .and a b
-  | or => exact AtomicRedOp.eval_comm .or a b
-  | xor => exact AtomicRedOp.eval_comm .xor a b
-  | umin => exact AtomicRedOp.eval_comm .umin a b
-  | umax => exact AtomicRedOp.eval_comm .umax a b
-  | smin => exact AtomicRedOp.eval_comm .smin a b
-  | smax => exact AtomicRedOp.eval_comm .smax a b
+  cases h : op.toAtomic? with
+  | some atOp => rw [eval_of_toAtomic? h, eval_of_toAtomic? h]; exact atOp.eval_comm a b
+  | none => rw [eq_mul_of_toAtomic?_none h]; exact BitVec.mul_comm a b
 
 /-- All 9 `IntRedOp` operations are associative at every bit width `w` (including `mul`). -/
 theorem IntRedOp.eval_assoc {w : Nat} (op : IntRedOp) (a b c : BitVec w) :
     op.eval (op.eval a b) c = op.eval a (op.eval b c) := by
-  cases op with
-  | add => exact AtomicRedOp.eval_assoc .add a b c
-  | mul => exact BitVec.mul_assoc a b c
-  | and => exact AtomicRedOp.eval_assoc .and a b c
-  | or => exact AtomicRedOp.eval_assoc .or a b c
-  | xor => exact AtomicRedOp.eval_assoc .xor a b c
-  | umin => exact AtomicRedOp.eval_assoc .umin a b c
-  | umax => exact AtomicRedOp.eval_assoc .umax a b c
-  | smin => exact AtomicRedOp.eval_assoc .smin a b c
-  | smax => exact AtomicRedOp.eval_assoc .smax a b c
+  cases h : op.toAtomic? with
+  | some atOp => simp only [eval_of_toAtomic? h]; exact atOp.eval_assoc a b c
+  | none => rw [eq_mul_of_toAtomic?_none h]; exact BitVec.mul_assoc a b c
 
 /-- `IntRedOp.ident w op` is a left identity for `op.eval` at every bit width `w` (including `0`). -/
 theorem IntRedOp.eval_ident_left {w : Nat} (op : IntRedOp) (a : BitVec w) :
     op.eval (IntRedOp.ident w op) a = a := by
-  cases op with
-  | add => exact AtomicRedOp.eval_ident_left .add a
-  | mul =>
+  cases h : op.toAtomic? with
+  | some atOp => rw [ident_of_toAtomic? h, eval_of_toAtomic? h]; exact atOp.eval_ident_left a
+  | none =>
+    rw [eq_mul_of_toAtomic?_none h]
     cases w with
-    | zero => exact bitvec0_eq' _ _
-    | succ n =>
-      simp only [IntRedOp.eval, IntRedOp.ident]
-      exact BitVec.one_mul a
-  | and => exact AtomicRedOp.eval_ident_left .and a
-  | or => exact AtomicRedOp.eval_ident_left .or a
-  | xor => exact AtomicRedOp.eval_ident_left .xor a
-  | umin => exact AtomicRedOp.eval_ident_left .umin a
-  | umax => exact AtomicRedOp.eval_ident_left .umax a
-  | smin => exact AtomicRedOp.eval_ident_left .smin a
-  | smax => exact AtomicRedOp.eval_ident_left .smax a
+    | zero => exact ProofUtil.bitvec0_eq _ _
+    | succ _ => exact BitVec.one_mul a
 
 /-- `IntRedOp.ident w op` is a right identity for `op.eval` at every bit width `w` (including `0`). -/
 theorem IntRedOp.eval_ident_right {w : Nat} (op : IntRedOp) (a : BitVec w) :
@@ -270,20 +243,15 @@ private theorem foldBV_shift {w : Nat} (op : IntRedOp) :
       foldBV op (op.eval a b) xs = op.eval a (foldBV op b xs)
   | [], _, _ => rfl
   | x :: xs, a, b => by
-    simp only [foldBV, op.eval_assoc]
+    simp only [foldBV, List.foldl_cons, op.eval_assoc]
     exact foldBV_shift op xs a (op.eval b x)
 
 /-- Splitting a list `xs ++ ys` splits `foldBV` into independent prefix and suffix reductions
 combined by `op.eval`. -/
 theorem foldBV_append {w : Nat} (op : IntRedOp) (init : BitVec w) (xs ys : List (BitVec w)) :
     foldBV op init (xs ++ ys) = op.eval (foldBV op init xs) (foldBV op (op.ident w) ys) := by
-  induction xs generalizing init with
-  | nil =>
-    simp only [List.nil_append, foldBV]
-    rw [← foldBV_shift op ys init (op.ident w), op.eval_ident_right]
-  | cons x xs ih =>
-    simp only [List.cons_append, foldBV]
-    exact ih (op.eval init x)
+  rw [← foldBV_shift op ys (foldBV op init xs) (op.ident w), op.eval_ident_right]
+  simp only [foldBV, List.foldl_append]
 
 /-- Folding over any permutation of terms produces the bit-for-bit identical `BitVec w`. -/
 theorem foldBV_perm {w : Nat} (op : IntRedOp) {xs ys : List (BitVec w)}
@@ -291,26 +259,9 @@ theorem foldBV_perm {w : Nat} (op : IntRedOp) {xs ys : List (BitVec w)}
     ∀ init : BitVec w, foldBV op init xs = foldBV op init ys := by
   induction hperm with
   | nil => intro _; rfl
-  | cons x _ ih =>
-    intro init
-    simp only [foldBV]
-    exact ih (op.eval init x)
-  | swap x y l =>
-    intro init
-    simp only [foldBV]
-    rw [op.eval_assoc, op.eval_comm y x, ← op.eval_assoc]
-  | trans _ _ ih1 ih2 =>
-    intro init
-    exact (ih1 init).trans (ih2 init)
-
-private theorem foldBV_append_left {w : Nat} (op : IntRedOp) (init : BitVec w)
-    (xs ys : List (BitVec w)) :
-    foldBV op init (xs ++ ys) = foldBV op (foldBV op init xs) ys := by
-  induction xs generalizing init with
-  | nil => rfl
-  | cons x xs ih =>
-    simp only [List.cons_append, foldBV]
-    exact ih (op.eval init x)
+  | cons x _ ih => intro init; exact ih (op.eval init x)
+  | swap x y l => intro init; simp only [foldBV, List.foldl_cons, op.eval_assoc, op.eval_comm y x]
+  | trans _ _ ih1 ih2 => intro init; exact (ih1 init).trans (ih2 init)
 
 /-- Multi-tile reduction over `chunks` equals flat `foldBV` over `chunks.flatten`. -/
 theorem foldBV_chunks {w : Nat} (op : IntRedOp) (chunks : List (List (BitVec w))) :
@@ -321,93 +272,44 @@ theorem foldBV_chunks {w : Nat} (op : IntRedOp) (chunks : List (List (BitVec w))
   | nil => intro _; rfl
   | cons ch rest ih =>
     intro init
-    simp only [List.foldl_cons, List.flatten_cons]
-    rw [ih]
-    have h1 : op.eval init (foldBV op (op.ident w) ch) = foldBV op init ch := by
-      rw [← foldBV_shift op ch init (op.ident w), op.eval_ident_right]
-    rw [h1, foldBV_append_left]
-
-/-- Concatenating the two halves of `splitFold f k` recovers `f`. -/
-theorem concatFold_splitFold (f : IntFold) (k : Nat) :
-    concatFold (splitFold f k).1 (splitFold f k).2 = f := by
-  cases f with
-  | mk width op init terms =>
-    simp only [concatFold, splitFold, List.take_append_drop]
+    simp only [List.foldl_cons, List.flatten_cons, ih]
+    rw [← foldBV_shift op ch init (op.ident w), op.eval_ident_right]
+    simp only [foldBV, List.foldl_append]
 
 /-! ## Soundness of `Dag` lowering for `IntRedOp` and `IntFold` -/
-
-private theorem getLsbD_ofBool_setWidth1' (b : Bool) :
-    ((BitVec.ofBool b).setWidth 1).getLsbD 0 = b := by
-  cases b <;> rfl
 
 /-- `IntRedOp.dagApply` extends the DAG (`Dag.Sub`) and computes `op.eval` under every
 consistent valuation `V`. -/
 theorem IntRedOp.dagApply_val {d d' : Dag} {w : Nat} {op : IntRedOp} {a b r : Arg}
     (h : op.dagApply d w a b = (d', r)) :
     d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → r.val V w = op.eval (a.val V w) (b.val V w) := by
-  cases op with
-  | add | mul | and | or | xor =>
+  cases hto : op.toAtomic? with
+  | some atOp =>
+    rw [dagApply_of_toAtomic? hto] at h
+    obtain ⟨hs, hv⟩ := atOp.dagApply_val h
+    exact ⟨hs, fun V m0 mf hc => by rw [hv V m0 mf hc, eval_of_toAtomic? hto]⟩
+  | none =>
+    have hmul := eq_mul_of_toAtomic?_none hto; subst hmul
     obtain ⟨hs, hv⟩ := bin_val (by simp) h
     exact ⟨hs, fun V m0 mf hc => by simpa [Node.sem, IntRedOp.eval] using hv V m0 mf hc⟩
-  | umin =>
-    unfold IntRedOp.dagApply at h
-    rcases h1 : d.cmp .ult w a b with ⟨d1, c⟩
-    rw [h1] at h; dsimp only at h
-    obtain ⟨hs1, hv1⟩ := cmp_val (by simp) h1
-    obtain ⟨hs2, hv2⟩ := ite_val h
-    refine ⟨hs1.trans hs2, fun V m0 mf hc => ?_⟩
-    rw [hv2 V m0 mf hc, hv1 V m0 mf (hc.mono hs2)]
-    simp only [Node.sem, getLsbD_ofBool_setWidth1', IntRedOp.eval]
-    cases (a.val V w).ult (b.val V w) <;> rfl
-  | umax =>
-    unfold IntRedOp.dagApply at h
-    rcases h1 : d.cmp .ult w a b with ⟨d1, c⟩
-    rw [h1] at h; dsimp only at h
-    obtain ⟨hs1, hv1⟩ := cmp_val (by simp) h1
-    obtain ⟨hs2, hv2⟩ := ite_val h
-    refine ⟨hs1.trans hs2, fun V m0 mf hc => ?_⟩
-    rw [hv2 V m0 mf hc, hv1 V m0 mf (hc.mono hs2)]
-    simp only [Node.sem, getLsbD_ofBool_setWidth1', IntRedOp.eval]
-    cases (a.val V w).ult (b.val V w) <;> rfl
-  | smin =>
-    unfold IntRedOp.dagApply at h
-    rcases h1 : d.cmp .slt w a b with ⟨d1, c⟩
-    rw [h1] at h; dsimp only at h
-    obtain ⟨hs1, hv1⟩ := cmp_val (by simp) h1
-    obtain ⟨hs2, hv2⟩ := ite_val h
-    refine ⟨hs1.trans hs2, fun V m0 mf hc => ?_⟩
-    rw [hv2 V m0 mf hc, hv1 V m0 mf (hc.mono hs2)]
-    simp only [Node.sem, getLsbD_ofBool_setWidth1', IntRedOp.eval]
-    cases (a.val V w).slt (b.val V w) <;> rfl
-  | smax =>
-    unfold IntRedOp.dagApply at h
-    rcases h1 : d.cmp .slt w a b with ⟨d1, c⟩
-    rw [h1] at h; dsimp only at h
-    obtain ⟨hs1, hv1⟩ := cmp_val (by simp) h1
-    obtain ⟨hs2, hv2⟩ := ite_val h
-    refine ⟨hs1.trans hs2, fun V m0 mf hc => ?_⟩
-    rw [hv2 V m0 mf hc, hv1 V m0 mf (hc.mono hs2)]
-    simp only [Node.sem, getLsbD_ofBool_setWidth1', IntRedOp.eval]
-    cases (a.val V w).slt (b.val V w) <;> rfl
 
-private theorem evalIntFold_fold_val {w : Nat} {op : IntRedOp} :
-    ∀ (ts : List Arg) (d d' : Dag) (acc r : Arg),
-      ts.foldl (fun (p : Dag × Arg) t => op.dagApply p.1 w p.2 t) (d, acc) = (d', r) →
-      d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf →
-        r.val V w = foldBV op (acc.val V w) (evalFoldTerms V w ts)
+private theorem foldl_dag_val {α : Type} {w : Nat} (step : Dag → Arg → α → Dag × Arg)
+    (sem : (Nat → PBV) → BitVec w → α → BitVec w)
+    (hstep : ∀ d d' acc x r, step d acc x = (d', r) →
+      d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → r.val V w = sem V (acc.val V w) x) :
+    ∀ (xs : List α) (d d' : Dag) (acc r : Arg),
+      xs.foldl (fun p x => step p.1 p.2 x) (d, acc) = (d', r) →
+      d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → r.val V w = xs.foldl (sem V) (acc.val V w)
   | [], d, d', acc, r, h => by
-    simp only [List.foldl_nil, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h
+    simp only [List.foldl_nil, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h
     exact ⟨Dag.Sub.refl _, fun _ _ _ _ => rfl⟩
-  | t :: ts, d, d', acc, r, h => by
+  | x :: xs, d, d', acc, r, h => by
     simp only [List.foldl_cons] at h
-    rcases h1 : op.dagApply d w acc t with ⟨d1, acc1⟩
+    rcases h1 : step d acc x with ⟨d1, acc1⟩
     rw [h1] at h
-    obtain ⟨hs1, hv1⟩ := IntRedOp.dagApply_val h1
-    obtain ⟨hs2, hv2⟩ := evalIntFold_fold_val ts d1 d' acc1 r h
-    refine ⟨hs1.trans hs2, fun V m0 mf hc => ?_⟩
-    rw [hv2 V m0 mf hc, hv1 V m0 mf (hc.mono hs2)]
-    rfl
+    obtain ⟨hs1, hv1⟩ := hstep d d1 acc x acc1 h1
+    obtain ⟨hs2, hv2⟩ := foldl_dag_val step sem hstep xs d1 d' acc1 r h
+    exact ⟨hs1.trans hs2, fun V m0 mf hc => by rw [hv2 V m0 mf hc, hv1 V m0 mf (hc.mono hs2)]; rfl⟩
 
 /-- **Exact evaluation of `evalIntFold`**: `evalIntFold d f` preserves `Dag.Sub` and evaluates
 under any consistent `V` to `foldBV f.op (f.init.val V f.width) (evalFoldTerms V f.width f.terms)`. -/
@@ -415,8 +317,11 @@ theorem evalIntFold_val {d d' : Dag} {f : IntFold} {r : Arg}
     (h : evalIntFold d f = (d', r)) :
     d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf →
       r.val V f.width =
-        foldBV f.op (f.init.val V f.width) (evalFoldTerms V f.width f.terms) :=
-  evalIntFold_fold_val f.terms d d' f.init r h
+        foldBV f.op (f.init.val V f.width) (evalFoldTerms V f.width f.terms) := by
+  obtain ⟨hs, hv⟩ := foldl_dag_val (fun d acc t => f.op.dagApply d f.width acc t)
+    (fun V acc t => f.op.eval acc (t.val V f.width)) (fun _ _ _ _ _ => IntRedOp.dagApply_val)
+    f.terms d d' f.init r h
+  exact ⟨hs, fun V m0 mf hc => by simpa [foldBV, evalFoldTerms, List.foldl_map] using hv V m0 mf hc⟩
 
 /-- **Exact split-fold equivalence**: splitting an `IntFold` at any index `k` into `xs ++ ys`
 (where `xs = f.terms.take k`, `ys = f.terms.drop k`) and reducing both chunks produces the
@@ -458,30 +363,30 @@ theorem evalIntFold_perm_eq {d1 d1' d2 d2' : Dag} {f1 f2 : IntFold} {r1 r2 : Arg
   rw [hv1 V m0 mf hc1, hw, hv2 V m0 mf hc2, hop, hinit]
   exact foldBV_perm f2.op (List.Perm.map _ hperm) (f2.init.val V f2.width)
 
-private theorem evalChunksFold_val_aux {w : Nat} {op : IntRedOp} :
-    ∀ (chunks : List (List Arg)) (d d' : Dag) (acc r : Arg),
-      evalChunksFold d w op acc chunks = (d', r) →
-      d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf →
-        r.val V w =
-          foldBV op (acc.val V w) (evalFoldTerms V w chunks.flatten)
-  | [], d, d', acc, r, h => by
-    simp only [evalChunksFold, List.foldl_nil, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h
-    exact ⟨Dag.Sub.refl _, fun _ _ _ _ => rfl⟩
-  | ch :: rest, d, d', acc, r, h => by
-    simp only [evalChunksFold, List.foldl_cons] at h
-    rcases hCh : evalIntFold d { width := w, op, init := op.identArg w, terms := ch } with ⟨d1, rCh⟩
-    rcases hComb : op.dagApply d1 w acc rCh with ⟨d2, acc2⟩
-    rw [hCh, hComb] at h
-    obtain ⟨hsCh, hvCh⟩ := evalIntFold_val hCh
-    obtain ⟨hsComb, hvComb⟩ := IntRedOp.dagApply_val hComb
-    obtain ⟨hsRest, hvRest⟩ := evalChunksFold_val_aux rest d2 d' acc2 r h
-    refine ⟨hsCh.trans (hsComb.trans hsRest), fun V m0 mf hc => ?_⟩
-    rw [hvRest V m0 mf hc, hvComb V m0 mf (hc.mono hsRest),
-      hvCh V m0 mf ((hc.mono hsRest).mono hsComb)]
-    simp only [IntRedOp.val_identArg, List.flatten_cons, evalFoldTerms, List.map_append]
-    rw [← foldBV_shift op (ch.map fun t => t.val V w) (acc.val V w) (op.ident w),
-      op.eval_ident_right, foldBV_append_left]
+private theorem evalChunksFold_val_aux {w : Nat} {op : IntRedOp}
+    (chunks : List (List Arg)) (d d' : Dag) (acc r : Arg)
+    (h : evalChunksFold d w op acc chunks = (d', r)) :
+    d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf →
+      r.val V w = foldBV op (acc.val V w) (evalFoldTerms V w chunks.flatten) := by
+  obtain ⟨hs, hv⟩ := foldl_dag_val
+    (fun d acc ch =>
+      let (d1, rCh) := evalIntFold d { width := w, op, init := op.identArg w, terms := ch }
+      op.dagApply d1 w acc rCh)
+    (fun V acc ch => op.eval acc (foldBV op (op.ident w) (evalFoldTerms V w ch)))
+    (fun d d' acc ch r hstep => by
+      dsimp only at hstep
+      rcases hCh : evalIntFold d { width := w, op, init := op.identArg w, terms := ch } with ⟨d1, rCh⟩
+      rw [hCh] at hstep
+      obtain ⟨hsCh, hvCh⟩ := evalIntFold_val hCh
+      obtain ⟨hsComb, hvComb⟩ := IntRedOp.dagApply_val hstep
+      exact ⟨hsCh.trans hsComb, fun V m0 mf hc => by
+        rw [hvComb V m0 mf hc, hvCh V m0 mf (hc.mono hsComb), IntRedOp.val_identArg]⟩)
+    chunks d d' acc r h
+  refine ⟨hs, fun V m0 mf hc => ?_⟩
+  rw [hv V m0 mf hc]
+  have hch := foldBV_chunks op (chunks.map (evalFoldTerms V w)) (acc.val V w)
+  simp only [List.foldl_map] at hch
+  rw [hch]; simp only [evalFoldTerms, List.map_flatten]; rfl
 
 /-- **Multi-tile chunked reduction equivalence**: splitting `f.terms` into any partition `chunks`
 with `chunks.flatten = f.terms` (e.g., `K = 16` split into `4 × 4` tiles for `i8×i8→i32` GEMM) and
@@ -562,49 +467,31 @@ private theorem dotNat_le_maxDotNat :
       cs.length = es.length →
       (List.zipWith (fun c e => decide (c < e)) cs es).all id = true →
       dotNat cs ss ≤ maxDotNat es ss
-  | [], [], _, _, _ => Nat.le_refl 0
-  | _ :: _, [], _, hlen, _ => by simp at hlen
-  | [], _ :: _, _, hlen, _ => by simp at hlen
-  | c :: cs, e :: es, [], _, _ => by simp [dotNat, maxDotNat]
+  | [], [], _, _, _ | _ :: _, _ :: _, [], _, _ => by simp [dotNat, maxDotNat]
+  | _ :: _, [], _, hlen, _ | [], _ :: _, _, hlen, _ => by simp at hlen
   | c :: cs, e :: es, s :: ss, hlen, hall => by
     simp only [List.zipWith_cons_cons, List.all_cons, id_eq, Bool.and_eq_true, decide_eq_true_eq] at hall
-    simp only [List.length_cons, Nat.add_right_cancel_iff] at hlen
-    have hrest := dotNat_le_maxDotNat cs es ss hlen hall.2
-    have hc : c ≤ e - 1 := by omega
-    have hmul : c * s ≤ (e - 1) * s := Nat.mul_le_mul_right s hc
-    simp only [dotNat, maxDotNat]
-    omega
+    have := dotNat_le_maxDotNat cs es ss (by simpa using hlen) hall.2
+    have := Nat.mul_le_mul_right s (show c ≤ e - 1 by omega)
+    simp only [dotNat, maxDotNat]; omega
 
-private theorem extents_no_zero_of_inBounds :
-    ∀ (cs es : List Nat),
-      cs.length = es.length →
-      (List.zipWith (fun c e => decide (c < e)) cs es).all id = true →
-      es.any (· == 0) = false
-  | [], [], _, _ => rfl
-  | _ :: _, [], hlen, _ => by simp at hlen
-  | [], _ :: _, hlen, _ => by simp at hlen
-  | c :: cs, e :: es, hlen, hall => by
-    simp only [List.zipWith_cons_cons, List.all_cons, id_eq, Bool.and_eq_true, decide_eq_true_eq] at hall
-    simp only [List.length_cons, Nat.add_right_cancel_iff] at hlen
-    have hne : (e == 0) = false := by
-      cases e with
-      | zero => omega
-      | succ _ => rfl
-    simp only [List.any_cons, hne, Bool.false_or]
-    exact extents_no_zero_of_inBounds cs es hlen hall.2
+private theorem extents_no_zero_of_inBounds (cs es : List Nat) (hlen : cs.length = es.length)
+    (hall : (List.zipWith (fun c e => decide (c < e)) cs es).all id = true) :
+    es.any (· == 0) = false := by
+  rw [List.any_eq_false]
+  intro e he
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp he
+  have hlt := (List.all_eq_true.mp hall) (decide (cs[i]'(by omega) < es[i]))
+    (List.mem_iff_getElem.mpr ⟨i, by simp [hlen, hi], by simp⟩)
+  simp only [id_eq, decide_eq_true_eq] at hlt
+  simp only [beq_iff_eq]; omega
 
 private theorem isEmpty_false_of_inBounds {fam : OutputFamily} {coords : List Nat}
-    (hb : fam.inBounds coords = true)
-    (hstrides : fam.strides.length = fam.rank)
+    (hb : fam.inBounds coords = true) (hstrides : fam.strides.length = fam.rank)
     (helem : 0 < fam.elemBytes) : fam.isEmpty = false := by
   simp only [OutputFamily.inBounds, Bool.and_eq_true, beq_iff_eq] at hb
-  have hno0 : fam.extents.any (· == 0) = false :=
-    extents_no_zero_of_inBounds coords fam.extents (by omega) hb.2
-  have hene : (fam.elemBytes == 0) = false := by
-    cases h : fam.elemBytes with
-    | zero => omega
-    | succ _ => rfl
-  simp [OutputFamily.isEmpty, hb.1.2, hstrides, hene, hno0]
+  simp [OutputFamily.isEmpty, hb.1.2, hstrides, beq_eq_false_iff_ne.mpr (Nat.ne_of_gt helem),
+    extents_no_zero_of_inBounds coords fam.extents (by omega) hb.2]
 
 /-- Every in-bounds coordinate of a non-empty `OutputFamily` lies within `[fam.base, fam.endByte)`. -/
 theorem OutputFamily.byteOffset_in_span {fam : OutputFamily} {coords : List Nat}
@@ -612,20 +499,12 @@ theorem OutputFamily.byteOffset_in_span {fam : OutputFamily} {coords : List Nat}
     (hstrides : fam.strides.length = fam.rank)
     (helem : 0 < fam.elemBytes) :
     fam.base ≤ fam.byteOffset coords ∧ fam.byteOffset coords + fam.elemBytes ≤ fam.endByte := by
-  have hne : fam.isEmpty = false := isEmpty_false_of_inBounds hb hstrides helem
+  have hne := isEmpty_false_of_inBounds hb hstrides helem
   simp only [OutputFamily.inBounds, Bool.and_eq_true, beq_iff_eq] at hb
-  obtain ⟨⟨hcl, hel⟩, hall⟩ := hb
-  have hdot : dotNat coords fam.strides ≤ maxDotNat fam.extents fam.strides :=
-    dotNat_le_maxDotNat coords fam.extents fam.strides (by omega) hall
-  refine ⟨Nat.le_add_right _ _, ?_⟩
+  have hdot := dotNat_le_maxDotNat coords fam.extents fam.strides (by omega) hb.2
+  have hle := Nat.mul_le_mul_right fam.elemBytes (Nat.add_le_add_right hdot 1)
   simp only [OutputFamily.endByte, hne, Bool.false_eq_true, ↓reduceIte,
-    OutputFamily.byteOffset, OutputFamily.elemOffset]
-  have hle : (dotNat coords fam.strides + 1) * fam.elemBytes ≤
-      (maxDotNat fam.extents fam.strides + 1) * fam.elemBytes :=
-    Nat.mul_le_mul_right fam.elemBytes (Nat.add_le_add_right hdot 1)
-  have hadd : dotNat coords fam.strides * fam.elemBytes + fam.elemBytes =
-      (dotNat coords fam.strides + 1) * fam.elemBytes := by
-    rw [Nat.add_mul, Nat.one_mul]
+    OutputFamily.byteOffset, OutputFamily.elemOffset, Nat.add_mul, Nat.one_mul] at hle ⊢
   omega
 
 /-- **Soundness of `OutputFamily.disjoint`**: if `f1.disjoint f2 = true`, then every in-bounds
@@ -639,10 +518,8 @@ theorem OutputFamily.disjoint_sound {f1 f2 : OutputFamily} {c1 c2 : List Nat}
       f2.byteOffset c2 + f2.elemBytes ≤ f1.byteOffset c1 := by
   have ⟨hlo1, hhi1⟩ := OutputFamily.byteOffset_in_span hb1 hs1 he1
   have ⟨hlo2, hhi2⟩ := OutputFamily.byteOffset_in_span hb2 hs2 he2
-  have hne1 : f1.isEmpty = false := isEmpty_false_of_inBounds hb1 hs1 he1
-  have hne2 : f2.isEmpty = false := isEmpty_false_of_inBounds hb2 hs2 he2
-  simp only [OutputFamily.disjoint, hne1, hne2, Bool.false_or, Bool.or_eq_true,
-    decide_eq_true_eq] at hdisj
+  simp only [OutputFamily.disjoint, isEmpty_false_of_inBounds hb1 hs1 he1,
+    isEmpty_false_of_inBounds hb2 hs2 he2, Bool.false_or, Bool.or_eq_true, decide_eq_true_eq] at hdisj
   rcases hdisj with h12 | h21
   · exact Or.inl (by omega)
   · exact Or.inr (by omega)

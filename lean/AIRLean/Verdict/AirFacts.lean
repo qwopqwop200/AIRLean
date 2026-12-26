@@ -68,8 +68,6 @@ end
 /-- The globals (functions and variables) a value names. -/
 def valueGlobals (v : Value) : List String := valueGlobalsAux 10000 v
 
-def exprGlobals (e : ConstExpr) : List String := exprGlobalsAux 10000 e
-
 /-- The names an instruction refers to: its callee and the globals of its operands. -/
 def instrRefs (i : Instr) : List String :=
   (match i.op with | .call c .. => [c] | _ => []) ++ (opValues i.op).flatMap valueGlobals
@@ -444,10 +442,6 @@ def bindingStoreKinds (m : Module) (kernel : String) : List (Nat × BindingStore
   return locs.map fun loc =>
     let info := (perBinding.getD loc {}).merge unattributed
     (loc, info)
-
-/-- Per-binding inferred float store kind for each buffer binding of `kernel`. -/
-def deviceStoreKindByBinding (m : Module) (kernel : String) : List (Nat × Option Fk) :=
-  (bindingStoreKinds m kernel).map fun (loc, info) => (loc, info.singleKind?)
 
 /-- Binding index to `(float type, element size)` of each buffer argument with a known scalar element type. -/
 def bufferTypes (m : Module) (kernel : String) : List (Nat × Option Fk × Nat) :=

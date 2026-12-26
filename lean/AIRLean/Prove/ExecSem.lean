@@ -116,6 +116,19 @@ private theorem switchTarget_ok {V : Nat → PBV} {s : STh} {regs : Array Val} {
   | [], _ :: _, h => h.elim
   | _ :: _, [], h => h.elim
 
+private theorem u64_toNat_val {V : Nat → PBV} {w : Nat} (hw : w ≤ 64) (a : Arg) :
+    (u64 (a.val V w)).toNat = (a.val V w).toNat :=
+  ProofUtil.u64_ofNat_toNat_of_lt hw (BitVec.isLt _)
+
+private theorem eqN_imm_iff_toNat {V : Nat → PBV} {w k : Nat} {x eqc : Arg}
+    (hk : k < 2 ^ w) (h : holds V eqc ↔ x.val V w = (Arg.imm k).val V w) :
+    (eqc.val V 1).getLsbD 0 = true ↔ (x.val V w).toNat = k := by
+  have himm : ((Arg.imm k).val V w).toNat = k := by
+    simp [Arg.val, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hk]
+  rw [show ((eqc.val V 1).getLsbD 0 = true) = holds V eqc from rfl, h]
+  exact ⟨fun he => by have := congrArg BitVec.toNat he; rwa [himm] at this,
+    fun he => BitVec.eq_of_toNat_eq (by rw [himm, he])⟩
+
 private theorem wp_switchCases (e : SEnv) {s : STh} {regs : Array Val} (hr : RegsOK e.V s.regs regs)
     {x : Arg} {w : Nat} (hw : w ≤ 64) :
     ∀ (cs : List (UInt64 × Edge)) {ss : SS} {Q : List (Arg × STh) → SS → Prop},
@@ -139,41 +152,22 @@ private theorem wp_switchCases (e : SEnv) {s : STh} {regs : Array Val} (hr : Reg
             let xs ← cs.mapM fun (v, ed) => do
               let cond ← if v.toNat < 2 ^ w then eqN w x (.imm v.toNat) else pure (.imm 0)
               pure (cond, ← (do pure { s with pc := ed.pc, regs := ← movesS s.regs ed.moves, steps := s.steps + 1 } : SM STh))
-            pure (a :: xs)) s1' Q) := by
-      intro cond s1 h1 hc1
-      refine wp_bind (wp_bind (wp_movesS e hr ed.moves fun ss' h' => wp_pure (wp_pure ?_)))
-      refine wp_bind (ih fun scs s2 h2 hscs => wp_pure (k ((cond, { s with pc := ed.pc, regs := ss', steps := s.steps + 1 }) :: scs)
-        s2 (h1.trans h2) fun g =>
-          ⟨hc1 (g.mono h2), rfl, rfl, h', rfl, rfl, rfl, rfl, rfl, rfl, hscs g⟩))
+            pure (a :: xs)) s1' Q) := fun cond s1 h1 hc1 =>
+      wp_bind (wp_bind (wp_movesS e hr ed.moves fun ss' h' => wp_pure (wp_pure
+        (wp_bind (ih fun scs s2 h2 hscs => wp_pure (k ((cond, { s with pc := ed.pc, regs := ss', steps := s.steps + 1 }) :: scs)
+          s2 (h1.trans h2) fun g => ⟨hc1 (g.mono h2), rfl, rfl, h', rfl, rfl, rfl, rfl, rfl, rfl, hscs g⟩))))))
     refine wp_bind ?_
     by_cases hv : v.toNat < 2 ^ w
     · simp only [hv, ↓reduceIte]
       refine wp_bind (wp_eqN e fun cond s1 h1 v1 => hstep cond s1 h1 fun g => ?_)
-      rw [v1 g]
-      have hxlt : (x.val e.V w).toNat < 2 ^ w := BitVec.isLt _
-      have hpow : 2 ^ w ≤ 2 ^ 64 := Nat.pow_le_pow_right (by omega) hw
-      constructor
-      · intro heq
-        apply UInt64.toNat_inj.mp
-        have h1 := congrArg BitVec.toNat heq
-        simp only [Arg.val, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hv] at h1
-        simp only [Int.u64, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega : (x.val e.V w).toNat < 2 ^ 64)]
-        exact h1.symm
-      · intro heq
-        apply BitVec.eq_of_toNat_eq
-        have h1 := congrArg UInt64.toNat heq
-        simp only [Int.u64, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega : (x.val e.V w).toNat < 2 ^ 64)] at h1
-        simp only [Arg.val, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hv]
-        exact h1.symm
+      have heq := eqN_imm_iff_toNat hv (v1 g)
+      show (cond.val e.V 1).getLsbD 0 = true ↔ _
+      rw [heq, ← UInt64.toNat_inj, u64_toNat_val hw]; exact eq_comm
     · simp only [hv, ↓reduceIte]
       refine wp_bind (wp_pure (hstep (.imm 0) ss (SLe.refl ss) fun _ => ?_))
-      have hxlt : (x.val e.V w).toNat < 2 ^ w := BitVec.isLt _
-      have hpow : 2 ^ w ≤ 2 ^ 64 := Nat.pow_le_pow_right (by omega) hw
-      have hne : v ≠ u64 (x.val e.V w) := by
-        intro heq
-        have h1 := congrArg UInt64.toNat heq
-        simp only [Int.u64, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega : (x.val e.V w).toNat < 2 ^ 64)] at h1
-        omega
+      have hne : v ≠ u64 (x.val e.V w) := fun heq => by
+        have h1 := congrArg UInt64.toNat heq; rw [u64_toNat_val hw] at h1
+        have := BitVec.isLt (x.val e.V w); omega
       exact ⟨fun h => by simp [holds, Arg.val] at h, fun h => absurd h hne⟩
 
 private theorem array_find?_eq_toList {α : Type} (a : Array α) (f : α → Bool) :
@@ -283,86 +277,48 @@ theorem sim_ret {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {v : Option Opnd}
   cases v with
   | none =>
     refine wp_bind (wp_pure ?_)
-    cases hs : s.stack with
-    | nil => exact wp_pure fun _ => by simpa [hs] using hret none rfl trivial
-    | cons sf srest => exact wp_pure fun _ => by simpa [hs] using hret none rfl trivial
+    cases hs : s.stack <;> exact wp_pure fun _ => by simpa [hs] using hret none rfl trivial
   | some o =>
     refine wp_bind (wp_bind (wp_fetch e hr o fun sv hu hv => wp_pure ?_))
     obtain ⟨hu', -⟩ := svok_clean hv hu
-    cases hs : s.stack with
-    | nil => exact wp_pure fun _ => by simpa [hs] using hret (some sv) (by simp [hu']) hv
-    | cons sf srest => exact wp_pure fun _ => by simpa [hs] using hret (some sv) (by simp [hu']) hv
+    cases hs : s.stack <;> exact wp_pure fun _ => by simpa [hs] using hret (some sv) (by simp [hu']) hv
 
 omit hc in
 theorem sim_fault {s : STh} {t : Thread} {f : Fault}
     {dst line : Nat} {note : UInt8}
     (hins : (c.fns.getD s.fn default).code.getD s.pc default = ⟨.fault f, dst, line, note⟩) {ss : SS} :
     Wp (step c s) ss (Post (c := c) (p := p) e pm t) := by
-  unfold step
-  simp only [hins]
-  split
+  unfold step; simp only [hins]; split
   · exact wp_unsup
   · exact wp_pure fun _ => trivial
 
+private theorem iteSVList_sle {P : SV → Prop} (c : Arg)
+    (hrec : ∀ sa sb {s : SS}, P sa → Wp (iteSV c sa sb) s (fun _ s' => SLe s s')) :
+    ∀ (l1 l2 : List SV), (∀ x ∈ l1, P x) → ∀ {s0 : SS} {Q0 : List SV → SS → Prop},
+      (∀ rs s1, SLe s0 s1 → Q0 rs s1) → Wp (iteSV.iteSVList c l1 l2) s0 Q0
+  | [], [], _, s0, _, k0 => wp_pure (k0 [] s0 (SLe.refl s0))
+  | a :: l1, b :: l2, hp, _, _, k0 => by
+    simp only [iteSV.iteSVList]
+    exact wp_bind (wp_mono (hrec a b (hp a (.head _))) fun x s1 hs1 _ =>
+      wp_bind (iteSVList_sle c hrec l1 l2 (fun y hy => hp y (.tail _ hy)) fun xs' s2 hs2 =>
+        wp_pure (k0 (x :: xs') s2 (hs1.trans hs2))))
+  | [], _ :: _, _, _, _, _ | _ :: _, [], _, _, _, _ => wp_unsup
+
 private theorem iteSV_sle (e : SEnv) (c : Arg) :
     ∀ (sa sb : SV) {s : SS}, Wp (iteSV c sa sb) s (fun _ s' => SLe s s')
-  | .int w y, .int w' z, s => by
-    unfold iteSV
-    refine wp_if_unsup fun _ => wp_bind (wp_ite e fun _ _ h1 _ => wp_pure h1)
-  | .flt kf y, .flt kf' z, s => by
-    unfold iteSV
-    refine wp_if_unsup fun _ => wp_bind (wp_ite e fun _ _ h1 _ => wp_pure h1)
-  | .ptr as al y, .ptr as' al' z, s => by
-    unfold iteSV
-    split
+  | .int _ _, .int _ _, _ | .flt _ _, .flt _ _, _ => by
+    unfold iteSV; exact wp_if_unsup fun _ => wp_bind (wp_ite e fun _ _ h1 _ => wp_pure h1)
+  | .ptr _ _ _, .ptr _ _ _, s => by
+    unfold iteSV; split
     · exact wp_bind (wp_ite e fun _ _ h1 _ => wp_pure h1)
     · split
       · exact wp_pure (SLe.refl s)
       · exact wp_unsup
-  | .vec xs, .vec ys, s => by
-    unfold iteSV
-    refine wp_if_unsup fun _ => ?_
-    have hlist : ∀ (l1 l2 : List SV) (_ : sizeOf l1 ≤ sizeOf xs) {s0 : SS} {Q0 : List SV → SS → Prop},
-        (∀ rs s1, SLe s0 s1 → Q0 rs s1) →
-        Wp (iteSV.iteSVList c l1 l2) s0 Q0 := by
-      intro l1
-      induction l1 with
-      | nil =>
-        intro l2 _ s0 Q0 k0
-        cases l2 with
-        | nil => exact wp_pure (k0 [] s0 (SLe.refl s0))
-        | cons _ _ => exact wp_unsup
-      | cons a l1 ih =>
-        intro l2 hle s0 Q0 k0
-        cases l2 with
-        | nil => exact wp_unsup
-        | cons b l2 =>
-          simp only [iteSV.iteSVList]
-          exact wp_bind (wp_mono (iteSV_sle e c a b) fun x s1 hs1 _ =>
-            wp_bind (ih l2 (by simp at hle ⊢; omega) fun xs' s2 hs2 => wp_pure (k0 (x :: xs') s2 (hs1.trans hs2))))
-    exact wp_bind (hlist xs ys (Nat.le_refl _) fun _ s1 h1 => wp_pure h1)
-  | .agg xs, .agg ys, s => by
-    unfold iteSV
-    refine wp_if_unsup fun _ => ?_
-    have hlist : ∀ (l1 l2 : List SV) (_ : sizeOf l1 ≤ sizeOf xs) {s0 : SS} {Q0 : List SV → SS → Prop},
-        (∀ rs s1, SLe s0 s1 → Q0 rs s1) →
-        Wp (iteSV.iteSVList c l1 l2) s0 Q0 := by
-      intro l1
-      induction l1 with
-      | nil =>
-        intro l2 _ s0 Q0 k0
-        cases l2 with
-        | nil => exact wp_pure (k0 [] s0 (SLe.refl s0))
-        | cons _ _ => exact wp_unsup
-      | cons a l1 ih =>
-        intro l2 hle s0 Q0 k0
-        cases l2 with
-        | nil => exact wp_unsup
-        | cons b l2 =>
-          simp only [iteSV.iteSVList]
-          exact wp_bind (wp_mono (iteSV_sle e c a b) fun x s1 hs1 _ =>
-            wp_bind (ih l2 (by simp at hle ⊢; omega) fun xs' s2 hs2 => wp_pure (k0 (x :: xs') s2 (hs1.trans hs2))))
-    exact wp_bind (hlist xs ys (Nat.le_refl _) fun _ s1 h1 => wp_pure h1)
+  | .vec xs, .vec ys, _ | .agg xs, .agg ys, _ => by
+    unfold iteSV; refine wp_if_unsup fun _ => ?_
+    exact wp_bind (iteSVList_sle (P := fun x => sizeOf x < sizeOf xs + 1) c
+      (fun a b {_} hlt => iteSV_sle e c a b) xs ys (fun x hx => by have := List.sizeOf_lt_of_mem hx; omega)
+      fun _ _ h1 => wp_pure h1)
   | .int _ _, .flt _ _, _ | .int _ _, .ptr _ _ _, _ | .int _ _, .vec _, _ | .int _ _, .agg _, _ | .int _ _, .unset, _
   | .flt _ _, .int _ _, _ | .flt _ _, .ptr _ _ _, _ | .flt _ _, .vec _, _ | .flt _ _, .agg _, _ | .flt _ _, .unset, _
   | .ptr _ _ _, .int _ _, _ | .ptr _ _ _, .flt _ _, _ | .ptr _ _ _, .vec _, _ | .ptr _ _ _, .agg _, _ | .ptr _ _ _, .unset, _
@@ -370,8 +326,7 @@ private theorem iteSV_sle (e : SEnv) (c : Arg) :
   | .agg _, .int _ _, _ | .agg _, .flt _ _, _ | .agg _, .ptr _ _ _, _ | .agg _, .vec _, _ | .agg _, .unset, _
   | .unset, _, _ => by unfold iteSV; exact wp_unsup
 termination_by sa _ => sizeOf sa
-decreasing_by
-  all_goals simp at hle ⊢; omega
+decreasing_by all_goals (simp; omega)
 
 private theorem wp_iteSV_g (c : Arg) (sa sb : SV) {va vb : Val} {s : SS} {Q : SV → SS → Prop}
     (ha : Good e s → SVOK e.V sa va) (hb : Good e s → SVOK e.V sb vb)
@@ -383,11 +338,34 @@ private theorem wp_iteSV_g (c : Arg) (sa sb : SV) {va vb : Val} {s : SS} {Q : SV
     have hle : SLe s s' := (iteSV_sle e c sa sb r s' hrun).1
     exact ⟨hle, k r s' hle fun g' => absurd (g'.mono hle) hg⟩
 
-private theorem u64_toNat_val {V : Nat → PBV} {w : Nat} (hw : w ≤ 64) (a : Arg) :
-    (u64 (a.val V w)).toNat = (a.val V w).toNat := by
-  have hlt : (a.val V w).toNat < 2 ^ 64 :=
-    Nat.lt_of_lt_of_le (BitVec.isLt _) (Nat.pow_le_pow_right (by omega) hw)
-  simp [Int.u64, UInt64.toNat_ofNat', Nat.mod_eq_of_lt hlt]
+private theorem svsOK_getElem! {V : Nat → PBV} {es : List SV} {ces : Array Val}
+    (hvv : SVsOK V es ces.toList) {k : Nat} (hk : k < es.length) : SVOK V es[k]! ces[k]! := by
+  have hlen : es.length = ces.size := by simpa using hvv.length
+  rw [getElem!_pos es k hk, getElem!_pos ces k (by omega)]
+  exact SVsOK.getElem hvv k hk (by simp; omega)
+
+private theorem wp_vec_imm_oob {α : Type} {why : String} {k n w : Nat} {A B : SM α} {s : SS} {Q : α → SS → Prop}
+    (hnk : ¬ (k < n ∧ k < 2 ^ w)) (hB : ∀ {s1 : SS}, (Good e s1 → False) → Wp B s1 Q) :
+    Wp (if decide (k < n) && decide (k < 2 ^ w) then A else (oblige (.imm 0) why >>= fun _ => B)) s Q := by
+  have hkf : (decide (k < n) && decide (k < 2 ^ w)) = false := by
+    by_cases h1 : k < n <;> by_cases h2 : k < 2 ^ w <;> simp_all
+  simp only [hkf, Bool.false_eq_true, ↓reduceIte]
+  exact wp_bind (wp_oblige e fun _ _ ho1 => hB fun g => by have := ho1 g; simp [holds, Arg.val] at this)
+
+private theorem wp_vec_idx_bound {α : Type} {why : String} {w len : Nat} {ia : Arg} {K : SM α} {s : SS}
+    {Q : α → SS → Prop}
+    (hK : ∀ {s0 : SS}, (Good e s0 → (ia.val e.V w).toNat < min len (2 ^ w)) → Wp K s0 Q) :
+    Wp (if len < 2 ^ w then (cmp .ult w ia (.imm len) >>= fun c1 => oblige c1 why >>= fun _ => K) else K) s Q := by
+  by_cases hlt_pow : len < 2 ^ w
+  · simp only [hlt_pow, ↓reduceIte]
+    refine wp_bind (wp_cmp e (by decide) fun _ _ _ vc1 =>
+      wp_bind (wp_oblige e fun _ h2 ho2 => hK fun g2 => ?_))
+    have hob := ho2 g2; unfold holds at hob; rw [vc1 (g2.mono h2)] at hob
+    simp only [Node.sem, setWidth1, BitVec.getLsbD_ofBool, decide_true, Bool.true_and,
+      BitVec.ult_eq_decide, Arg.val, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt_pow, decide_eq_true_eq] at hob
+    rwa [Nat.min_eq_left (Nat.le_of_lt hlt_pow)]
+  · simp only [hlt_pow, ↓reduceIte]
+    exact hK fun _ => by rw [Nat.min_eq_right (Nat.le_of_not_lt hlt_pow)]; exact BitVec.isLt _
 
 include hc in
 theorem sim_extractelement {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {v idx : Opnd} {pz : Val}
@@ -422,140 +400,64 @@ theorem sim_extractelement {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {v idx 
             simp [Arg.val, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hk.2]
           unfold Eval.step
           simp only [hci, hcv, hci', hidx_nat, hval, hud]
-          have hget : ces.getD k pz = ces[k]'(by omega) := by
-            simp [Array.getD, show k < ces.size by omega]
+          have hget : ces.getD k pz = ces[k]! := by
+            rw [getElem!_pos ces k (by omega)]; simp [Array.getD, show k < ces.size by omega]
           rw [hget]
-          have hok_k : SVOK e.V es[k]! (ces[k]'(by omega)) := by
-            rw [getElem!_pos es k hk.1]
-            have h1 := SVsOK.getElem hvv k hk.1 (by simp [hces_len]; omega)
-            simpa using h1
-          exact sim_put hr hsteps haux hok_k _ _ _ _ _
-        · have hkf : (decide (k < es.length) && decide (k < 2 ^ w)) = false := by
-            by_cases h1 : k < es.length
-            · by_cases h2 : k < 2 ^ w
-              · exact absurd ⟨h1, h2⟩ hk
-              · simp [h1, h2]
-            · simp [h1]
-          simp only [hkf, Bool.false_eq_true, ↓reduceIte]
-          refine wp_bind (wp_oblige e fun s1 h1 ho1 => wp_pure fun g => ?_)
-          have hbot := ho1 g; simp [holds, Arg.val] at hbot
+          exact sim_put hr hsteps haux (svsOK_getElem! hvv hk.1) _ _ _ _ _
+        · exact wp_vec_imm_oob e hk fun hbot => wp_pure fun g => (hbot g).elim
       | node id =>
-        simp only []
-        rw [← hia]
+        simp only []; rw [← hia]
         refine wp_bind (wp_discard (wp_defined fun _ => ?_))
         let n := min es.length (2 ^ w)
         have hn_pos : 0 < n := Nat.lt_min.mpr ⟨hpos, Nat.two_pow_pos w⟩
         have hn_es : n ≤ es.length := Nat.min_le_left _ _
         have hn_pow : n ≤ 2 ^ w := Nat.min_le_right _ _
-        have hfold_aux : ∀ (m : Nat) (hm : m ≤ n - 1) (acc : SV) {s0 : SS} {Q0 : SV → SS → Prop},
-            (Good e s0 → (ia.val e.V w).toNat < n ∧
-              SVOK e.V acc ces[n - 1]!) →
+        have hfold_aux : ∀ (m : Nat) (_ : m ≤ n - 1) (acc : SV) {s0 : SS} {Q0 : SV → SS → Prop},
+            (Good e s0 → (ia.val e.V w).toNat < n ∧ SVOK e.V acc ces[n - 1]!) →
             (∀ r s', SLe s0 s' → (Good e s' →
               SVOK e.V r (if n - 1 - m ≤ (ia.val e.V w).toNat then ces[(ia.val e.V w).toNat]! else ces[n - 1]!)) → Q0 r s') →
             Wp ((List.range m).foldlM (fun acc j => do
               let k := n - 2 - j
               iteSV (← eqN w ia (.imm k)) es[k]! acc) acc) s0 Q0 := by
-          intro m
-          induction m with
+          intro m; induction m with
           | zero =>
-            intro hm acc s0 Q0 hacc k0
-            simp only [List.range_zero, List.foldlM_nil]
+            intro _ acc s0 _ hacc k0; simp only [List.range_zero, List.foldlM_nil]
             refine wp_pure (k0 acc s0 (SLe.refl s0) fun g => ?_)
             obtain ⟨hlt, hok0⟩ := hacc g
-            by_cases hge : n - 1 - 0 ≤ (ia.val e.V w).toNat
-            · have heq : (ia.val e.V w).toNat = n - 1 := by omega
-              simp only [hge, ↓reduceIte]; rw [heq]; exact hok0
-            · simp only [hge, ↓reduceIte]; exact hok0
+            split
+            · rwa [show (ia.val e.V w).toNat = n - 1 by omega]
+            · exact hok0
           | succ m ih =>
-            intro hm acc s0 Q0 hacc k0
-            rw [List.range_succ, List.foldlM_append]
+            intro hm acc s0 _ hacc k0; rw [List.range_succ, List.foldlM_append]
             refine wp_bind (ih (by omega) acc hacc fun r1 s1 h1 hr1 => ?_)
             simp only [List.foldlM_cons, List.foldlM_nil, bind_pure]
             let kv := n - 2 - m
-            have hkv_lt : kv < es.length := by omega
-            have hkv_pow : kv < 2 ^ w := by omega
-            have hkv_ok : SVOK e.V es[kv]! ces[kv]! := by
-              rw [getElem!_pos es kv hkv_lt, getElem!_pos ces kv (by omega)]
-              have h1' := SVsOK.getElem hvv kv hkv_lt (by simp [hces_len]; omega)
-              simpa using h1'
             refine wp_bind (wp_eqN e fun eqc s2 h2 veq => ?_)
             refine wp_iteSV_g e eqc es[kv]! r1
               (va := ces[kv]!)
               (vb := if n - 1 - m ≤ (ia.val e.V w).toNat then ces[(ia.val e.V w).toNat]! else ces[n - 1]!)
-              (fun _ => hkv_ok) (fun g2 => hr1 (g2.mono h2)) fun r2 s3 h3 hr2 =>
+              (fun _ => svsOK_getElem! hvv (by omega)) (fun g2 => hr1 (g2.mono h2)) fun r2 s3 h3 hr2 =>
               k0 r2 s3 (h1.trans (h2.trans h3)) fun g => ?_
             have hr2' := hr2 g
-            have veq' := veq (g.mono h3)
-            unfold holds at veq'
-            have himm : ((Arg.imm kv).val e.V w).toNat = kv := by
-              simp [Arg.val, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hkv_pow]
-            have heq_iff : (eqc.val e.V 1).getLsbD 0 = true ↔ (ia.val e.V w).toNat = kv := by
-              rw [veq']
-              constructor
-              · intro he
-                have := congrArg BitVec.toNat he
-                rwa [himm] at this
-              · intro he
-                apply BitVec.eq_of_toNat_eq
-                rw [himm, he]
-            by_cases hkeq : (ia.val e.V w).toNat = kv
-            · have hct : (eqc.val e.V 1).getLsbD 0 = true := heq_iff.mpr hkeq
-              have hge : n - 1 - (m + 1) ≤ (ia.val e.V w).toNat := by omega
-              rw [hct] at hr2'
-              simp only [Bool.cond_true] at hr2'
-              simp only [hge, ↓reduceIte]; rw [hkeq]; exact hr2'
-            · have hcf : (eqc.val e.V 1).getLsbD 0 = false := Bool.eq_false_iff.mpr (mt heq_iff.mp hkeq)
-              rw [hcf] at hr2'
-              simp only [Bool.cond_false] at hr2'
-              by_cases hge : n - 1 - (m + 1) ≤ (ia.val e.V w).toNat
-              · have hge' : n - 1 - m ≤ (ia.val e.V w).toNat := by omega
-                simp only [hge', ↓reduceIte] at hr2'
-                simp only [hge, ↓reduceIte]; exact hr2'
-              · have hge' : ¬ (n - 1 - m ≤ (ia.val e.V w).toNat) := by omega
-                simp only [hge', ↓reduceIte] at hr2'
-                simp only [hge, ↓reduceIte]; exact hr2'
-        have hfinish : ∀ {s0 : SS} (hlt : Good e s0 → (ia.val e.V w).toNat < n),
-            Wp (do
-              let r ← (List.range (n - 1)).foldlM (fun acc j => do
-                let k := n - 2 - j
-                iteSV (← eqN w ia (.imm k)) es[k]! acc) es[n - 1]!
-              pure (SOut.next { s with pc := s.pc + 1, regs := s.regs.setIfInBounds dst r, steps := s.steps + 1 }))
-              s0 (Post (c := c) (p := p) e pm ⟨ctx, s.fn, s.pc, regs, allocs, s.rdst, stack, s.depth, steps, notes, pend⟩) := by
-          intro s0 hlt
-          have hlast_ok : SVOK e.V es[n - 1]! ces[n - 1]! := by
-            rw [getElem!_pos es (n - 1) (by omega), getElem!_pos ces (n - 1) (by omega)]
-            have h1' := SVsOK.getElem hvv (n - 1) (by omega) (by simp [hces_len]; omega)
-            simpa using h1'
-          refine wp_bind (hfold_aux (n - 1) (Nat.le_refl _) es[n - 1]! (fun g0 => ⟨hlt g0, hlast_ok⟩)
-            fun r s' hle hr' => wp_pure fun g => ?_)
-          have hlt' : (ia.val e.V w).toNat < n := hlt (g.mono hle)
-          have hok_r : SVOK e.V r ces[(ia.val e.V w).toNat]! := by
-            have := hr' g
-            simp only [Nat.sub_self, Nat.zero_le, ↓reduceIte] at this
-            exact this
-          unfold Eval.step
-          simp only [hci, hcv, hci', hidx_nat, hud]
-          have hget : ces.getD (ia.val e.V w).toNat pz = ces[(ia.val e.V w).toNat]! := by
-            rw [getElem!_pos ces (ia.val e.V w).toNat (by omega)]
-            simp [Array.getD, show (ia.val e.V w).toNat < ces.size by omega]
-          rw [hget]
-          exact sim_put hr hsteps haux hok_r _ _ _ _ _
-        by_cases hlt_pow : es.length < 2 ^ w
-        · simp only [hlt_pow, ↓reduceIte, bind_assoc]
-          refine wp_bind (wp_cmp e (by decide) fun c1 s1 h1 vc1 =>
-            wp_bind (wp_oblige e fun s2 h2 ho2 => hfinish fun g2 => ?_))
-          have hc1 := vc1 (g2.mono h2)
-          have hob := ho2 g2
-          unfold holds at hob; rw [hc1] at hob
-          simp only [Node.sem, setWidth1, BitVec.getLsbD_ofBool, decide_true,
-            Bool.true_and, BitVec.ult_eq_decide, Arg.val, BitVec.toNat_ofNat,
-            Nat.mod_eq_of_lt hlt_pow, decide_eq_true_eq] at hob
-          have : n = es.length := Nat.min_eq_left (Nat.le_of_lt hlt_pow)
-          rw [this]; exact hob
-        · simp only [hlt_pow, ↓reduceIte, pure_bind]
-          refine hfinish fun _ => ?_
-          have : n = 2 ^ w := Nat.min_eq_right (Nat.le_of_not_lt hlt_pow)
-          rw [this]; exact BitVec.isLt _
+            have heq_iff := eqN_imm_iff_toNat (by omega : kv < 2 ^ w) (veq (g.mono h3))
+            cases hcb : (eqc.val e.V 1).getLsbD 0
+            · have hne : (ia.val e.V w).toNat ≠ kv := fun h => by rw [heq_iff.mpr h] at hcb; cases hcb
+              rw [hcb] at hr2'; simp only [Bool.cond_false] at hr2'
+              have hge_iff : n - 1 - (m + 1) ≤ (ia.val e.V w).toNat ↔ n - 1 - m ≤ (ia.val e.V w).toNat := by omega
+              rwa [ProofUtil.iff_ite_eq hge_iff]
+            · have heq := heq_iff.mp hcb
+              rw [hcb] at hr2'; simp only [Bool.cond_true] at hr2'
+              rw [ite_eq_left (by omega), heq]; exact hr2'
+        refine wp_vec_idx_bound e fun hlt => ?_
+        refine wp_bind (hfold_aux (n - 1) (Nat.le_refl _) es[n - 1]!
+          (fun g0 => ⟨hlt g0, svsOK_getElem! hvv (by omega)⟩) fun r _ hle hr' => wp_pure fun g => ?_)
+        have hlt' : (ia.val e.V w).toNat < n := hlt (g.mono hle)
+        have hok_r : SVOK e.V r ces[(ia.val e.V w).toNat]! := by
+          have := hr' g; simp only [Nat.sub_self, Nat.zero_le, ↓reduceIte] at this; exact this
+        unfold Eval.step; simp only [hci, hcv, hci', hidx_nat, hud]
+        have hget : ces.getD (ia.val e.V w).toNat pz = ces[(ia.val e.V w).toNat]! := by
+          rw [getElem!_pos ces (ia.val e.V w).toNat (by omega)]; simp [Array.getD, show (ia.val e.V w).toNat < ces.size by omega]
+        rw [hget]; exact sim_put hr hsteps haux hok_r _ _ _ _ _
     | _ => rw [hcv] at hvv; simp [SVOK] at hvv
   | .vec _, .flt _ _ | .vec _, .ptr _ _ _ | .vec _, .vec _ | .vec _, .agg _ | .vec _, .unset
   | .int _ _, _ | .flt _ _, _ | .ptr _ _ _, _ | .agg _, _ | .unset, _ => exact wp_unsup
@@ -616,113 +518,51 @@ theorem sim_insertelement {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {v ev id
               rw [hset_eq]
               exact svsOK_set k hvv' hevv
             exact sim_put hr hsteps haux hset _ _ _ _ _
-          · have hkf : (decide (k < es.length) && decide (k < 2 ^ w)) = false := by
-              by_cases h1 : k < es.length
-              · by_cases h2 : k < 2 ^ w
-                · exact absurd ⟨h1, h2⟩ hk
-                · simp [h1, h2]
-              · simp [h1]
-            simp only [hkf, Bool.false_eq_true, ↓reduceIte]
-            refine wp_bind (wp_oblige e fun s1 h1 ho1 => wp_pure fun g => ?_)
-            have hbot := ho1 g; simp [holds, Arg.val] at hbot
+          · exact wp_vec_imm_oob e hk fun hbot => wp_pure fun g => (hbot g).elim
         | node id =>
-          simp only []
-          rw [← hia]
-          refine wp_bind (wp_discard (wp_defined fun _ => ?_))
-          refine wp_bind (wp_discard (wp_defined fun _ => ?_))
-          have hfinish : ∀ {s0 : SS} (hlt : Good e s0 → (ia.val e.V w).toNat < es.length),
-              Wp (do
-                let es' ← (List.range es.length).mapM fun j =>
-                  if j < 2 ^ w then do iteSV (← eqN w ia (.imm j)) sev es[j]!
-                  else pure es[j]!
-                pure (SOut.next { s with pc := s.pc + 1, regs := s.regs.setIfInBounds dst (.vec es'), steps := s.steps + 1 }))
-                s0 (Post (c := c) (p := p) e pm ⟨ctx, s.fn, s.pc, regs, allocs, s.rdst, stack, s.depth, steps, notes, pend⟩) := by
-            intro s0 hlt
-            have hstep : ∀ j s1 (Q1 : SV → SS → Prop),
-                (∀ b s2, SLe s1 s2 → (Good e s2 → j < es.length →
-                  SVOK e.V b (if (ia.val e.V w).toNat = j then fetch regs ev else ces[j]!)) → Q1 b s2) →
-                Wp (if j < 2 ^ w then do iteSV (← eqN w ia (.imm j)) sev es[j]! else pure es[j]!) s1 Q1 := by
-              intro j s1 Q1 k1
-              by_cases hjpow : j < 2 ^ w
-              · simp only [hjpow, ↓reduceIte]
-                refine wp_bind (wp_eqN e fun eqc s2 h2 veq => ?_)
-                by_cases hjlt : j < es.length
-                · have hj_ok : SVOK e.V es[j]! ces[j]! := by
-                    rw [getElem!_pos es j hjlt, getElem!_pos ces j (by omega)]
-                    have h1' := SVsOK.getElem hvv j hjlt (by simp [hces_len]; omega)
-                    simpa using h1'
-                  refine wp_iteSV e eqc sev es[j]! hevv hj_ok fun r s3 h3 hr3 =>
-                    k1 r s3 (h2.trans h3) fun g _ => ?_
-                  have hr3' := hr3 g
-                  have veq' := veq (g.mono h3)
-                  unfold holds at veq'
-                  have himm : ((Arg.imm j).val e.V w).toNat = j := by
-                    simp [Arg.val, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hjpow]
-                  have heq_iff : (eqc.val e.V 1).getLsbD 0 = true ↔ (ia.val e.V w).toNat = j := by
-                    rw [veq']
-                    constructor
-                    · intro he
-                      have := congrArg BitVec.toNat he
-                      rwa [himm] at this
-                    · intro he
-                      apply BitVec.eq_of_toNat_eq
-                      rw [himm, he]
-                  by_cases hjeq : (ia.val e.V w).toNat = j
-                  · rw [heq_iff.mpr hjeq] at hr3'
-                    simp only [Bool.cond_true] at hr3'
-                    simp only [hjeq, ↓reduceIte]; exact hr3'
-                  · have hcf : (eqc.val e.V 1).getLsbD 0 = false := Bool.eq_false_iff.mpr (mt heq_iff.mp hjeq)
-                    rw [hcf] at hr3'
-                    simp only [Bool.cond_false] at hr3'
-                    simp only [hjeq, ↓reduceIte]; exact hr3'
-                · intro r s3 hrun
-                  have hle : SLe s2 s3 := (iteSV_sle e eqc sev es[j]! r s3 hrun).1
-                  exact ⟨hle, k1 r s3 (h2.trans hle) fun _ hj => absurd hj hjlt⟩
-              · simp only [hjpow, ↓reduceIte]
-                refine wp_pure (k1 es[j]! s1 (SLe.refl s1) fun _ hjlt => ?_)
-                have hne : (ia.val e.V w).toNat ≠ j := by have := BitVec.isLt (ia.val e.V w); omega
-                simp only [hne, ↓reduceIte]
-                rw [getElem!_pos es j hjlt, getElem!_pos ces j (by omega)]
-                have h1' := SVsOK.getElem hvv j hjlt (by simp [hces_len]; omega)
-                simpa using h1'
-            refine wp_bind (wp_mapM_sm (e := e) hstep (List.range es.length) fun es' s' hle hes' =>
-              wp_pure fun g => ?_)
-            have hlt' : (ia.val e.V w).toNat < es.length := hlt (g.mono hle)
-            obtain ⟨hlen, hall⟩ := hes' g
-            have hlen' : es'.length = es.length := by simpa using hlen
-            unfold Eval.step
-            simp only [hci, hcv, hci']
-            rw [hev_nu]
-            simp only [Eval.isUnset, Bool.false_or, Bool.or_false,
-              Bool.false_eq_true, ↓reduceIte, hidx_nat, hud, show (ia.val e.V w).toNat < ces.size by omega]
-            have hsv_res : SVOK e.V (.vec es') (.vec (ces.set! (ia.val e.V w).toNat (fetch regs ev))) := by
-              show SVsOK e.V es' (ces.set! (ia.val e.V w).toNat (fetch regs ev)).toList
-              refine svsOK_of_getElem (by simp [Array.set!, hlen', hces_len]) fun j hj1 hj2 => ?_
-              have hjlt : j < es.length := by omega
-              have h1 := hall j (by simp [hjlt]) hj1
-              simp only [List.getElem_range] at h1
-              have h1' := h1 hjlt
-              have hget : (ces.set! (ia.val e.V w).toNat (fetch regs ev)).toList[j] =
-                  if (ia.val e.V w).toNat = j then fetch regs ev else ces[j]! := by
-                simp only [Array.set!, Array.toList_setIfInBounds, List.getElem_set]
-                by_cases hjeq : (ia.val e.V w).toNat = j
-                · simp [hjeq]
-                · simp [hjeq, getElem!_pos ces j (by omega)]
-              rw [hget]; exact h1'
-            exact sim_put hr hsteps haux hsv_res _ _ _ _ _
-          by_cases hlt_pow : es.length < 2 ^ w
-          · simp only [hlt_pow, ↓reduceIte, bind_assoc]
-            refine wp_bind (wp_cmp e (by decide) fun c1 s1 h1 vc1 =>
-              wp_bind (wp_oblige e fun s2 h2 ho2 => hfinish fun g2 => ?_))
-            have hc1 := vc1 (g2.mono h2)
-            have hob := ho2 g2
-            unfold holds at hob; rw [hc1] at hob
-            simp only [Node.sem, setWidth1, BitVec.getLsbD_ofBool, decide_true,
-              Bool.true_and, BitVec.ult_eq_decide, Arg.val, BitVec.toNat_ofNat,
-              Nat.mod_eq_of_lt hlt_pow, decide_eq_true_eq] at hob
-            exact hob
-          · simp only [hlt_pow, ↓reduceIte, pure_bind]
-            exact hfinish fun _ => by have := BitVec.isLt (ia.val e.V w); omega
+          simp only []; rw [← hia]
+          refine wp_bind (wp_discard (wp_defined fun _ => wp_bind (wp_discard (wp_defined fun _ => ?_))))
+          refine wp_vec_idx_bound e fun hlt => ?_
+          have hstep : ∀ j s1 (Q1 : SV → SS → Prop),
+              (∀ b s2, SLe s1 s2 → (Good e s2 → j < es.length →
+                SVOK e.V b (if (ia.val e.V w).toNat = j then fetch regs ev else ces[j]!)) → Q1 b s2) →
+              Wp (if j < 2 ^ w then do iteSV (← eqN w ia (.imm j)) sev es[j]! else pure es[j]!) s1 Q1 := by
+            intro j s1 Q1 k1
+            by_cases hjpow : j < 2 ^ w
+            · simp only [hjpow, ↓reduceIte]
+              refine wp_bind (wp_eqN e fun eqc s2 h2 veq => ?_)
+              by_cases hjlt : j < es.length
+              · refine wp_iteSV_g e eqc sev es[j]! (fun _ => hevv) (fun _ => svsOK_getElem! hvv hjlt)
+                  fun r s3 h3 hr3 => k1 r s3 (h2.trans h3) fun g _ => ?_
+                have hr3' := hr3 g; have heq_iff := eqN_imm_iff_toNat hjpow (veq (g.mono h3))
+                cases hcb : (eqc.val e.V 1).getLsbD 0
+                · have hne : (ia.val e.V w).toNat ≠ j := fun h => by rw [heq_iff.mpr h] at hcb; cases hcb
+                  rw [hcb] at hr3'; simp [hne] at hr3' ⊢; exact hr3'
+                · rw [hcb] at hr3'; simp [heq_iff.mp hcb] at hr3' ⊢; exact hr3'
+              · intro r s3 hrun
+                have hle : SLe s2 s3 := (iteSV_sle e eqc sev es[j]! r s3 hrun).1
+                exact ⟨hle, k1 r s3 (h2.trans hle) fun _ hj => absurd hj hjlt⟩
+            · simp only [hjpow, ↓reduceIte]
+              refine wp_pure (k1 es[j]! s1 (SLe.refl s1) fun _ hjlt => ?_)
+              have hne : (ia.val e.V w).toNat ≠ j := by have := BitVec.isLt (ia.val e.V w); omega
+              simp only [hne, ↓reduceIte]; exact svsOK_getElem! hvv hjlt
+          refine wp_bind (wp_mapM_sm (e := e) hstep (List.range es.length) fun es' _ hle hes' => wp_pure fun g => ?_)
+          have hlt' : (ia.val e.V w).toNat < es.length := Nat.lt_of_lt_of_le (hlt (g.mono hle)) (Nat.min_le_left _ _)
+          obtain ⟨hlen, hall⟩ := hes' g; have hlen' : es'.length = es.length := by simpa using hlen
+          unfold Eval.step; simp only [hci, hcv, hci']; rw [hev_nu]
+          simp only [Eval.isUnset, Bool.or_false, Bool.false_eq_true, ↓reduceIte, hidx_nat, hud,
+            show (ia.val e.V w).toNat < ces.size by omega]
+          have hsv_res : SVOK e.V (.vec es') (.vec (ces.set! (ia.val e.V w).toNat (fetch regs ev))) := by
+            show SVsOK e.V es' (ces.set! (ia.val e.V w).toNat (fetch regs ev)).toList
+            refine svsOK_of_getElem (by simp [Array.set!, hlen', hces_len]) fun j hj1 _ => ?_
+            have hjlt : j < es.length := by omega
+            have h1' := hall j (by simp [hjlt]) hj1; simp only [List.getElem_range] at h1'
+            have hget : (ces.set! (ia.val e.V w).toNat (fetch regs ev)).toList[j]'(by simp [Array.set!]; omega) =
+                if (ia.val e.V w).toNat = j then fetch regs ev else ces[j]! := by
+              simp only [Array.set!, Array.toList_setIfInBounds, List.getElem_set]
+              by_cases hjeq : (ia.val e.V w).toNat = j <;> simp [hjeq, getElem!_pos ces j (by omega)]
+            rw [hget]; exact h1' hjlt
+          exact sim_put hr hsteps haux hsv_res _ _ _ _ _
     | _ => rw [hcv] at hvv; simp [SVOK] at hvv
   | .vec _, .flt _ _ | .vec _, .ptr _ _ _ | .vec _, .vec _ | .vec _, .agg _ | .vec _, .unset
   | .int _ _, _ | .flt _ _, _ | .ptr _ _ _, _ | .agg _, _ | .unset, _ => exact wp_unsup
@@ -830,82 +670,43 @@ theorem sim_sync {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {k : Sync} {rty :
     | error _ => exact wp_unsup
     | ok coll =>
       dsimp only
-      cases hk : coll.kind with
-      | mma rk =>
-        dsimp only
-        have hmap_mma2 : ∀ (os : List Opnd) (ss0 : SS) (Q : List SV → SS → Prop),
-            (∀ svs s1, SLe ss0 s1 → SVsOK e.V svs (os.map (fetch regs)) →
-              (os.map (fetch regs)).any isUnset = false → Q svs s1) →
-            Wp (os.mapM fun o => do
-              let v ← fetchS s.regs o
-              match v with
-              | .vec (e0 :: e1 :: rest) =>
-                discard (defined e0); discard (defined e1)
-                pure (.vec (e0 :: e1 :: rest))
-              | _ => unsup "simdgroup_matrix operand") ss0 Q := by
-          intro os
-          induction os with
-          | nil =>
-            intro ss0 Q hq
-            exact wp_pure (hq [] ss0 (SLe.refl _) trivial rfl)
-          | cons o rest ih =>
-            intro ss0 Q hq
-            simp only [List.mapM_cons]
-            have hone : ∀ (s0 : SS) (Q1 : SV → SS → Prop),
-                (∀ sv s1, SLe s0 s1 → SVOK e.V sv (fetch regs o) → isUnset (fetch regs o) = false → Q1 sv s1) →
-                Wp (do
-                  let v ← fetchS s.regs o
-                  match v with
-                  | .vec (e0 :: e1 :: rest) =>
-                    discard (defined e0); discard (defined e1)
-                    pure (.vec (e0 :: e1 :: rest))
-                  | _ => unsup "simdgroup_matrix operand") s0 Q1 := by
-              intro s0 Q1 hq1
-              refine wp_bind (wp_fetchS e hr o fun v hv => ?_)
-              cases v with
-              | vec es =>
-                cases es with
-                | nil => exact wp_unsup
-                | cons e0 es1 =>
-                  cases es1 with
-                  | nil => exact wp_unsup
-                  | cons e1 es2 =>
-                    refine wp_bind (wp_discard (wp_defined fun _ => ?_))
-                    refine wp_bind (wp_discard (wp_defined fun _ => ?_))
-                    refine wp_pure (hq1 (.vec (e0 :: e1 :: es2)) _ (SLe.refl _) hv ?_)
-                    cases hfo : fetch regs o with
-                    | vec _ => rfl
-                    | _ => rw [hfo] at hv; exact hv.elim
-              | _ => exact wp_unsup
-            refine wp_bind (hone ss0 _ fun sv1 s1 hle1 hsv1 hun1 => ?_)
-            refine wp_bind (ih s1 _ fun svs s2 hle2 hsvs huns => ?_)
-            refine wp_pure (hq (sv1 :: svs) s2 (hle1.trans hle2) ⟨hsv1, hsvs⟩ ?_)
-            simp [List.map_cons, List.any_cons, hun1, huns]
-        refine wp_bind (hmap_mma2 args.toList ss _ fun svs s1 hle1 hsvs huns => ?_)
-        refine wp_pure fun _ => ?_
-        have e1 : (args.map (fetch regs)).any isUnset = false := by
-          rw [← Array.any_toList, Array.toList_map]; exact huns
-        unfold Eval.step
-        simp only [hci, e1, Bool.false_eq_true, ite_false]
-        refine ⟨_, args.map (fetch regs), Or.inr ⟨name, rty, consts, rfl, hco, ?_, ?_, ?_⟩,
+      have hsimd_done : ∀ (svs : List SV), SVsOK e.V svs (args.toList.map (fetch regs)) →
+          (args.toList.map (fetch regs)).any isUnset = false →
+          StepSim e.V c pm
+            (.coll line prio coll svs.toArray (if rty == .void then none else some dst)
+              { s with pc := s.pc + 1, steps := s.steps + 1 })
+            (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook
+              ⟨ctx, s.fn, s.pc, regs, allocs, s.rdst, stack, s.depth, steps, notes, pend⟩ pm ()) := fun svs hsvs huns => by
+        have e1 : (args.map (fetch regs)).any isUnset = false := by rw [← Array.any_toList, Array.toList_map]; exact huns
+        unfold Eval.step; simp only [hci, e1, Bool.false_eq_true, ite_false]
+        exact ⟨_, args.map (fetch regs),
+          Or.inr ⟨name, rty, consts, rfl, hco, by simpa [Array.toList_map] using hsvs,
+            fun hv => by simp [hv], fun hv => by simp [hv]⟩,
           ⟨rfl, rfl, hr, haux.allocs, rfl, haux.stack, rfl, by simp only; omega, haux.priv⟩⟩
-        · simpa [Array.toList_map] using hsvs
-        · intro hv; simp [hv]
-        · intro hv; simp [hv]
+      cases hk : coll.kind with
+      | mma _ =>
+        dsimp only
+        refine wp_bind (wp_mapM_sm e (R := fun o sv => SVOK e.V sv (fetch regs o) ∧ isUnset (fetch regs o) = false)
+          (fun o _ _ hq => wp_bind (wp_fetchS e hr o fun v hv => by
+            match v with
+            | .vec (e0 :: e1 :: es2) =>
+              refine wp_bind (wp_discard (wp_defined fun _ => wp_bind (wp_discard (wp_defined fun _ =>
+                wp_pure (hq (.vec (e0 :: e1 :: es2)) _ (SLe.refl _) fun _ => ⟨hv, ?_⟩)))))
+              cases hfo : fetch regs o with | vec _ => rfl | _ => rw [hfo] at hv; exact hv.elim
+            | .vec [] | .vec [_] | .int _ _ | .flt _ _ | .ptr _ _ _ | .agg _ | .unset => exact wp_unsup))
+          args.toList fun svs _ _ hsvs => wp_pure fun g => ?_)
+        obtain ⟨hlen, hall⟩ := hsvs g
+        refine hsimd_done svs
+          (svsOK_of_getElem (by simp [hlen]) fun i h1 _ => by
+            have := hall i (by omega) h1; simp only [List.getElem_map]; exact this.1)
+          (List.any_eq_false.mpr fun v hv => by
+            obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hv
+            have hi' : i < args.toList.length := by simpa using hi
+            simpa only [List.getElem_map] using Bool.eq_false_iff.mp (hall i hi' (by omega)).2)
       | _ =>
         dsimp only
-        refine wp_bind (wp_mapM_fetch e hr args.toList fun svs hsvs hun => ?_)
-        refine wp_pure fun g => ?_
-        obtain ⟨c1, -⟩ := svs_clean hsvs hun
-        have e1 : (args.map (fetch regs)).any isUnset = false := by
-          rw [← Array.any_toList, Array.toList_map]; exact c1
-        unfold Eval.step
-        simp only [hci, e1, Bool.false_eq_true, ite_false]
-        refine ⟨_, args.map (fetch regs), Or.inr ⟨name, rty, consts, rfl, hco, ?_, ?_, ?_⟩,
-          ⟨rfl, rfl, hr, haux.allocs, rfl, haux.stack, rfl, by simp only; omega, haux.priv⟩⟩
-        · simpa [Array.toList_map] using hsvs
-        · intro hv; simp [hv]
-        · intro hv; simp [hv]
+        exact wp_bind (wp_mapM_fetch e hr args.toList fun svs hsvs hun =>
+          wp_pure fun _ => hsimd_done svs hsvs (svs_clean hsvs hun).1)
   | _ => simp only [hins]; exact wp_unsup
 
 include hc in

@@ -98,36 +98,24 @@ theorem expRun_sound {p : Nat} {x tol : Rat} :
     ∀ (fuel k : Nat) (t s : Iv), t.Mem (term x k) → s.Mem (psum x k) →
       ∀ {k' : Nat} {s' t' : Iv}, expRun p x tol fuel k t s = some (k', s', t') →
         2 * ab x ≤ k' + 2 ∧ s'.Mem (psum x k') ∧ t'.Mem (term x (k' + 1)) := by
-  intro fuel
-  induction fuel with
-  | zero =>
-    intro k t s ht hs k' s' t' h
+  intro fuel k t s ht hs k' s' t' h
+  induction fuel generalizing k t s with
+  | zero | succ f ih =>
     simp only [expRun] at h
     split at h
     · cases h; exact ⟨by grind, hs, Iv.mem_scale _ ht⟩
-    · cases h
-  | succ f ih =>
-    intro k t s ht hs k' s' t' h
-    simp only [expRun] at h
-    split at h
-    · cases h; exact ⟨by grind, hs, Iv.mem_scale _ ht⟩
-    · have ht' : (t.scale p (x / (k + 1))).Mem (term x (k + 1)) := Iv.mem_scale _ ht
-      exact ih (k + 1) _ _ ht' (Iv.mem_add hs ht') h
+    · first | cases h | (have ht' := Iv.mem_scale (p := p) (x / (k + 1)) ht; exact ih (k + 1) _ _ ht' (Iv.mem_add hs ht') h)
 
 /-- **Exponential enclosure.** Every partial sum of the series of `exp x` from some index on
 lies in `expEncl`, so its limit `exp x` does. -/
 theorem expEncl_sound {p : Nat} {x tol : Rat} {fuel : Nat} {I : Iv}
     (h : expEncl p x tol fuel = some I) : ∃ n, ∀ m, I.Mem (psum x (n + m)) := by
-  unfold expEncl at h
-  split at h
-  · rename_i k s t hr
-    cases h
-    obtain ⟨hx, hs, ht⟩ := expRun_sound fuel 0 _ _ (Iv.mem_pt 1) (Iv.mem_pt 1) hr
+  unfold expEncl at h; split at h
+  · rename_i k s t hr; cases h
+    obtain ⟨hx, ⟨_, _⟩, ht⟩ := expRun_sound fuel 0 _ _ (Iv.mem_pt 1) (Iv.mem_pt 1) hr
     refine ⟨k, fun m => ?_⟩
-    have e := psum_near hx m
-    have := Iv.ab_le_mag ht
+    have := psum_near hx m; have := Iv.ab_le_mag ht
     have := le_ab (psum x (k + m) - psum x k); have := neg_le_ab (psum x (k + m) - psum x k)
-    obtain ⟨_, _⟩ := hs
     constructor <;> grind
   · cases h
 
@@ -136,23 +124,16 @@ theorem expEncl_sound {p : Nat} {x tol : Rat} {fuel : Nat} {I : Iv}
 /-- Squaring is increasing on `[0, ∞)`: the enclosure holds the `y ≥ 0` with `y² = q`. -/
 theorem sqrtCheck_sound {q lo hi y : Rat} {I : Iv} (h : sqrtCheck q lo hi = some I) (hy : 0 ≤ y)
     (hyq : y * y = q) : I.Mem y := by
-  unfold sqrtCheck at h
-  split at h
-  · rename_i hc
-    cases h
-    obtain ⟨h0, h01, h1, h2⟩ := hc
+  unfold sqrtCheck at h; split at h
+  · rename_i hc; cases h; obtain ⟨h0, h01, h1, h2⟩ := hc
     constructor
     · by_cases c : y < lo
-      · exfalso
-        have := Rat.mul_le_mul_of_nonneg_left (Rat.le_of_lt c) hy
-        have := Rat.mul_lt_mul_of_pos_right c (show 0 < lo by grind)
-        grind
+      · have := Rat.mul_le_mul_of_nonneg_left (Rat.le_of_lt c) hy
+        have := Rat.mul_lt_mul_of_pos_right c (show 0 < lo by grind); grind
       · show lo ≤ y; grind
     · by_cases c : hi < y
-      · exfalso
-        have := Rat.mul_le_mul_of_nonneg_left (Rat.le_of_lt c) (show 0 ≤ hi by grind)
-        have := Rat.mul_lt_mul_of_pos_right c (show 0 < y by grind)
-        grind
+      · have := Rat.mul_le_mul_of_nonneg_left (Rat.le_of_lt c) (show 0 ≤ hi by grind)
+        have := Rat.mul_lt_mul_of_pos_right c (show 0 < y by grind); grind
       · show y ≤ hi; grind
   · cases h
 

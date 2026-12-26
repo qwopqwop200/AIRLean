@@ -1,5 +1,6 @@
 import AIRLean.Symb.Formula
 import AIRLean.Symb.SolveProofs
+import AIRLean.Symb.ProofUtil
 
 /-!
 # Proved Pure-Lean SAT & Symbolic Solver Optimizations
@@ -94,46 +95,6 @@ def extremumHolds {w : Nat} (kind : ExtremumKind) (r x y : BitVec w) : Prop :=
   | .smax => r.slt x = false ∧ r.slt y = false
   | .smin => x.slt r = false ∧ y.slt r = false
 
-private theorem bv_extremum_ult_max {w : Nat} (x y : BitVec w) :
-    extremumHolds .umax (bif x.ult y then y else x) x y := by
-  simp only [extremumHolds, BitVec.ult]
-  by_cases h : x.toNat < y.toNat <;> simp [h] <;> omega
-
-private theorem bv_extremum_ule_max {w : Nat} (x y : BitVec w) :
-    extremumHolds .umax (bif x.ule y then y else x) x y := by
-  simp only [extremumHolds, BitVec.ult, BitVec.ule]
-  by_cases h : x.toNat ≤ y.toNat <;> simp [h] <;> omega
-
-private theorem bv_extremum_ult_min {w : Nat} (x y : BitVec w) :
-    extremumHolds .umin (bif x.ult y then x else y) x y := by
-  simp only [extremumHolds, BitVec.ult]
-  by_cases h : x.toNat < y.toNat <;> simp [h] <;> omega
-
-private theorem bv_extremum_ule_min {w : Nat} (x y : BitVec w) :
-    extremumHolds .umin (bif x.ule y then x else y) x y := by
-  simp only [extremumHolds, BitVec.ult, BitVec.ule]
-  by_cases h : x.toNat ≤ y.toNat <;> simp [h] <;> omega
-
-private theorem bv_extremum_slt_max {w : Nat} (x y : BitVec w) :
-    extremumHolds .smax (bif x.slt y then y else x) x y := by
-  simp only [extremumHolds, BitVec.slt]
-  by_cases h : x.toInt < y.toInt <;> simp [h] <;> omega
-
-private theorem bv_extremum_sle_max {w : Nat} (x y : BitVec w) :
-    extremumHolds .smax (bif x.sle y then y else x) x y := by
-  simp only [extremumHolds, BitVec.slt, BitVec.sle]
-  by_cases h : x.toInt ≤ y.toInt <;> simp [h] <;> omega
-
-private theorem bv_extremum_slt_min {w : Nat} (x y : BitVec w) :
-    extremumHolds .smin (bif x.slt y then x else y) x y := by
-  simp only [extremumHolds, BitVec.slt]
-  by_cases h : x.toInt < y.toInt <;> simp [h] <;> omega
-
-private theorem bv_extremum_sle_min {w : Nat} (x y : BitVec w) :
-    extremumHolds .smin (bif x.sle y then x else y) x y := by
-  simp only [extremumHolds, BitVec.slt, BitVec.sle]
-  by_cases h : x.toInt ≤ y.toInt <;> simp [h] <;> omega
-
 private theorem classifyExtremum_ok {cmp : Node} {n : Node} {ci : Nat} {env : Nat → Nat}
     {get : Nat → PBV} {kind : ExtremumKind}
     (hcw : cmp.w = 1) (hcaw : cmp.aw = n.w)
@@ -142,59 +103,23 @@ private theorem classifyExtremum_ok {cmp : Node} {n : Node} {ci : Nat} {env : Na
       (bif ((cmp.sem ci env get).setWidth 1).getLsbD 0 then n.a.val get n.w else n.b.val get n.w)
       (cmp.a.val get n.w) (cmp.b.val get n.w) := by
   rcases cmp with ⟨cop, cw, caw, ca, cb, cc⟩
-  dsimp only at hcw hcaw hcls
-  subst hcw; subst hcaw
+  dsimp only at hcw hcaw hcls; subst hcw; subst hcaw
   unfold classifyExtremum at hcls
-  cases cop <;> simp only at hcls
-  all_goals try cases hcls
-  · -- ult
-    split at hcls
-    · rename_i hab; simp only [Bool.and_eq_true, beq_iff_eq] at hab; cases hcls
-      simp only [Node.sem, hab.1, hab.2, BitVec.getLsbD_setWidth, BitVec.getLsbD_ofBool,
-        Nat.zero_lt_one, decide_true, Bool.true_and]
-      exact bv_extremum_ult_max _ _
-    · split at hcls
-      · rename_i hab; simp only [Bool.and_eq_true, beq_iff_eq] at hab; cases hcls
-        simp only [Node.sem, hab.1, hab.2, BitVec.getLsbD_setWidth, BitVec.getLsbD_ofBool,
-          Nat.zero_lt_one, decide_true, Bool.true_and]
-        exact bv_extremum_ult_min _ _
-      · cases hcls
-  · -- ule
-    split at hcls
-    · rename_i hab; simp only [Bool.and_eq_true, beq_iff_eq] at hab; cases hcls
-      simp only [Node.sem, hab.1, hab.2, BitVec.getLsbD_setWidth, BitVec.getLsbD_ofBool,
-        Nat.zero_lt_one, decide_true, Bool.true_and]
-      exact bv_extremum_ule_max _ _
-    · split at hcls
-      · rename_i hab; simp only [Bool.and_eq_true, beq_iff_eq] at hab; cases hcls
-        simp only [Node.sem, hab.1, hab.2, BitVec.getLsbD_setWidth, BitVec.getLsbD_ofBool,
-          Nat.zero_lt_one, decide_true, Bool.true_and]
-        exact bv_extremum_ule_min _ _
-      · cases hcls
-  · -- slt
-    split at hcls
-    · rename_i hab; simp only [Bool.and_eq_true, beq_iff_eq] at hab; cases hcls
-      simp only [Node.sem, hab.1, hab.2, BitVec.getLsbD_setWidth, BitVec.getLsbD_ofBool,
-        Nat.zero_lt_one, decide_true, Bool.true_and]
-      exact bv_extremum_slt_max _ _
-    · split at hcls
-      · rename_i hab; simp only [Bool.and_eq_true, beq_iff_eq] at hab; cases hcls
-        simp only [Node.sem, hab.1, hab.2, BitVec.getLsbD_setWidth, BitVec.getLsbD_ofBool,
-          Nat.zero_lt_one, decide_true, Bool.true_and]
-        exact bv_extremum_slt_min _ _
-      · cases hcls
-  · -- sle
-    split at hcls
-    · rename_i hab; simp only [Bool.and_eq_true, beq_iff_eq] at hab; cases hcls
-      simp only [Node.sem, hab.1, hab.2, BitVec.getLsbD_setWidth, BitVec.getLsbD_ofBool,
-        Nat.zero_lt_one, decide_true, Bool.true_and]
-      exact bv_extremum_sle_max _ _
-    · split at hcls
-      · rename_i hab; simp only [Bool.and_eq_true, beq_iff_eq] at hab; cases hcls
-        simp only [Node.sem, hab.1, hab.2, BitVec.getLsbD_setWidth, BitVec.getLsbD_ofBool,
-          Nat.zero_lt_one, decide_true, Bool.true_and]
-        exact bv_extremum_sle_min _ _
-      · cases hcls
+  cases cop <;> simp only at hcls <;> try cases hcls
+  all_goals
+    (split at hcls
+     · rename_i hab; simp only [Bool.and_eq_true, beq_iff_eq] at hab; cases hcls
+       simp only [Node.sem, hab.1, hab.2, BitVec.setWidth_eq, BitVec.getLsbD_ofBool,
+         decide_true, Bool.true_and, cond_eq_ite]
+       split <;> simp only [extremumHolds, BitVec.ult, BitVec.ule, BitVec.slt, BitVec.sle,
+         decide_eq_true_eq, decide_eq_false_iff_not] at * <;> constructor <;> omega
+     · split at hcls
+       · rename_i hab; simp only [Bool.and_eq_true, beq_iff_eq] at hab; cases hcls
+         simp only [Node.sem, hab.1, hab.2, BitVec.setWidth_eq, BitVec.getLsbD_ofBool,
+           decide_true, Bool.true_and, cond_eq_ite]
+         split <;> simp only [extremumHolds, BitVec.ult, BitVec.ule, BitVec.slt, BitVec.sle,
+           decide_eq_true_eq, decide_eq_false_iff_not] at * <;> constructor <;> omega
+       · cases hcls)
 
 /-- Soundness of `Prog.detectExtremum`: whenever node `k` is recognized as an extremum of `(x, y)`,
 its evaluated `BitVec` satisfies `extremumHolds` for every environment `env`. -/
@@ -205,50 +130,29 @@ theorem Prog.detectExtremum_ok (p : Prog) (hwf : p.wf = true) (env : Nat → Nat
         (x.val (getA (p.vals env)) p.nodes[k].w)
         (y.val (getA (p.vals env)) p.nodes[k].w) := by
   unfold Prog.detectExtremum at h
-  cases hnk : p.nodes[k]? with
-  | none => rw [hnk] at h; cases h
-  | some n =>
-    rw [hnk] at h
-    have hk : k < p.nodes.size := by
-      by_cases hk : k < p.nodes.size
-      · exact hk
-      · rw [Array.getElem?_eq_none (by omega)] at hnk; cases hnk
-    rw [Array.getElem?_eq_getElem hk] at hnk
-    cases hnk
+  split at h
+  · rename_i n hnk; obtain ⟨hk, rfl⟩ := Array.getElem?_eq_some_iff.mp hnk
     refine ⟨hk, ?_⟩
-    dsimp only at h
     split at h
-    · rename_i hite
-      have hop : p.nodes[k].op = .ite := beq_iff_eq.mp hite
-      cases hnc : p.nodes[k].c with
-      | imm _ => rw [hnc] at h; cases h
-      | node ci =>
-        rw [hnc] at h; dsimp only at h
-        cases hci : p.nodes[ci]? with
-        | none => rw [hci] at h; cases h
-        | some cmp =>
-          rw [hci] at h
-          have hciLt : ci < p.nodes.size := by
-            by_cases hlt : ci < p.nodes.size
-            · exact hlt
-            · rw [Array.getElem?_eq_none (by omega)] at hci; cases hci
-          rw [Array.getElem?_eq_getElem hciLt] at hci
-          cases hci
-          dsimp only at h
+    · rename_i hite; have hop := beq_iff_eq.mp hite
+      split at h
+      · rename_i ci hnc
+        split at h
+        · rename_i cmp hci; obtain ⟨hciLt, rfl⟩ := Array.getElem?_eq_some_iff.mp hci
           split at h
-          · rename_i hw
-            simp only [Bool.and_eq_true, beq_iff_eq] at hw
-            cases hcls : classifyExtremum p.nodes[ci].op p.nodes[k].a p.nodes[k].b
-                p.nodes[ci].a p.nodes[ci].b with
-            | none => rw [hcls] at h; cases h
-            | some knd =>
-              rw [hcls] at h; cases h
+          · rename_i hw; simp only [Bool.and_eq_true, beq_iff_eq] at hw
+            split at h
+            · rename_i knd hcls; cases h
               rw [p.vals_eq hwf env k hk]
-              simp only [Node.sem, hop, hnc, Arg.val_node, BitVec.setWidth_eq]
+              simp only [Node.sem, hop, hnc, Arg.val, BitVec.setWidth_eq]
               rw [p.vals_eq hwf env ci hciLt]
               exact classifyExtremum_ok hw.1 hw.2 hcls
+            · cases h
           · cases h
+        · cases h
+      · cases h
     · cases h
+  · cases h
 
 /-- The 4 appended nodes encoding `((r < x) ∨ (r < y)) ∨ g` (for max) or
 `((x < r) ∨ (y < r)) ∨ g` (for min) at width `w`, where `r = .node k`.
@@ -316,32 +220,15 @@ private theorem extremumFactNodes_wf (N k w : Nat) (kind : ExtremumKind) (x y g 
       (extremumFactNodes N k w kind x y g)[t].b.before (N + t) = true ∧
       (extremumFactNodes N k w kind x y g)[t].c.before (N + t) = true ∧
       (extremumFactNodes N k w kind x y g)[t].shapeOK = true := by
-  intro t ht
-  rw [extremumFactNodes_size] at ht
-  match t, ht with
-  | 0, _ =>
-    cases kind <;> simp only [extremumFactNodes, ExtremumKind.isMax, ExtremumKind.ltOp,
-      ↓reduceIte, Bool.false_eq_true, List.getElem_toArray, List.getElem_cons_zero]
-    · exact ⟨by simp [Arg.before_node]; omega, Arg.before_mono hx (by omega), rfl, rfl⟩
-    · exact ⟨Arg.before_mono hx (by omega), by simp [Arg.before_node]; omega, rfl, rfl⟩
-    · exact ⟨by simp [Arg.before_node]; omega, Arg.before_mono hx (by omega), rfl, rfl⟩
-    · exact ⟨Arg.before_mono hx (by omega), by simp [Arg.before_node]; omega, rfl, rfl⟩
-  | 1, _ =>
-    cases kind <;> simp only [extremumFactNodes, ExtremumKind.isMax, ExtremumKind.ltOp,
-      ↓reduceIte, Bool.false_eq_true, List.getElem_toArray, List.getElem_cons_succ,
-      List.getElem_cons_zero]
-    · exact ⟨by simp [Arg.before_node]; omega, Arg.before_mono hy (by omega), rfl, rfl⟩
-    · exact ⟨Arg.before_mono hy (by omega), by simp [Arg.before_node]; omega, rfl, rfl⟩
-    · exact ⟨by simp [Arg.before_node]; omega, Arg.before_mono hy (by omega), rfl, rfl⟩
-    · exact ⟨Arg.before_mono hy (by omega), by simp [Arg.before_node]; omega, rfl, rfl⟩
-  | 2, _ =>
-    simp only [extremumFactNodes, List.getElem_toArray, List.getElem_cons_succ,
-      List.getElem_cons_zero]
-    exact ⟨by simp [Arg.before_node], by simp [Arg.before_node], rfl, rfl⟩
-  | 3, _ =>
-    simp only [extremumFactNodes, List.getElem_toArray, List.getElem_cons_succ,
-      List.getElem_cons_zero]
-    exact ⟨by simp [Arg.before_node], Arg.before_mono hg (by omega), rfl, rfl⟩
+  intro t ht; rw [extremumFactNodes_size] at ht
+  have hy1 := Arg.before_mono hy (by omega : N ≤ N + 1)
+  have hg3 := Arg.before_mono hg (by omega : N ≤ N + 3)
+  have himm : ∀ n, Arg.before n (.imm 0) = true := fun _ => rfl
+  rcases (show t = 0 ∨ t = 1 ∨ t = 2 ∨ t = 3 by omega) with rfl | rfl | rfl | rfl <;>
+    cases kind <;>
+    simp [extremumFactNodes, ExtremumKind.isMax, ExtremumKind.ltOp, Arg.before_node, himm,
+      Node.shapeOK, hx, hy1, hg3, hk, show k < N + 1 by omega, show N < N + 2 by omega,
+      show N + 1 < N + 2 by omega, show N + 2 < N + 3 by omega]
 
 private theorem extremumFact_pair_false (N k w : Nat) (kind : ExtremumKind) (x y g : Arg)
     (env : Nat → Nat) (get : Nat → PBV)
@@ -350,11 +237,9 @@ private theorem extremumFact_pair_false (N k w : Nat) (kind : ExtremumKind) (x y
     (((ns[0]'(by rw [extremumFactNodes_size]; omega)).sem N env get).setWidth 1).getLsbD 0 = false ∧
     (((ns[1]'(by rw [extremumFactNodes_size]; omega)).sem (N + 1) env get).setWidth 1).getLsbD 0 = false := by
   cases kind <;>
-    simp only [extremumFactNodes, ExtremumKind.isMax, ExtremumKind.ltOp, extremumHolds,
-      ↓reduceIte, Bool.false_eq_true, List.getElem_toArray, List.getElem_cons_zero,
-      List.getElem_cons_succ, Node.sem, Arg.val_node, BitVec.getLsbD_setWidth,
-      BitVec.getLsbD_ofBool, Nat.zero_lt_one, decide_true, Bool.true_and] at he ⊢ <;>
-    exact he
+    (simp [extremumFactNodes, ExtremumKind.isMax, ExtremumKind.ltOp, extremumHolds,
+       Node.sem, Arg.val, ProofUtil.bv_getLsbD_setWidth_ofBool_zero] at he ⊢
+     exact he)
 
 theorem Prog.addExtremumFact_sound (p : Prog) (k : Nat) (kind : ExtremumKind) (x y : Arg)
     (hwf : p.wf = true)
@@ -370,60 +255,50 @@ theorem Prog.addExtremumFact_sound (p : Prog) (k : Nat) (kind : ExtremumKind) (x
     split
     · rename_i hb
       simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hb
-      obtain ⟨⟨⟨⟨⟨_hwpos, hx⟩, hy⟩, hg⟩, _hwx⟩, _hwy⟩ := hb
-      have hqwf : (p.extremumFactProg k hk kind x y).wf = true := by
-        apply Prog.wf_append p _ _ hwf
-        · exact extremumFactNodes_wf p.nodes.size k p.nodes[k].w kind x y p.goal hk hx hy hg
-        · simp [extremumFactNodes, Arg.before_node]
+      obtain ⟨⟨⟨⟨⟨_, hx⟩, hy⟩, hg⟩, _⟩, _⟩ := hb
+      have hqwf : (p.extremumFactProg k hk kind x y).wf = true :=
+        Prog.wf_append p _ _ hwf
+          (extremumFactNodes_wf p.nodes.size k p.nodes[k].w kind x y p.goal hk hx hy hg)
+          (by simp [extremumFactNodes, Arg.before])
       refine ⟨hqwf, fun env hq => ?_⟩
       obtain ⟨_, he⟩ := hext env
       let q := p.extremumFactProg k hk kind x y
       let getQ := getA (q.vals env)
+      have hgetQ_lt : ∀ r, r < p.nodes.size → getQ r = getA (p.vals env) r := fun r hr =>
+        p.vals_append _ _ env r hr
       have hold : ∀ (z : Arg), z.before p.nodes.size = true → ∀ w,
-          z.val getQ w = z.val (getA (p.vals env)) w := by
-        intro z hz w
-        apply Arg.val_congr
-        intro r hr
-        subst hr
-        simp only [Arg.before, decide_eq_true_eq] at hz
-        exact p.vals_append _ _ env r hz
-      have hk' : getQ k = getA (p.vals env) k := p.vals_append _ _ env k hk
+          z.val getQ w = z.val (getA (p.vals env)) w := fun z hz w =>
+        ProofUtil.arg_val_congr_before hz hgetQ_lt
       have heQ : extremumHolds kind ((getQ k).bv.setWidth p.nodes[k].w)
           (x.val getQ p.nodes[k].w) (y.val getQ p.nodes[k].w) := by
-        rw [hk', hold x hx, hold y hy]; exact he
+        rw [hgetQ_lt k hk, hold x hx, hold y hy]; exact he
       have hpair := extremumFact_pair_false p.nodes.size k p.nodes[k].w kind x y p.goal env getQ heQ
-      have hsz : q.nodes.size = p.nodes.size + 4 := by
-        simp only [q, Prog.extremumFactProg, Array.size_append, extremumFactNodes_size]
+      have hsz : (p.extremumFactProg k hk kind x y).nodes.size = p.nodes.size + 4 := by
+        simp only [Prog.extremumFactProg, Array.size_append, extremumFactNodes_size]
       have hval : ∀ t (ht : t < 4) (n : Node),
           (extremumFactNodes p.nodes.size k p.nodes[k].w kind x y p.goal)[t]'(by
             rw [extremumFactNodes_size]; exact ht) = n →
           getQ (p.nodes.size + t) = ⟨n.sem (p.nodes.size + t) env getQ⟩ := by
         intro t ht n hn
-        change getA (q.vals env) (p.nodes.size + t) = _
-        rw [q.vals_eq hqwf env (p.nodes.size + t) (by omega),
-          Prog.extremumFactProg_node p k hk kind x y t (by
-            simp only [Prog.extremumFactProg, Array.size_append, extremumFactNodes_size]; omega) ht, hn]
-      have b0 : ((getQ p.nodes.size).bv.setWidth 1).getLsbD 0 = false := by
-        have hv0 := hval 0 (by omega) _ rfl
-        rw [Nat.add_zero] at hv0
-        rw [hv0]
-        exact hpair.1
-      have b1 : ((getQ (p.nodes.size + 1)).bv.setWidth 1).getLsbD 0 = false := by
-        rw [hval 1 (by omega) _ rfl]
-        exact hpair.2
-      have b2 : ((getQ (p.nodes.size + 2)).bv.setWidth 1).getLsbD 0 = false := by
+        change getA ((p.extremumFactProg k hk kind x y).vals env) (p.nodes.size + t) = _
+        rw [(p.extremumFactProg k hk kind x y).vals_eq hqwf env (p.nodes.size + t) (by omega),
+          Prog.extremumFactProg_node p k hk kind x y t (by omega) ht, hn]
+      have hlsb : ∀ {w} (v : BitVec w), (v.setWidth 1).getLsbD 0 = v.getLsbD 0 := fun v => by
+        simp [BitVec.getLsbD_setWidth]
+      have b0 : (getQ p.nodes.size).bv.getLsbD 0 = false := by
+        have hv0 := hval 0 (by omega) _ rfl; rw [Nat.add_zero] at hv0
+        rw [← hlsb, hv0]; exact hpair.1
+      have b1 : (getQ (p.nodes.size + 1)).bv.getLsbD 0 = false := by
+        rw [← hlsb, hval 1 (by omega) _ rfl]; exact hpair.2
+      have b2 : (getQ (p.nodes.size + 2)).bv.getLsbD 0 = false := by
         rw [hval 2 (by omega) { op := .or, w := 1, a := .node p.nodes.size, b := .node (p.nodes.size + 1) } rfl]
-        simp only [Node.sem, Arg.val_node, BitVec.getLsbD_setWidth, BitVec.getLsbD_or,
-          Nat.zero_lt_one, decide_true, Bool.true_and]
-        simp only [BitVec.getLsbD_setWidth, Nat.zero_lt_one, decide_true, Bool.true_and] at b0 b1
-        rw [b0, b1]; rfl
-      have hq' : ((getQ (p.nodes.size + 3)).bv.setWidth 1).getLsbD 0 = true := hq
-      rw [hval 3 (by omega) { op := .or, w := 1, a := .node (p.nodes.size + 2), b := p.goal } rfl] at hq'
-      simp only [Node.sem, Arg.val_node, BitVec.getLsbD_setWidth, BitVec.getLsbD_or,
-        Nat.zero_lt_one, decide_true, Bool.true_and] at hq'
-      simp only [BitVec.getLsbD_setWidth, Nat.zero_lt_one, decide_true, Bool.true_and] at b2
-      rw [b2, Bool.false_or, hold p.goal hg] at hq'
-      exact hq'
+        simp only [Node.sem, Arg.val_node, BitVec.getLsbD_or, hlsb, b0, b1, Bool.false_or]
+      unfold Prog.holds Prog.goalBit at hq ⊢
+      simp only [Prog.extremumFactProg, Arg.val_node] at hq
+      change ((getQ (p.nodes.size + 3)).bv.setWidth 1).getLsbD 0 = true at hq
+      rw [hval 3 (by omega) { op := .or, w := 1, a := .node (p.nodes.size + 2), b := p.goal } rfl] at hq
+      simp only [Node.sem, Arg.val_node, BitVec.getLsbD_or, hlsb, b2, Bool.false_or, hold p.goal hg] at hq
+      exact hq
     · exact ⟨hwf, fun _ h => h⟩
   · exact ⟨hwf, fun _ h => h⟩
 
@@ -472,38 +347,11 @@ theorem mem_dedupNat {xs : List Nat} : ∀ {x : Nat}, x ∈ dedupNat xs ↔ x �
   induction xs with
   | nil => intro x; simp [dedupNat]
   | cons y ys ih =>
-    intro x
-    simp only [dedupNat, List.foldr_cons]
-    split
-    · rename_i hc
-      have hy : y ∈ ys := ih.mp (List.contains_iff_mem.mp hc)
-      constructor
-      · intro hx; exact List.mem_cons_of_mem y (ih.mp hx)
-      · intro hx
-        rcases List.mem_cons.mp hx with rfl | hmem
-        · exact ih.mpr hy
-        · exact ih.mpr hmem
-    · constructor
-      · intro hx
-        rcases List.mem_cons.mp hx with rfl | hmem
-        · exact List.mem_cons.mpr (.inl rfl)
-        · exact List.mem_cons_of_mem y (ih.mp hmem)
-      · intro hx
-        rcases List.mem_cons.mp hx with rfl | hmem
-        · exact List.mem_cons.mpr (.inl rfl)
-        · exact List.mem_cons_of_mem y (ih.mpr hmem)
-
-private theorem not_contains_iff_not_mem {x : Nat} {xs : List Nat} :
-    (!xs.contains x) = true ↔ x ∉ xs := by
-  cases hc : xs.contains x with
-  | true =>
-    have hm : x ∈ xs := List.contains_iff_mem.mp hc
-    simp [hm]
-  | false =>
-    have hnm : x ∉ xs := fun hm => by
-      have := List.contains_iff_mem.mpr hm
-      rw [hc] at this; cases this
-    simp [hnm]
+    intro x; simp only [dedupNat, List.foldr_cons]
+    change x ∈ (if (dedupNat ys).contains y then dedupNat ys else y :: dedupNat ys) ↔ x ∈ y :: ys
+    split <;> rename_i hc <;> simp only [List.contains_iff_mem] at hc
+    · rw [ih, List.mem_cons]; exact ⟨Or.inr, fun h => h.elim (fun heq => heq ▸ (@ih y).mp hc) id⟩
+    · simp only [List.mem_cons, ih]
 
 /-- Boolean conjunction evaluation of a list of conjunct IDs under `eval`. -/
 def evalConj (eval : Nat → Bool) (xs : List Nat) : Bool :=
@@ -517,48 +365,14 @@ def factorCommonConjuncts (a b : List Nat) : List Nat × List Nat × List Nat :=
   let remB := b.filter (fun x => !a.contains x)
   (common, remA, remB)
 
-/-- Disjointness of factored parts: no element of `common` appears in `remA` or `remB`,
-and `remA` and `remB` share no elements. -/
-theorem factorCommonConjuncts_disjoint (a b : List Nat) :
-    let (common, remA, remB) := factorCommonConjuncts a b
-    (∀ x ∈ common, x ∉ remA ∧ x ∉ remB) ∧ (∀ x ∈ remA, x ∉ remB) := by
-  simp only [factorCommonConjuncts, mem_dedupNat, List.mem_filter, List.contains_iff_mem,
-    not_contains_iff_not_mem]
-  refine ⟨?_, ?_⟩
-  · intro x ⟨hxa, hxb⟩
-    exact ⟨fun ⟨_, hnb⟩ => hnb hxb, fun ⟨_, hna⟩ => hna hxa⟩
-  · intro x ⟨hxa, _hnb⟩ ⟨_, hna⟩
-    exact hna hxa
-
-private theorem evalConj_split_left (eval : Nat → Bool) (a b : List Nat) :
-    evalConj eval a =
-      (evalConj eval (dedupNat (a.filter (fun x => b.contains x))) &&
-        evalConj eval (a.filter (fun x => !b.contains x))) := by
+private theorem evalConj_split (eval : Nat → Bool) (xs common rem : List Nat)
+    (hc : ∀ x, x ∈ common → x ∈ xs) (hr : ∀ x, x ∈ rem → x ∈ xs)
+    (hcov : ∀ x, x ∈ xs → x ∈ common ∨ x ∈ rem) :
+    evalConj eval xs = (evalConj eval common && evalConj eval rem) := by
   apply Bool.eq_iff_iff.mpr
-  simp only [evalConj, Bool.and_eq_true, List.all_eq_true, mem_dedupNat, List.mem_filter,
-    List.contains_iff_mem, not_contains_iff_not_mem]
-  constructor
-  · intro ha
-    exact ⟨fun x ⟨hxa, _⟩ => ha x hxa, fun x ⟨hxa, _⟩ => ha x hxa⟩
-  · intro ⟨hc, hr⟩ x hxa
-    by_cases hxb : x ∈ b
-    · exact hc x ⟨hxa, hxb⟩
-    · exact hr x ⟨hxa, hxb⟩
-
-private theorem evalConj_split_right (eval : Nat → Bool) (a b : List Nat) :
-    evalConj eval b =
-      (evalConj eval (dedupNat (a.filter (fun x => b.contains x))) &&
-        evalConj eval (b.filter (fun x => !a.contains x))) := by
-  apply Bool.eq_iff_iff.mpr
-  simp only [evalConj, Bool.and_eq_true, List.all_eq_true, mem_dedupNat, List.mem_filter,
-    List.contains_iff_mem, not_contains_iff_not_mem]
-  constructor
-  · intro hb
-    exact ⟨fun x ⟨_, hxb⟩ => hb x hxb, fun x ⟨hxb, _⟩ => hb x hxb⟩
-  · intro ⟨hc, hr⟩ x hxb
-    by_cases hxa : x ∈ a
-    · exact hc x ⟨hxa, hxb⟩
-    · exact hr x ⟨hxb, hxa⟩
+  simp only [evalConj, Bool.and_eq_true, List.all_eq_true]
+  exact ⟨fun h => ⟨fun x hx => h x (hc x hx), fun x hx => h x (hr x hx)⟩,
+    fun ⟨h1, h2⟩ x hx => (hcov x hx).elim (h1 x) (h2 x)⟩
 
 /-- **Equivalence theorem for Alive2 `DisjointExpr::factor`**:
 `(A_full ∨ B_full) ↔ C ∧ (A_rem ∨ B_rem)` for every Boolean interpretation `eval`. -/
@@ -567,10 +381,15 @@ theorem factorCommonConjuncts_equiv (eval : Nat → Bool) (a b : List Nat) :
     (evalConj eval a || evalConj eval b) =
       (evalConj eval common && (evalConj eval remA || evalConj eval remB)) := by
   simp only [factorCommonConjuncts]
-  rw [evalConj_split_left eval a b, evalConj_split_right eval a b]
-  cases evalConj eval (dedupNat (a.filter (fun x => b.contains x))) <;>
-    cases evalConj eval (a.filter (fun x => !b.contains x)) <;>
-    cases evalConj eval (b.filter (fun x => !a.contains x)) <;> rfl
+  have ha := evalConj_split eval a (dedupNat (a.filter (b.contains ·))) (a.filter (!b.contains ·))
+    (fun _ h => by simp only [mem_dedupNat, List.mem_filter] at h; exact h.1)
+    (fun _ h => (List.mem_filter.mp h).1)
+    (fun x hx => by by_cases h : x ∈ b <;> simp [mem_dedupNat, List.contains_iff_mem, hx, h])
+  have hb := evalConj_split eval b (dedupNat (a.filter (b.contains ·))) (b.filter (!a.contains ·))
+    (fun _ h => by simp only [mem_dedupNat, List.mem_filter, List.contains_iff_mem] at h; exact h.2)
+    (fun _ h => (List.mem_filter.mp h).1)
+    (fun x hx => by by_cases h : x ∈ a <;> simp [mem_dedupNat, List.contains_iff_mem, hx, h])
+  rw [ha, hb, Bool.and_or_distrib_left]
 
 /-- N-ary generalization of `factorCommonConjuncts` over a list of disjuncts `⋁_i (⋀ ds[i])`. -/
 def factorCommonAll : List (List Nat) → List Nat × List (List Nat)
@@ -587,28 +406,22 @@ theorem factorCommonAll_equiv (eval : Nat → Bool) (ds : List (List Nat)) :
   cases ds with
   | nil => simp [factorCommonAll, evalConj]
   | cons d rest =>
-    simp only [factorCommonAll]
-    let common := dedupNat (d.filter (fun x => rest.all (fun other => other.contains x)))
     apply Bool.eq_iff_iff.mpr
-    simp only [List.any_eq_true, Bool.and_eq_true, evalConj, List.all_eq_true, List.mem_map]
+    simp only [factorCommonAll, List.any_eq_true, Bool.and_eq_true, evalConj, List.all_eq_true,
+      List.mem_map, mem_dedupNat, List.mem_filter, List.contains_iff_mem, Bool.not_eq_true',
+      Bool.eq_false_iff, List.mem_cons]
     constructor
-    · intro ⟨br, hbr, hbrTrue⟩
-      refine ⟨?_, br.filter (fun x => !common.contains x), ⟨br, hbr, rfl⟩, ?_⟩
-      · intro x hx
-        have hx' : x ∈ d ∧ ∀ o ∈ rest, x ∈ o := by
-          have := mem_dedupNat.mp hx
-          simp only [List.mem_filter, List.all_eq_true, List.contains_iff_mem] at this
-          exact this
-        rcases List.mem_cons.mp hbr with rfl | hmem
-        · exact hbrTrue x hx'.1
-        · exact hbrTrue x (hx'.2 br hmem)
-      · intro x hx
-        exact hbrTrue x (List.mem_filter.mp hx).1
-    · intro ⟨hcommon, _, ⟨br, hbr, rfl⟩, hrem⟩
+    · rintro ⟨br, hbr, hT⟩
+      refine ⟨fun x ⟨hxd, hxr⟩ => ?_, br.filter (fun x => !((dedupNat (d.filter (fun x => rest.all (fun other => other.contains x)))).contains x)),
+        ⟨br, hbr, rfl⟩, fun x hx => hT x (List.mem_filter.mp hx).1⟩
+      rcases hbr with rfl | hbr
+      · exact hT x hxd
+      · exact hT x (hxr br hbr)
+    · rintro ⟨hc, _, ⟨br, hbr, rfl⟩, hr⟩
       refine ⟨br, hbr, fun x hx => ?_⟩
-      by_cases hxc : x ∈ common
-      · exact hcommon x hxc
-      · exact hrem x (List.mem_filter.mpr ⟨hx, not_contains_iff_not_mem.mpr hxc⟩)
+      by_cases h : x ∈ d ∧ ∀ o ∈ rest, x ∈ o
+      · exact hc x h
+      · exact hr x (List.mem_filter.mpr ⟨hx, by simp [mem_dedupNat, List.contains_iff_mem, h]⟩)
 
 /-! ## 3. Verus `block_to_assert` Linear-Size Continuation-Label WP Encoding -/
 
@@ -654,30 +467,12 @@ def BoolExpr.labelFree (e : BoolExpr) : Bool := e.labelsLt 0
 
 theorem BoolExpr.labelsLt_mono {e : BoolExpr} {m n : Nat} (h : e.labelsLt m = true) (hle : m ≤ n) :
     e.labelsLt n = true := by
-  induction e with
-  | tt | ff | atom _ => rfl
-  | label k =>
-    simp only [labelsLt, decide_eq_true_eq] at h ⊢
-    omega
-  | not e ih => exact ih h
-  | and a b iha ihb | or a b iha ihb | imp a b iha ihb =>
-    simp only [labelsLt, Bool.and_eq_true] at h ⊢
-    exact ⟨iha h.1, ihb h.2⟩
+  induction e <;> simp_all [labelsLt] <;> omega
 
 theorem BoolExpr.eval_congr_lbl {e : BoolExpr} {bound : Nat} (st lbl1 lbl2 : Nat → Bool)
     (hlt : e.labelsLt bound = true) (hagree : ∀ k < bound, lbl1 k = lbl2 k) :
     e.eval st lbl1 = e.eval st lbl2 := by
-  induction e with
-  | tt | ff | atom _ => rfl
-  | label k =>
-    simp only [labelsLt, decide_eq_true_eq] at hlt
-    exact hagree k hlt
-  | not e ih =>
-    simp only [eval]
-    rw [ih hlt]
-  | and a b iha ihb | or a b iha ihb | imp a b iha ihb =>
-    simp only [labelsLt, Bool.and_eq_true] at hlt
-    simp only [eval, iha hlt.1, ihb hlt.2]
+  induction e <;> simp_all [labelsLt, eval]
 
 /-- Structured control-flow IR (`MiniStmt`) for Verus `block_to_assert` WP encoding. -/
 inductive MiniStmt where
@@ -706,13 +501,13 @@ def MiniStmt.labelFree (s : MiniStmt) : Bool := s.labelsLt 0
 theorem MiniStmt.labelsLt_mono {s : MiniStmt} {m n : Nat} (h : s.labelsLt m = true) (hle : m ≤ n) :
     s.labelsLt n = true := by
   induction s with
-  | assume c | assert c => exact BoolExpr.labelsLt_mono h hle
-  | seq s1 s2 ih1 ih2 =>
+  | assume c => exact BoolExpr.labelsLt_mono h hle
+  | assert c => exact BoolExpr.labelsLt_mono h hle
+  | seq _ _ ih1 ih2 =>
+    simp only [labelsLt, Bool.and_eq_true] at h ⊢; exact ⟨ih1 h.1, ih2 h.2⟩
+  | branch c _ _ ih1 ih2 =>
     simp only [labelsLt, Bool.and_eq_true] at h ⊢
-    exact ⟨ih1 h.1, ih2 h.2⟩
-  | branch c t e iht ihe =>
-    simp only [labelsLt, Bool.and_eq_true] at h ⊢
-    exact ⟨⟨BoolExpr.labelsLt_mono h.1.1 hle, iht h.1.2⟩, ihe h.2⟩
+    exact ⟨⟨BoolExpr.labelsLt_mono h.1.1 hle, ih1 h.1.2⟩, ih2 h.2⟩
 
 /-- Standard (potentially exponential-size) weakest-precondition semantics of `MiniStmt`:
 `branch` duplicates `post` across both arms. -/
@@ -725,16 +520,7 @@ def MiniStmt.wp : MiniStmt → BoolExpr → BoolExpr
 theorem MiniStmt.wp_labelsLt {s : MiniStmt} {post : BoolExpr} {bound : Nat}
     (hs : s.labelsLt bound = true) (hp : post.labelsLt bound = true) :
     (s.wp post).labelsLt bound = true := by
-  induction s generalizing post with
-  | assume c | assert c =>
-    simp only [MiniStmt.labelsLt] at hs
-    simp [MiniStmt.wp, BoolExpr.labelsLt, hs, hp]
-  | seq s1 s2 ih1 ih2 =>
-    simp only [MiniStmt.labelsLt, Bool.and_eq_true] at hs
-    exact ih1 hs.1 (ih2 hs.2 hp)
-  | branch c t e iht ihe =>
-    simp only [MiniStmt.labelsLt, Bool.and_eq_true] at hs
-    simp [MiniStmt.wp, BoolExpr.labelsLt, hs.1.1, iht hs.1.2 hp, ihe hs.2 hp]
+  induction s generalizing post <;> simp_all [MiniStmt.labelsLt, MiniStmt.wp, BoolExpr.labelsLt]
 
 /-- Output of linear-size continuation-label WP lowering:
 * `vc`: the top-level verification condition referencing continuation labels;
@@ -825,11 +611,7 @@ private theorem defsWf_le {lo hi : Nat} {ds : List (Nat × BoolExpr)} (h : defsW
     lo ≤ hi := by
   induction ds generalizing lo with
   | nil => exact h
-  | cons p ps ih =>
-    rcases p with ⟨k, body⟩
-    rcases h with ⟨hlo, hhi, _, hrest⟩
-    have := ih hrest
-    omega
+  | cons p ps ih => rcases p with ⟨k, body⟩; rcases h with ⟨h1, _, _, h2⟩; have := ih h2; omega
 
 private theorem defsWf_append {lo mid hi : Nat} {d1 d2 : List (Nat × BoolExpr)}
     (h1 : defsWf lo mid d1) (h2 : defsWf mid hi d2) : defsWf lo hi (d1 ++ d2) := by
@@ -837,15 +619,10 @@ private theorem defsWf_append {lo mid hi : Nat} {d1 d2 : List (Nat × BoolExpr)}
   | nil =>
     cases d2 with
     | nil => exact Nat.le_trans h1 h2
-    | cons p ps =>
-      rcases p with ⟨k, body⟩
-      rcases h2 with ⟨hlo, hhi, hlt, hrest⟩
-      exact ⟨Nat.le_trans h1 hlo, hhi, hlt, hrest⟩
+    | cons p ps => rcases p with ⟨k, body⟩; rcases h2 with ⟨h21, h22⟩; exact ⟨Nat.le_trans h1 h21, h22⟩
   | cons p ps ih =>
-    rcases p with ⟨k, body⟩
-    rcases h1 with ⟨hlo, hhi, hlt, hrest⟩
-    have hmid : mid ≤ hi := defsWf_le h2
-    exact ⟨hlo, Nat.lt_of_lt_of_le hhi hmid, hlt, ih hrest⟩
+    rcases p with ⟨k, body⟩; rcases h1 with ⟨ha, hb, hc, hd⟩
+    have := defsWf_le h2; exact ⟨ha, by omega, hc, ih hd⟩
 
 private theorem buildLblEnv_lt {st : Nat → Bool} {lo hi : Nat} {ds : List (Nat × BoolExpr)}
     (hwf : defsWf lo hi ds) (lbl : Nat → Bool) {j : Nat} (hj : j < lo) :
@@ -853,12 +630,9 @@ private theorem buildLblEnv_lt {st : Nat → Bool} {lo hi : Nat} {ds : List (Nat
   induction ds generalizing lo lbl with
   | nil => rfl
   | cons p ps ih =>
-    rcases p with ⟨k, body⟩
-    rcases hwf with ⟨hlo, _hhi, _hlt, hrest⟩
-    have hjk : (j == k) = false := beq_false_of_ne (by omega)
+    rcases p with ⟨k, body⟩; rcases hwf with ⟨hlk, _, _, hrest⟩
     simp only [buildLblEnv]
-    rw [ih hrest _ (by omega)]
-    simp [hjk]
+    rw [ih hrest _ (by omega), ite_eq_right (by simp [beq_iff_eq]; omega)]
 
 private theorem buildLblEnv_satisfies {st : Nat → Bool} {lo hi : Nat} {ds : List (Nat × BoolExpr)}
     (hwf : defsWf lo hi ds) (lbl : Nat → Bool) :
@@ -866,59 +640,25 @@ private theorem buildLblEnv_satisfies {st : Nat → Bool} {lo hi : Nat} {ds : Li
   induction ds generalizing lo lbl with
   | nil => trivial
   | cons p ps ih =>
-    rcases p with ⟨k, body⟩
-    rcases hwf with ⟨hlo, _hhi, hlt, hrest⟩
-    simp only [buildLblEnv, defsSatisfied]
-    let v := body.eval st lbl
-    let lbl' := fun j => if j == k then v else lbl j
-    have hrestSat := ih hrest lbl'
-    refine ⟨?_, hrestSat⟩
-    have hkl : buildLblEnv st ps lbl' k = lbl' k := buildLblEnv_lt hrest lbl' (by omega)
-    have hbody : body.eval st (buildLblEnv st ps lbl') = body.eval st lbl := by
-      apply BoolExpr.eval_congr_lbl st (buildLblEnv st ps lbl') lbl hlt
-      intro j hj
-      rw [buildLblEnv_lt hrest lbl' (by omega)]
-      simp [lbl', show j ≠ k by omega]
-    rw [hkl, hbody]
-    simp [lbl', v]
+    rcases p with ⟨k, body⟩; rcases hwf with ⟨_, _, hlt, hrest⟩
+    let lbl' := fun j => if j == k then body.eval st lbl else lbl j
+    refine ⟨?_, ih hrest lbl'⟩
+    simp only [buildLblEnv]
+    rw [buildLblEnv_lt hrest lbl' (by omega),
+      BoolExpr.eval_congr_lbl st (buildLblEnv st ps lbl') lbl hlt fun j hj => by
+        rw [buildLblEnv_lt hrest lbl' (by omega)]
+        simp [lbl', beq_iff_eq, show j ≠ k by omega]]
+    simp [lbl']
 
-private theorem toFormula_eval_of_defsSatisfied (r : LinearVC) (st lbl : Nat → Bool)
-    (hsat : defsSatisfied st lbl r.defs) :
-    r.toFormula.eval st lbl = r.vc.eval st lbl := by
-  unfold LinearVC.toFormula
-  rcases r with ⟨vc, defs, nextLabel⟩
-  dsimp only at hsat ⊢
+private theorem toFormula_eval_eq_true_iff (r : LinearVC) (st lbl : Nat → Bool) :
+    r.toFormula.eval st lbl = true ↔ (defsSatisfied st lbl r.defs → r.vc.eval st lbl = true) := by
+  unfold LinearVC.toFormula; rcases r with ⟨vc, defs, nextLabel⟩; dsimp only
   induction defs with
-  | nil => rfl
+  | nil => simp [defsSatisfied]
   | cons p ps ih =>
     rcases p with ⟨k, body⟩
-    simp only [defsSatisfied] at hsat
-    simp only [List.foldr_cons, BoolExpr.eval, hsat.1]
-    have hiff : ((!body.eval st lbl || body.eval st lbl) && (!body.eval st lbl || body.eval st lbl)) = true := by
-      cases body.eval st lbl <;> rfl
-    rw [hiff]
-    exact ih hsat.2
-
-private theorem toFormula_eval_true_of_not_defsSatisfied (r : LinearVC) (st lbl : Nat → Bool)
-    (himp : defsSatisfied st lbl r.defs → r.vc.eval st lbl = true) :
-    r.toFormula.eval st lbl = true := by
-  unfold LinearVC.toFormula
-  rcases r with ⟨vc, defs, nextLabel⟩
-  dsimp only at himp ⊢
-  induction defs with
-  | nil => exact himp trivial
-  | cons p ps ih =>
-    rcases p with ⟨k, body⟩
-    simp only [List.foldr_cons, BoolExpr.eval]
-    by_cases heq : lbl k = body.eval st lbl
-    · have hiff : ((!lbl k || body.eval st lbl) && (!body.eval st lbl || lbl k)) = true := by
-        rw [heq]; cases body.eval st lbl <;> rfl
-      rw [hiff]
-      exact ih (fun hs => himp ⟨heq, hs⟩)
-    · have hiff : ((!lbl k || body.eval st lbl) && (!body.eval st lbl || lbl k)) = false := by
-        cases h1 : lbl k <;> cases h2 : body.eval st lbl <;> simp_all
-      rw [hiff]
-      rfl
+    simp only [List.foldr_cons, BoolExpr.eval, defsSatisfied]
+    cases h1 : lbl k <;> cases h2 : body.eval st lbl <;> simp [ih]
 
 private theorem wp_congr_post (s : MiniStmt) (st lbl : Nat → Bool) (p1 p2 : BoolExpr)
     (h : p1.eval st lbl = p2.eval st lbl) :
@@ -926,9 +666,8 @@ private theorem wp_congr_post (s : MiniStmt) (st lbl : Nat → Bool) (p1 p2 : Bo
   induction s generalizing p1 p2 with
   | assume c => simp [MiniStmt.wp, BoolExpr.eval, h]
   | assert c => simp [MiniStmt.wp, BoolExpr.eval, h]
-  | seq a b iha ihb => exact iha _ _ (ihb _ _ h)
-  | branch c t e iht ihe =>
-    simp [MiniStmt.wp, BoolExpr.eval, iht _ _ h, ihe _ _ h]
+  | seq _ _ ih1 ih2 => exact ih1 _ _ (ih2 _ _ h)
+  | branch _ _ _ iht ihe => simp only [MiniStmt.wp, BoolExpr.eval]; rw [iht _ _ h, ihe _ _ h]
 
 /-- Main inductive invariant of `lowerLinearAux`:
 1. `next ≤ r.nextLabel`;
@@ -944,79 +683,35 @@ theorem lowerLinearAux_inv (s : MiniStmt) (post : BoolExpr) (next : Nat)
     ∀ st lbl, defsSatisfied st lbl r.defs → r.vc.eval st lbl = (s.wp post).eval st lbl := by
   induction s generalizing post next with
   | assume c =>
-    simp only [lowerLinearAux, MiniStmt.wp, defsWf, BoolExpr.labelsLt, Bool.and_eq_true]
+    simp only [lowerLinearAux, MiniStmt.wp, MiniStmt.labelsLt, BoolExpr.labelsLt, Bool.and_eq_true] at hs ⊢
     exact ⟨Nat.le_refl _, Nat.le_refl _, ⟨hs, hp⟩, fun _ _ _ => trivial⟩
   | assert c =>
-    simp only [lowerLinearAux, MiniStmt.wp, defsWf, BoolExpr.labelsLt, Bool.and_eq_true]
+    simp only [lowerLinearAux, MiniStmt.wp, MiniStmt.labelsLt, BoolExpr.labelsLt, Bool.and_eq_true] at hs ⊢
     exact ⟨Nat.le_refl _, Nat.le_refl _, ⟨hs, hp⟩, fun _ _ _ => trivial⟩
   | seq s1 s2 ih1 ih2 =>
     simp only [MiniStmt.labelsLt, Bool.and_eq_true] at hs
     obtain ⟨h2le, h2wf, h2vc, h2eq⟩ := ih2 post next hs.2 hp
-    have hs1' : s1.labelsLt (lowerLinearAux s2 post next).nextLabel = true :=
-      MiniStmt.labelsLt_mono hs.1 h2le
-    obtain ⟨h1le, h1wf, h1vc, h1eq⟩ := ih1 (lowerLinearAux s2 post next).vc
-      (lowerLinearAux s2 post next).nextLabel hs1' h2vc
+    obtain ⟨h1le, h1wf, h1vc, h1eq⟩ := ih1 (lowerLinearAux s2 post next).vc (lowerLinearAux s2 post next).nextLabel
+      (MiniStmt.labelsLt_mono hs.1 h2le) h2vc
     refine ⟨Nat.le_trans h2le h1le, defsWf_append h2wf h1wf, h1vc, fun st lbl hsat => ?_⟩
-    simp only [lowerLinearAux] at hsat ⊢
-    rw [defsSatisfied_append] at hsat
-    rw [h1eq st lbl hsat.2]
-    exact wp_congr_post s1 st lbl _ _ (h2eq st lbl hsat.1)
+    simp only [lowerLinearAux, defsSatisfied_append] at hsat ⊢
+    rw [h1eq st lbl hsat.2, wp_congr_post s1 st lbl _ _ (h2eq st lbl hsat.1)]; rfl
   | branch c t e iht ihe =>
     simp only [MiniStmt.labelsLt, Bool.and_eq_true] at hs
-    have hlk : (BoolExpr.label next).labelsLt (next + 1) = true := by
-      simp [BoolExpr.labelsLt]
-    have ht' : t.labelsLt (next + 1) = true := MiniStmt.labelsLt_mono hs.1.2 (by omega)
-    obtain ⟨hTle, hTwf, hTvc, hTeq⟩ := iht (.label next) (next + 1) ht' hlk
-    have he' : e.labelsLt (lowerLinearAux t (.label next) (next + 1)).nextLabel = true :=
-      MiniStmt.labelsLt_mono hs.2 (by omega)
-    have hlk' : (BoolExpr.label next).labelsLt
-        (lowerLinearAux t (.label next) (next + 1)).nextLabel = true :=
-      BoolExpr.labelsLt_mono hlk hTle
-    obtain ⟨hEle, hEwf, hEvc, hEeq⟩ := ihe (.label next)
-      (lowerLinearAux t (.label next) (next + 1)).nextLabel he' hlk'
-    have hfinLe : next < (lowerLinearAux e (.label next)
-        (lowerLinearAux t (.label next) (next + 1)).nextLabel).nextLabel := by omega
+    have hlk : (BoolExpr.label next).labelsLt (next + 1) = true := by simp [BoolExpr.labelsLt]
+    obtain ⟨hTle, hTwf, hTvc, hTeq⟩ := iht (.label next) (next + 1) (MiniStmt.labelsLt_mono hs.1.2 (by omega)) hlk
+    obtain ⟨hEle, hEwf, hEvc, hEeq⟩ := ihe (.label next) (lowerLinearAux t (.label next) (next + 1)).nextLabel
+      (MiniStmt.labelsLt_mono hs.2 (by omega)) (BoolExpr.labelsLt_mono hlk hTle)
     simp only [lowerLinearAux]
-    refine ⟨by omega, ⟨Nat.le_refl _, hfinLe, hp, defsWf_append hTwf hEwf⟩, ?_, ?_⟩
-    · simp only [BoolExpr.labelsLt, Bool.and_eq_true]
-      have hc' : c.labelsLt (lowerLinearAux e (.label next)
-          (lowerLinearAux t (.label next) (next + 1)).nextLabel).nextLabel = true :=
-        BoolExpr.labelsLt_mono hs.1.1 (by omega)
-      have hTvc' : (lowerLinearAux t (.label next) (next + 1)).vc.labelsLt
-          (lowerLinearAux e (.label next)
-            (lowerLinearAux t (.label next) (next + 1)).nextLabel).nextLabel = true :=
-        BoolExpr.labelsLt_mono hTvc hEle
-      exact ⟨⟨hc', hTvc'⟩, ⟨hc', hEvc⟩⟩
+    refine ⟨by omega, ⟨Nat.le_refl _, by omega, hp, defsWf_append hTwf hEwf⟩, ?_, ?_⟩
+    · have hc' := BoolExpr.labelsLt_mono hs.1.1 (by omega : next ≤ (lowerLinearAux e (.label next) (lowerLinearAux t (.label next) (next + 1)).nextLabel).nextLabel)
+      simp only [BoolExpr.labelsLt, Bool.and_eq_true, hc', BoolExpr.labelsLt_mono hTvc hEle, hEvc, and_self]
     · intro st lbl hsat
       simp only [lowerLinearAux, defsSatisfied, defsSatisfied_append] at hsat
       obtain ⟨hkEq, hTsat, hEsat⟩ := hsat
       simp only [lowerLinearAux, MiniStmt.wp, BoolExpr.eval]
       rw [hTeq st lbl hTsat, hEeq st lbl hEsat,
-        wp_congr_post t st lbl (.label next) post hkEq,
-        wp_congr_post e st lbl (.label next) post hkEq]
-
-/-- **Headline soundness theorem for Verus `block_to_assert` linear-size WP lowering**:
-if the lowered continuation-label formula `(lowerLinear s post).toFormula` holds for all state and
-label valuations, then the standard weakest precondition `s.wp post` holds for every state `st`. -/
-theorem lowerLinear_sound (s : MiniStmt) (post : BoolExpr)
-    (hs : s.labelFree = true) (hp : post.labelFree = true)
-    (hvalid : ∀ st lbl, (lowerLinear s post).toFormula.eval st lbl = true) :
-    ∀ st, (s.wp post).eval st (fun _ => false) = true := by
-  intro st
-  unfold lowerLinear at hvalid
-  obtain ⟨_, hwf, _, heq⟩ := lowerLinearAux_inv s post 0 hs hp
-  let lbl := buildLblEnv st (lowerLinearAux s post 0).defs (fun _ => false)
-  have hsat : defsSatisfied st lbl (lowerLinearAux s post 0).defs :=
-    buildLblEnv_satisfies hwf (fun _ => false)
-  have hvc : (lowerLinearAux s post 0).vc.eval st lbl = true := by
-    have hv := hvalid st lbl
-    rw [toFormula_eval_of_defsSatisfied _ st lbl hsat] at hv
-    exact hv
-  have hwp : (s.wp post).eval st lbl = true := by
-    rw [← heq st lbl hsat]; exact hvc
-  have hwpFree : (s.wp post).labelsLt 0 = true := MiniStmt.wp_labelsLt hs hp
-  rw [BoolExpr.eval_congr_lbl st (fun _ => false) lbl hwpFree (fun _ hk => by omega)]
-  exact hwp
+        wp_congr_post t st lbl (.label next) post hkEq, wp_congr_post e st lbl (.label next) post hkEq]
 
 /-- **Exact validity equivalence** of `lowerLinear` and standard `MiniStmt.wp` (both sound and
 complete). -/
@@ -1024,17 +719,29 @@ theorem lowerLinear_valid_iff (s : MiniStmt) (post : BoolExpr)
     (hs : s.labelFree = true) (hp : post.labelFree = true) :
     (∀ st lbl, (lowerLinear s post).toFormula.eval st lbl = true) ↔
       (∀ st, (s.wp post).eval st (fun _ => false) = true) := by
+  obtain ⟨_, hwf, _, heq⟩ := lowerLinearAux_inv s post 0 hs hp
+  have hwpFree : (s.wp post).labelsLt 0 = true := MiniStmt.wp_labelsLt hs hp
+  unfold lowerLinear
   constructor
-  · exact lowerLinear_sound s post hs hp
+  · intro hvalid st
+    let lbl := buildLblEnv st (lowerLinearAux s post 0).defs (fun _ => false)
+    have hsat := buildLblEnv_satisfies (st := st) hwf (fun _ => false)
+    have hvc := (toFormula_eval_eq_true_iff (lowerLinearAux s post 0) st lbl).mp (hvalid st lbl) hsat
+    rw [BoolExpr.eval_congr_lbl st (fun _ => false) lbl hwpFree (fun _ hk => by omega), ← heq st lbl hsat]
+    exact hvc
   · intro hwp st lbl
-    unfold lowerLinear
-    obtain ⟨_, _, _, heq⟩ := lowerLinearAux_inv s post 0 hs hp
-    apply toFormula_eval_true_of_not_defsSatisfied
-    intro hsat
-    rw [heq st lbl hsat]
-    have hwpFree : (s.wp post).labelsLt 0 = true := MiniStmt.wp_labelsLt hs hp
-    rw [BoolExpr.eval_congr_lbl st lbl (fun _ => false) hwpFree (fun _ hk => by omega)]
+    refine (toFormula_eval_eq_true_iff (lowerLinearAux s post 0) st lbl).mpr fun hsat => ?_
+    rw [heq st lbl hsat, BoolExpr.eval_congr_lbl st lbl (fun _ => false) hwpFree (fun _ hk => by omega)]
     exact hwp st
+
+/-- **Headline soundness theorem for Verus `block_to_assert` linear-size WP lowering**:
+if the lowered continuation-label formula `(lowerLinear s post).toFormula` holds for all state and
+label valuations, then the standard weakest precondition `s.wp post` holds for every state `st`. -/
+theorem lowerLinear_sound (s : MiniStmt) (post : BoolExpr)
+    (hs : s.labelFree = true) (hp : post.labelFree = true)
+    (hvalid : ∀ st lbl, (lowerLinear s post).toFormula.eval st lbl = true) :
+    ∀ st, (s.wp post).eval st (fun _ => false) = true :=
+  (lowerLinear_valid_iff s post hs hp).mp hvalid
 
 /-- **Linear-size guarantee** of `lowerLinearAux`: total size of `vc` + all continuation-label
 definitions is bounded by `6 * s.size + post.size` (preventing the `O(2^n)` blowup of naive
@@ -1042,23 +749,17 @@ definitions is bounded by `6 * s.size + post.size` (preventing the `O(2^n)` blow
 theorem lowerLinearAux_size_linear (s : MiniStmt) (post : BoolExpr) (next : Nat) :
     (lowerLinearAux s post next).totalSize ≤ 6 * s.size + post.size := by
   induction s generalizing post next with
-  | assume c | assert c =>
-    simp only [lowerLinearAux, LinearVC.totalSize, BoolExpr.size, MiniStmt.size, defsSize,
-      Nat.add_zero]
-    omega
+  | assume c =>
+    simp only [lowerLinearAux, LinearVC.totalSize, BoolExpr.size, MiniStmt.size, defsSize, Nat.add_zero]; omega
+  | assert c =>
+    simp only [lowerLinearAux, LinearVC.totalSize, BoolExpr.size, MiniStmt.size, defsSize, Nat.add_zero]; omega
   | seq s1 s2 ih1 ih2 =>
-    simp only [lowerLinearAux, LinearVC.totalSize, MiniStmt.size, defsSize_append]
-    have h2 := ih2 post next
-    have h1 := ih1 (lowerLinearAux s2 post next).vc (lowerLinearAux s2 post next).nextLabel
-    simp only [LinearVC.totalSize] at h1 h2
-    omega
+    have h2 := ih2 post next; have h1 := ih1 (lowerLinearAux s2 post next).vc (lowerLinearAux s2 post next).nextLabel
+    simp only [lowerLinearAux, LinearVC.totalSize, MiniStmt.size, defsSize_append] at h1 h2 ⊢; omega
   | branch c t e iht ihe =>
-    simp only [lowerLinearAux, LinearVC.totalSize, BoolExpr.size, MiniStmt.size, defsSize,
-      defsSize_append]
     have hT := iht (.label next) (next + 1)
     have hE := ihe (.label next) (lowerLinearAux t (.label next) (next + 1)).nextLabel
-    simp only [LinearVC.totalSize, BoolExpr.size] at hT hE
-    omega
+    simp only [lowerLinearAux, LinearVC.totalSize, BoolExpr.size, MiniStmt.size, defsSize, defsSize_append] at hT hE ⊢; omega
 
 /-- Linear-size corollary for `lowerLinear`. -/
 theorem lowerLinear_size_linear (s : MiniStmt) (post : BoolExpr) :

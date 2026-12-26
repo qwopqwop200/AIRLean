@@ -243,9 +243,6 @@ inductive RClass where
   | plain
   deriving Repr, DecidableEq, Inhabited
 
-/-- Alias matching atomic-op terminology. -/
-abbrev AtomicOpClass := RClass
-
 /-- Map an atomic reduction `RClass` to its corresponding `AtomicRedOp` (returns `none` for `.plain`). -/
 def RClass.toAtomicRedOp? : RClass → Option AtomicRedOp
   | .add => some .add
@@ -449,89 +446,6 @@ private theorem orun_expand_concat (b s c1 c2 : Nat) :
   apply List.map_congr_left
   intro k _
   simp only [Function.comp, Nat.add_mul, Nat.add_assoc]
-
-/-- **Exact expansion invariance of `Offs.pushRun` (`Offs.expand_pushRun_eq`)**:
-coalescing `r` onto `o` produces the exact same expanded offset list as `o.expand ++ r.expand`. -/
-theorem Offs.expand_pushRun_eq (o : Offs) (r : ORun) :
-    (o.pushRun r).expand = o.expand ++ r.expand := by
-  unfold Offs.pushRun
-  by_cases hrc : r.count = 0
-  · simp [hrc, ORun.expand]
-  · simp only [beq_iff_eq, hrc, ↓reduceIte]
-    cases hrev : o.revRuns with
-    | nil =>
-      simp [Offs.expand, hrev]
-    | cons prev rest =>
-      simp only [Offs.expand, hrev, List.reverse_cons, List.map_append, List.map_singleton,
-        List.flatten_append, List.flatten_singleton]
-      by_cases hpc : prev.count = 0
-      · simp [hpc, ORun.expand]
-      · simp only [hpc, ↓reduceIte]
-        by_cases h1 : prev.stride = r.stride ∧ r.base = prev.base + prev.count * prev.stride
-        · simp only [h1.1, h1.2, beq_self_eq_true, Bool.and_self, ↓reduceIte,
-            List.reverse_cons, List.map_append, List.map_singleton, List.flatten_append,
-            List.flatten_singleton, List.append_assoc]
-          congr 1
-          cases prev with
-          | mk pb ps pc =>
-            cases r with
-            | mk rb rs rc =>
-              simp only at h1 ⊢
-              obtain ⟨rfl, rfl⟩ := h1
-              exact orun_expand_concat pb ps pc rc
-        · have h1b : (prev.stride == r.stride && r.base == prev.base + prev.count * prev.stride) = false := by
-            simp only [Bool.and_eq_false_iff, beq_eq_false_iff_ne]
-            by_cases hs : prev.stride = r.stride
-            · exact Or.inr (fun hb => h1 ⟨hs, hb⟩)
-            · exact Or.inl hs
-          simp only [h1b, Bool.false_eq_true, ↓reduceIte]
-          by_cases h2 : r.count = 1 ∧ r.base = prev.base + prev.count * prev.stride
-          · simp only [h2.1, h2.2, beq_self_eq_true, Bool.and_self, ↓reduceIte,
-              List.reverse_cons, List.map_append, List.map_singleton, List.flatten_append,
-              List.flatten_singleton, List.append_assoc]
-            congr 1
-            have := orun_expand_concat prev.base prev.stride prev.count 1
-            rw [this]
-            simp [ORun.expand, h2.1, h2.2]
-          · have h2b : (r.count == 1 && r.base == prev.base + prev.count * prev.stride) = false := by
-              simp only [Bool.and_eq_false_iff, beq_eq_false_iff_ne]
-              by_cases hc1 : r.count = 1
-              · exact Or.inr (fun hb => h2 ⟨hc1, hb⟩)
-              · exact Or.inl hc1
-            simp only [h2b, Bool.false_eq_true, ↓reduceIte]
-            by_cases h3 : prev.count = 1 ∧ r.base = prev.base + r.stride
-            · simp only [h3.1, h3.2, beq_self_eq_true, Bool.and_self, ↓reduceIte,
-                List.reverse_cons, List.map_append, List.map_singleton, List.flatten_append,
-                List.flatten_singleton, List.append_assoc]
-              congr 1
-              have := orun_expand_concat prev.base r.stride 1 r.count
-              rw [this]
-              simp [ORun.expand, h3.1, h3.2]
-            · have h3b : (prev.count == 1 && r.base == prev.base + r.stride) = false := by
-                simp only [Bool.and_eq_false_iff, beq_eq_false_iff_ne]
-                by_cases hc1 : prev.count = 1
-                · exact Or.inr (fun hb => h3 ⟨hc1, hb⟩)
-                · exact Or.inl hc1
-              simp only [h3b, Bool.false_eq_true, ↓reduceIte]
-              by_cases h4 : prev.count = 1 ∧ r.count = 1 ∧ prev.base ≤ r.base
-              · simp only [h4.1, h4.2.1, h4.2.2, beq_self_eq_true, decide_true, Bool.and_self,
-                  ↓reduceIte, List.reverse_cons, List.map_append, List.map_singleton,
-                  List.flatten_append, List.flatten_singleton, List.append_assoc]
-                congr 1
-                simp only [ORun.expand, h4.1, h4.2.1]
-                have hsub : prev.base + (r.base - prev.base) = r.base :=
-                  Nat.add_sub_of_le h4.2.2
-                simp [List.range_succ, hsub]
-              · have h4b : (prev.count == 1 && r.count == 1 && decide (prev.base ≤ r.base)) = false := by
-                  simp only [Bool.and_eq_false_iff, beq_eq_false_iff_ne, decide_eq_false_iff_not]
-                  by_cases hp1 : prev.count = 1
-                  · by_cases hr1 : r.count = 1
-                    · exact Or.inr (fun hle => h4 ⟨hp1, hr1, hle⟩)
-                    · exact Or.inl (Or.inr hr1)
-                  · exact Or.inl (Or.inl hp1)
-                simp only [h4b, Bool.false_eq_true, ↓reduceIte, List.reverse_cons,
-                  List.map_append, List.map_singleton, List.flatten_append,
-                  List.flatten_singleton, List.append_assoc]
 
 /-- `Offs.contains` decides exact membership in `Offs.expand`. -/
 theorem Offs.contains_iff (o : Offs) (x : Nat) :

@@ -1,6 +1,7 @@
 import AIRLean.Model.Atomics
 import AIRLean.Prove.DagSem
 import AIRLean.Prove.AtomicCellDefs
+import AIRLean.Prove.ProofUtil
 
 /-!
 # Element-wise exact `BitVec` atomic reduction cells
@@ -40,13 +41,34 @@ def evalContribs (V : Nat → PBV) (w : Nat) (cs : List AtomicContrib) : List (B
 
 /-! ## Algebraic properties of `AtomicRedOp.eval` at arbitrary width `w` -/
 
-private theorem ult_iff_toNat_lt {w : Nat} (x y : BitVec w) :
-    x.ult y = true ↔ x.toNat < y.toNat := by
+private theorem ult_iff_toInt_lt {w : Nat} (x y : BitVec w) :
+    x.ult y = true ↔ (x.toNat : Int) < (y.toNat : Int) := by
   simp [BitVec.ult]
 
 private theorem slt_iff_toInt_lt {w : Nat} (x y : BitVec w) :
     x.slt y = true ↔ x.toInt < y.toInt := by
   simp [BitVec.slt]
+
+private theorem sel_comm {α : Type} (lt : α → α → Bool) (key : α → Int)
+    (hiff : ∀ x y, lt x y = true ↔ key x < key y)
+    (hinj : ∀ {x y}, key x = key y → x = y) (flip : Bool) (a b : α) :
+    (if lt a b then (if flip then b else a) else (if flip then a else b)) =
+    (if lt b a then (if flip then a else b) else (if flip then b else a)) := by
+  by_cases h1 : lt a b = true <;> by_cases h2 : lt b a = true
+  · rw [hiff] at h1 h2; omega
+  · simp [h1, h2]
+  · simp [h1, h2]
+  · cases flip <;> simp only [h1, h2, Bool.false_eq_true, ↓reduceIte] <;> (rw [hiff] at h1 h2; exact hinj (by omega))
+
+private theorem sel_assoc {α : Type} (lt : α → α → Bool) (key : α → Int)
+    (hiff : ∀ x y, lt x y = true ↔ key x < key y) (flip : Bool) (a b c : α) :
+    let f x y := if lt x y then (if flip then y else x) else (if flip then x else y)
+    f (f a b) c = f a (f b c) := by
+  dsimp only
+  by_cases h1 : lt a b = true <;> by_cases h2 : lt b c = true <;> by_cases h3 : lt a c = true <;>
+    cases flip <;> simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte] <;>
+    simp only [hiff] at h1 h2 h3 <;>
+    first | rfl | omega
 
 /-- All 8 Metal integer atomic reduction operations are commutative at every width `w`. -/
 theorem AtomicRedOp.eval_comm {w : Nat} (op : AtomicRedOp) (a b : BitVec w) :
@@ -56,34 +78,10 @@ theorem AtomicRedOp.eval_comm {w : Nat} (op : AtomicRedOp) (a b : BitVec w) :
   · exact BitVec.and_comm a b
   · exact BitVec.or_comm a b
   · exact BitVec.xor_comm a b
-  · by_cases h1 : a.ult b = true <;> by_cases h2 : b.ult a = true
-    · rw [ult_iff_toNat_lt] at h1 h2; omega
-    · simp [h1, h2]
-    · simp [h1, h2]
-    · simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]
-      rw [ult_iff_toNat_lt] at h1 h2
-      exact BitVec.eq_of_toNat_eq (by omega)
-  · by_cases h1 : a.ult b = true <;> by_cases h2 : b.ult a = true
-    · rw [ult_iff_toNat_lt] at h1 h2; omega
-    · simp [h1, h2]
-    · simp [h1, h2]
-    · simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]
-      rw [ult_iff_toNat_lt] at h1 h2
-      exact BitVec.eq_of_toNat_eq (by omega)
-  · by_cases h1 : a.slt b = true <;> by_cases h2 : b.slt a = true
-    · rw [slt_iff_toInt_lt] at h1 h2; omega
-    · simp [h1, h2]
-    · simp [h1, h2]
-    · simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]
-      rw [slt_iff_toInt_lt] at h1 h2
-      exact BitVec.eq_of_toInt_eq (by omega)
-  · by_cases h1 : a.slt b = true <;> by_cases h2 : b.slt a = true
-    · rw [slt_iff_toInt_lt] at h1 h2; omega
-    · simp [h1, h2]
-    · simp [h1, h2]
-    · simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]
-      rw [slt_iff_toInt_lt] at h1 h2
-      exact BitVec.eq_of_toInt_eq (by omega)
+  · exact sel_comm BitVec.ult (fun x => (x.toNat : Int)) ult_iff_toInt_lt (fun h => BitVec.eq_of_toNat_eq (Int.ofNat.inj h)) false a b
+  · exact sel_comm BitVec.ult (fun x => (x.toNat : Int)) ult_iff_toInt_lt (fun h => BitVec.eq_of_toNat_eq (Int.ofNat.inj h)) true a b
+  · exact sel_comm BitVec.slt BitVec.toInt slt_iff_toInt_lt BitVec.eq_of_toInt_eq false a b
+  · exact sel_comm BitVec.slt BitVec.toInt slt_iff_toInt_lt BitVec.eq_of_toInt_eq true a b
 
 /-- All 8 Metal integer atomic reduction operations are associative at every width `w`. -/
 theorem AtomicRedOp.eval_assoc {w : Nat} (op : AtomicRedOp) (a b c : BitVec w) :
@@ -93,34 +91,25 @@ theorem AtomicRedOp.eval_assoc {w : Nat} (op : AtomicRedOp) (a b c : BitVec w) :
   · exact BitVec.and_assoc a b c
   · exact BitVec.or_assoc a b c
   · exact BitVec.xor_assoc a b c
-  · by_cases h1 : a.ult b = true <;> by_cases h2 : b.ult c = true <;> by_cases h3 : a.ult c = true <;>
-      simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte] <;>
-      simp only [ult_iff_toNat_lt] at h1 h2 h3 <;>
-      first | rfl | omega | (exact BitVec.eq_of_toNat_eq (by omega))
-  · by_cases h1 : a.ult b = true <;> by_cases h2 : b.ult c = true <;> by_cases h3 : a.ult c = true <;>
-      simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte] <;>
-      simp only [ult_iff_toNat_lt] at h1 h2 h3 <;>
-      first | rfl | omega | (exact BitVec.eq_of_toNat_eq (by omega))
-  · by_cases h1 : a.slt b = true <;> by_cases h2 : b.slt c = true <;> by_cases h3 : a.slt c = true <;>
-      simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte] <;>
-      simp only [slt_iff_toInt_lt] at h1 h2 h3 <;>
-      first | rfl | omega | (exact BitVec.eq_of_toInt_eq (by omega))
-  · by_cases h1 : a.slt b = true <;> by_cases h2 : b.slt c = true <;> by_cases h3 : a.slt c = true <;>
-      simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte] <;>
-      simp only [slt_iff_toInt_lt] at h1 h2 h3 <;>
-      first | rfl | omega | (exact BitVec.eq_of_toInt_eq (by omega))
+  · exact sel_assoc BitVec.ult (fun x => (x.toNat : Int)) ult_iff_toInt_lt false a b c
+  · exact sel_assoc BitVec.ult (fun x => (x.toNat : Int)) ult_iff_toInt_lt true a b c
+  · exact sel_assoc BitVec.slt BitVec.toInt slt_iff_toInt_lt false a b c
+  · exact sel_assoc BitVec.slt BitVec.toInt slt_iff_toInt_lt true a b c
 
-private theorem bitvec0_eq (a b : BitVec 0) : a = b := by
-  apply BitVec.eq_of_toNat_eq
-  have ha := a.isLt
-  have hb := b.isLt
-  omega
+private theorem toInt_half_bounds (n : Nat) :
+    (BitVec.ofNat (n + 1) (2 ^ n - 1)).toInt = (2 ^ n : Int) - 1 ∧
+    (BitVec.ofNat (n + 1) (2 ^ n)).toInt = -(2 ^ n : Int) := by
+  have hpos : 0 < 2 ^ n := Nat.two_pow_pos n
+  have hpow : 2 ^ (n + 1) = 2 * 2 ^ n := by rw [Nat.pow_succ]; omega
+  have hcast : ((2 ^ n : Nat) : Int) = (2 ^ n : Int) := by simp
+  have hcast1 : ((2 ^ (n + 1) : Nat) : Int) = 2 * (2 ^ n : Int) := by rw [Nat.pow_succ]; push_cast; omega
+  constructor <;> (rw [BitVec.toInt_eq_toNat_cond, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]; split <;> omega)
 
 /-- `AtomicRedOp.ident w op` is a left identity for `op.eval` at every width `w` (including `0`). -/
 theorem AtomicRedOp.eval_ident_left {w : Nat} (op : AtomicRedOp) (a : BitVec w) :
     op.eval (AtomicRedOp.ident w op) a = a := by
   cases w with
-  | zero => exact bitvec0_eq _ _
+  | zero => exact ProofUtil.bitvec0_eq _ _
   | succ n =>
     cases op <;> simp only [AtomicRedOp.eval, AtomicRedOp.ident, Nat.add_sub_cancel]
     · exact BitVec.zero_add a
@@ -128,48 +117,24 @@ theorem AtomicRedOp.eval_ident_left {w : Nat} (op : AtomicRedOp) (a : BitVec w) 
     · exact BitVec.zero_or
     · exact BitVec.zero_xor
     · by_cases h : (BitVec.allOnes (n + 1)).ult a = true
-      · rw [ult_iff_toNat_lt, BitVec.toNat_allOnes] at h
-        have ha := a.isLt
-        omega
+      · rw [BitVec.ult, decide_eq_true_eq, BitVec.toNat_allOnes] at h; have := a.isLt; omega
       · simp [h]
     · by_cases h : (BitVec.ofNat (n + 1) 0).ult a = true
       · simp [h]
       · simp only [h, Bool.false_eq_true, ↓reduceIte]
-        rw [ult_iff_toNat_lt, BitVec.toNat_ofNat, Nat.zero_mod] at h
+        rw [BitVec.ult, decide_eq_true_eq, BitVec.toNat_ofNat, Nat.zero_mod] at h
         exact BitVec.eq_of_toNat_eq (by simp [BitVec.toNat_ofNat]; omega)
-    · have hmax : (BitVec.ofNat (n + 1) (2 ^ n - 1)).toInt = (2 ^ n : Int) - 1 := by
-        rw [BitVec.toInt_eq_toNat_cond, BitVec.toNat_ofNat]
-        have hpos : 0 < 2 ^ n := Nat.two_pow_pos n
-        have hlt : 2 ^ n - 1 < 2 ^ (n + 1) := by rw [Nat.pow_succ]; omega
-        rw [Nat.mod_eq_of_lt hlt]
-        have hmul : 2 * (2 ^ n - 1) < 2 ^ (n + 1) := by rw [Nat.pow_succ]; omega
-        simp only [hmul, ↓reduceIte]
-        have hsub : ((2 ^ n - 1 : Nat) : Int) = ((2 ^ n : Nat) : Int) - 1 := by omega
-        rw [hsub]
-        simp
+    · have hmax := (toInt_half_bounds n).1
       by_cases h : (BitVec.ofNat (n + 1) (2 ^ n - 1)).slt a = true
       · rw [slt_iff_toInt_lt, hmax] at h
-        have ha : a.toInt < (2 ^ (n + 1 - 1) : Int) := BitVec.toInt_lt
-        simp only [Nat.add_sub_cancel] at ha
-        omega
+        have ha : a.toInt < (2 ^ (n + 1 - 1) : Int) := BitVec.toInt_lt; simp only [Nat.add_sub_cancel] at ha; omega
       · simp [h]
-    · have hmin : (BitVec.ofNat (n + 1) (2 ^ n)).toInt = -(2 ^ n : Int) := by
-        rw [BitVec.toInt_eq_toNat_cond, BitVec.toNat_ofNat]
-        have hpos : 0 < 2 ^ n := Nat.two_pow_pos n
-        have hlt : 2 ^ n < 2 ^ (n + 1) := by rw [Nat.pow_succ]; omega
-        rw [Nat.mod_eq_of_lt hlt]
-        have hnot : ¬ (2 * 2 ^ n < 2 ^ (n + 1)) := by rw [Nat.pow_succ]; omega
-        simp only [hnot, ↓reduceIte]
-        have hpow : ((2 ^ (n + 1) : Nat) : Int) = 2 * ((2 ^ n : Nat) : Int) := by
-          rw [Nat.pow_succ]; push_cast; omega
-        have hcast : ((2 ^ n : Nat) : Int) = (2 ^ n : Int) := by simp
-        omega
+    · have hmin := (toInt_half_bounds n).2
       by_cases h : (BitVec.ofNat (n + 1) (2 ^ n)).slt a = true
       · simp [h]
       · simp only [h, Bool.false_eq_true, ↓reduceIte]
         rw [slt_iff_toInt_lt, hmin] at h
-        have ha : -(2 ^ (n + 1 - 1) : Int) ≤ a.toInt := BitVec.le_toInt a
-        simp only [Nat.add_sub_cancel] at ha
+        have ha : -(2 ^ (n + 1 - 1) : Int) ≤ a.toInt := BitVec.le_toInt a; simp only [Nat.add_sub_cancel] at ha
         exact BitVec.eq_of_toInt_eq (by rw [hmin]; omega)
 
 /-- `AtomicRedOp.ident w op` is a right identity for `op.eval` at every width `w` (including `0`). -/
@@ -208,9 +173,24 @@ theorem foldRed_perm {w : Nat} (op : AtomicRedOp) {cs1 cs2 : List (Bool × BitVe
 
 /-! ## Soundness of `Dag` lowering for `AtomicRedOp` and `ReducedCell` -/
 
-private theorem getLsbD_ofBool_setWidth1 (b : Bool) :
-    ((BitVec.ofBool b).setWidth 1).getLsbD 0 = b := by
-  cases b <;> rfl
+private theorem dagApply_cmp_val {d d' : Dag} {w : Nat} {cop : Op} {a b r : Arg}
+    (hcop : cop = .ult ∨ cop = .slt) (swap : Bool)
+    (h : (let (d1, c) := d.cmp cop w a b; d1.ite w c (if swap then b else a) (if swap then a else b)) = (d', r)) :
+    d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf →
+      r.val V w =
+        if (if cop == .ult then (a.val V w).ult (b.val V w) else (a.val V w).slt (b.val V w)) then
+          (if swap then b.val V w else a.val V w)
+        else (if swap then a.val V w else b.val V w) := by
+  rcases h1 : d.cmp cop w a b with ⟨d1, c⟩
+  rw [h1] at h; dsimp only at h
+  have hne : cop ≠ .var := by rcases hcop with rfl | rfl <;> simp
+  obtain ⟨hs1, hv1⟩ := cmp_val hne h1
+  obtain ⟨hs2, hv2⟩ := ite_val h
+  refine ⟨hs1.trans hs2, fun V m0 mf hc => ?_⟩
+  rw [hv2 V m0 mf hc, hv1 V m0 mf (hc.mono hs2)]
+  rcases hcop with rfl | rfl <;> cases swap <;>
+    simp only [Node.sem, ProofUtil.getLsbD_ofBool_setWidth1, Bool.false_eq_true, ↓reduceIte] <;>
+    first | (cases (a.val V w).ult (b.val V w) <;> rfl) | (cases (a.val V w).slt (b.val V w) <;> rfl)
 
 /-- `AtomicRedOp.dagApply` extends the DAG (`Dag.Sub`) and computes `op.eval` under every
 consistent valuation `V`. -/
@@ -221,46 +201,10 @@ theorem AtomicRedOp.dagApply_val {d d' : Dag} {w : Nat} {op : AtomicRedOp} {a b 
   | add | and | or | xor =>
     obtain ⟨hs, hv⟩ := bin_val (by simp) h
     exact ⟨hs, fun V m0 mf hc => by simpa [Node.sem, AtomicRedOp.eval] using hv V m0 mf hc⟩
-  | umin =>
-    unfold AtomicRedOp.dagApply at h
-    rcases h1 : d.cmp .ult w a b with ⟨d1, c⟩
-    rw [h1] at h; dsimp only at h
-    obtain ⟨hs1, hv1⟩ := cmp_val (by simp) h1
-    obtain ⟨hs2, hv2⟩ := ite_val h
-    refine ⟨hs1.trans hs2, fun V m0 mf hc => ?_⟩
-    rw [hv2 V m0 mf hc, hv1 V m0 mf (hc.mono hs2)]
-    simp only [Node.sem, getLsbD_ofBool_setWidth1, AtomicRedOp.eval]
-    cases (a.val V w).ult (b.val V w) <;> rfl
-  | umax =>
-    unfold AtomicRedOp.dagApply at h
-    rcases h1 : d.cmp .ult w a b with ⟨d1, c⟩
-    rw [h1] at h; dsimp only at h
-    obtain ⟨hs1, hv1⟩ := cmp_val (by simp) h1
-    obtain ⟨hs2, hv2⟩ := ite_val h
-    refine ⟨hs1.trans hs2, fun V m0 mf hc => ?_⟩
-    rw [hv2 V m0 mf hc, hv1 V m0 mf (hc.mono hs2)]
-    simp only [Node.sem, getLsbD_ofBool_setWidth1, AtomicRedOp.eval]
-    cases (a.val V w).ult (b.val V w) <;> rfl
-  | smin =>
-    unfold AtomicRedOp.dagApply at h
-    rcases h1 : d.cmp .slt w a b with ⟨d1, c⟩
-    rw [h1] at h; dsimp only at h
-    obtain ⟨hs1, hv1⟩ := cmp_val (by simp) h1
-    obtain ⟨hs2, hv2⟩ := ite_val h
-    refine ⟨hs1.trans hs2, fun V m0 mf hc => ?_⟩
-    rw [hv2 V m0 mf hc, hv1 V m0 mf (hc.mono hs2)]
-    simp only [Node.sem, getLsbD_ofBool_setWidth1, AtomicRedOp.eval]
-    cases (a.val V w).slt (b.val V w) <;> rfl
-  | smax =>
-    unfold AtomicRedOp.dagApply at h
-    rcases h1 : d.cmp .slt w a b with ⟨d1, c⟩
-    rw [h1] at h; dsimp only at h
-    obtain ⟨hs1, hv1⟩ := cmp_val (by simp) h1
-    obtain ⟨hs2, hv2⟩ := ite_val h
-    refine ⟨hs1.trans hs2, fun V m0 mf hc => ?_⟩
-    rw [hv2 V m0 mf hc, hv1 V m0 mf (hc.mono hs2)]
-    simp only [Node.sem, getLsbD_ofBool_setWidth1, AtomicRedOp.eval]
-    cases (a.val V w).slt (b.val V w) <;> rfl
+  | umin => simpa [AtomicRedOp.eval] using dagApply_cmp_val (Or.inl rfl) false h
+  | umax => simpa [AtomicRedOp.eval] using dagApply_cmp_val (Or.inl rfl) true h
+  | smin => simpa [AtomicRedOp.eval] using dagApply_cmp_val (Or.inr rfl) false h
+  | smax => simpa [AtomicRedOp.eval] using dagApply_cmp_val (Or.inr rfl) true h
 
 /-- `applyContrib` extends the DAG (`Dag.Sub`) and conditionally applies `op.eval`. -/
 theorem applyContrib_val {d d' : Dag} {w : Nat} {op : AtomicRedOp} {acc r : Arg}

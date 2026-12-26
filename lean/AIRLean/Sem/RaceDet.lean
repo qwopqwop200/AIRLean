@@ -345,9 +345,6 @@ def WordSlot.foldl {α : Type} (s : WordSlot) (f : α → Rec → α) (init : α
 theorem WordSlot.size_eq_toArray (s : WordSlot) : s.size = s.toArray.size := by
   cases s <;> rfl
 
-theorem WordSlot.isEmpty_eq_toArray (s : WordSlot) : s.isEmpty = s.toArray.isEmpty := by
-  cases s <;> rfl
-
 theorem WordSlot.toArray_push (s : WordSlot) (r : Rec) : (s.push r).toArray = s.toArray.push r := by
   cases s <;> rfl
 

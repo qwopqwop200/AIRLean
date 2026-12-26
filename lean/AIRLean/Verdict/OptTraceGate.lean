@@ -169,12 +169,6 @@ structure PairTraceGateResult where
   candidate : TraceGateResult
   deriving Repr, BEq, DecidableEq, Inhabited
 
-def decidePair (baseline candidate : HarnessTrace) : PairTraceGateResult :=
-  let bRes := decideTrace baseline
-  let cRes := decideTrace candidate
-  let v := if bRes.verdict == .accept && cRes.verdict == .accept then .accept else .reject
-  { verdict := v, baseline := bRes, candidate := cRes }
-
 /-! ## Anti-Cheat Soundness & Rejection Theorems -/
 
 private theorem mem_traceViolations_implies_reject {t : HarnessTrace} {r : TraceRejectReason}

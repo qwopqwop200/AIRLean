@@ -1,6 +1,7 @@
 import AIRLean.Symb.Formula
 import AIRLean.Symb.Simp
 import AIRLean.Overflow.KnownBits
+import AIRLean.Symb.ProofUtil
 
 /-!
 # Known-bits analysis for `Symb.Prog` (`V44b`/`V45`)
@@ -41,18 +42,11 @@ theorem Arg.kb_sound (a : Arg) (w : Nat) {getKB : Nat → PKB} {getV : Nat → P
   | node i =>
     have hi := h i rfl
     simp only [Arg.kb, Arg.val]
-    generalize getKB i = p at hi ⊢
-    generalize getV i = v at hi ⊢
-    cases p with
-    | mk pw pkb =>
-      cases v with
-      | mk vbv =>
-        obtain ⟨hw, hs⟩ := hi
-        dsimp only at hw hs ⊢
-        subst hw
-        split
-        · next hle => exact KnownBits.sound_zext hle hs
-        · next hgt => exact KnownBits.sound_trunc (by omega) hs
+    generalize getKB i = p at hi ⊢; generalize getV i = v at hi ⊢
+    cases p; cases v; obtain ⟨hw, hs⟩ := hi; dsimp only at hw hs ⊢; subst hw
+    split
+    · next hle => exact KnownBits.sound_zext hle hs
+    · next hgt => exact KnownBits.sound_trunc (by omega) hs
 
 /-- Abstract transfer function of a `Symb.Node` in the `KnownBits` domain. -/
 def Node.kb (n : Node) (get : Nat → PKB) : AIRLean.KnownBits n.w :=
@@ -99,88 +93,45 @@ theorem Node.kb_sound (n : Node) (k : Nat) (env : Nat → Nat)
   have hy := n.b.kb_sound n.w hb
   have hxa := n.a.kb_sound n.aw ha
   cases hop : n.op <;> simp only [Node.kb, Node.sem, hop]
-  · exact KnownBits.sound_top _
-  · exact KnownBits.sound_const _
-  · exact KnownBits.sound_add hx hy
-  · exact KnownBits.sound_sub hx hy
-  · split
+  case const => exact KnownBits.sound_const _
+  case add => exact KnownBits.sound_add hx hy
+  case sub => exact KnownBits.sound_sub hx hy
+  case mul =>
+    split
     · next hxy =>
       simp only [Bool.and_eq_true] at hxy
       rw [KnownBits.sound_isConst hx hxy.1, KnownBits.sound_isConst hy hxy.2]
       exact KnownBits.sound_const _
     · split
-      · next hyc =>
-        have hyEq := KnownBits.sound_isConst hy hyc
-        split
-        · next hy0 =>
-          simp only [beq_iff_eq] at hy0
-          rw [hyEq, hy0, BitVec.mul_zero]
-          exact KnownBits.sound_const _
-        · split
-          · next k2 hk2 =>
-            obtain ⟨_, hpow⟩ := exactPow2?_ok hk2
-            have hyPow : (n.b.kb getKB n.w).oneMask = BitVec.ofNat n.w (2 ^ k2) := by
-              apply BitVec.eq_of_toNat_eq
-              simp [← hpow, Nat.mod_eq_of_lt (n.b.kb getKB n.w).oneMask.isLt]
-            rw [hyEq, hyPow]
-            exact KnownBits.sound_mulPow2 k2 hx
-          · exact KnownBits.sound_top _
+      · next hyc => exact kbMulConst_sound hx hy hyc (KnownBits.sound_top _)
       · split
-        · next hxc =>
-          have hxEq := KnownBits.sound_isConst hx hxc
-          split
-          · next hx0 =>
-            simp only [beq_iff_eq] at hx0
-            rw [hxEq, hx0, BitVec.zero_mul]
-            exact KnownBits.sound_const _
-          · split
-            · next k2 hk2 =>
-              obtain ⟨_, hpow⟩ := exactPow2?_ok hk2
-              have hxPow : (n.a.kb getKB n.w).oneMask = BitVec.ofNat n.w (2 ^ k2) := by
-                apply BitVec.eq_of_toNat_eq
-                simp [← hpow, Nat.mod_eq_of_lt (n.a.kb getKB n.w).oneMask.isLt]
-              rw [BitVec.mul_comm, hxEq, hxPow]
-              exact KnownBits.sound_mulPow2 k2 hy
-            · exact KnownBits.sound_top _
+        · next hxc => rw [BitVec.mul_comm]; exact kbMulConst_sound hy hx hxc (KnownBits.sound_top _)
         · exact KnownBits.sound_top _
-  · exact KnownBits.sound_top _
-  · exact KnownBits.sound_top _
-  · exact KnownBits.sound_top _
-  · exact KnownBits.sound_top _
-  · exact KnownBits.sound_top _
-  · rw [← BitVec.zero_sub]
-    exact KnownBits.sound_sub (KnownBits.sound_const 0#n.w) hx
-  · exact KnownBits.sound_and hx hy
-  · exact KnownBits.sound_or hx hy
-  · exact KnownBits.sound_xor hx hy
-  · exact KnownBits.sound_not hx
-  · split
-    · next hc =>
-      have hyEq := KnownBits.sound_isConst hy hc
-      rw [hyEq]
-      exact KnownBits.sound_shl _ hx
+  case neg => rw [← BitVec.zero_sub]; exact KnownBits.sound_sub (KnownBits.sound_const 0#n.w) hx
+  case and => exact KnownBits.sound_and hx hy
+  case or => exact KnownBits.sound_or hx hy
+  case xor => exact KnownBits.sound_xor hx hy
+  case not => exact KnownBits.sound_not hx
+  case shl =>
+    split
+    · next hc => rw [KnownBits.sound_isConst hy hc]; exact KnownBits.sound_shl _ hx
     · exact KnownBits.sound_top _
-  · split
-    · next hc =>
-      have hyEq := KnownBits.sound_isConst hy hc
-      rw [hyEq]
-      exact KnownBits.sound_lshr _ hx
+  case lshr =>
+    split
+    · next hc => rw [KnownBits.sound_isConst hy hc]; exact KnownBits.sound_lshr _ hx
     · exact KnownBits.sound_top _
-  · exact KnownBits.sound_top _
-  · split
+  case zext =>
+    split
     · next hle => exact KnownBits.sound_zext hle hxa
     · next hgt => exact KnownBits.sound_trunc (by omega) hxa
-  · exact KnownBits.sound_sext hxa
-  · exact KnownBits.sound_extract _ _ hxa
-  · exact KnownBits.sound_concatW hxa (n.b.kb_sound (n.w - n.aw) hb)
-  · cases ((n.c.val getV 1).getLsbD 0)
+  case sext => exact KnownBits.sound_sext hxa
+  case extract => exact KnownBits.sound_extract _ _ hxa
+  case concat => exact KnownBits.sound_concatW hxa (n.b.kb_sound (n.w - n.aw) hb)
+  case ite =>
+    cases ((n.c.val getV 1).getLsbD 0)
     · simpa using KnownBits.sound_join_right hy
     · simpa using KnownBits.sound_join_left hx
-  · exact KnownBits.sound_top _
-  · exact KnownBits.sound_top _
-  · exact KnownBits.sound_top _
-  · exact KnownBits.sound_top _
-  · exact KnownBits.sound_top _
+  all_goals exact KnownBits.sound_top _
 
 /-- Evaluate `KnownBits` forward over a list of nodes. -/
 def runKB : List Node → Array PKB → Array PKB
@@ -200,9 +151,7 @@ private theorem runKB_step (ns : List Node) (acc : Array PKB) :
     obtain ⟨hsz, hag⟩ := ih (acc.push ⟨n.w, n.kb (getKB acc)⟩)
     refine ⟨by simp [hsz]; omega, fun j hj => ?_⟩
     rw [hag j (by simp; omega)]
-    simp only [getKB, Array.getD, Array.size_push]
-    have hj' : j < acc.size + 1 := by omega
-    simp [hj, hj', Array.getElem_push_lt hj]
+    simp [getKB, Array.getD, hj, show j < acc.size + 1 by omega, Array.getElem_push_lt hj]
 
 private theorem runKB_get (ns : List Node) (acc : Array PKB) (i : Nat) (hi : i < ns.length) :
     ∃ pre : Array PKB, pre.size = acc.size + i ∧
@@ -213,25 +162,17 @@ private theorem runKB_get (ns : List Node) (acc : Array PKB) (i : Nat) (hi : i <
   | cons n ns ih =>
     cases i with
     | zero =>
-      refine ⟨acc, by simp, ?_, ?_⟩
-      · intro j hj
-        exact (runKB_step (n :: ns) acc).2 j hj
-      · simp only [runKB, Nat.add_zero, List.getElem_cons_zero]
-        have h1 := (runKB_step ns (acc.push ⟨n.w, n.kb (getKB acc)⟩)).2 acc.size (by simp)
-        rw [h1]
-        simp [getKB, Array.getD]
+      refine ⟨acc, by simp, fun j hj => (runKB_step (n :: ns) acc).2 j hj, ?_⟩
+      simp only [runKB, Nat.add_zero, List.getElem_cons_zero]
+      rw [(runKB_step ns (acc.push ⟨n.w, n.kb (getKB acc)⟩)).2 acc.size (by simp)]
+      simp [getKB, Array.getD]
     | succ i' =>
       obtain ⟨pre, hsz, hag, hval⟩ := ih (acc.push ⟨n.w, n.kb (getKB acc)⟩) i' (by simpa using hi)
       refine ⟨pre, by simp at hsz; omega, hag, ?_⟩
       simpa [runKB, Array.size_push, Nat.add_assoc, Nat.add_comm 1 i'] using hval
 
-theorem Prog.knownBits_size (p : Prog) : p.knownBits.size = p.nodes.size := by
-  have := (runKB_step p.nodes.toList #[]).1
-  simpa [Prog.knownBits] using this
-
 theorem Prog.knownBits_sound (p : Prog) (hwf : p.wf = true) (env : Nat → Nat) :
-    ∀ k < p.nodes.size, (getKB p.knownBits k).Sound (getA (p.vals env) k) := by
-  intro k
+    ∀ k < p.nodes.size, (getKB p.knownBits k).Sound (getA (p.vals env) k) := fun k => by
   induction k using Nat.strongRecOn with
   | ind k ih =>
     intro hk
@@ -239,40 +180,22 @@ theorem Prog.knownBits_sound (p : Prog) (hwf : p.wf = true) (env : Nat → Nat) 
     simp only [Array.size_empty, Nat.zero_add] at hsz hval
     have hkb : getKB p.knownBits k = ⟨p.nodes[k].w, p.nodes[k].kb (getKB pre)⟩ := by
       simpa [Prog.knownBits] using hval
-    have hveq := p.vals_eq hwf env k hk
     obtain ⟨ha_lt, hb_lt, _, _⟩ := p.wf_node hwf k hk
-    rw [hkb, hveq]
-    refine ⟨rfl, ?_⟩
-    apply Node.kb_sound p.nodes[k] k env
-    · intro i hai
-      simp only [hai, Arg.before, decide_eq_true_eq] at ha_lt
-      have heq := hag i (by omega)
-      simp only [Prog.knownBits] at ih
-      rw [← heq]
-      exact ih i ha_lt (by omega)
-    · intro i hbi
-      simp only [hbi, Arg.before, decide_eq_true_eq] at hb_lt
-      have heq := hag i (by omega)
-      simp only [Prog.knownBits] at ih
-      rw [← heq]
-      exact ih i hb_lt (by omega)
+    rw [hkb, p.vals_eq hwf env k hk]
+    refine ⟨rfl, Node.kb_sound p.nodes[k] k env ?_ ?_⟩
+    · intro i hai; rw [hai] at ha_lt; have := ProofUtil.arg_before_node_iff.mp ha_lt
+      rw [← hag i (by omega)]; exact ih i this (by omega)
+    · intro i hbi; rw [hbi] at hb_lt; have := ProofUtil.arg_before_node_iff.mp hb_lt
+      rw [← hag i (by omega)]; exact ih i this (by omega)
 
 /-- Pure-Lean tautology certificate via `KnownBits`: if bit 0 of the goal is known `1`,
 the formula holds for every environment. -/
 theorem Prog.holds_of_knownBits (p : Prog) (hwf : p.wf = true)
     (h1 : (p.goal.kb (getKB p.knownBits) 1).oneMask = 1#1) :
-    ∀ env, p.holds env := by
-  intro env
+    ∀ env, p.holds env := fun env => by
   have hg := p.wf_goal hwf
-  have hsound : (p.goal.kb (getKB p.knownBits) 1).Sound (p.goal.val (getA (p.vals env)) 1) := by
-    apply Arg.kb_sound
-    intro i hi
-    simp only [hi, Arg.before, decide_eq_true_eq] at hg
-    exact p.knownBits_sound hwf env i hg
-  have hbits := (KnownBits.sound_iff_bits _ _).mp hsound |>.2 0 (by omega)
-  simp only [Prog.holds, Prog.goalBit]
-  apply hbits
-  rw [h1]
-  rfl
+  have hsound : (p.goal.kb (getKB p.knownBits) 1).Sound (p.goal.val (getA (p.vals env)) 1) :=
+    Arg.kb_sound _ _ fun i hi => p.knownBits_sound hwf env i (ProofUtil.arg_before_node_iff.mp (hi ▸ hg))
+  exact ((KnownBits.sound_iff_bits _ _).mp hsound).2 0 (by omega) (by rw [h1]; rfl)
 
 end AIRLean.Symb

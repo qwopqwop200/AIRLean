@@ -209,6 +209,54 @@ def ruleAssumptions (source rule : String) : List String :=
     ["A-IEEE754", "A-APPLE-FLOAT"]
   else []
 
+/-- Static per-source trust entries `(source, decider, theorems, includeRuleAssumptions, extraAssumptions)`. -/
+private def staticTrustTable : List (String × String × List String × Bool × List String) := [
+  ("tensor-op", "airlean-check",
+    ["AIRLean.Check.Replay.judge_confirmed", "AIRLean.Check.Replay.judgeTensorScope_confirmed",
+     "AIRLean.Check.Replay.judgeTensorUniform_confirmed", "AIRLean.Sem.TensorProof.slice_positiveStrided",
+     "AIRLean.Sem.TensorProof.slice_elemPtrAddr_bounds"], true, []),
+  ("hazard-sem", "airlean-check",
+    ["AIRLean.Check.Replay.judgeRace_confirmed", "AIRLean.Check.Race.judge_confirmed",
+     "AIRLean.Check.Relaxed.judge_relaxed"], true, ["A-MEM", "A-REPLAY", "A-RLX", "A-SIMD"]),
+  ("api-residency", "airlean-check",
+    ["AIRLean.ApiRules.residency_complete", "AIRLean.Check.Replay.judgeNonResident_confirmed"],
+    false, ["A-OBS", "A-RES", "A-ACCESS"]),
+  ("launch", "verdictcheck", ["AIRLean.Verdict.launch_pass", "AIRLean.Verdict.gridLosses_wrap"], true, []),
+  ("lint", "verdictcheck", ["AIRLean.Verdict.Lint.findings_sound"], true, []),
+  ("hazard", "hazardcheck", ["AIRLean.HazardRules.race_definite", "AIRLean.CmdOrder.verdictFast_sound"], true, []),
+  ("hazard-launch", "hazardcheck",
+    ["AIRLean.HazardRules.Launch.threads_definite", "AIRLean.HazardRules.Launch.tgmem_definite"], true, []),
+  ("hazard-gpu-error", "hazardcheck", ["AIRLean.HazardRules.gpu_error_confirmed"], true, []),
+  ("hazard-host", "hazardcheck", ["AIRLean.HazardRules.host_definite"], true, []),
+  ("hazard-unwritten", "hazardcheck", ["AIRLean.HazardRules.unwritten_definite"], true, []),
+  ("api-lifetime", "apicheck", ["AIRLean.ApiRules.definite_sound", "AIRLean.ApiRules.uafRows_sound"],
+    false, ["A-OBS", "A-REPORT", "A-RETAIN", "A-ACCESS"]),
+  ("api-concurrent", "apicheck", ["AIRLean.ApiRules.concurrent_sound"], false, ["A-OBS", "A-REPORT"]),
+  ("api-validation", "apicheck", ["AIRLean.ApiRules.validationRows_sound"], false, ["A-OBS", "A-REPORT"]),
+  ("gpu-validation", "verdictcheck",
+    ["AIRLean.Verdict.validation_confirmed", "AIRLean.Verdict.live_confirmed"], false, ["A-GPU-VALIDATION"]),
+  ("live-validation", "verdictcheck",
+    ["AIRLean.Verdict.validation_confirmed", "AIRLean.Verdict.live_confirmed"], false, ["A-GPU-VALIDATION"]),
+  ("gpu-nondeterminism", "verdictcheck",
+    ["AIRLean.Verdict.nondet_confirmed", "AIRLean.Verdict.AirFacts.nondet_atomics_free"],
+    false, ["A-DETERMINISTIC-NO-ATOMICS"]),
+  ("diffexec", "verdictcheck",
+    ["AIRLean.Verdict.decide_confirmed", "AIRLean.Verdict.StageD.found_confirmed"], true, []),
+  ("non-interference", "verdictcheck", ["AIRLean.Verdict.Observed.non_interference_confirmed"],
+    false, ["A-GPU-OBSERVATION"]),
+  ("layout-replay", "verdictcheck", ["AIRLean.Verdict.Observed.layout_replay_confirmed"],
+    false, ["A-GPU-OBSERVATION"]),
+  ("op-cpu-check", "verdictcheck", ["AIRLean.Verdict.FuzzGate.rule_confirmed"], false, ["A-GPU-OBSERVATION"]),
+  ("build-fail", "verdictcheck",
+    ["AIRLean.Verdict.BuildFail.build_fail_definite_requires_non_apple_and_exit"], false, []),
+  ("kernel-identity", "verdictcheck", ["AIRLean.Verdict.KernelIdentity.definite_sound"], false, []),
+  ("fuzz", "fuzzcheck",
+    ["AIRLean.Fuzz.decideExact_confirmed_ne", "AIRLean.Verdict.FuzzGate.rule_confirmed"], true, []),
+  ("observed", "verdictcheck", ["AIRLean.Verdict.Observed.confirmed_all"], false, ["A-GPU-OBSERVATION"]),
+  ("overflow", "overflowcheck", ["AIRLean.Overflow.definite_sound", "AIRLean.Overflow.run_ni"],
+    false, ["A-LLVM14"])
+]
+
 /-- Per-finding trust record naming the Lean decider, proved theorems, and assumptions. -/
 def forFinding (source kind rule : String) : TrustRecord :=
   let a := ruleAssumptions source rule
@@ -233,135 +281,25 @@ def forFinding (source kind rule : String) : TrustRecord :=
           ["AIRLean.Check.Replay.judgeBarrier_confirmed", "AIRLean.Barriers.same_sites_no_report"])
         (a ++ ["A-REPLAY"])
     | "misaligned" =>
-      mkTrust source rule "airlean-check"
-        ["AIRLean.Check.Replay.judgeMisaligned_confirmed"]
-        (a ++ ["A-REPLAY"])
+      mkTrust source rule "airlean-check" ["AIRLean.Check.Replay.judgeMisaligned_confirmed"] (a ++ ["A-REPLAY"])
     | "inactive-lane" | "uninit-read" | "undef-use" =>
       mkTrust source rule "airlean-check"
-        ["AIRLean.Check.Replay.judgeDiff_confirmed", "AIRLean.Sem.Monitor.finding_definite_holds"]
-        (a ++ ["A-REPLAY"])
+        ["AIRLean.Check.Replay.judgeDiff_confirmed", "AIRLean.Sem.Monitor.finding_definite_holds"] (a ++ ["A-REPLAY"])
     | "stale-tensor" =>
-      mkTrust source rule "airlean-check"
-        ["AIRLean.Check.Replay.judgeStale_confirmed"]
-        (a ++ ["A-REPLAY"])
+      mkTrust source rule "airlean-check" ["AIRLean.Check.Replay.judgeStale_confirmed"] (a ++ ["A-REPLAY"])
     | "non-resident" =>
       mkTrust source rule "airlean-check"
-        ["AIRLean.ApiRules.residency_complete", "AIRLean.Check.Replay.judgeNonResident_confirmed"]
-        (a ++ ["A-REPLAY"])
+        ["AIRLean.ApiRules.residency_complete", "AIRLean.Check.Replay.judgeNonResident_confirmed"] (a ++ ["A-REPLAY"])
     | "infinite-loop" =>
       mkTrust source rule "airlean-check"
-        ["AIRLean.Check.Replay.proveCycleReplay_confirmed", "AIRLean.Sem.Monitor.finding_definite_holds"]
-        (a ++ ["A-REPLAY"])
+        ["AIRLean.Check.Replay.proveCycleReplay_confirmed", "AIRLean.Sem.Monitor.finding_definite_holds"] (a ++ ["A-REPLAY"])
     | _ =>
       mkTrust source rule "airlean-check"
         ["AIRLean.Check.Replay.judge_confirmed", "AIRLean.Sem.Monitor.finding_definite_holds",
-         "AIRLean.Sem.EvalModel.eval_ni_concrete"]
-        (a ++ ["A-REPLAY"])
-  | "tensor-op" =>
-    mkTrust source rule "airlean-check"
-      ["AIRLean.Check.Replay.judge_confirmed",
-       "AIRLean.Check.Replay.judgeTensorScope_confirmed",
-       "AIRLean.Check.Replay.judgeTensorUniform_confirmed",
-       "AIRLean.Sem.TensorProof.slice_positiveStrided",
-       "AIRLean.Sem.TensorProof.slice_elemPtrAddr_bounds"]
-      a
-  | "hazard-sem" =>
-    mkTrust source rule "airlean-check"
-      ["AIRLean.Check.Replay.judgeRace_confirmed", "AIRLean.Check.Race.judge_confirmed",
-       "AIRLean.Check.Relaxed.judge_relaxed"]
-      (a ++ ["A-MEM", "A-REPLAY", "A-RLX", "A-SIMD"])
-  | "api-residency" =>
-    mkTrust source rule "airlean-check"
-      ["AIRLean.ApiRules.residency_complete", "AIRLean.Check.Replay.judgeNonResident_confirmed"]
-      ["A-OBS", "A-RES", "A-ACCESS"]
-  | "launch" =>
-    mkTrust source rule "verdictcheck"
-      ["AIRLean.Verdict.launch_pass", "AIRLean.Verdict.gridLosses_wrap"]
-      a
+         "AIRLean.Sem.EvalModel.eval_ni_concrete"] (a ++ ["A-REPLAY"])
   | "symb" =>
-    mkTrust source rule "symbcheck"
-      ["AIRLean.Symb.SymEval.concrete_sound_of_check_opt"]
+    mkTrust source rule "symbcheck" ["AIRLean.Symb.SymEval.concrete_sound_of_check_opt"]
       (if rule == "symbolic-sizes" then ["A-LLVM14", "A-HOST-CONTRACT"] else ["A-LLVM14"])
-  | "lint" =>
-    mkTrust source rule "verdictcheck"
-      ["AIRLean.Verdict.Lint.findings_sound"]
-      a
-  | "hazard" =>
-    mkTrust source rule "hazardcheck"
-      ["AIRLean.HazardRules.race_definite", "AIRLean.CmdOrder.verdictFast_sound"]
-      a
-  | "hazard-launch" =>
-    mkTrust source rule "hazardcheck"
-      ["AIRLean.HazardRules.Launch.threads_definite", "AIRLean.HazardRules.Launch.tgmem_definite"]
-      a
-  | "hazard-gpu-error" =>
-    mkTrust source rule "hazardcheck"
-      ["AIRLean.HazardRules.gpu_error_confirmed"]
-      a
-  | "hazard-host" =>
-    mkTrust source rule "hazardcheck"
-      ["AIRLean.HazardRules.host_definite"]
-      a
-  | "hazard-unwritten" =>
-    mkTrust source rule "hazardcheck"
-      ["AIRLean.HazardRules.unwritten_definite"]
-      a
-  | "api-lifetime" =>
-    mkTrust source rule "apicheck"
-      ["AIRLean.ApiRules.definite_sound", "AIRLean.ApiRules.uafRows_sound"]
-      ["A-OBS", "A-REPORT", "A-RETAIN", "A-ACCESS"]
-  | "api-concurrent" =>
-    mkTrust source rule "apicheck"
-      ["AIRLean.ApiRules.concurrent_sound"]
-      ["A-OBS", "A-REPORT"]
-  | "api-validation" =>
-    mkTrust source rule "apicheck"
-      ["AIRLean.ApiRules.validationRows_sound"]
-      ["A-OBS", "A-REPORT"]
-  | "gpu-validation" | "live-validation" =>
-    mkTrust source rule "verdictcheck"
-      ["AIRLean.Verdict.validation_confirmed", "AIRLean.Verdict.live_confirmed"]
-      ["A-GPU-VALIDATION"]
-  | "gpu-nondeterminism" =>
-    mkTrust source rule "verdictcheck"
-      ["AIRLean.Verdict.nondet_confirmed", "AIRLean.Verdict.AirFacts.nondet_atomics_free"]
-      ["A-DETERMINISTIC-NO-ATOMICS"]
-  | "diffexec" =>
-    mkTrust source rule "verdictcheck"
-      ["AIRLean.Verdict.decide_confirmed", "AIRLean.Verdict.StageD.found_confirmed"]
-      a
-  | "non-interference" =>
-    mkTrust source rule "verdictcheck"
-      ["AIRLean.Verdict.Observed.non_interference_confirmed"]
-      ["A-GPU-OBSERVATION"]
-  | "layout-replay" =>
-    mkTrust source rule "verdictcheck"
-      ["AIRLean.Verdict.Observed.layout_replay_confirmed"]
-      ["A-GPU-OBSERVATION"]
-  | "op-cpu-check" =>
-    mkTrust source rule "verdictcheck"
-      ["AIRLean.Verdict.FuzzGate.rule_confirmed"]
-      ["A-GPU-OBSERVATION"]
-  | "build-fail" =>
-    mkTrust source rule "verdictcheck"
-      ["AIRLean.Verdict.BuildFail.build_fail_definite_requires_non_apple_and_exit"]
-      []
-  | "kernel-identity" =>
-    mkTrust source rule "verdictcheck"
-      ["AIRLean.Verdict.KernelIdentity.definite_sound"]
-      []
-  | "fuzz" =>
-    mkTrust source rule "fuzzcheck"
-      ["AIRLean.Fuzz.decideExact_confirmed_ne", "AIRLean.Verdict.FuzzGate.rule_confirmed"]
-      a
-  | "observed" =>
-    mkTrust source rule "verdictcheck"
-      ["AIRLean.Verdict.Observed.confirmed_all"]
-      ["A-GPU-OBSERVATION"]
-  | "overflow" =>
-    mkTrust source rule "overflowcheck"
-      ["AIRLean.Overflow.definite_sound", "AIRLean.Overflow.run_ni"]
-      ["A-LLVM14"]
   | "prove" =>
     mkTrust source rule "proveCheck"
       (if rule == "equiv" || rule == "ideal-real" then
@@ -373,9 +311,11 @@ def forFinding (source kind rule : String) : TrustRecord :=
       else
         ["A-PROVE-DISJOINT-BUFS", "A-OPAQUE-POINTWISE"])
   | _ =>
-    mkTrust source rule "verdictcheck"
-      ["AIRLean.Verdict.violation_unknown_source"]
-      a
+    match staticTrustTable.find? (·.1 == source) with
+    | some (_, decider, thms, useRuleA, extra) =>
+      mkTrust source rule decider thms (if useRuleA then a ++ extra else extra)
+    | none =>
+      mkTrust source rule "verdictcheck" ["AIRLean.Verdict.violation_unknown_source"] a
 
 /-- Enrich a base trust record with optional detail-level context (`symbolic-sizes` mode,
 Stage B `lean` replay, and optional `RuntimeFacts` trigger-state refinement). -/
@@ -422,16 +362,17 @@ private theorem all_known_append {xs ys : List String}
   · exact hx id h
   · exact hy id h
 
+private theorem staticTrustTable_ok :
+    ∀ e ∈ staticTrustTable,
+      e.2.1 ≠ "" ∧ e.2.2.1 ≠ [] ∧ (∀ t ∈ e.2.2.1, t ∈ citedTheorems) ∧
+      (∀ id ∈ e.2.2.2.2, Assumptions.isKnown id = true) := by decide
+
 theorem ruleAssumptions_known (source rule : String) :
     ∀ id ∈ ruleAssumptions source rule, Assumptions.isKnown id = true := by
   unfold ruleAssumptions
   split
   · split <;> decide
-  · split
-    · decide
-    · split
-      · decide
-      · decide
+  · split <;> first | decide | (split <;> decide)
 
 theorem citedTheorems_nodup : citedTheorems.Nodup := by decide
 
@@ -441,106 +382,101 @@ private theorem unconditionalTriggerIds_mem_valid :
 theorem defaultTriggerState_unknown_unregistered (source rule id : String)
     (h : Assumptions.isKnown id = false) :
     defaultTriggerState source rule id = .unknown := by
-  have hnotmem : id ∉ Assumptions.validIds := by
-    intro hmem
-    have hk : Assumptions.isKnown id = true := (Assumptions.isKnown_iff_mem id).mpr hmem
-    rw [hk] at h
-    contradiction
+  have hnotmem : id ∉ Assumptions.validIds := fun hm => by
+    have := (Assumptions.isKnown_iff_mem id).mpr hm; simp [this] at h
   have hnotU : id ∉ unconditionalTriggerIds := fun hm => hnotmem (unconditionalTriggerIds_mem_valid id hm)
   unfold defaultTriggerState
-  split <;> first
-    | (exfalso; exact hnotmem (by decide))
-    | simp [hnotU]
+  split <;> first | (exfalso; exact hnotmem (by decide)) | simp [hnotU]
 
 theorem refineTriggerStates_ids (rf : RuntimeFacts) (states : List (String × AssumptionState)) :
     (refineTriggerStates rf states).map Prod.fst = states.map Prod.fst := by
-  induction states with
-  | nil => rfl
-  | cons p ps ih =>
-    cases p with
-    | mk id st =>
-      simp [refineTriggerStates]
+  simp [refineTriggerStates, List.map_map, Function.comp_def]
 
 theorem refineOne_atomicsFree_notApplicable (rf : RuntimeFacts) (h : rf.atomicsFree = true)
     (st : AssumptionState) :
-    refineOne rf "A-RLX" st = .notApplicable := by
-  simp [refineOne, h]
+    refineOne rf "A-RLX" st = .notApplicable := by simp [refineOne, h]
 
 theorem refineOne_preserves_triggered (rf : RuntimeFacts) (id : String)
     (h : factActive rf id = true) :
     refineOne rf id .triggered = .triggered := by
-  unfold factActive at h
-  unfold refineOne
+  unfold factActive at h; unfold refineOne
   split at h <;> simp_all
   · cases hmt : rf.usedMathTable <;> cases hrt : rf.usedRcpTable <;> simp_all
-  · cases huf : rf.usesFloat <;> cases hmt : rf.usedMathTable <;>
-      cases hrt : rf.usedRcpTable <;> simp_all
+  · cases huf : rf.usesFloat <;> cases hmt : rf.usedMathTable <;> cases hrt : rf.usedRcpTable <;> simp_all
 
 theorem refineTriggerStates_preserves_triggered (rf : RuntimeFacts)
     (states : List (String × AssumptionState)) (id : String)
     (hmem : (id, .triggered) ∈ states) (hact : factActive rf id = true) :
-    (id, .triggered) ∈ refineTriggerStates rf states := by
-  have h1 := refineOne_preserves_triggered rf id hact
-  unfold refineTriggerStates
-  exact List.mem_map.mpr ⟨(id, .triggered), hmem, by simp [h1]⟩
+    (id, .triggered) ∈ refineTriggerStates rf states :=
+  List.mem_map.mpr ⟨(id, .triggered), hmem, by simp [refineOne_preserves_triggered rf id hact]⟩
 
 theorem forFinding_decider_nonempty (source kind rule : String) :
     (forFinding source kind rule).decider ≠ "" := by
-  unfold forFinding
-  split <;> first | (split <;> simp [mkTrust]) | simp [mkTrust]
+  unfold forFinding; dsimp only
+  split
+  · split <;> simp [mkTrust]
+  · simp [mkTrust]
+  · simp [mkTrust]
+  · cases hf : staticTrustTable.find? (·.1 == source) with
+    | none => simp [mkTrust]
+    | some e => exact (staticTrustTable_ok e (List.mem_of_find?_eq_some hf)).1
 
 theorem forFinding_theorems_nonempty (source kind rule : String) :
     (forFinding source kind rule).theorems ≠ [] := by
-  unfold forFinding
-  split <;> first
-    | (split <;> dsimp only [mkTrust] <;> (first | (split <;> simp) | simp))
-    | (dsimp only [mkTrust]; first | (split <;> simp) | simp)
+  unfold forFinding; dsimp only
+  split
+  · split <;> dsimp only [mkTrust] <;> (first | (split <;> simp) | simp)
+  · simp [mkTrust]
+  · dsimp only [mkTrust]; split <;> simp
+  · cases hf : staticTrustTable.find? (·.1 == source) with
+    | none => simp [mkTrust]
+    | some e => exact (staticTrustTable_ok e (List.mem_of_find?_eq_some hf)).2.1
 
 theorem forFinding_theorems_in_cited (source kind rule : String) :
     ∀ t ∈ (forFinding source kind rule).theorems, t ∈ citedTheorems := by
-  unfold forFinding
-  dsimp only
-  split <;> first
-    | (split <;> dsimp only [mkTrust] <;> (first | (split <;> decide) | decide))
-    | (dsimp only [mkTrust]; first | (split <;> decide) | decide)
+  unfold forFinding; dsimp only
+  split
+  · split <;> dsimp only [mkTrust] <;> (first | (split <;> decide) | decide)
+  · dsimp only [mkTrust]; decide
+  · dsimp only [mkTrust]; split <;> decide
+  · cases hf : staticTrustTable.find? (·.1 == source) with
+    | none => dsimp only [mkTrust]; decide
+    | some e => exact (staticTrustTable_ok e (List.mem_of_find?_eq_some hf)).2.2.1
 
 theorem forFinding_assumptions_known (source kind rule : String) :
     ∀ id ∈ (forFinding source kind rule).assumptions, Assumptions.isKnown id = true := by
-  have ha : ∀ id ∈ ruleAssumptions source rule, Assumptions.isKnown id = true :=
-    ruleAssumptions_known source rule
-  have hrep : ∀ id ∈ ruleAssumptions source rule ++ ["A-REPLAY"],
-      Assumptions.isKnown id = true :=
-    all_known_append ha (by decide)
-  have hrace : ∀ id ∈ ruleAssumptions source rule ++ ["A-MEM", "A-REPLAY", "A-RLX", "A-SIMD"],
-      Assumptions.isKnown id = true :=
-    all_known_append ha (by decide)
-  unfold forFinding
-  dsimp only
-  split <;> first
-    | (split <;> dsimp only [mkTrust] <;> apply all_known_eraseDups <;>
-        (first | exact hrace | exact hrep | exact ha | decide))
-    | (dsimp only [mkTrust]; apply all_known_eraseDups;
-        (first | (split <;> decide) | exact hrace | exact hrep | exact ha | decide))
+  have ha := ruleAssumptions_known source rule
+  have hrep := all_known_append ha (by decide : ∀ id ∈ ["A-REPLAY"], Assumptions.isKnown id = true)
+  have hrace := all_known_append ha (by decide : ∀ id ∈ ["A-MEM", "A-REPLAY", "A-RLX", "A-SIMD"], Assumptions.isKnown id = true)
+  unfold forFinding; dsimp only
+  split
+  · split <;> dsimp only [mkTrust] <;> apply all_known_eraseDups <;> first | exact hrace | exact hrep
+  · dsimp only [mkTrust]; apply all_known_eraseDups; split <;> decide
+  · dsimp only [mkTrust]; apply all_known_eraseDups; split <;> decide
+  · cases hf : staticTrustTable.find? (·.1 == source) with
+    | none => exact all_known_eraseDups ha
+    | some e =>
+      dsimp only [mkTrust]; apply all_known_eraseDups
+      have he := (staticTrustTable_ok e (List.mem_of_find?_eq_some hf)).2.2.2
+      split
+      · exact all_known_append ha he
+      · exact he
 
 theorem forFinding_assumptionStates_ids (source kind rule : String) :
     (forFinding source kind rule).assumptionStates.map Prod.fst =
       (forFinding source kind rule).assumptions := by
-  have hmap : ∀ (f : String → Assumptions.TriggerState) (l : List String),
-      (l.map fun id => (id, f id)).map Prod.fst = l := by
-    intro f l
-    induction l with
-    | nil => rfl
-    | cons x xs ih => simp [ih]
   have hmk : ∀ (s r d : String) (ts xs : List String),
       (mkTrust s r d ts xs).assumptionStates.map Prod.fst =
-        (mkTrust s r d ts xs).assumptions := by
-    intro s r d ts xs
-    exact hmap (defaultTriggerState s r) xs.eraseDups
+        (mkTrust s r d ts xs).assumptions := fun s r d ts xs => by
+    simp [mkTrust, List.map_map, Function.comp_def]
   change (fun t : TrustRecord => t.assumptionStates.map Prod.fst = t.assumptions)
     (forFinding source kind rule)
-  unfold forFinding
-  dsimp only
-  split <;> first | (split <;> exact hmk _ _ _ _ _) | exact hmk _ _ _ _ _
+  unfold forFinding; dsimp only
+  split
+  · split <;> exact hmk _ _ _ _ _
+  · exact hmk _ _ _ _ _
+  · exact hmk _ _ _ _ _
+  · split <;> exact hmk _ _ _ _ _
 
 theorem forFinding_symb_sizes_has_host_contract (kind : String) :
     "A-HOST-CONTRACT" ∈ (forFinding "symb" kind "symbolic-sizes").assumptions := by
@@ -548,18 +484,11 @@ theorem forFinding_symb_sizes_has_host_contract (kind : String) :
 
 theorem forFinding_sem_has_replay (kind rule : String) :
     "A-REPLAY" ∈ (forFinding "sem" kind rule).assumptions := by
-  simp only [forFinding]
-  split <;> simp [mkTrust, List.mem_eraseDups]
+  simp only [forFinding]; split <;> simp [mkTrust, List.mem_eraseDups]
 
 theorem refineOne_disjointBufs_violated (rf : RuntimeFacts) (h : rf.aliasedBuffers = true)
     (st : AssumptionState) :
-    refineOne rf "A-PROVE-DISJOINT-BUFS" st = .violated := by
-  simp [refineOne, h]
-
-theorem refineOne_disjointBufs_single_notApplicable (rf : RuntimeFacts)
-    (ha : rf.aliasedBuffers = false) (hm : rf.multiBackingBufs = false) (st : AssumptionState) :
-    refineOne rf "A-PROVE-DISJOINT-BUFS" st = .notApplicable := by
-  simp [refineOne, ha, hm]
+    refineOne rf "A-PROVE-DISJOINT-BUFS" st = .violated := by simp [refineOne, h]
 
 /-- **Soundness of `.violated` assumption gating**: any trust record containing a `.violated`
 assumption blocks `CONFIRMED` and `DEFINITE`, capping the tier at `SUSPECT`. -/
@@ -567,18 +496,8 @@ theorem violated_blocks_strong_tier (t : TrustRecord) (id : String)
     (hv : (id, .violated) ∈ t.assumptionStates) {tier : String}
     (ht : tier = CONFIRMED ∨ tier = DEFINITE) :
     gateTier t tier = SUSPECT := by
-  have hhas : hasViolatedState t.assumptionStates = true := by
-    unfold hasViolatedState
-    exact List.any_eq_true.mpr ⟨(id, .violated), hv, rfl⟩
-  have htier : (tier == CONFIRMED || tier == DEFINITE) = true := by
-    rcases ht with rfl | rfl <;> simp
-  simp [gateTier, hhas, htier]
-
-theorem forFinding_prove_idealReal_assumptions (kind : String) :
-    "A-IDEAL-REAL" ∈ (forFinding "prove" kind "ideal-real").assumptions ∧
-    "A-PROVE-DISJOINT-BUFS" ∈ (forFinding "prove" kind "ideal-real").assumptions ∧
-    "A-OPAQUE-POINTWISE" ∈ (forFinding "prove" kind "ideal-real").assumptions := by
-  simp only [forFinding, mkTrust]
-  decide
+  have hhas : hasViolatedState t.assumptionStates = true :=
+    List.any_eq_true.mpr ⟨(id, .violated), hv, rfl⟩
+  rcases ht with rfl | rfl <;> simp [gateTier, hhas]
 
 end AIRLean.Verdict.Trust

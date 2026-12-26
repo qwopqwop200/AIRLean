@@ -46,16 +46,6 @@ open AIRLean.Verdict (truthy)
 def ivsFromRuns (runs : List Iv) : Ivs :=
   runs.foldl (fun acc iv => Ivs.insert acc iv.1 iv.2) Ivs.empty
 
-theorem wf_ivsFromRuns (runs : List Iv) : WF (ivsFromRuns runs) := by
-  unfold ivsFromRuns
-  suffices ∀ (l : List Iv) (acc : Ivs), WF acc →
-      WF (l.foldl (fun a iv => Ivs.insert a iv.1 iv.2) acc)
-    from this runs Ivs.empty wf_empty
-  intro l
-  induction l with
-  | nil => intro acc h; exact h
-  | cons iv rest ih => intro acc h; exact ih _ (wf_insert h iv.1 iv.2)
-
 /-- Total number of bytes covered by canonical interval list `xs`. -/
 def ivsByteCount (xs : Ivs) : Nat :=
   xs.foldl (fun acc iv => acc + (iv.2 - iv.1)) 0

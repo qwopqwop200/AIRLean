@@ -1237,11 +1237,6 @@ private def stepAux (fuel : Nat) (ins : Instr) : EM Bool := do
 
 end
 
-/-- Run the instructions of one merge sub-path's block (`try_merge`'s inner loop). -/
-def mergeBlock (fi : FnInfo) : EM Unit := mergeBlockAux 1000 fi
-
-def tryMergeArms (arms : Array (String × Tm)) (armDd : Bool) : EM Bool := tryMergeArmsAux 1000 arms armDd
-
 /-- Soundly summarize a canonical counted affine loop (single-block rotated `h -> h` or
 two-block header-tested `h -> b -> h`) when its remaining iterations exceed `unroll`.
 Checks all remaining iterations `k ∈ [0, trips)` symbolically in one body pass and advances
@@ -1250,11 +1245,6 @@ for non-affine accumulators. Returns `false` if any precondition is not met. -/
 def trySummarizeAffineLoop (h : Nat) (cv : Value) (t f : String) (ce : Tm)
     (okT okF : Bool) (mt mf : Option Model) (cxDd : Bool) : EM Bool :=
   trySummarizeAffineLoopAux 1000 h cv t f ce okT okF mt mf cxDd
-
-def hCondbr (ins : Instr) (cv : Value) (t f : String) : EM Bool := hCondbrAux 1000 ins cv t f
-
-def hSwitch (ins : Instr) (cv : Value) (dflt : String) (cases : List (Int × String)) : EM Bool :=
-  hSwitchAux 1000 ins cv dflt cases
 
 /-- One instruction; true when the path ends. -/
 def step (ins : Instr) : EM Bool := stepAux 1000 ins

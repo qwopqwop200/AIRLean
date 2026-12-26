@@ -54,14 +54,6 @@ def Tier.ofString (s : String) : Tier :=
 def Tier.stronger (a b : Tier) : Tier :=
   if a.rank ≤ b.rank then a else b
 
-theorem Tier.rank_stronger_left (a b : Tier) : (Tier.stronger a b).rank ≤ a.rank := by
-  unfold Tier.stronger
-  split <;> omega
-
-theorem Tier.rank_stronger_right (a b : Tier) : (Tier.stronger a b).rank ≤ b.rank := by
-  unfold Tier.stronger
-  split <;> omega
-
 theorem Tier.rank_le_zero_eq_confirmed {t : Tier} (h : t.rank ≤ 0) : t = .confirmed := by
   cases t <;> simp [Tier.rank] at h ⊢
 
@@ -117,36 +109,16 @@ def preferFinding (cur cand : ShardFinding) : ShardFinding :=
 
 theorem preferFinding_rank_le_left (cur cand : ShardFinding) :
     (preferFinding cur cand).tier.rank ≤ cur.tier.rank := by
-  unfold preferFinding
-  split
-  · omega
-  · split
-    · rename_i h1 h2
-      have heq : cand.tier.rank = cur.tier.rank := by
-        simp only [Bool.and_eq_true, beq_iff_eq] at h2
-        exact h2.1.1
-      omega
-    · exact Nat.le_refl _
+  unfold preferFinding; (split <;> try split); all_goals grind
 
 theorem preferFinding_rank_le_right (cur cand : ShardFinding) :
     (preferFinding cur cand).tier.rank ≤ cand.tier.rank := by
-  unfold preferFinding
-  split
-  · exact Nat.le_refl _
-  · split
-    · exact Nat.le_refl _
-    · rename_i h1 _
-      omega
+  unfold preferFinding; (split <;> try split); all_goals grind
 
 theorem preferFinding_key (cur cand : ShardFinding)
     (hk : cur.canonicalKey = cand.canonicalKey) :
     (preferFinding cur cand).canonicalKey = cur.canonicalKey := by
-  unfold preferFinding
-  split
-  · exact hk.symm
-  · split
-    · exact hk.symm
-    · rfl
+  unfold preferFinding; (split <;> try split); all_goals grind
 
 /-- Insert `cand` into the deduplicated list, promoting an existing matching entry if `cand`
     has a stronger tier (or is unsuppressed on tie). -/
@@ -212,11 +184,6 @@ def CoverageCounters.add (a b : CoverageCounters) : CoverageCounters :=
     appleReplayed := a.appleReplayed + b.appleReplayed
     sampledCount := a.sampledCount + b.sampledCount
     timeLimitedCount := a.timeLimitedCount + b.timeLimitedCount }
-
-theorem CoverageCounters.add_zero (a : CoverageCounters) :
-    CoverageCounters.add a CoverageCounters.zero = a := by
-  cases a
-  simp [CoverageCounters.add, CoverageCounters.zero]
 
 theorem CoverageCounters.zero_add (a : CoverageCounters) :
     CoverageCounters.add CoverageCounters.zero a = a := by
@@ -399,126 +366,87 @@ def mergeShards (reports : List ShardReport)
 
 /-! ## Proved theorems -/
 
-private theorem insertFinding_preserves_existing (cand : ShardFinding) (acc : List ShardFinding)
-    {g : ShardFinding} (hg : g ∈ acc) :
+private theorem insertFinding_step (cand : ShardFinding) (acc : List ShardFinding)
+    {g : ShardFinding} (hg : g ∈ cand :: acc) :
     ∃ g' ∈ insertFinding cand acc, g'.canonicalKey = g.canonicalKey ∧ g'.tier.rank ≤ g.tier.rank := by
   induction acc with
-  | nil => cases hg
-  | cons cur rest ih =>
-    simp only [insertFinding]
-    by_cases hkey : (cur.canonicalKey == cand.canonicalKey) = true
-    · simp only [hkey, ↓reduceIte]
-      have hkeq : cur.canonicalKey = cand.canonicalKey := eq_of_beq hkey
-      cases List.mem_cons.mp hg with
-      | inl heq =>
-        subst heq
-        exact ⟨preferFinding g cand, List.mem_cons_self,
-          preferFinding_key g cand hkeq, preferFinding_rank_le_left g cand⟩
-      | inr hmem =>
-        exact ⟨g, List.mem_cons_of_mem _ hmem, rfl, Nat.le_refl _⟩
-    · simp only [hkey, Bool.false_eq_true, ↓reduceIte]
-      cases List.mem_cons.mp hg with
-      | inl heq =>
-        subst heq
-        exact ⟨g, List.mem_cons_self, rfl, Nat.le_refl _⟩
-      | inr hmem =>
-        obtain ⟨g', hg'mem, hg'k, hg'r⟩ := ih hmem
-        exact ⟨g', List.mem_cons_of_mem _ hg'mem, hg'k, hg'r⟩
-
-private theorem insertFinding_inserts_cand (cand : ShardFinding) (acc : List ShardFinding) :
-    ∃ g' ∈ insertFinding cand acc, g'.canonicalKey = cand.canonicalKey ∧ g'.tier.rank ≤ cand.tier.rank := by
-  induction acc with
   | nil =>
-    exact ⟨cand, List.mem_cons_self, rfl, Nat.le_refl _⟩
+    rcases List.mem_cons.mp hg with rfl | h
+    · exact ⟨g, List.mem_cons_self, rfl, Nat.le_refl _⟩
+    · cases h
   | cons cur rest ih =>
     simp only [insertFinding]
     by_cases hkey : (cur.canonicalKey == cand.canonicalKey) = true
     · simp only [hkey, ↓reduceIte]
       have hkeq : cur.canonicalKey = cand.canonicalKey := eq_of_beq hkey
-      exact ⟨preferFinding cur cand, List.mem_cons_self,
-        by rw [preferFinding_key cur cand hkeq, hkeq],
-        preferFinding_rank_le_right cur cand⟩
+      rcases List.mem_cons.mp hg with rfl | hacc
+      · exact ⟨preferFinding cur g, List.mem_cons_self,
+          by rw [preferFinding_key cur g hkeq, hkeq], preferFinding_rank_le_right cur g⟩
+      · rcases List.mem_cons.mp hacc with rfl | hmem
+        · exact ⟨preferFinding g cand, List.mem_cons_self,
+            preferFinding_key g cand hkeq, preferFinding_rank_le_left g cand⟩
+        · exact ⟨g, List.mem_cons_of_mem _ hmem, rfl, Nat.le_refl _⟩
     · simp only [hkey, Bool.false_eq_true, ↓reduceIte]
-      obtain ⟨g', hg'mem, hg'k, hg'r⟩ := ih
-      exact ⟨g', List.mem_cons_of_mem _ hg'mem, hg'k, hg'r⟩
+      rcases List.mem_cons.mp hg with rfl | hacc
+      · obtain ⟨g', hm, hk, hr⟩ := ih List.mem_cons_self
+        exact ⟨g', List.mem_cons_of_mem _ hm, hk, hr⟩
+      · rcases List.mem_cons.mp hacc with rfl | hmem
+        · exact ⟨g, List.mem_cons_self, rfl, Nat.le_refl _⟩
+        · obtain ⟨g', hm, hk, hr⟩ := ih (List.mem_cons_of_mem _ hmem)
+          exact ⟨g', List.mem_cons_of_mem _ hm, hk, hr⟩
 
-private theorem foldl_insertFinding_preserves_acc (fs acc : List ShardFinding)
-    {g : ShardFinding} (hg : g ∈ acc) :
+private theorem foldl_insertFinding_step (fs acc : List ShardFinding)
+    {g : ShardFinding} (hg : g ∈ acc ∨ g ∈ fs) :
     ∃ g' ∈ fs.foldl (fun a f => insertFinding f a) acc,
       g'.canonicalKey = g.canonicalKey ∧ g'.tier.rank ≤ g.tier.rank := by
   induction fs generalizing acc g with
-  | nil => exact ⟨g, hg, rfl, Nat.le_refl _⟩
+  | nil => rcases hg with h | h; exact ⟨g, h, rfl, Nat.le_refl _⟩; cases h
   | cons x xs ih =>
     simp only [List.foldl_cons]
-    obtain ⟨g1, hg1mem, hg1k, hg1r⟩ := insertFinding_preserves_existing x acc hg
-    obtain ⟨g2, hg2mem, hg2k, hg2r⟩ := ih (insertFinding x acc) hg1mem
-    exact ⟨g2, hg2mem, by rw [hg2k, hg1k], Nat.le_trans hg2r hg1r⟩
-
-private theorem foldl_insertFinding_mem (fs acc : List ShardFinding)
-    {f : ShardFinding} (hf : f ∈ fs) :
-    ∃ g' ∈ fs.foldl (fun a x => insertFinding x a) acc,
-      g'.canonicalKey = f.canonicalKey ∧ g'.tier.rank ≤ f.tier.rank := by
-  induction fs generalizing acc with
-  | nil => cases hf
-  | cons x xs ih =>
-    simp only [List.foldl_cons]
-    cases List.mem_cons.mp hf with
-    | inl heq =>
-      subst heq
-      obtain ⟨g1, hg1mem, hg1k, hg1r⟩ := insertFinding_inserts_cand f acc
-      obtain ⟨g2, hg2mem, hg2k, hg2r⟩ := foldl_insertFinding_preserves_acc xs (insertFinding f acc) hg1mem
-      exact ⟨g2, hg2mem, by rw [hg2k, hg1k], Nat.le_trans hg2r hg1r⟩
-    | inr hmem =>
-      exact ih (insertFinding x acc) hmem
+    rcases hg with hacc | hfs
+    · obtain ⟨g1, hm1, hk1, hr1⟩ := insertFinding_step x acc (List.mem_cons_of_mem _ hacc)
+      obtain ⟨g2, hm2, hk2, hr2⟩ := ih (insertFinding x acc) (.inl hm1)
+      exact ⟨g2, hm2, by rw [hk2, hk1], Nat.le_trans hr2 hr1⟩
+    · rcases List.mem_cons.mp hfs with rfl | hxs
+      · obtain ⟨g1, hm1, hk1, hr1⟩ := insertFinding_step g acc List.mem_cons_self
+        obtain ⟨g2, hm2, hk2, hr2⟩ := ih (insertFinding g acc) (.inl hm1)
+        exact ⟨g2, hm2, by rw [hk2, hk1], Nat.le_trans hr2 hr1⟩
+      · exact ih (insertFinding x acc) (.inr hxs)
 
 private theorem mem_insertSortedFinding {x y : ShardFinding} {ys : List ShardFinding}
     (h : y ∈ x :: ys) : y ∈ insertSortedFinding x ys := by
   induction ys generalizing y with
-  | nil =>
-    simp [insertSortedFinding] at h ⊢
-    exact h
+  | nil => simpa [insertSortedFinding] using h
   | cons z zs ih =>
     simp only [insertSortedFinding]
     split
     · exact h
-    · cases List.mem_cons.mp h with
-      | inl heq =>
-        subst heq
-        exact List.mem_cons_of_mem _ (ih List.mem_cons_self)
-      | inr hmem =>
-        cases List.mem_cons.mp hmem with
-        | inl heqz =>
-          subst heqz
-          exact List.mem_cons_self
-        | inr hzs =>
-          exact List.mem_cons_of_mem _ (ih (List.mem_cons_of_mem _ hzs))
+    · rcases List.mem_cons.mp h with rfl | hmem
+      · exact List.mem_cons_of_mem _ (ih List.mem_cons_self)
+      · rcases List.mem_cons.mp hmem with rfl | hzs
+        · exact List.mem_cons_self
+        · exact List.mem_cons_of_mem _ (ih (List.mem_cons_of_mem _ hzs))
 
 private theorem mem_sortShardFindings {f : ShardFinding} {fs : List ShardFinding}
     (h : f ∈ fs) : f ∈ sortShardFindings fs := by
   induction fs with
   | nil => cases h
-  | cons x xs ih =>
+  | cons _ _ ih =>
     simp only [sortShardFindings]
-    cases List.mem_cons.mp h with
-    | inl heq =>
-      subst heq
-      exact mem_insertSortedFinding List.mem_cons_self
-    | inr hmem =>
-      exact mem_insertSortedFinding (List.mem_cons_of_mem _ (ih hmem))
+    rcases List.mem_cons.mp h with rfl | hmem
+    · exact mem_insertSortedFinding List.mem_cons_self
+    · exact mem_insertSortedFinding (List.mem_cons_of_mem _ (ih hmem))
 
 private theorem mem_assignGroupsAux {f : ShardFinding} {fs : List ShardFinding} {idx : Nat}
     (h : f ∈ fs) :
     ∃ g ∈ assignGroupsAux idx fs, g.canonicalKey = f.canonicalKey ∧ g.tier = f.tier := by
   induction fs generalizing idx with
   | nil => cases h
-  | cons x xs ih =>
+  | cons _ _ ih =>
     simp only [assignGroupsAux]
-    cases List.mem_cons.mp h with
-    | inl heq =>
-      subst heq
-      exact ⟨{ f with group := idx }, List.mem_cons_self, rfl, rfl⟩
-    | inr hmem =>
-      obtain ⟨g, hgmem, hgk, hgt⟩ := ih hmem
+    rcases List.mem_cons.mp h with rfl | hmem
+    · exact ⟨{ f with group := idx }, List.mem_cons_self, rfl, rfl⟩
+    · obtain ⟨g, hgmem, hgk, hgt⟩ := ih hmem
       exact ⟨g, List.mem_cons_of_mem _ hgmem, hgk, hgt⟩
 
 /-- **Headline Theorem 1**: Merging shard reports is tier-monotone — for every finding `f` in any
@@ -533,7 +461,7 @@ theorem shardMerge_tier_monotone (reports : List ShardReport) (failOn : List Tie
       (f.tier = .confirmed → f'.tier = .confirmed) ∧
       (f.tier = .definite → f'.tier = .confirmed ∨ f'.tier = .definite) := by
   have hflat : f ∈ reports.flatMap (·.findings) := List.mem_flatMap.mpr ⟨r, hr, hf⟩
-  obtain ⟨g1, hg1mem, hg1k, hg1r⟩ := foldl_insertFinding_mem (reports.flatMap (·.findings)) [] hflat
+  obtain ⟨g1, hg1mem, hg1k, hg1r⟩ := foldl_insertFinding_step (reports.flatMap (·.findings)) [] (.inr hflat)
   have hsorted : g1 ∈ sortShardFindings (dedupFindings (reports.flatMap (·.findings))) :=
     mem_sortShardFindings hg1mem
   obtain ⟨f', hf'mem, hf'k, hf't⟩ := mem_assignGroupsAux (idx := 1) hsorted

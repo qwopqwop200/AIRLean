@@ -43,62 +43,22 @@ theorem ensures_of_dev_eq {c : Ctx} {s : Sym} {m0 mf1 mf2 : Loc → UInt8}
     (hout : ∀ k l, s.specDag.outputs.get? k = some l → c.isTg l = false)
     (hdev : ∀ l, c.isTg l = false → mf2 l = mf1 l)
     (h : Ensures s m0 mf1) : Ensures s m0 mf2 := by
-  have heval : ∀ k, s.specDag.evalV m0 mf2 k = s.specDag.evalV m0 mf1 k := by
-    have harr : s.specDag.evalArr m0 mf2 = s.specDag.evalArr m0 mf1 := by
-      unfold Dag.evalArr
-      have hfold : ∀ n,
-          (List.range n).foldl (fun vals k => vals.push (
-            let nd := s.specDag.nodes[k]!
-            let get := getA vals
-            match nd.op with
-            | .var =>
-              match s.specDag.inputs.get? k, s.specDag.outputs.get? k, s.specDag.opq.get? k with
-              | some l, _, _ => ⟨BitVec.ofNat nd.w (m0 l).toNat⟩
-              | none, some l, _ => ⟨BitVec.ofNat nd.w (mf2 l).toNat⟩
-              | none, none, some o =>
-                let x := (nd.a.val get (o.argWidth 0)).toNat
-                let y := (nd.b.val get (o.argWidth 1)).toNat
-                let z := (nd.c.val get (o.argWidth 2)).toNat
-                ⟨BitVec.ofNat nd.w (o.eval (UInt64.ofNat x) (UInt64.ofNat y) (UInt64.ofNat z)).toNat⟩
-              | none, none, none => ⟨BitVec.ofNat nd.w 0⟩
-            | _ => ⟨nd.sem k (fun _ => 0) get⟩)) #[] =
-          (List.range n).foldl (fun vals k => vals.push (
-            let nd := s.specDag.nodes[k]!
-            let get := getA vals
-            match nd.op with
-            | .var =>
-              match s.specDag.inputs.get? k, s.specDag.outputs.get? k, s.specDag.opq.get? k with
-              | some l, _, _ => ⟨BitVec.ofNat nd.w (m0 l).toNat⟩
-              | none, some l, _ => ⟨BitVec.ofNat nd.w (mf1 l).toNat⟩
-              | none, none, some o =>
-                let x := (nd.a.val get (o.argWidth 0)).toNat
-                let y := (nd.b.val get (o.argWidth 1)).toNat
-                let z := (nd.c.val get (o.argWidth 2)).toNat
-                ⟨BitVec.ofNat nd.w (o.eval (UInt64.ofNat x) (UInt64.ofNat y) (UInt64.ofNat z)).toNat⟩
-              | none, none, none => ⟨BitVec.ofNat nd.w 0⟩
-            | _ => ⟨nd.sem k (fun _ => 0) get⟩)) #[] := by
-        intro n
-        induction n with
-        | zero => rfl
-        | succ n ih =>
-          simp only [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil, ih]
-          congr 1
-          cases (s.specDag.nodes[n]!).op <;> try rfl
-          cases s.specDag.inputs.get? n with
-          | some _ => rfl
-          | none =>
-            cases ho : s.specDag.outputs.get? n with
-            | none => cases s.specDag.opq.get? n <;> simp
-            | some l =>
-              dsimp only
-              rw [hdev l (hout n l ho)]
-      exact hfold s.specDag.nodes.size
-    intro k; simp only [Dag.evalV, harr]
+  have harr : s.specDag.evalArr m0 mf2 = s.specDag.evalArr m0 mf1 := by
+    unfold Dag.evalArr
+    refine ProofUtil.list_foldl_range_congr _ #[] fun k _ vals => ?_
+    dsimp only; congr 1
+    cases (s.specDag.nodes[k]!).op <;> try rfl
+    cases s.specDag.inputs.get? k with
+    | some _ => rfl
+    | none =>
+      cases ho : s.specDag.outputs.get? k with
+      | none => cases s.specDag.opq.get? k <;> rfl
+      | some l => dsimp only; rw [hdev l (hout k l ho)]
   intro a ha
   have h1 := h a ha
   cases a with
   | imm v => exact h1
-  | node k => simp only [holds, Arg.val] at h1 ⊢; rwa [heval k]
+  | node k => simp only [holds, Arg.val, Dag.evalV] at h1 ⊢; rw [harr]; exact h1
 
 /-- The spec's DAG is the spec elaborated on its own. -/
 theorem symGoal_spec {c : Ctx} {s : Sym} (hs : symGoal c = .ok s) :
@@ -125,83 +85,13 @@ theorem groupsFromFlags_runs_fp (M : Type) [Inhabited M] {c : Ctx} (hcap : 0 < c
         RunFp (InB { sizes := c.sizes, cap := c.cap })
           (FpR V fps'[fps.size + (k - g)]!) (FpW V fps'[fps.size + (k - g)]!)
           (c.kernelOf M k) (c.start M k) (fun l => if c.isTg l then tm l else ms k l) fin ∧
-        ∀ j < groupSize c.groups[k]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩)
-  | 0, g, r, fps, d, res, fps', d', h => by
-    simp only [Ctx.groupsFromFlags] at h
-    obtain ⟨he, rfl⟩ := pure_ok h
-    simp only [Prod.mk.injEq] at he
-    obtain ⟨rfl, rfl⟩ := he
-    refine ⟨Dag.Sub.refl _, fun _ h => h, by simp, fun _ _ => rfl,
-      fun V mf _ _ Mm hm => ⟨fun _ => Mm, rfl, hm, fun k h1 h2 => by omega, fun k h1 h2 => by omega⟩⟩
-  | n + 1, g, r, fps, d, res, fps', d', h => by
-    rw [Ctx.groupsFromFlags] at h
-    split at h
-    rotate_left
-    · obtain ⟨_, _, h0, -⟩ := dm_bind_ok h; exact (throw_ok h0).elim
-    rename_i ths hg
-    obtain ⟨_, _, h0, h⟩ := dm_bind_ok h
-    obtain ⟨rfl, rfl⟩ := pure_ok h0
-    obtain ⟨r', d2, h2, h3⟩ := dm_bind_ok h
-    obtain ⟨hsz, hthok⟩ := groupThreads_ok hg
-    obtain ⟨hsub2, hob2, hsem2⟩ := runFromFlags_sim (M := M) (p := c.prog) ⟨rfl, rfl, rfl⟩ hcap hS
-      hinit _ _ _ _ _ _ _ _ _ _ _ h2
-    obtain ⟨hsub3, hob3, hfsz3, hfpre3, hsem3⟩ :=
-      groupsFromFlags_runs_fp M hcap hS hinit n _ _ _ _ _ _ _ h3
-    have hfsz : fps'.size = fps.size + (n + 1) := by
-      simp only [Array.size_push] at hfsz3; omega
-    have hfpre : ∀ i, i < fps.size → fps'[i]! = fps[i]! := by
-      intro i hi
-      have h1 := hfpre3 i (by simp; omega)
-      rw [h1, getElem!_pos (fps.push r'.fp) i (by simp; omega), Array.getElem_push_lt hi,
-        getElem!_pos fps i hi]
-    have hfg : fps'[fps.size]! = r'.fp := by
-      have h1 := hfpre3 fps.size (by simp)
-      rw [h1, getElem!_pos (fps.push r'.fp) fps.size (by simp), Array.getElem_push_eq]
-    refine ⟨hsub2.trans hsub3, fun o ho => hob3 o (hob2 o ho), hfsz, hfpre,
-      fun V mf hV hobl Mm hm => ?_⟩
-    obtain ⟨fin, hfin, hdone, hmem⟩ := (hsem2 V mf (hV.mono hsub3)).2 (fun o ho => hobl o (hob3 o ho))
-      (c.cthread g) Mm (fun j hj => hthok V j hj) (memOK_dropTg hm)
-    obtain ⟨ms, hms, hmsl, hgr, hgrTm⟩ := hsem3 V mf hV hobl fin.2 hmem
-    refine ⟨fun k => if k = g then Mm else ms k, by simp, ?_, fun k hk1 hk2 => ?_, fun k hk1 hk2 tm => ?_⟩
-    · have : ¬ g + (n + 1) = g := by omega
-      simp only [this, ite_false]
-      rw [show g + (n + 1) = g + 1 + n by omega]
-      exact hmsl
-    · by_cases hkg : k = g
-      · subst hkg
-        refine ⟨fin, by simp [hms], ?_, ?_⟩
-        · simp only [ite_true, Nat.sub_self, Nat.add_zero, hfg]
-          rw [hsz] at hfin
-          exact hfin
-        · intro j hj
-          exact hdone j (by omega)
-      · obtain ⟨fin', h1', h2', h3'⟩ := hgr k (by omega) (by omega)
-        have : ¬ k + 1 = g := by omega
-        have hidx : (fps.push r'.fp).size + (k - (g + 1)) = fps.size + (k - g) := by
-          simp only [Array.size_push]; omega
-        rw [hidx] at h2'
-        simp only [hkg, this, ite_false]
-        exact ⟨fin', h1', h2', h3'⟩
-    · by_cases hkg : k = g
-      · subst hkg
-        obtain ⟨fin_tm, hfin_tm, hdone_tm, hmem_tm⟩ :=
-          (hsem2 V mf (hV.mono hsub3)).2 (fun o ho => hobl o (hob3 o ho))
-            (c.cthread k) (fun l => if c.isTg l then tm l else Mm l)
-            (fun j hj => hthok V j hj) (memOK_dropTg_any hm (fun l hnt => by simp [hnt]))
-        refine ⟨fin_tm, fun a hnt => ?_, ?_, fun j hj => hdone_tm j (by omega)⟩
-        · have : ¬ k + 1 = k := by omega
-          simp only [this, ite_false, hms]
-          exact memOK_dev_eq hmem_tm hmem hnt
-        · simp only [ite_true, Nat.sub_self, Nat.add_zero, hfg]
-          rw [hsz] at hfin_tm
-          exact hfin_tm
-      · obtain ⟨fin', h1', h2', h3'⟩ := hgrTm k (by omega) (by omega) tm
-        have : ¬ k + 1 = g := by omega
-        have hidx : (fps.push r'.fp).size + (k - (g + 1)) = fps.size + (k - g) := by
-          simp only [Array.size_push]; omega
-        rw [hidx] at h2'
-        simp only [hkg, this, ite_false]
-        exact ⟨fin', h1', h2', h3'⟩
+        ∀ j < groupSize c.groups[k]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩) :=
+  let L : Launch := { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll }
+  groupsFromGen_runs_fp M (step := fun ths shared obls => runFromFlags c.code L c.initByte L.maxIntervals 0 ths shared obls {} false #[])
+    (fun _ _ _ => rfl) (fun _ _ _ _ => rfl) fun ths shared obls d res d' h => by
+    obtain ⟨hsub, hob, hsem⟩ := runFromFlags_sim (M := M) (p := c.prog) ⟨rfl, rfl, rfl⟩ hcap hS hinit
+      _ _ ths shared obls {} false #[] d res d' h
+    exact ⟨hsub, hob, fun V mf hV => (hsem V mf hV).2⟩
 
 /-- **Soundness of `Ctx.crossRaceCheckSweep`**: either the O(N log N) `SweepDisjoint.allDisjointSweep`
 fast-path proves all per-TG concrete device byte spans pairwise disjoint (via
@@ -216,47 +106,31 @@ theorem crossRaceCheckSweep_disjoint {m0 : Loc → UInt8} {c : Ctx} {fps : Array
   split at h
   · rename_i hfast
     obtain ⟨rfl, rfl⟩ := pure_ok h
-    simp only [Bool.and_eq_true] at hfast
-    obtain ⟨hnoReg, hsweep⟩ := hfast
+    simp only [Bool.and_eq_true] at hfast; obtain ⟨hnoReg, hsweep⟩ := hfast
     refine ⟨Dag.Sub.refl _, fun V mf _ _ g h' hg hh hne l hntg ⟨hw_g, _⟩ => ?_⟩
-    have hmemW : ({ alloc := l.alloc, lo := l.off, hi := l.off + 1, owner := g, isWrite := true } :
-        SweepDisjoint.SpanItem) ∈ crossRaceSpans c fps := by
-      unfold crossRaceSpans fpDevSpans
-      rw [List.mem_flatMap]
-      refine ⟨g, List.mem_range.mpr hg, List.mem_append_left _ ?_⟩
-      rw [List.mem_map]
-      refine ⟨l, List.mem_filter.mpr ⟨Std.HashSet.mem_toList.mpr hw_g, by simp [hntg]⟩, rfl⟩
-    refine ⟨fun hr_h => ?_, fun ⟨hw_h, _⟩ => ?_⟩
-    · rcases hr_h with ⟨hrd, _⟩ | hreg
-      · have hmemR : ({ alloc := l.alloc, lo := l.off, hi := l.off + 1, owner := h', isWrite := false } :
-            SweepDisjoint.SpanItem) ∈ crossRaceSpans c fps := by
-          unfold crossRaceSpans fpDevSpans
-          rw [List.mem_flatMap]
-          refine ⟨h', List.mem_range.mpr hh, List.mem_append_right _ ?_⟩
-          rw [List.mem_map]
-          refine ⟨l, List.mem_filter.mpr ⟨Std.HashSet.mem_toList.mpr hrd, by simp [hntg]⟩, rfl⟩
-        have hdisj := SweepDisjoint.allDisjointSweep_sound hsweep _ hmemW _ hmemR rfl hne (Or.inl rfl)
-        dsimp only at hdisj; omega
-      · have hall := Array.all_eq_true.mp hnoReg h' hh
-        rw [getElem!_pos fps h' hh] at hreg
-        simp only [Fp.hasDevRegions, Bool.not_eq_true'] at hall
-        obtain ⟨idx, hidx, hget⟩ := Array.mem_iff_getElem.mp hreg
-        have hfalse : ¬ (fps[h'].regions.any fun (_, al) => !c.setup.tgAllocs.contains al) = true := by
-          rw [hall]; decide
-        apply hfalse
-        rw [Array.any_eq_true]
-        refine ⟨idx, hidx, ?_⟩
-        rw [hget]
-        simpa [Ctx.isTg] using hntg
-    · have hmemW2 : ({ alloc := l.alloc, lo := l.off, hi := l.off + 1, owner := h', isWrite := true } :
+    have mem_span : ∀ (owner : Nat) (ho : owner < fps.size) (isW : Bool),
+        (l ∈ if isW then fps[owner]!.writes else fps[owner]!.reads) →
+        ({ alloc := l.alloc, lo := l.off, hi := l.off + 1, owner, isWrite := isW } :
           SweepDisjoint.SpanItem) ∈ crossRaceSpans c fps := by
-        unfold crossRaceSpans fpDevSpans
-        rw [List.mem_flatMap]
-        refine ⟨h', List.mem_range.mpr hh, List.mem_append_left _ ?_⟩
-        rw [List.mem_map]
-        refine ⟨l, List.mem_filter.mpr ⟨Std.HashSet.mem_toList.mpr hw_h, by simp [hntg]⟩, rfl⟩
-      have hdisj := SweepDisjoint.allDisjointSweep_sound hsweep _ hmemW _ hmemW2 rfl hne (Or.inl rfl)
+      intro owner ho isW hmem
+      unfold crossRaceSpans fpDevSpans
+      rw [List.mem_flatMap]; refine ⟨owner, List.mem_range.mpr ho, ?_⟩
+      cases isW
+      · exact List.mem_append_right _ (List.mem_map.mpr ⟨l, List.mem_filter.mpr ⟨Std.HashSet.mem_toList.mpr hmem, by simp [hntg]⟩, rfl⟩)
+      · exact List.mem_append_left _ (List.mem_map.mpr ⟨l, List.mem_filter.mpr ⟨Std.HashSet.mem_toList.mpr hmem, by simp [hntg]⟩, rfl⟩)
+    have hmemW := mem_span g hg true hw_g
+    have contra : ∀ (isW : Bool), (l ∈ if isW then fps[h']!.writes else fps[h']!.reads) → False := fun isW hm => by
+      have hdisj := SweepDisjoint.allDisjointSweep_sound hsweep _ hmemW _ (mem_span h' hh isW hm) rfl hne (Or.inl rfl)
       dsimp only at hdisj; omega
+    refine ⟨fun hr_h => ?_, fun ⟨hw_h, _⟩ => contra true hw_h⟩
+    rcases hr_h with ⟨hrd, _⟩ | hreg
+    · exact contra false hrd
+    · have hall := Array.all_eq_true.mp hnoReg h' hh
+      rw [getElem!_pos fps h' hh] at hreg; simp only [Fp.hasDevRegions, Bool.not_eq_true'] at hall
+      obtain ⟨idx, hidx, hget⟩ := Array.mem_iff_getElem.mp hreg
+      have : (fps[h'].regions.any fun (_, al) => !c.setup.tgAllocs.contains al) = true :=
+        Array.any_eq_true.mpr ⟨idx, hidx, by rw [hget]; simpa [Ctx.isTg] using hntg⟩
+      rw [hall] at this; cases this
   · exact crossRaceCheck_disjoint (m0 := m0) h
 
 /-- The threadgroups' phased runs with pairwise disjoint device footprints and arbitrary initial
@@ -282,127 +156,72 @@ theorem launch_runs_fp {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited
   have hinit := initByte_ok hfix
   rcases hcase with ⟨th0, hth, hrg, hint, hnotg⟩ | ⟨r1, d1, fps, robs, hgs, hcr, rfl⟩
   rotate_left
-  · obtain ⟨hsub, -, hfsz, -, hsem⟩ :=
-      groupsFromFlags_runs_fp M hcap hS hinit _ _ _ _ _ _ _ _ hgs
+  · obtain ⟨hsub, -, hfsz, -, hsem⟩ := groupsFromFlags_runs_fp M hcap hS hinit _ _ _ _ _ _ _ _ hgs
     obtain ⟨hsubCr, hdisjCr⟩ := crossRaceCheckSweep_disjoint (m0 := m0) hcr
     simp only [Array.size_empty, Nat.zero_add] at hfsz
     refine ⟨hsub.trans hsubCr, fun V mf hV hobl => ?_⟩
     obtain ⟨ms, hms, hmem, hgr, hgrTm⟩ := hsem V mf (hV.mono hsubCr)
-      (fun o ho => hobl o (Array.mem_append.mpr (.inl ho))) m0 (fun l => by
-        simp [Std.HashMap.get?_eq_getElem?])
+      (fun o ho => hobl o (Array.mem_append.mpr (.inl ho))) m0 (fun _ => by simp [Std.HashMap.get?_eq_getElem?])
     have hdisj := hdisjCr V mf hV (fun o ho => hobl o (Array.mem_append.mpr (.inr ho)))
     refine ⟨ms, fun g => FpR V fps[g]!, fun g => FpW V fps[g]!, hms, by simpa using hmem,
       fun g h hg hh hne a hnt hw => hdisj g h (by omega) (by omega) hne a hnt hw,
-      fun g hg => ?_, fun g hg tm => ?_⟩
-    · obtain ⟨fin, hf1, hf2, hf3⟩ := hgr g (Nat.zero_le _) (by omega)
-      simp only [Array.size_empty, Nat.sub_zero, Nat.zero_add] at hf2
-      exact ⟨fin, hf1, hf2, hf3⟩
-    · obtain ⟨fin, hf1, hf2, hf3⟩ := hgrTm g (Nat.zero_le _) (by omega) tm
-      simp only [Array.size_empty, Nat.sub_zero, Nat.zero_add] at hf2
-      exact ⟨fin, hf1, hf2, hf3⟩
+      fun g hg => by simpa using hgr g (Nat.zero_le _) (by omega),
+      fun g hg tm => by simpa using hgrTm g (Nat.zero_le _) (by omega) tm⟩
   · obtain ⟨hsz, hthok⟩ := symThreads_ok hth
     rw [pairs_length] at hsz
     by_cases hG : c.groups.size = 1
     · obtain ⟨hsub, -, hsem⟩ := runFromFlags_sim (M := M) (p := c.prog) ⟨rfl, rfl, rfl⟩ hcap hS hinit
         _ _ _ _ _ _ _ _ _ _ _ hrg
-      refine ⟨hsub, fun V mf hV hobl => ?_⟩
-      obtain ⟨fin0, hr0, hdone0, hmem0⟩ := (hsem V mf hV).2 hobl c.thAt m0
-        (fun j hj => hthok V j hj) (fun l => by
-          simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_empty]
-          intro _; trivial)
       have hn : th0.size = groupSize c.groups[0]! := by
         rw [hsz, sum_one groupSize (by simpa using hG), getElem!_pos c.groups 0 (by omega)]; rfl
-      rw [hn] at hr0 hdone0
-      obtain ⟨fin0', hr0', h20, h10⟩ := runFp_congr hr0 (c.start M 0) (fun i hi => by
-        have hi : i < groupSize c.groups[0]! := by simpa [kernel] using hi
-        have := thAt_eq c (g := 0) (j := i) (by omega)
-          (by rwa [getElem!_pos c.groups 0 (by omega)] at hi)
-        simp only [List.take_zero, List.sum_nil, Nat.zero_add] at this
-        rw [this]; rfl)
       have hInB : InB { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll } =
           InB { sizes := c.sizes, cap := c.cap } := funext fun _ => rfl
-      refine ⟨fun g => if g = 0 then m0 else fin0.2, fun _ => FpR V res.fp, fun _ => FpW V res.fp,
-        rfl, by simpa [hG] using hmem0, fun g h hg hh hne => by omega, fun g hg => ?_,
-        fun g hg tm => ?_⟩
+      refine ⟨hsub, fun V mf hV hobl => ?_⟩
+      have hrun_m : ∀ (m : Loc → UInt8), (∀ l, c.isTg l = false → m l = m0 l) →
+          ∃ fin', MemOK V m0 c.isTg res.mem.get? fin'.2 ∧
+            RunFp (InB { sizes := c.sizes, cap := c.cap }) (FpR V res.fp) (FpW V res.fp)
+              (c.kernelOf M 0) (c.start M 0) m fin' ∧
+            ∀ j < groupSize c.groups[0]!, ∃ th', fin'.1 j = ⟨.done th', 0, #[]⟩ := by
+        intro m hm
+        obtain ⟨fin, hr, hdone, hmem⟩ := (hsem V mf hV).2 hobl c.thAt m (fun j hj => hthok V j hj)
+          (fun l => by simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_empty]; exact hm l)
+        rw [hn, hInB] at hr; rw [hn] at hdone
+        obtain ⟨fin', h2', hr', hdone'⟩ := thAt_relabel_fp M (g := 0) (by omega) (by simpa using hr) hdone
+        exact ⟨fin', h2' ▸ hmem, hr', hdone'⟩
+      obtain ⟨fin0', hmem0, hr0', hdone0'⟩ := hrun_m m0 (fun _ _ => rfl)
+      refine ⟨fun g => if g = 0 then m0 else fin0'.2, fun _ => FpR V res.fp, fun _ => FpW V res.fp,
+        rfl, by simpa [hG] using hmem0, fun g h hg hh hne => by omega, fun g hg => ?_, fun g hg tm => ?_⟩
+      · have hg0 : g = 0 := by omega
+        subst hg0; exact ⟨fin0', by simp, hr0', hdone0'⟩
       · have hg0 : g = 0 := by omega
         subst hg0
-        refine ⟨fin0', by simp [h20], by simpa [Ctx.kernelOf, hInB] using hr0', fun j hj => ?_⟩
-        rw [h10 j (by simpa [kernel] using hj)]
-        exact hdone0 j hj
-      · have hg0 : g = 0 := by omega
-        subst hg0
-        obtain ⟨fin, hr, hdone, hmem⟩ := (hsem V mf hV).2 hobl c.thAt
-          (fun l => if c.isTg l then tm l else m0 l) (fun j hj => hthok V j hj)
-          (by
-            intro l
-            simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_empty]
-            intro hnt; simp [hnt])
-        rw [hn] at hr hdone
-        obtain ⟨fin', hr', h2, h1⟩ := runFp_congr hr (c.start M 0) (fun i hi => by
-          have hi : i < groupSize c.groups[0]! := by simpa [kernel] using hi
-          have := thAt_eq c (g := 0) (j := i) (by omega)
-            (by rwa [getElem!_pos c.groups 0 (by omega)] at hi)
-          simp only [List.take_zero, List.sum_nil, Nat.zero_add] at this
-          rw [this]; rfl)
-        refine ⟨fin', fun a hnt => ?_, by simpa [Ctx.kernelOf, hInB] using hr', fun j hj => ?_⟩
-        · simp; rw [h2]; exact memOK_dev_eq hmem hmem0 hnt
-        · rw [h1 j (by simpa [kernel] using hj)]
-          exact hdone j hj
+        obtain ⟨fin', hmem', hr', hdone'⟩ := hrun_m (fun l => if c.isTg l then tm l else m0 l) (fun l hnt => by simp [hnt])
+        exact ⟨fin', fun a hnt => by simp; exact memOK_dev_eq hmem' hmem0 hnt, hr', hdone'⟩
     · obtain ⟨hsub, hsim⟩ := runGroupFlags_blocks (M := M) (p := c.prog) ⟨rfl, rfl, rfl⟩ hcap hS hinit hrg
         (hint hG).1 (hint hG).2
       refine ⟨hsub, fun V mf hV hobl => ?_⟩
       obtain ⟨ms', Rg, Wg, h0, hmem, hdisj, hblk⟩ := hsim V mf hV hobl c.thAt m0
         (fun j hj => hthok V j hj) (memOK_init V m0 c.isTg) (c.groups.toList.map groupSize) hsz.symm
       simp only [List.length_map, Array.length_toList] at hmem hdisj
-      refine ⟨ms', Rg, Wg, h0, hmem, fun g h hg hh hne a _ hw => hdisj g h hg hh hne a hw,
-        fun g hg => ?_, fun g hg tm => ?_⟩
-      · obtain ⟨fin, h2, hr, hdone⟩ := hblk g (by simpa using hg)
-        have hn : (c.groups.toList.map groupSize)[g]'(by simpa using hg) = groupSize c.groups[g]! := by
-          simp [getElem!_pos c.groups g hg]
-        rw [hn] at hr hdone
-        obtain ⟨fin', hr', h2', h1⟩ := runFp_congr hr (c.start M g) (fun i hi => by
-          have hi : i < groupSize c.groups[g]! := by simpa [kernel] using hi
-          have := thAt_eq c (g := g) (j := i) hg (by rwa [getElem!_pos c.groups g hg] at hi)
-          rw [this]; rfl)
-        refine ⟨fin', by rw [h2', h2], hr', fun j hj => ?_⟩
-        rw [h1 j (by simpa [kernel] using hj)]
-        exact hdone j hj
-      · have hgt : c.groups.size > 1 := by omega
-        have hno : c.setup.tgAllocs.isEmpty = true := hnotg hgt
-        have hnt_all : ∀ l, c.isTg l = false := by
-          intro l; unfold Ctx.isTg
-          have hemp : c.setup.tgAllocs = #[] :=
-            Array.eq_empty_of_size_eq_zero (Array.isEmpty_iff_size_eq_zero.mp hno)
-          simp [hemp]
+      have hgr_all : ∀ g < c.groups.size, ∃ fin, fin.2 = ms' (g + 1) ∧
+          RunFp (InB { sizes := c.sizes, cap := c.cap }) (Rg g) (Wg g)
+            (c.kernelOf M g) (c.start M g) (ms' g) fin ∧
+          ∀ j < groupSize c.groups[g]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩ := by
+        intro g hg
         obtain ⟨fin, h2, hr, hdone⟩ := hblk g (by simpa using hg)
         have hn : (c.groups.toList.map groupSize)[g]'(by simpa using hg) = groupSize c.groups[g]! := by
           simp [getElem!_pos c.groups g hg]
         rw [hn] at hr hdone
-        obtain ⟨fin', hr', h2', h1⟩ := runFp_congr hr (c.start M g) (fun i hi => by
-          have hi : i < groupSize c.groups[g]! := by simpa [kernel] using hi
-          have := thAt_eq c (g := g) (j := i) hg (by rwa [getElem!_pos c.groups g hg] at hi)
-          rw [this]; rfl)
-        have hmeq : (fun l => if c.isTg l then tm l else ms' g l) = ms' g :=
-          funext fun l => by simp [hnt_all l]
-        rw [hmeq]
-        refine ⟨fin', fun a _ => by rw [h2', h2], hr', fun j hj => ?_⟩
-        rw [h1 j (by simpa [kernel] using hj)]
-        exact hdone j hj
-
-/-- The threadgroups' phased runs, from the symbolic launch. -/
-theorem launch_runs {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited M]
-    (h : (symLaunch c).run d = .ok (res, d')) {m0 : Loc → UInt8} (hfix : c.Fixed m0) :
-    d.Sub d' ∧ ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ res.obls, holds V o.1) →
-      ∃ ms' : Nat → Loc → UInt8, ms' 0 = m0 ∧ MemOK V m0 c.isTg res.mem.get? (ms' c.groups.size) ∧
-        ∀ g < c.groups.size, ∃ fin, fin.2 = ms' (g + 1) ∧
-          RunIn (InB { sizes := c.sizes, cap := c.cap }) (c.kernelOf M g) (c.start M g) (ms' g)
-            fin ∧ ∀ j < groupSize c.groups[g]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩ := by
-  obtain ⟨hsub, hsem⟩ := launch_runs_fp M h hfix
-  refine ⟨hsub, fun V mf hV hobl => ?_⟩
-  obtain ⟨ms', _, _, h0, hmem, _, hgr, _⟩ := hsem V mf hV hobl
-  exact ⟨ms', h0, hmem, fun g hg =>
-    let ⟨fin, hf1, hf2, hf3⟩ := hgr g hg
-    ⟨fin, hf1, hf2.toRunIn, hf3⟩⟩
+        obtain ⟨fin', h2', hr', hdone'⟩ := thAt_relabel_fp M hg hr hdone
+        exact ⟨fin', h2'.trans h2, hr', hdone'⟩
+      refine ⟨ms', Rg, Wg, h0, hmem, fun g h hg hh hne a _ hw => hdisj g h hg hh hne a hw, hgr_all,
+        fun g hg tm => ?_⟩
+      have hemp : c.setup.tgAllocs = #[] :=
+        Array.eq_empty_of_size_eq_zero (Array.isEmpty_iff_size_eq_zero.mp (hnotg (by omega)))
+      have hmeq : (fun l => if c.isTg l then tm l else ms' g l) = ms' g :=
+        funext fun l => by simp [Ctx.isTg, hemp]
+      obtain ⟨fin', h2', hr', hdone'⟩ := hgr_all g hg
+      exact ⟨fin', fun a _ => congrFun h2' a, hmeq.symm ▸ hr', hdone'⟩
 
 /-- Shared soundness core: given `symGoal`, `wfB`, `specTyped`, and validity of obligations +
 copied `ensure`s under `Requires`, constructs the canonical runs `ms'` with pairwise disjoint
@@ -501,6 +320,22 @@ theorem prove_sound_core {c : Ctx} {s : Sym}
       · cases ht
   exact ⟨ms', Rg, Wg, h0', hens_ms, hout, hdisj, hgr, hgrTm⟩
 
+private abbrev ValidObls (c : Ctx) (s : Sym) : Prop :=
+  ∀ V m0 mf, s.dag.Cons V m0 mf → (∀ x ∈ s.reqs.toList, holds V x) →
+    ∀ d2 map d3, (symLaunch c).run s.specDag = .ok (s.res, d2) →
+      (copySpec s.specDag (finalByte c s.res)).run d2 = .ok (map, d3) → d3.Sub s.dag →
+      (∀ o ∈ s.res.obls.toList, holds V o.1) ∧ ∀ e ∈ s.ens.toList, holds V (mapArg map e)
+
+private theorem valid_of_symGoal {c : Ctx} {s : Sym} (hs : symGoal c = .ok s)
+    (h : ∀ V m0 mf, s.dag.Cons V m0 mf →
+      holds V s.goal ∨ ∀ k < s.sliceGoals.size, holds V s.sliceGoals[k]!) : ValidObls c s := by
+  intro V m0 mf hV hreq d2 map d3 hl hcp _
+  obtain ⟨-, -, d2', map', d3', hl', hcp', _, hgoal, hslices⟩ := symGoal_parts hs
+  rw [hl] at hl'; cases hl'; rw [hcp] at hcp'; cases hcp'
+  rcases h V m0 mf hV with hg | hsl
+  · exact (hgoal V m0 mf hV).mp hg hreq
+  · exact (hslices V m0 mf hV).mp hsl hreq
+
 theorem proveOKSym_valid {c : Ctx} {s : Sym} {proof : Array Std.Tactic.BVDecide.LRAT.IntAction}
     (hs : symGoal c = .ok s) (hok : proveOKSym s proof = true) :
     s.dag.wfB = true ∧ specTyped s = true ∧
@@ -509,12 +344,7 @@ theorem proveOKSym_valid {c : Ctx} {s : Sym} {proof : Array Std.Tactic.BVDecide.
         (copySpec s.specDag (finalByte c s.res)).run d2 = .ok (map, d3) → d3.Sub s.dag →
         (∀ o ∈ s.res.obls.toList, holds V o.1) ∧ ∀ e ∈ s.ens.toList, holds V (mapArg map e) := by
   simp only [proveOKSym, Bool.and_eq_true] at hok
-  obtain ⟨hc, hty⟩ := hok
-  refine ⟨proveOKSym_wfB hc, hty, fun V m0 mf hV hreq d2 map d3 hl hcp _ => ?_⟩
-  obtain ⟨-, -, d2', map', d3', hl', hcp', _, hgoal, _⟩ := symGoal_parts hs
-  rw [hl] at hl'; cases hl'
-  rw [hcp] at hcp'; cases hcp'
-  exact (hgoal V m0 mf hV).mp (goal_holds hc hV) hreq
+  exact ⟨proveOKSym_wfB hok.1, hok.2, valid_of_symGoal hs fun _ _ _ hV => .inl (goal_holds hok.1 hV)⟩
 
 theorem proveOKSliced_valid {c : Ctx} {s : Sym}
     {proofs : Array (Array Std.Tactic.BVDecide.LRAT.IntAction)}
@@ -525,12 +355,33 @@ theorem proveOKSliced_valid {c : Ctx} {s : Sym}
         (copySpec s.specDag (finalByte c s.res)).run d2 = .ok (map, d3) → d3.Sub s.dag →
         (∀ o ∈ s.res.obls.toList, holds V o.1) ∧ ∀ e ∈ s.ens.toList, holds V (mapArg map e) := by
   simp only [proveOKSliced, Bool.and_eq_true] at hok
-  obtain ⟨hc, hty⟩ := hok
-  refine ⟨proveOKSliced_wfB hc, hty, fun V m0 mf hV hreq d2 map d3 hl hcp _ => ?_⟩
-  obtain ⟨-, -, d2', map', d3', hl', hcp', _, _, hslices⟩ := symGoal_parts hs
-  rw [hl] at hl'; cases hl'
-  rw [hcp] at hcp'; cases hcp'
-  exact (hslices V m0 mf hV).mp (sliced_goals_hold hc hV) hreq
+  exact ⟨proveOKSliced_wfB hok.1, hok.2, valid_of_symGoal hs fun _ _ _ hV => .inr (sliced_goals_hold hok.1 hV)⟩
+
+/-- Dispatch either a monolithic or sliced proof certificate into `prove_sound_core`. -/
+theorem prove_sound_core_any {c : Ctx} {s : Sym}
+    (hs : symGoal c = .ok s)
+    (hok : (∃ proof, proveOKSym s proof = true) ∨ (∃ proofs, proveOKSliced s proofs = true))
+    (M : Type) [Inhabited M] (m0 : Loc → UInt8) (hfix : c.Fixed m0) (hreq : Requires s m0) :
+    ∃ (ms' : Nat → Loc → UInt8) (Rg Wg : Nat → Loc → Prop),
+      ms' 0 = m0 ∧ Ensures s m0 (ms' c.groups.size) ∧
+      (∀ k l, s.specDag.outputs.get? k = some l → c.isTg l = false) ∧
+      (∀ g h, g < c.groups.size → h < c.groups.size → g ≠ h → ∀ a,
+        c.isTg a = false → Wg g a → ¬ Rg h a ∧ ¬ Wg h a) ∧
+      (∀ g < c.groups.size, ∃ fin, fin.2 = ms' (g + 1) ∧
+        RunFp (InB { sizes := c.sizes, cap := c.cap }) (Rg g) (Wg g)
+          (c.kernelOf M g) (c.start M g) (ms' g) fin ∧
+        ∀ j < groupSize c.groups[g]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩) ∧
+      (∀ g < c.groups.size, ∀ tm : Loc → UInt8,
+        ∃ fin, (∀ a, c.isTg a = false → fin.2 a = ms' (g + 1) a) ∧
+        RunFp (InB { sizes := c.sizes, cap := c.cap }) (Rg g) (Wg g)
+          (c.kernelOf M g) (c.start M g)
+          (fun l => if c.isTg l then tm l else ms' g l) fin ∧
+        ∀ j < groupSize c.groups[g]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩) := by
+  rcases hok with ⟨proof, hp⟩ | ⟨proofs, hp⟩
+  · obtain ⟨hwf, hty, hv⟩ := proveOKSym_valid hs hp
+    exact prove_sound_core hs hwf hty hv M m0 hfix hreq
+  · obtain ⟨hwf, hty, hv⟩ := proveOKSliced_valid hs hp
+    exact prove_sound_core hs hwf hty hv M m0 hfix hreq
 
 private theorem prove_sound_of_core {c : Ctx} {s : Sym}
     (hs : symGoal c = .ok s) (hwf : s.dag.wfB = true) (hty : specTyped s = true)
@@ -617,27 +468,8 @@ theorem prove_sound_order_indep {c : Ctx} {s : Sym}
     {mf1 mf2 : Loc → UInt8}
     (hex1 : OrderExec c M order1 m0 mf1) (hex2 : OrderExec c M order2 m0 mf2) :
     (∀ a, c.isTg a = false → mf1 a = mf2 a) ∧ Ensures s m0 mf1 ∧ Ensures s m0 mf2 := by
-  have hcore : ∃ (ms' : Nat → Loc → UInt8) (Rg Wg : Nat → Loc → Prop),
-      ms' 0 = m0 ∧ Ensures s m0 (ms' c.groups.size) ∧
-      (∀ k l, s.specDag.outputs.get? k = some l → c.isTg l = false) ∧
-      (∀ g h, g < c.groups.size → h < c.groups.size → g ≠ h → ∀ a,
-        c.isTg a = false → Wg g a → ¬ Rg h a ∧ ¬ Wg h a) ∧
-      (∀ g < c.groups.size, ∀ tm : Loc → UInt8,
-        ∃ fin, (∀ a, c.isTg a = false → fin.2 a = ms' (g + 1) a) ∧
-        RunFp (InB { sizes := c.sizes, cap := c.cap }) (Rg g) (Wg g)
-          (c.kernelOf M g) (c.start M g)
-          (fun l => if c.isTg l then tm l else ms' g l) fin ∧
-        ∀ j < groupSize c.groups[g]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩) := by
-    rcases hok with ⟨proof, hp⟩ | ⟨proofs, hp⟩
-    · obtain ⟨hwf, hty, hv⟩ := proveOKSym_valid hs hp
-      obtain ⟨ms', Rg, Wg, h0', hens', hout, hdisj, -, hgrTm⟩ :=
-        prove_sound_core hs hwf hty hv M m0 hfix hreq
-      exact ⟨ms', Rg, Wg, h0', hens', hout, hdisj, hgrTm⟩
-    · obtain ⟨hwf, hty, hv⟩ := proveOKSliced_valid hs hp
-      obtain ⟨ms', Rg, Wg, h0', hens', hout, hdisj, -, hgrTm⟩ :=
-        prove_sound_core hs hwf hty hv M m0 hfix hreq
-      exact ⟨ms', Rg, Wg, h0', hens', hout, hdisj, hgrTm⟩
-  obtain ⟨ms', Rg, Wg, h0', hens', hout, hdisj, hgrTm⟩ := hcore
+  obtain ⟨ms', Rg, Wg, h0', hens', hout, hdisj, -, hgrTm⟩ :=
+    prove_sound_core_any hs hok M m0 hfix hreq
   have hdev1 := order_exec_det M h0' hdisj hgrTm hnd1 hmem1 hex1
   have hdev2 := order_exec_det M h0' hdisj hgrTm hnd2 hmem2 hex2
   exact ⟨fun a ht => (hdev1 a ht).trans (hdev2 a ht).symm,
@@ -659,46 +491,12 @@ theorem prove_sound_grid {c : Ctx} {s : Sym}
     (hdd : ∀ g < c.groups.size, TGDone (liftKernel c.isTg (c.kernelOf M g)) (d.1 g)) :
     (∀ g < c.groups.size, ∀ j < groupSize c.groups[g]!, ∃ th', (d.1 g).1 j = ⟨.done th', 0, #[]⟩) ∧
     ∀ tmF : TgLoc c.isTg → UInt8, Ensures s m0 (remerge c.isTg tmF d.2) := by
-  have hcore : ∃ (ms' : Nat → Loc → UInt8) (Rg Wg : Nat → Loc → Prop),
-      ms' 0 = m0 ∧ Ensures s m0 (ms' c.groups.size) ∧
-      (∀ k l, s.specDag.outputs.get? k = some l → c.isTg l = false) ∧
-      (∀ g h, g < c.groups.size → h < c.groups.size → g ≠ h → ∀ a,
-        c.isTg a = false → Wg g a → ¬ Rg h a ∧ ¬ Wg h a) ∧
-      (∀ g < c.groups.size, ∀ tm : Loc → UInt8,
-        ∃ fin, (∀ a, c.isTg a = false → fin.2 a = ms' (g + 1) a) ∧
-        RunFp (InB { sizes := c.sizes, cap := c.cap }) (Rg g) (Wg g)
-          (c.kernelOf M g) (c.start M g)
-          (fun l => if c.isTg l then tm l else ms' g l) fin ∧
-        ∀ j < groupSize c.groups[g]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩) := by
-    rcases hok with ⟨proof, hp⟩ | ⟨proofs, hp⟩
-    · obtain ⟨hwf, hty, hv⟩ := proveOKSym_valid hs hp
-      obtain ⟨ms', Rg, Wg, h0', hens', hout, hdisj, -, hgrTm⟩ :=
-        prove_sound_core hs hwf hty hv M m0 hfix hreq
-      exact ⟨ms', Rg, Wg, h0', hens', hout, hdisj, hgrTm⟩
-    · obtain ⟨hwf, hty, hv⟩ := proveOKSliced_valid hs hp
-      obtain ⟨ms', Rg, Wg, h0', hens', hout, hdisj, -, hgrTm⟩ :=
-        prove_sound_core hs hwf hty hv M m0 hfix hreq
-      exact ⟨ms', Rg, Wg, h0', hens', hout, hdisj, hgrTm⟩
-  obtain ⟨ms', Rg, Wg, h0', hens', hout, hdisj, hgrTm⟩ := hcore
-  have hgr_remerge : ∀ g < c.groups.size,
-      ∃ fin, (∀ a, c.isTg a = false → fin.2 a = ms' (g + 1) a) ∧
-      RunFp (InB { sizes := c.sizes, cap := c.cap }) (Rg g) (Wg g)
-        (c.kernelOf M g) (c.start M g)
-        (remerge c.isTg (tm0 g) (fun a => ms' g a.1)) fin ∧
-      ∀ j < groupSize c.groups[g]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩ := by
-    intro g hg
-    let tmExt : Loc → UInt8 := fun l => if h : c.isTg l = true then tm0 g ⟨l, h⟩ else 0
-    obtain ⟨fin, hf2, hrf, hdn⟩ := hgrTm g hg tmExt
-    have hmeq : (fun l => if c.isTg l then tmExt l else ms' g l) =
-        remerge c.isTg (tm0 g) (fun a => ms' g a.1) := by
-      funext l; unfold remerge splitLoc tmExt
-      by_cases ht : c.isTg l = true <;> simp [ht, Grid.merge]
-    rw [hmeq] at hrf
-    exact ⟨fin, hf2, hrf, hdn⟩
-  obtain ⟨hdn, hdev⟩ := grid_det_of_runFp M hpos h0' hdisj tm0 hgr_remerge hd hdd
+  obtain ⟨ms', Rg, Wg, h0', hens', hout, hdisj, -, hgrTm⟩ :=
+    prove_sound_core_any hs hok M m0 hfix hreq
+  obtain ⟨hdn, hdev⟩ := grid_det_of_runFp M hpos h0' hdisj tm0 (remerge_runFp M tm0 hgrTm) hd hdd
   refine ⟨hdn, fun tmF => ensures_of_dev_eq hout (fun l hnt => ?_) hens'⟩
   have h1 : remerge c.isTg tmF d.2 l = d.2 ⟨l, hnt⟩ := by
-    unfold remerge splitLoc; simp [hnt, Grid.merge]
+    unfold remerge splitLoc Sem.GroupModelBridge.splitLoc; simp [hnt, Grid.merge]
   rw [h1, hdev ⟨l, hnt⟩]
 
 end AIRLean.Prove

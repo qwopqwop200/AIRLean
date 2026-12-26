@@ -48,13 +48,9 @@ theorem strictDet_rejects_spec_with_floatAtomic (spec : DetGateSpec)
     {u eta : Dy} {terms : List DyEst} {retUsed : Bool}
     (hmem : AtomicRmwSpec.floatAdd u eta terms retUsed ∈ spec.rmws) :
     checkDetGateB spec = false := by
-  unfold checkDetGateB
-  rw [hmode]
-  apply Bool.eq_false_iff.mpr
-  intro htrue
-  simp only [Bool.and_eq_true, List.all_eq_true] at htrue
-  have hf := htrue.2 (.floatAdd u eta terms retUsed) hmem
-  cases hf
+  apply Bool.eq_false_iff.mpr; intro htrue
+  simp only [checkDetGateB, hmode, Bool.and_eq_true, List.all_eq_true] at htrue
+  have hf := htrue.2 _ hmem; cases hf
 
 /-- **Headline Theorem 2 (`strictDet_sound`)**:
 if `checkDetGateB spec = true` in `strictDet` mode:
@@ -90,14 +86,9 @@ theorem strictDet_sound (spec : DetGateSpec)
     have hok := hrmws r hr
     cases r with
     | intRed op w retUsed =>
-      simp only [checkRmwDeterminismB, Bool.and_eq_true, Bool.not_eq_true',
-        decide_eq_true_eq] at hok
-      obtain ⟨rfl, hwPos⟩ := hok
-      exact ⟨op, w, rfl, hwPos, fun base _ _ hperm => foldRed_perm op hperm base⟩
-    | floatAdd u eta terms retUsed =>
-      simp [checkRmwDeterminismB] at hok
-    | nonCommuting name =>
-      simp [checkRmwDeterminismB] at hok
+      simp only [checkRmwDeterminismB, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hok
+      exact ⟨op, w, hok.1 ▸ rfl, hok.2, fun base _ _ hperm => foldRed_perm op hperm base⟩
+    | floatAdd _ _ _ _ | nonCommuting _ => simp [checkRmwDeterminismB] at hok
 
 /-- **Bounded-Drift Float-Atomic Soundness (`boundedFloatDet_sound`)**:
 if `checkRmwDeterminismB (.boundedFloatDet maxDrift) (.floatAdd u eta terms retUsed) = true`,
@@ -114,22 +105,12 @@ theorem boundedFloatDet_sound {maxDrift u eta : Dy} {terms : List DyEst} {retUse
       (t.val - t.exactSum).abs ≤ maxDrift.toRat := by
   simp only [checkRmwDeterminismB, Bool.and_eq_true, Bool.not_eq_true'] at h
   obtain ⟨⟨⟨hret, huB⟩, hetaB⟩, hdriftB⟩ := h
-  have hu : 0 ≤ u.toRat := by
-    have := Dy.leB_sound huB
-    simpa [Dy.zero_toRat] using this
-  have heta : 0 ≤ eta.toRat := by
-    have := Dy.leB_sound hetaB
-    simpa [Dy.zero_toRat] using this
-  have hmax : (DyEst.permInvariantSum terms u eta).absErr.toRat ≤ maxDrift.toRat :=
-    Dy.leB_sound hdriftB
-  refine ⟨hret, ?_⟩
-  intro terms' t hperm hleaves hrnd
-  have hholds := DyEst.permInvariantSum_sound hu heta hperm hleaves hrnd
-  have herr := hholds.2.2.2.2
-  have hrelZero : (DyEst.permInvariantSum terms u eta).relErr = Dy.zero := rfl
-  rw [hrelZero, Dy.zero_toRat] at herr
-  have hzeroMul : (0 : Rat) * t.exactSum.abs = 0 := by grind
-  rw [hzeroMul] at herr
+  have hu : 0 ≤ u.toRat := by simpa [Dy.zero_toRat] using Dy.leB_sound huB
+  have heta : 0 ≤ eta.toRat := by simpa [Dy.zero_toRat] using Dy.leB_sound hetaB
+  have hmax := Dy.leB_sound hdriftB
+  refine ⟨hret, fun hperm hleaves hrnd => ?_⟩
+  have herr := (DyEst.permInvariantSum_sound hu heta hperm hleaves hrnd).2.2.2.2
+  rw [show (DyEst.permInvariantSum terms u eta).relErr = Dy.zero from rfl, Dy.zero_toRat] at herr
   grind
 
 /-- **Headline Theorem 3 (`nondetWitness_refutes_det`)**:
@@ -142,12 +123,8 @@ theorem nondetWitness_refutes_det (w : NondetWitness)
     (hA : outA w.diffByteOffset = w.byteA)
     (hB : outB w.diffByteOffset = w.byteB) :
     w.inputsIdentical = true ∧ outA ≠ outB := by
-  unfold checkNondetWitnessB at h
-  simp only [Bool.and_eq_true, bne_iff_ne] at h
-  refine ⟨h.1, ?_⟩
-  intro heq
-  apply h.2
-  rw [← hA, ← hB, heq]
+  simp only [checkNondetWitnessB, Bool.and_eq_true, bne_iff_ne] at h
+  exact ⟨h.1, fun heq => h.2 (by rw [← hA, ← hB, heq])⟩
 
 
 end AIRLean.Prove.DeterminismCert

@@ -21,50 +21,35 @@ theorem aliasRaceTier_sound (t : Trace) (mw : Op → Nat → Bool) (BothOrders :
       ∃ x ∈ ws, ∃ d, x.backs = some d ∧ BothOrders r d ∧ x.seen d true ≠ x.seen d false := by
   unfold aliasRaceTier at h
   cases hav : aliasVerdict t (index t) (graph t mw (index t) true) (graph t mw (index t) false) a b ov.u1 ov.u2 with
-  | error e => rw [hav] at h; cases h
+  | error e => simp [hav, bind, Except.bind] at h
   | ok v' =>
-    rw [hav] at h
-    simp only [bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+    simp only [hav, bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl, ht⟩ := h
-    split at ht
-    · cases ht
-    split at ht
-    · rename_i hc
-      simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', List.any_eq_true] at hc
-      obtain ⟨⟨⟨⟨⟨hex, hvun⟩, x, hx, hb⟩, hm⟩, _hacyc⟩, _hmono⟩ := hc
-      subst hvun
-      have hu : verdict t mw a b ov.u1 = .unordered ∨ verdict t mw a b ov.u2 = .unordered := by
-        unfold aliasVerdict at hav
-        cases hv1 : verdictFast t (index t) (graph t mw (index t) true) (graph t mw (index t) false) a b ov.u1 with
-        | error e => rw [hv1] at hav; cases hav
-        | ok v1 =>
-          rw [hv1] at hav
-          cases hv2 : verdictFast t (index t) (graph t mw (index t) true) (graph t mw (index t) false) a b ov.u2 with
-          | error e => rw [hv2] at hav; cases hav
-          | ok v2 =>
-            rw [hv2] at hav
-            simp only [bind, Except.bind, pure, Except.pure] at hav
-            split at hav
-            · cases hav
-            · split at hav
-              · rename_i hor
-                rcases Bool.or_eq_true_iff.mp hor with h1 | h2
-                · left; rw [beq_iff_eq.mp h1] at hv1; exact verdictFast_sound t mw hok hv1
-                · right; rw [beq_iff_eq.mp h2] at hv2; exact verdictFast_sound t mw hok hv2
-              · cases hav
-      refine ⟨hex, rfl, hu, rfl, hm, x, hx, ?_⟩
-      cases hd : x.backs with
-      | none => rw [hd] at hb; cases hb
-      | some d =>
-        rw [hd] at hb
-        refine ⟨d, rfl, hM4 _ _ hb, ?_⟩
-        unfold Byte.backs at hd
-        split at hd
-        · rename_i hc'
-          cases hd
-          simp only [Bool.and_eq_true, bne_iff_ne] at hc'
-          exact hc'.2
-        · cases hd
-    · cases ht
+    have hc : (ov.exact && v' == .unordered &&
+        ws.any (fun x => match x.backs with | some d => measured (aliasRelation t a b ov.u1 ov.u2) d | none => false) &&
+        !unmeasured t cx a b (aliasRelation t a b ov.u1 ov.u2) &&
+        (graph t mw (index t) false).acyclic && (index t).eventsMonotonic) = true := by grind
+    simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', List.any_eq_true] at hc
+    obtain ⟨⟨⟨⟨⟨hex, rfl⟩, x, hx, hb⟩, hm⟩, _⟩, _⟩ := hc
+    have hu : verdict t mw a b ov.u1 = .unordered ∨ verdict t mw a b ov.u2 = .unordered := by
+      unfold aliasVerdict at hav
+      cases hv1 : verdictFast t (index t) (graph t mw (index t) true) (graph t mw (index t) false) a b ov.u1 with
+      | error _ => simp [hv1, bind, Except.bind] at hav
+      | ok v1 =>
+        cases hv2 : verdictFast t (index t) (graph t mw (index t) true) (graph t mw (index t) false) a b ov.u2 with
+        | error _ => simp [hv1, hv2, bind, Except.bind] at hav
+        | ok v2 =>
+          simp only [hv1, hv2, bind, Except.bind, pure, Except.pure] at hav
+          have h12 : v1 = Verdict.unordered ∨ v2 = Verdict.unordered := by grind
+          rcases h12 with rfl | rfl
+          · exact Or.inl (verdictFast_sound t mw hok hv1)
+          · exact Or.inr (verdictFast_sound t mw hok hv2)
+    refine ⟨hex, rfl, hu, rfl, hm, x, hx, ?_⟩
+    cases hd : x.backs with
+    | none => rw [hd] at hb; cases hb
+    | some d =>
+      rw [hd] at hb
+      refine ⟨d, rfl, hM4 _ _ hb, ?_⟩
+      unfold Byte.backs at hd; split at hd <;> grind
 
 end AIRLean.HeapAlias

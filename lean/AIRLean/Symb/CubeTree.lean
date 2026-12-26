@@ -58,26 +58,17 @@ private theorem cubeTree_cubesAux_covers (assign : Nat → Bool) :
     ∀ (tree : CubeTree) (acc : Cube),
       cubeSat assign acc →
       ∃ entry ∈ tree.cubesAux acc, cubeSat assign entry.2
-  | .leaf id, acc, hacc =>
-    ⟨(id, acc), List.mem_singleton.mpr rfl, hacc⟩
+  | .leaf id, acc, hacc => ⟨(id, acc), List.mem_singleton.mpr rfl, hacc⟩
   | .branch var pos neg, acc, hacc => by
-    cases hv : assign var with
-    | true =>
-      have hpos : cubeSat assign ((var, true) :: acc) := by
-        intro lit hlit
-        rcases List.mem_cons.mp hlit with rfl | hrest
-        · exact hv
-        · exact hacc lit hrest
-      obtain ⟨entry, hmem, hsat⟩ := cubeTree_cubesAux_covers assign pos ((var, true) :: acc) hpos
-      exact ⟨entry, List.mem_append_left _ hmem, hsat⟩
-    | false =>
-      have hneg : cubeSat assign ((var, false) :: acc) := by
-        intro lit hlit
-        rcases List.mem_cons.mp hlit with rfl | hrest
-        · exact hv
-        · exact hacc lit hrest
-      obtain ⟨entry, hmem, hsat⟩ := cubeTree_cubesAux_covers assign neg ((var, false) :: acc) hneg
-      exact ⟨entry, List.mem_append_right _ hmem, hsat⟩
+    have hcons : ∀ b, assign var = b → cubeSat assign ((var, b) :: acc) := fun b hv lit hlit => by
+      rcases List.mem_cons.mp hlit with rfl | hrest
+      · exact hv
+      · exact hacc lit hrest
+    cases hv : assign var
+    · obtain ⟨e, hm, hs⟩ := cubeTree_cubesAux_covers assign neg _ (hcons false hv)
+      exact ⟨e, List.mem_append_right _ hm, hs⟩
+    · obtain ⟨e, hm, hs⟩ := cubeTree_cubesAux_covers assign pos _ (hcons true hv)
+      exact ⟨e, List.mem_append_left _ hm, hs⟩
 
 /-- **Theorem `cubeTree_covers_all_assignments`**: for EVERY `CubeTree` and EVERY boolean
 assignment `assign : Nat → Bool`, there exists a leaf `(id, cube) ∈ tree.cubes` satisfied by
@@ -92,10 +83,8 @@ private theorem eval_cubeToCnf_of_cubeSat (assign : Nat → Bool) (cube : Cube)
   unfold cubeToCnf CNF.eval
   rw [Array.all_eq_true_iff_forall_mem]
   intro cl hcl
-  have hclList : cl ∈ cube.map (fun lit => [lit]) := List.mem_toArray.mp hcl
-  rcases List.mem_map.mp hclList with ⟨lit, hlitMem, rfl⟩
-  have hlit : assign lit.1 = lit.2 := hsat lit hlitMem
-  simp [CNF.Clause.eval, hlit]
+  rcases List.mem_map.mp (List.mem_toArray.mp hcl) with ⟨lit, hlitMem, rfl⟩
+  simp [CNF.Clause.eval, hsat lit hlitMem]
 
 /-- **Theorem `cubeTree_complete_unsat`**: Cube-and-Conquer completeness — if for EVERY leaf
 `(id, cube) ∈ tree.cubes`, the augmented CNF `cnf ++ cubeToCnf cube` is unsatisfiable, then
@@ -105,11 +94,8 @@ theorem cubeTree_complete_unsat (cnf : CNF Nat) (tree : CubeTree)
     cnf.Unsat := by
   intro assign
   obtain ⟨entry, hmem, hcubeSat⟩ := cubeTree_covers_all_assignments tree assign
-  have hcubeEval : CNF.eval assign (cubeToCnf entry.2) = true :=
-    eval_cubeToCnf_of_cubeSat assign entry.2 hcubeSat
-  have hunsat : CNF.eval assign (cnf ++ cubeToCnf entry.2) = false :=
-    hleaves entry hmem assign
-  rw [CNF.eval_append, hcubeEval, Bool.and_true] at hunsat
+  have hunsat := hleaves entry hmem assign
+  rw [CNF.eval_append, eval_cubeToCnf_of_cubeSat assign entry.2 hcubeSat, Bool.and_true] at hunsat
   exact hunsat
 
 /-! ## Per-Cube Verified LRAT Proof Bundle Checker -/
@@ -136,15 +122,10 @@ then `cnf` is unsatisfiable (`cnf.Unsat`). -/
 theorem checkCubeTreeLratB_sound (cnf : CNF Nat) (tree : CubeTree) (proofs : CubeProofMap)
     (h : checkCubeTreeLratB cnf tree proofs = true) :
     cnf.Unsat := by
-  apply cubeTree_complete_unsat cnf tree
-  intro entry hmem
-  unfold checkCubeTreeLratB at h
-  have hentry := (List.all_eq_true.mp h) entry hmem
+  refine cubeTree_complete_unsat cnf tree fun entry hmem => ?_
+  have hentry := List.all_eq_true.mp h entry hmem
   cases hlk : lookupCubeProof proofs entry.1 with
-  | none =>
-    simp [hlk] at hentry
-  | some acts =>
-    simp only [hlk] at hentry
-    exact LRAT.check_sound acts (cnf ++ cubeToCnf entry.2) hentry
+  | none => simp [hlk] at hentry
+  | some acts => simp only [hlk] at hentry; exact LRAT.check_sound acts _ hentry
 
 end AIRLean.Symb.CubeTree

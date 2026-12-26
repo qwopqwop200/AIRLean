@@ -262,71 +262,53 @@ theorem part_eq_some {S : ι → σ} {g : G} {j : ι} {c : C} (h : part K S g j 
   · cases h
 
 theorem part_none_of_not {S : ι → σ} {g : G} {j : ι} (h : ¬ (j ∈ K.ids ∧ K.gid j = g)) :
-    part K S g j = none := by
-  unfold part; split
-  · contradiction
-  · rfl
+    part K S g j = none := by simp [part, h]
 
 theorem part_none_of_halt {S : ι → σ} {g : G} {j : ι} (h : K.step (S j) = .halt) :
-    part K S g j = none := by
-  simp [part, h, PAct.collC]
+    part K S g j = none := by simp [part, h, PAct.collC]
 
 theorem fire_of_coll {S : ι → σ} {g : G} {j : ι} {t t' : T} {c : C} {k : R → σ}
     (hj : j ∈ K.ids) (hg : K.gid j = g) (hs : K.step (S j) = .coll t' c k) :
     fire K S g t j = k (K.comb t (contribs K (part K S g)) j) := by
-  have hp := part_of_coll K hj hg hs
-  simp only [fire, hp, hs, PAct.collK]
+  simp only [fire, part_of_coll K hj hg hs, hs, PAct.collK]
 
 theorem fire_of_none {S : ι → σ} {g : G} {j : ι} {t : T} (h : part K S g j = none) :
-    fire K S g t j = S j := by
-  simp only [fire, h]
+    fire K S g t j = S j := by simp only [fire, h]
 
 theorem fireH_of_some {S : ι → σ} {H : ι → List (Ev V T C ι)} {g : G} {j : ι} {t : T} {c : C}
     (h : part K S g j = some c) :
-    fireH K S H g t j = .coll (t, part K S g) :: H j := by
-  simp only [fireH, h]
+    fireH K S H g t j = .coll (t, part K S g) :: H j := by simp only [fireH, h]
 
 theorem fireH_of_none {S : ι → σ} {H : ι → List (Ev V T C ι)} {g : G} {j : ι} {t : T}
-    (h : part K S g j = none) : fireH K S H g t j = H j := by
-  simp only [fireH, h]
+    (h : part K S g j = none) : fireH K S H g t j = H j := by simp only [fireH, h]
 
 theorem replay_cons (i : ι) (c0 : σ × (α → V)) (e : Ev V T C ι) (h : List (Ev V T C ι)) :
     replay K i c0 (e :: h) = (replay K i c0 h).bind (fun c => rstep K i c e) := rfl
 
 theorem replay_append_some {i : ι} {c0 : σ × (α → V)} :
     ∀ {q h : List (Ev V T C ι)} {x : σ × (α → V)}, replay K i c0 (q ++ h) = some x →
-      ∃ y, replay K i c0 h = some y := by
-  intro q
-  induction q with
-  | nil => intro h x hx; exact ⟨x, hx⟩
-  | cons e q ih =>
-    intro h x hx
-    rw [List.cons_append, replay_cons] at hx
-    cases hq : replay K i c0 (q ++ h) with
-    | none => rw [hq] at hx; cases hx
-    | some y => exact ih hq
+      ∃ y, replay K i c0 h = some y
+  | [], _, _, hx => ⟨_, hx⟩
+  | _ :: q, h, _, hx => by
+    rw [List.cons_append, replay_cons, Option.bind_eq_some_iff] at hx
+    exact replay_append_some hx.choose_spec.1
 
 theorem rstep_rd {i : ι} {s : σ} {m : α → V} {a : α} {k : V → σ} {e : Ev V T C ι}
     {y : σ × (α → V)} (hs : K.step s = .rd a k) (h : rstep K i (s, m) e = some y) :
-    ∃ v, e = .rd v ∧ y = (k v, m) := by
-  cases e <;> simp [rstep, hs] at h
-  exact ⟨_, rfl, h.symm⟩
+    ∃ v, e = .rd v ∧ y = (k v, m) := by cases e <;> simp [rstep, hs] at h; exact ⟨_, rfl, h.symm⟩
 
 theorem rstep_wr {i : ι} {s : σ} {m : α → V} {a : α} {v : V} {n : σ} {e : Ev V T C ι}
     {y : σ × (α → V)} (hs : K.step s = .wr a v n) (h : rstep K i (s, m) e = some y) :
-    e = .wr ∧ y = (n, upd m a v) := by
-  cases e <;> simp [rstep, hs] at h
-  exact ⟨rfl, h.symm⟩
+    e = .wr ∧ y = (n, upd m a v) := by cases e <;> simp [rstep, hs] at h; exact ⟨rfl, h.symm⟩
 
 theorem rstep_coll {i : ι} {s : σ} {m : α → V} {t : T} {c : C} {k : R → σ} {e : Ev V T C ι}
     {y : σ × (α → V)} (hs : K.step s = .coll t c k) (h : rstep K i (s, m) e = some y) :
     ∃ fr, e = .coll fr ∧ y = (k (K.comb fr.1 (contribs K fr.2) i), m) := by
-  cases e <;> simp [rstep, hs] at h
-  exact ⟨_, rfl, h.symm⟩
+  cases e <;> simp [rstep, hs] at h; exact ⟨_, rfl, h.symm⟩
 
 theorem rstep_stopped {i : ι} {s : σ} {m : α → V} {e : Ev V T C ι}
     (hs : K.step s = .halt ∨ ∃ t n, K.step s = .bar t n) : rstep K i (s, m) e = none := by
-  rcases hs with hs | ⟨t, n, hs⟩ <;> cases e <;> simp [rstep, hs]
+  rcases hs with hs | ⟨_, _, hs⟩ <;> cases e <;> simp [rstep, hs]
 
 end Basic
 
@@ -380,144 +362,89 @@ def GInv (x : XCfg σ α V T C ι) : Prop :=
       (pre = [] ∨ K.step (x.S j) = .halt) ∧ ∀ fr ∈ pre, fr.2 j = none) ∧
     (∀ fr ∈ L, ∀ j, (fr.2 j).isSome → j ∈ K.ids ∧ K.gid j = g)
 
-theorem wf_start : Wf K S0 m0 (XCfg.start S0 m0) := by
-  intro i _
-  refine ⟨⟨m0, rfl⟩, ?_⟩
-  intro q fr p h
-  simp [XCfg.start] at h
+theorem wf_start : Wf K S0 m0 (XCfg.start S0 m0) :=
+  fun _ _ => ⟨⟨m0, rfl⟩, fun _ _ _ h => by simp [XCfg.start] at h⟩
+
+private theorem wf_step_nonColl {S : ι → σ} {m m' : α → V} {H : ι → List (Ev V T C ι)}
+    {i : ι} {s' : σ} {e : Ev V T C ι} (hx : Wf K S0 m0 ⟨S, m, H⟩) (hnc : ∀ fr, e ≠ .coll fr)
+    (hstep : ∀ mi, replay K i (S0 i, m0) (H i) = some (S i, mi) →
+      ∃ mi', replay K i (S0 i, m0) (e :: H i) = some (s', mi')) :
+    Wf K S0 m0 ⟨upd S i s', m', upd H i (e :: H i)⟩ := fun j hj => by
+  by_cases hji : j = i
+  · subst hji; obtain ⟨⟨mi, hrep⟩, hcw⟩ := hx j hj
+    refine ⟨by simpa [upd] using hstep mi hrep, fun q fr p hq => ?_⟩
+    simp only [upd_same] at hq
+    rcases cons_eq_append_cons hq with ⟨_, he, _⟩ | ⟨q', _, hq'⟩
+    · exact absurd he (hnc fr)
+    · exact hcw q' fr p hq'
+  · simpa [upd, hji] using hx j hj
 
 theorem wf_step {x y : XCfg σ α V T C ι} (hx : Wf K S0 m0 x) (hs : XStep K x y) :
     Wf K S0 m0 y := by
   cases hs with
-  | @rd S m H i a k hi hst =>
-    intro j hj
-    by_cases hji : j = i
-    · subst hji
-      obtain ⟨⟨mi, hrep⟩, hcw⟩ := hx j hj
-      refine ⟨⟨mi, ?_⟩, ?_⟩
-      · simp [upd, replay_cons, hrep, rstep, hst]
-      · intro q fr p hq
-        simp only [upd_same] at hq
-        rcases cons_eq_append_cons hq with ⟨_, he, _⟩ | ⟨q', _, hq'⟩
-        · cases he
-        · exact hcw q' fr p hq'
-    · simpa [upd, hji] using hx j hj
-  | @wr S m H i a v n hi hst =>
-    intro j hj
-    by_cases hji : j = i
-    · subst hji
-      obtain ⟨⟨mi, hrep⟩, hcw⟩ := hx j hj
-      refine ⟨⟨upd mi a v, ?_⟩, ?_⟩
-      · simp [upd, replay_cons, hrep, rstep, hst]
-      · intro q fr p hq
-        simp only [upd_same] at hq
-        rcases cons_eq_append_cons hq with ⟨_, he, _⟩ | ⟨q', _, hq'⟩
-        · cases he
-        · exact hcw q' fr p hq'
-    · simpa [upd, hji] using hx j hj
-  | @coll S m H g t hex hall =>
+  | @rd S m H i a k _ hst =>
+    exact wf_step_nonColl K S0 m0 hx (by simp) (fun mi hrep => ⟨mi, by simp [replay_cons, hrep, rstep, hst]⟩)
+  | @wr S m H i a v n _ hst =>
+    exact wf_step_nonColl K S0 m0 hx (by simp) (fun mi hrep => ⟨upd mi a v, by simp [replay_cons, hrep, rstep, hst]⟩)
+  | @coll S m H g t _ hall =>
     intro j hj
     obtain ⟨⟨mi, hrep⟩, hcw⟩ := hx j hj
     cases hp : part K S g j with
-    | none =>
-      simp only [fire_of_none K hp, fireH_of_none K hp]
-      exact ⟨⟨mi, hrep⟩, hcw⟩
+    | none => simp only [fire_of_none K hp, fireH_of_none K hp]; exact ⟨⟨mi, hrep⟩, hcw⟩
     | some c =>
       obtain ⟨_, hg, t', k, hst⟩ := part_eq_some K hp
-      have htt : t' = t := by
-        rcases hall j hj hg with h | ⟨c2, k2, h⟩
-        · rw [hst] at h; cases h
-        · rw [hst] at h; cases h; rfl
+      have htt : t' = t := by rcases hall j hj hg with h | ⟨_, _, h⟩ <;> rw [hst] at h <;> cases h; rfl
       subst htt
       simp only [fire_of_coll K hj hg hst, fireH_of_some K hp]
-      refine ⟨⟨mi, ?_⟩, ?_⟩
-      · simp [replay_cons, hrep, rstep, hst]
-      · intro q fr p hq
-        rcases cons_eq_append_cons hq with ⟨_, he, hp'⟩ | ⟨q', _, hq'⟩
-        · cases he; subst hp'
-          exact ⟨S j, mi, c, k, hrep, hst, hp⟩
-        · exact hcw q' fr p hq'
+      refine ⟨⟨mi, by simp [replay_cons, hrep, rstep, hst]⟩, fun q fr p hq => ?_⟩
+      rcases cons_eq_append_cons hq with ⟨_, he, hp'⟩ | ⟨q', _, hq'⟩
+      · cases he; subst hp'; exact ⟨S j, mi, c, k, hrep, hst, hp⟩
+      · exact hcw q' fr p hq'
 
-theorem ginv_start : GInv K (XCfg.start S0 m0 : XCfg σ α V T C ι) := by
-  intro g
-  refine ⟨[], fun j _ _ => ⟨[], by simp [XCfg.start], Or.inl rfl, by simp⟩, by simp⟩
+theorem ginv_start : GInv K (XCfg.start S0 m0 : XCfg σ α V T C ι) :=
+  fun _ => ⟨[], fun _ _ _ => ⟨[], by simp [XCfg.start], Or.inl rfl, by simp⟩, by simp⟩
+
+private theorem ginv_step_nonColl {S : ι → σ} {m m' : α → V} {H : ι → List (Ev V T C ι)}
+    {i : ι} {s' : σ} {e : Ev V T C ι} (hx : GInv K ⟨S, m, H⟩)
+    (hne : K.step (S i) ≠ .halt) (hc : colls (e :: H i) = colls (H i)) :
+    GInv K ⟨upd S i s', m', upd H i (e :: H i)⟩ := fun g => by
+  obtain ⟨L, hL, hL2⟩ := hx g
+  refine ⟨L, fun j hj hg => ?_, hL2⟩
+  by_cases hji : j = i
+  · subst hji; obtain ⟨pre, hpre, hor, _⟩ := hL j hj hg
+    obtain rfl := hor.resolve_right hne
+    exact ⟨[], by simpa [upd, hc] using hpre, Or.inl rfl, by simp⟩
+  · simpa [upd, hji] using hL j hj hg
 
 theorem ginv_step {x y : XCfg σ α V T C ι} (hx : GInv K x) (hs : XStep K x y) : GInv K y := by
   cases hs with
-  | @rd S m H i a k hi hst =>
-    intro g
-    obtain ⟨L, hL, hL2⟩ := hx g
-    refine ⟨L, ?_, hL2⟩
-    intro j hj hg
-    by_cases hji : j = i
-    · subst hji
-      obtain ⟨pre, hpre, hor, hnone⟩ := hL j hj hg
-      have : pre = [] := by
-        rcases hor with h | h
-        · exact h
-        · rw [hst] at h; cases h
-      subst this
-      refine ⟨[], ?_, Or.inl rfl, by simp⟩
-      simpa [upd] using hpre
-    · simpa [upd, hji] using hL j hj hg
-  | @wr S m H i a v n hi hst =>
-    intro g
-    obtain ⟨L, hL, hL2⟩ := hx g
-    refine ⟨L, ?_, hL2⟩
-    intro j hj hg
-    by_cases hji : j = i
-    · subst hji
-      obtain ⟨pre, hpre, hor, hnone⟩ := hL j hj hg
-      have : pre = [] := by
-        rcases hor with h | h
-        · exact h
-        · rw [hst] at h; cases h
-      subst this
-      refine ⟨[], ?_, Or.inl rfl, by simp⟩
-      simpa [upd] using hpre
-    · simpa [upd, hji] using hL j hj hg
-  | @coll S m H g t hex hall =>
+  | @rd S m H i a k _ hst => exact ginv_step_nonColl K hx (by simp [hst]) rfl
+  | @wr S m H i a v n _ hst => exact ginv_step_nonColl K hx (by simp [hst]) rfl
+  | @coll S m H g t _ hall =>
     intro g'
     obtain ⟨L, hL, hL2⟩ := hx g'
     by_cases hgg : g' = g
     · subst hgg
-      refine ⟨(t, part K S g') :: L, ?_, ?_⟩
-      · intro j hj hg
-        obtain ⟨pre, hpre, hor, hnone⟩ := hL j hj hg
+      refine ⟨(t, part K S g') :: L, fun j hj hg => ?_, fun fr hfr j hj => ?_⟩
+      · obtain ⟨pre, hpre, hor, hnone⟩ := hL j hj hg
         cases hp : part K S g' j with
         | some c =>
-          obtain ⟨_, _, t', k, hst⟩ := part_eq_some K hp
-          have : pre = [] := by
-            rcases hor with h | h
-            · exact h
-            · rw [hst] at h; cases h
-          subst this
-          refine ⟨[], ?_, Or.inl rfl, by simp⟩
-          simp only [fireH_of_some K hp]
-          simp [hpre]
+          obtain ⟨_, _, _, _, hst⟩ := part_eq_some K hp
+          obtain rfl := hor.resolve_right (by simp [hst])
+          exact ⟨[], by simp [fireH_of_some K hp, hpre], Or.inl rfl, by simp⟩
         | none =>
-          have hhalt : K.step (S j) = .halt := by
-            rcases hall j hj hg with h | ⟨c, k, h⟩
-            · exact h
-            · rw [part_of_coll K hj hg h] at hp; cases hp
+          have hhalt : K.step (S j) = .halt :=
+            (hall j hj hg).resolve_right (fun ⟨_, _, h⟩ => by rw [part_of_coll K hj hg h] at hp; cases hp)
           simp only [fireH_of_none K hp, fire_of_none K hp]
-          refine ⟨(t, part K S g') :: pre, by simp [hpre], Or.inr hhalt, ?_⟩
-          intro fr hfr
-          rcases List.mem_cons.mp hfr with he | hfr
-          · subst he; exact hp
-          · exact hnone fr hfr
-      · intro fr hfr j hj
-        rcases List.mem_cons.mp hfr with he | hfr
-        · subst he
-          obtain ⟨c, hc⟩ := Option.isSome_iff_exists.mp hj
-          obtain ⟨h1, h2, _⟩ := part_eq_some K hc
-          exact ⟨h1, h2⟩
+          exact ⟨(t, part K S g') :: pre, by simp [hpre], Or.inr hhalt,
+            fun fr hfr => (List.mem_cons.mp hfr).elim (· ▸ hp) (hnone fr)⟩
+      · rcases List.mem_cons.mp hfr with rfl | hfr
+        · obtain ⟨_, hc⟩ := Option.isSome_iff_exists.mp hj
+          exact ⟨(part_eq_some K hc).1, (part_eq_some K hc).2.1⟩
         · exact hL2 fr hfr j hj
-    · refine ⟨L, ?_, hL2⟩
-      intro j hj hg
+    · refine ⟨L, fun j hj hg => ?_, hL2⟩
       have hp : part K S g j = none := part_none_of_not K (fun h => hgg (hg ▸ h.2))
-      simp only [fireH_of_none K hp, fire_of_none K hp]
-      exact hL j hj hg
+      simpa only [fireH_of_none K hp, fire_of_none K hp] using hL j hj hg
 
 theorem xstar_inv {x : XCfg σ α V T C ι} (h : XStar K (XCfg.start S0 m0) x) :
     Wf K S0 m0 x ∧ GInv K x := by
@@ -528,42 +455,29 @@ theorem xstar_inv {x : XCfg σ α V T C ι} (h : XStar K (XCfg.start S0 m0) x) :
 /-- Histories only grow. -/
 theorem xstep_suffix {x y : XCfg σ α V T C ι} (hs : XStep K x y) (i : ι) : x.H i <:+ y.H i := by
   cases hs with
-  | rd =>
+  | rd | wr =>
     simp only [upd]; split
     · subst_vars; exact List.suffix_cons _ _
     · exact List.suffix_refl _
-  | wr =>
-    simp only [upd]; split
-    · subst_vars; exact List.suffix_cons _ _
-    · exact List.suffix_refl _
-  | @coll S m H g t =>
+  | @coll S _ _ g _ =>
     cases hp : part K S g i with
     | none => simp only [fireH_of_none K hp]; exact List.suffix_refl _
-    | some c => simp only [fireH_of_some K hp]; exact List.suffix_cons _ _
-
-theorem xstar_suffix {x y : XCfg σ α V T C ι} (h : XStar K x y) (i : ι) : x.H i <:+ y.H i := by
-  induction h with
-  | refl => exact List.suffix_refl _
-  | tail _ hs ih => exact ih.trans (xstep_suffix K hs i)
+    | some _ => simp only [fireH_of_some K hp]; exact List.suffix_cons _ _
 
 /-- Threads outside `ids` never move. -/
 theorem xstar_frame {x y : XCfg σ α V T C ι} (h : XStar K x y) :
     ∀ j, j ∉ K.ids → y.S j = x.S j ∧ y.H j = x.H j := by
   induction h with
-  | refl => intro j _; exact ⟨rfl, rfl⟩
+  | refl => exact fun _ _ => ⟨rfl, rfl⟩
   | tail _ hs ih =>
     intro j hj
-    obtain ⟨h1, h2⟩ := ih j hj
     cases hs with
-    | @rd S m H i a k hi _ =>
-      have : j ≠ i := fun he => hj (he ▸ hi)
-      simp only [upd, this, ite_false]; exact ⟨h1, h2⟩
-    | @wr S m H i a v n hi _ =>
-      have : j ≠ i := fun he => hj (he ▸ hi)
-      simp only [upd, this, ite_false]; exact ⟨h1, h2⟩
-    | @coll S m H g t =>
+    | rd hi _ | wr hi _ =>
+      have : j ≠ _ := fun he => hj (he ▸ hi)
+      simpa only [upd, this, ite_false] using ih j hj
+    | @coll S _ _ g _ =>
       have hp : part K S g j = none := part_none_of_not K (fun h => hj h.1)
-      simp only [fire_of_none K hp, fireH_of_none K hp]; exact ⟨h1, h2⟩
+      simpa only [fire_of_none K hp, fireH_of_none K hp] using ih j hj
 
 /-- Every execution of the plain semantics is the projection of an instrumented one. -/
 theorem lift (x0 : XCfg σ α V T C ι) {d : Config σ α V ι} (h : Star (WStep K) (x0.S, x0.m) d) :
@@ -586,6 +500,13 @@ section Track
 variable [DecidableEq α] [DecidableEq ι] [DecidableEq G] (K : Kernel σ α V ι T C R G)
 variable (S0 : ι → σ) (m0 : α → V)
 
+/-- Parameterized memory invariant shared by `MemInv` (`P := fun _ => True`) and `MemInvL`
+(`P := ExclAt`). -/
+def MemInvAt (P : α → Prop) (Hc : ι → List (Ev V T C ι)) (x : XCfg σ α V T C ι) : Prop :=
+  (∀ i ∈ K.ids, ∃ mi, replay K i (S0 i, m0) (x.H i) = some (x.S i, mi) ∧
+      ∀ a, P a → (HReads K S0 m0 i (Hc i) a ∨ HWrites K S0 m0 i (Hc i) a) → x.m a = mi a) ∧
+  (∀ a, (∀ i ∈ K.ids, ¬ HWrites K S0 m0 i (Hc i) a) → x.m a = m0 a)
+
 /-- Memory invariant relative to reference histories `Hc`: each thread's state is the replay of
 its history, shared memory agrees with the thread's private view on the thread's footprint in
 `Hc`, and addresses nobody writes in `Hc` keep their initial value. -/
@@ -601,127 +522,112 @@ def ReadsOk (H : ι → List (Ev V T C ι)) : Prop :=
 
 variable {S0 m0}
 
-theorem memInv_start (Hc : ι → List (Ev V T C ι)) :
-    MemInv K S0 m0 Hc (XCfg.start S0 m0) :=
-  ⟨fun _ _ => ⟨m0, rfl, fun _ _ => rfl⟩, fun _ _ => rfl⟩
+theorem memInv_iff_at {Hc : ι → List (Ev V T C ι)} {x : XCfg σ α V T C ι} :
+    MemInv K S0 m0 Hc x ↔ MemInvAt K S0 m0 (fun _ => True) Hc x :=
+  ⟨fun ⟨h1, h2⟩ => ⟨fun i hi => let ⟨mi, hr, ha⟩ := h1 i hi; ⟨mi, hr, fun a _ => ha a⟩, h2⟩,
+   fun ⟨h1, h2⟩ => ⟨fun i hi => let ⟨mi, hr, ha⟩ := h1 i hi; ⟨mi, hr, fun a => ha a trivial⟩, h2⟩⟩
 
-theorem memInv_keep {Hc : ι → List (Ev V T C ι)} {x y : XCfg σ α V T C ι}
-    (hx : MemInv K S0 m0 Hc x) (hm : y.m = x.m)
+theorem memInvAt_start (P : α → Prop) (Hc : ι → List (Ev V T C ι)) :
+    MemInvAt K S0 m0 P Hc (XCfg.start S0 m0) :=
+  ⟨fun _ _ => ⟨m0, rfl, fun _ _ _ => rfl⟩, fun _ _ => rfl⟩
+
+theorem memInvAt_keep {P : α → Prop} {Hc : ι → List (Ev V T C ι)} {x y : XCfg σ α V T C ι}
+    (hx : MemInvAt K S0 m0 P Hc x) (hm : y.m = x.m)
     (hr : ∀ i ∈ K.ids, ∀ mi, replay K i (S0 i, m0) (x.H i) = some (x.S i, mi) →
-      replay K i (S0 i, m0) (y.H i) = some (y.S i, mi)) : MemInv K S0 m0 Hc y := by
-  obtain ⟨hloc, hfree⟩ := hx
-  refine ⟨fun i hi => ?_, fun a ha => by rw [hm]; exact hfree a ha⟩
-  obtain ⟨mi, hrep, hag⟩ := hloc i hi
-  exact ⟨mi, hr i hi mi hrep, fun a ha => by rw [hm]; exact hag a ha⟩
+      replay K i (S0 i, m0) (y.H i) = some (y.S i, mi)) : MemInvAt K S0 m0 P Hc y :=
+  ⟨fun i hi => let ⟨mi, hrep, hag⟩ := hx.1 i hi; ⟨mi, hr i hi mi hrep, fun a hp ha => hm ▸ hag a hp ha⟩,
+   fun a ha => hm ▸ hx.2 a ha⟩
 
-theorem memInv_write {Hc : ι → List (Ev V T C ι)} (hrf : RaceFree K S0 m0 Hc)
-    {x y : XCfg σ α V T C ι} (hx : MemInv K S0 m0 Hc x) {i : ι} {a : α} {v : V} {mi : α → V}
+theorem memInvAt_write {P : α → Prop} {Hc : ι → List (Ev V T C ι)}
+    (hPex : ∀ a, P a → ∀ i ∈ K.ids, ∀ j ∈ K.ids, i ≠ j →
+      HWrites K S0 m0 i (Hc i) a → ¬ HReads K S0 m0 j (Hc j) a ∧ ¬ HWrites K S0 m0 j (Hc j) a)
+    {x y : XCfg σ α V T C ι} (hx : MemInvAt K S0 m0 P Hc x) {i : ι} {a : α} {v : V} {mi : α → V}
     (hi : i ∈ K.ids) (hw : HWrites K S0 m0 i (Hc i) a)
     (hrep : replay K i (S0 i, m0) (x.H i) = some (x.S i, mi))
     (hyrep : replay K i (S0 i, m0) (y.H i) = some (y.S i, upd mi a v))
     (hyS : ∀ j, j ≠ i → y.S j = x.S j) (hyH : ∀ j, j ≠ i → y.H j = x.H j)
-    (hym : y.m = upd x.m a v) : MemInv K S0 m0 Hc y := by
-  obtain ⟨hloc, hfree⟩ := hx
+    (hym : y.m = upd x.m a v) : MemInvAt K S0 m0 P Hc y := by
   refine ⟨fun j hj => ?_, fun b hb => ?_⟩
   · by_cases hji : j = i
-    · subst hji
-      obtain ⟨mi', hrep', hag⟩ := hloc j hj
+    · subst hji; obtain ⟨mi', hrep', hag⟩ := hx.1 j hj
       rw [hrep] at hrep'; cases hrep'
-      refine ⟨upd mi a v, hyrep, fun b hb => ?_⟩
-      rw [hym]
-      by_cases hba : b = a
+      refine ⟨upd mi a v, hyrep, fun b hpb hb => ?_⟩
+      rw [hym]; by_cases hba : b = a
       · subst hba; simp
-      · rw [upd_other _ _ hba, upd_other _ _ hba]; exact hag b hb
-    · obtain ⟨mj, hrepj, hagj⟩ := hloc j hj
-      refine ⟨mj, by rw [hyS j hji, hyH j hji]; exact hrepj, fun b hb => ?_⟩
-      rw [hym]
-      by_cases hba : b = a
-      · subst hba
-        obtain ⟨hnr, hnw⟩ := hrf i hi j hj (Ne.symm hji) b hw
-        rcases hb with h | h
-        · exact absurd h hnr
-        · exact absurd h hnw
-      · rw [upd_other _ _ hba]; exact hagj b hb
-  · rw [hym]
-    by_cases hba : b = a
+      · rw [upd_other _ _ hba, upd_other _ _ hba]; exact hag b hpb hb
+    · obtain ⟨mj, hrepj, hagj⟩ := hx.1 j hj
+      refine ⟨mj, by rw [hyS j hji, hyH j hji]; exact hrepj, fun b hpb hb => ?_⟩
+      rw [hym]; by_cases hba : b = a
+      · subst hba; obtain ⟨hnr, hnw⟩ := hPex b hpb i hi j hj (Ne.symm hji) hw
+        exact False.elim (hb.elim hnr hnw)
+      · rw [upd_other _ _ hba]; exact hagj b hpb hb
+  · rw [hym]; by_cases hba : b = a
     · subst hba; exact absurd hw (hb i hi)
-    · rw [upd_other _ _ hba]; exact hfree b hb
+    · rw [upd_other _ _ hba]; exact hx.2 b hb
 
-/-- The recorded execution itself: under the race check on its own final histories, every
-prefix satisfies the memory invariant and all its reads returned private views. -/
-theorem self_track {Hc : ι → List (Ev V T C ι)} (hrf : RaceFree K S0 m0 Hc)
+/-- Parameterized `self_track`, shared by `Phases.self_track` and `PhasesLast.self_trackL`. -/
+theorem self_trackAt {P : α → Prop} {Hc : ι → List (Ev V T C ι)}
+    (hPrd : ∀ i ∈ K.ids, ∀ a, HReads K S0 m0 i (Hc i) a → P a)
+    (hPex : ∀ a, P a → ∀ i ∈ K.ids, ∀ j ∈ K.ids, i ≠ j →
+      HWrites K S0 m0 i (Hc i) a → ¬ HReads K S0 m0 j (Hc j) a ∧ ¬ HWrites K S0 m0 j (Hc j) a)
     {x : XCfg σ α V T C ι} (hx : XStar K (XCfg.start S0 m0) x) :
-    (∀ i ∈ K.ids, x.H i <:+ Hc i) → MemInv K S0 m0 Hc x ∧ ReadsOk K S0 m0 x.H := by
+    (∀ i ∈ K.ids, x.H i <:+ Hc i) → MemInvAt K S0 m0 P Hc x ∧ ReadsOk K S0 m0 x.H := by
   induction hx with
-  | refl =>
-    intro _
-    refine ⟨memInv_start K Hc, ?_⟩
-    intro i _ q v p h
-    simp [XCfg.start] at h
+  | refl => exact fun _ => ⟨memInvAt_start K P Hc, fun _ _ _ _ _ h => by simp [XCfg.start] at h⟩
   | @tail y z _ hs ih =>
     intro hsuf
     obtain ⟨hmem, hrok⟩ := ih (fun i hi => (xstep_suffix K hs i).trans (hsuf i hi))
     cases hs with
     | @rd S m H i a k hi hst =>
       obtain ⟨mi, hrep, hag⟩ := hmem.1 i hi
-      obtain ⟨q, hq⟩ := hsuf i hi
-      simp only [upd_same] at hq
+      obtain ⟨q, hq⟩ := hsuf i hi; simp only [upd_same] at hq
       have hR : HReads K S0 m0 i (Hc i) a := ⟨q, _, H i, S i, mi, k, hq.symm, hrep, hst⟩
-      have hma : m a = mi a := hag a (Or.inl hR)
-      refine ⟨memInv_keep K hmem rfl ?_, ?_⟩
-      · intro j hj mj hj'
-        by_cases hji : j = i
-        · subst hji
-          rw [hrep] at hj'; cases hj'
-          simp [upd, replay_cons, hrep, rstep, hst]
+      have hma : m a = mi a := hag a (hPrd i hi a hR) (Or.inl hR)
+      refine ⟨memInvAt_keep K hmem rfl fun j _ mj hj' => ?_, fun j hj q' v p h => ?_⟩
+      · by_cases hji : j = i
+        · subst hji; rw [hrep] at hj'; cases hj'; simp [upd, replay_cons, hrep, rstep, hst]
         · simpa [upd, hji] using hj'
-      · intro j hj q' v p h
-        by_cases hji : j = i
-        · subst hji
-          simp only [upd_same] at h
+      · by_cases hji : j = i
+        · subst hji; simp only [upd_same] at h
           rcases cons_eq_append_cons h with ⟨_, he, hp⟩ | ⟨q'', _, h'⟩
-          · cases he; subst hp
-            exact ⟨S j, mi, a, k, hrep, hst, hma⟩
+          · cases he; subst hp; exact ⟨S j, mi, a, k, hrep, hst, hma⟩
           · exact hrok j hj q'' v p h'
-        · simp only [upd, hji, ite_false] at h
-          exact hrok j hj q' v p h
+        · simp only [upd, hji, ite_false] at h; exact hrok j hj q' v p h
     | @wr S m H i a v n hi hst =>
       obtain ⟨mi, hrep, _⟩ := hmem.1 i hi
-      obtain ⟨q, hq⟩ := hsuf i hi
-      simp only [upd_same] at hq
+      obtain ⟨q, hq⟩ := hsuf i hi; simp only [upd_same] at hq
       have hW : HWrites K S0 m0 i (Hc i) a := ⟨q, _, H i, S i, mi, v, n, hq.symm, hrep, hst⟩
-      refine ⟨memInv_write K hrf hmem hi hW hrep ?_ ?_ ?_ rfl, ?_⟩
-      · simp [upd, replay_cons, hrep, rstep, hst]
-      · intro j hj; simp [upd, hj]
-      · intro j hj; simp [upd, hj]
-      · intro j hj q' v' p h
-        by_cases hji : j = i
-        · subst hji
-          simp only [upd_same] at h
-          rcases cons_eq_append_cons h with ⟨_, he, _⟩ | ⟨q'', _, h'⟩
-          · cases he
-          · exact hrok j hj q'' v' p h'
-        · simp only [upd, hji, ite_false] at h
-          exact hrok j hj q' v' p h
-    | @coll S m H g t hex hall =>
-      refine ⟨memInv_keep K hmem rfl ?_, ?_⟩
-      · intro j hj mj hrep
-        cases hp : part K S g j with
+      refine ⟨memInvAt_write K hPex hmem hi hW hrep (by simp [upd, replay_cons, hrep, rstep, hst])
+        (fun j hj => by simp [upd, hj]) (fun j hj => by simp [upd, hj]) rfl, fun j hj q' v' p h => ?_⟩
+      by_cases hji : j = i
+      · subst hji; simp only [upd_same] at h
+        rcases cons_eq_append_cons h with ⟨_, he, _⟩ | ⟨q'', _, h'⟩
+        · cases he
+        · exact hrok j hj q'' v' p h'
+      · simp only [upd, hji, ite_false] at h; exact hrok j hj q' v' p h
+    | @coll S m H g t _ _ =>
+      refine ⟨memInvAt_keep K hmem rfl fun j hj mj hrep => ?_, fun j hj q' v p h => ?_⟩
+      · cases hp : part K S g j with
         | none => simp only [fire_of_none K hp, fireH_of_none K hp]; exact hrep
-        | some c =>
-          obtain ⟨_, hg, t', k, hst⟩ := part_eq_some K hp
-          simp only [fire_of_coll K hj hg hst, fireH_of_some K hp]
-          simp [replay_cons, hrep, rstep, hst]
-      · intro j hj q' v p h
-        cases hp : part K S g j with
-        | none =>
-          simp only [fireH_of_none K hp] at h
-          exact hrok j hj q' v p h
-        | some c =>
+        | some _ =>
+          obtain ⟨_, hg, _, _, hst⟩ := part_eq_some K hp
+          simp only [fire_of_coll K hj hg hst, fireH_of_some K hp, replay_cons, hrep, rstep, hst, Option.bind_some]
+      · cases hp : part K S g j with
+        | none => simp only [fireH_of_none K hp] at h; exact hrok j hj q' v p h
+        | some _ =>
           simp only [fireH_of_some K hp] at h
           rcases cons_eq_append_cons h with ⟨_, he, _⟩ | ⟨q'', _, h'⟩
           · cases he
           · exact hrok j hj q'' v p h'
+
+/-- The recorded execution itself: under the race check on its own final histories, every
+prefix satisfies the memory invariant and all its reads returned private views. -/
+theorem self_track {Hc : ι → List (Ev V T C ι)} (hrf : RaceFree K S0 m0 Hc)
+    {x : XCfg σ α V T C ι} (hx : XStar K (XCfg.start S0 m0) x) :
+    (∀ i ∈ K.ids, x.H i <:+ Hc i) → MemInv K S0 m0 Hc x ∧ ReadsOk K S0 m0 x.H := fun hsuf =>
+  let ⟨hm, hr⟩ := self_trackAt K (P := fun _ => True) (fun _ _ _ _ => trivial)
+    (fun a _ i hi j hj hij => hrf i hi j hj hij a) hx hsuf
+  ⟨(memInv_iff_at K).mpr hm, hr⟩
 
 /-- If a thread is not stopped, the reference history continues past its current history. -/
 theorem next_ev {c : XCfg σ α V T C ι} (hWc : Wf K S0 m0 c) (hcs : Stopped K c.S) {i : ι}
@@ -826,68 +732,71 @@ theorem coll_next {c : XCfg σ α V T C ι} (hWc : Wf K S0 m0 c) (hGc : GInv K c
   rw [this, hfr0] at hce
   exact ⟨q, hce⟩
 
-/-- **Tracking.** Fix a recorded execution `c` of one barrier interval that ends stopped and
-passes the race check. Every execution `y` from the same start follows it: each thread's history
-is a prefix of its history in `c`, and memory agrees with private views on `c`'s footprints. -/
-theorem track {c : XCfg σ α V T C ι} (hc : XStar K (XCfg.start S0 m0) c) (hcs : Stopped K c.S)
-    (hrf : RaceFree K S0 m0 c.H) {y : XCfg σ α V T C ι} (hy : XStar K (XCfg.start S0 m0) y) :
-    (∀ i ∈ K.ids, y.H i <:+ c.H i) ∧ MemInv K S0 m0 c.H y := by
+/-- Parameterized `track`, shared by `Phases.track` and `PhasesLast.trackL`. -/
+theorem trackAt {P : α → Prop} {c : XCfg σ α V T C ι} (hc : XStar K (XCfg.start S0 m0) c)
+    (hcs : Stopped K c.S)
+    (hPrd : ∀ i ∈ K.ids, ∀ a, HReads K S0 m0 i (c.H i) a → P a)
+    (hPex : ∀ a, P a → ∀ i ∈ K.ids, ∀ j ∈ K.ids, i ≠ j →
+      HWrites K S0 m0 i (c.H i) a → ¬ HReads K S0 m0 j (c.H j) a ∧ ¬ HWrites K S0 m0 j (c.H j) a)
+    {y : XCfg σ α V T C ι} (hy : XStar K (XCfg.start S0 m0) y) :
+    (∀ i ∈ K.ids, y.H i <:+ c.H i) ∧ MemInvAt K S0 m0 P c.H y := by
   obtain ⟨hWc, hGc⟩ := xstar_inv K S0 m0 hc
-  have hrok : ReadsOk K S0 m0 c.H :=
-    (self_track K hrf hc (fun i _ => List.suffix_refl _)).2
+  have hrok := (self_trackAt K hPrd hPex hc (fun _ _ => List.suffix_refl _)).2
   induction hy with
-  | refl => exact ⟨fun i _ => by simp [XCfg.start], memInv_start K c.H⟩
+  | refl => exact ⟨fun _ _ => by simp [XCfg.start], memInvAt_start K P c.H⟩
   | @tail y z hy hs ih =>
     obtain ⟨hsuf, hmem⟩ := ih
     obtain ⟨hWy, hGy⟩ := xstar_inv K S0 m0 hy
     cases hs with
     | @rd S m H i a k hi hst =>
       obtain ⟨mi, hrep, hag⟩ := hmem.1 i hi
-      obtain ⟨q, e, y', hce, hr⟩ := next_ev K hWc hcs hi (hsuf i hi) hrep (by simp [hst])
+      obtain ⟨q, _, _, hce, hr⟩ := next_ev K hWc hcs hi (hsuf i hi) hrep (by simp [hst])
       obtain ⟨v, rfl, _⟩ := rstep_rd K hst hr
-      obtain ⟨s, mi', a', k', hrep', hst', hv⟩ := hrok i hi q v (H i) hce
-      rw [hrep] at hrep'; cases hrep'
-      rw [hst] at hst'; cases hst'
+      obtain ⟨_, _, _, _, hrep', hst', hv⟩ := hrok i hi q v (H i) hce
+      rw [hrep] at hrep'; cases hrep'; rw [hst] at hst'; cases hst'
       have hR : HReads K S0 m0 i (c.H i) a := ⟨q, _, H i, S i, mi, k, hce, hrep, hst⟩
-      have hma : m a = v := by rw [hv]; exact hag a (Or.inl hR)
-      refine ⟨fun j hj => ?_, memInv_keep K hmem rfl ?_⟩
+      have hma : m a = v := hv ▸ hag a (hPrd i hi a hR) (Or.inl hR)
+      refine ⟨fun j hj => ?_, memInvAt_keep K hmem rfl fun j _ mj hj' => ?_⟩
       · by_cases hji : j = i
         · subst hji; simp only [upd_same, hma]; exact ⟨q, hce.symm⟩
         · simp only [upd, hji, ite_false]; exact hsuf j hj
-      · intro j hj mj hj'
-        by_cases hji : j = i
-        · subst hji
-          rw [hrep] at hj'; cases hj'
-          simp [upd, replay_cons, hrep, rstep, hst]
+      · by_cases hji : j = i
+        · subst hji; rw [hrep] at hj'; cases hj'; simp [upd, replay_cons, hrep, rstep, hst]
         · simpa [upd, hji] using hj'
     | @wr S m H i a v n hi hst =>
       obtain ⟨mi, hrep, _⟩ := hmem.1 i hi
-      obtain ⟨q, e, y', hce, hr⟩ := next_ev K hWc hcs hi (hsuf i hi) hrep (by simp [hst])
+      obtain ⟨q, _, _, hce, hr⟩ := next_ev K hWc hcs hi (hsuf i hi) hrep (by simp [hst])
       obtain ⟨rfl, _⟩ := rstep_wr K hst hr
       have hW : HWrites K S0 m0 i (c.H i) a := ⟨q, _, H i, S i, mi, v, n, hce, hrep, hst⟩
-      refine ⟨fun j hj => ?_, memInv_write K hrf hmem hi hW hrep ?_ ?_ ?_ rfl⟩
-      · by_cases hji : j = i
-        · subst hji; simp only [upd_same]; exact ⟨q, hce.symm⟩
-        · simp only [upd, hji, ite_false]; exact hsuf j hj
-      · simp [upd, replay_cons, hrep, rstep, hst]
-      · intro j hj; simp [upd, hj]
-      · intro j hj; simp [upd, hj]
+      refine ⟨fun j hj => ?_, memInvAt_write K hPex hmem hi hW hrep
+        (by simp [upd, replay_cons, hrep, rstep, hst])
+        (fun j hj => by simp [upd, hj]) (fun j hj => by simp [upd, hj]) rfl⟩
+      by_cases hji : j = i
+      · subst hji; simp only [upd_same]; exact ⟨q, hce.symm⟩
+      · simp only [upd, hji, ite_false]; exact hsuf j hj
     | @coll S m H g t hex hall =>
       have hnext := coll_next K hWc hGc hcs hWy hGy hsuf hex hall
-      refine ⟨fun j hj => ?_, memInv_keep K hmem rfl ?_⟩
+      refine ⟨fun j hj => ?_, memInvAt_keep K hmem rfl fun j hj mj hrep => ?_⟩
       · cases hp : part K S g j with
         | none => simp only [fireH_of_none K hp]; exact hsuf j hj
         | some cj =>
           simp only [fireH_of_some K hp]
-          obtain ⟨q, hq⟩ := hnext j hj cj hp
-          exact ⟨q, hq.symm⟩
-      · intro j hj mj hrep
-        cases hp : part K S g j with
+          obtain ⟨q, hq⟩ := hnext j hj cj hp; exact ⟨q, hq.symm⟩
+      · cases hp : part K S g j with
         | none => simp only [fire_of_none K hp, fireH_of_none K hp]; exact hrep
-        | some cj =>
-          obtain ⟨_, hg, t', k, hst⟩ := part_eq_some K hp
-          simp only [fire_of_coll K hj hg hst, fireH_of_some K hp]
-          simp [replay_cons, hrep, rstep, hst]
+        | some _ =>
+          obtain ⟨_, hg, _, _, hst⟩ := part_eq_some K hp
+          simp only [fire_of_coll K hj hg hst, fireH_of_some K hp, replay_cons, hrep, rstep, hst, Option.bind_some]
+
+/-- **Tracking.** Fix a recorded execution `c` of one barrier interval that ends stopped and
+passes the race check. Every execution `y` from the same start follows it: each thread's history
+is a prefix of its history in `c`, and memory agrees with private views on `c`'s footprints. -/
+theorem track {c : XCfg σ α V T C ι} (hc : XStar K (XCfg.start S0 m0) c) (hcs : Stopped K c.S)
+    (hrf : RaceFree K S0 m0 c.H) {y : XCfg σ α V T C ι} (hy : XStar K (XCfg.start S0 m0) y) :
+    (∀ i ∈ K.ids, y.H i <:+ c.H i) ∧ MemInv K S0 m0 c.H y :=
+  let ⟨hs, hm⟩ := trackAt K hc hcs (P := fun _ => True) (fun _ _ _ _ => trivial)
+    (fun a _ i hi j hj hij => hrf i hi j hj hij a) hy
+  ⟨hs, (memInv_iff_at K).mpr hm⟩
 
 end Track
 
@@ -895,6 +804,24 @@ end Track
 
 section Main
 variable [DecidableEq α] [DecidableEq ι] [DecidableEq G] (K : Kernel σ α V ι T C R G)
+
+/-- Shared state & history agreement helper for `epoch_det`, `epoch_detL`, and `epoch_det_sg`. -/
+theorem epoch_det_SH {S0 : ι → σ} {m0 : α → V} {c y : XCfg σ α V T C ι}
+    (hc : XStar K (XCfg.start S0 m0) c) (hy : XStar K (XCfg.start S0 m0) y)
+    (hsuf : ∀ i ∈ K.ids, y.H i <:+ c.H i) (hds : Stopped K y.S) :
+    (∀ i ∈ K.ids, c.H i = y.H i) ∧ y.S = c.S := by
+  obtain ⟨hWc, _⟩ := xstar_inv K S0 m0 hc
+  obtain ⟨hWy, _⟩ := xstar_inv K S0 m0 hy
+  have hH : ∀ i ∈ K.ids, c.H i = y.H i := fun i hi => by
+    obtain ⟨⟨_, hrep⟩, _⟩ := hWy i hi
+    exact stopped_eq K hWc hi (hsuf i hi) hrep (hds i hi)
+  refine ⟨hH, funext fun i => ?_⟩
+  by_cases hi : i ∈ K.ids
+  · obtain ⟨⟨_, hrep⟩, _⟩ := hWy i hi
+    obtain ⟨⟨_, hrc⟩, _⟩ := hWc i hi
+    rw [hH i hi, hrep] at hrc
+    exact (Prod.mk.inj (Option.some.inj hrc)).1
+  · rw [(xstar_frame K hy i hi).1, (xstar_frame K hc i hi).1]
 
 /-- **One barrier interval, with collectives.** Let `c` be a recorded execution of the interval
 from `(S0, m0)` (any schedule, e.g. the interpreter's) that ends with every thread exited or at a
@@ -907,29 +834,16 @@ theorem epoch_det {S0 : ι → σ} {m0 : α → V} {c : XCfg σ α V T C ι}
     d = (c.S, c.m) := by
   obtain ⟨y, hy, rfl⟩ := lift K (XCfg.start S0 m0) hd
   obtain ⟨hsuf, hmem⟩ := track K hc hcs hrf hy
-  have hcmem := (self_track K hrf hc (fun i _ => List.suffix_refl _)).1
-  obtain ⟨hWc, _⟩ := xstar_inv K S0 m0 hc
-  have hH : ∀ i ∈ K.ids, c.H i = y.H i := fun i hi => by
-    obtain ⟨mi, hrep, _⟩ := hmem.1 i hi
-    exact stopped_eq K hWc hi (hsuf i hi) hrep (hds i hi)
-  have hS : y.S = c.S := funext fun i => by
-    by_cases hi : i ∈ K.ids
-    · obtain ⟨mi, hrep, _⟩ := hmem.1 i hi
-      obtain ⟨mc, hrc, _⟩ := hcmem.1 i hi
-      rw [hH i hi, hrep] at hrc
-      simp only [Option.some.injEq, Prod.mk.injEq] at hrc
-      exact hrc.1
-    · rw [(xstar_frame K hy i hi).1, (xstar_frame K hc i hi).1]
+  have hcmem := (self_track K hrf hc (fun _ _ => List.suffix_refl _)).1
+  obtain ⟨hH, hS⟩ := epoch_det_SH K hc hy hsuf hds
   have hm : y.m = c.m := funext fun a => by
     by_cases hw : ∃ i ∈ K.ids, HWrites K S0 m0 i (c.H i) a
     · obtain ⟨i, hi, hwa⟩ := hw
       obtain ⟨mi, hrep, hag⟩ := hmem.1 i hi
       obtain ⟨mc, hrc, hagc⟩ := hcmem.1 i hi
       rw [hH i hi, hrep] at hrc
-      simp only [Option.some.injEq, Prod.mk.injEq] at hrc
-      rw [hag a (Or.inr hwa), hagc a (Or.inr hwa), hrc.2]
-    · have hn : ∀ i ∈ K.ids, ¬ HWrites K S0 m0 i (c.H i) a := fun i hi h => hw ⟨i, hi, h⟩
-      rw [hmem.2 a hn, hcmem.2 a hn]
+      rw [hag a (Or.inr hwa), hagc a (Or.inr hwa), (Prod.mk.inj (Option.some.inj hrc)).2]
+    · exact (hmem.2 a fun i hi h => hw ⟨i, hi, h⟩).trans (hcmem.2 a fun i hi h => hw ⟨i, hi, h⟩).symm
   rw [hS, hm]
 
 /-- A whole-kernel execution is an interval execution, possibly followed by a barrier and the
@@ -945,6 +859,33 @@ theorem star_split {x d : Config σ α V ι} (h : Star (PStep K) x d) :
       | within hw => exact Or.inl (Star.tail h1 hw)
       | @bar S m t hbar => exact Or.inr ⟨(S, m), t, h1, hbar, Star.refl _⟩
     · exact Or.inr ⟨y, t, hy, hbar, Star.tail hrest hs⟩
+
+/-- Shared `last` step of `phased_det`, `phased_seq_det`, `phased_detL`, and `phased_det_sg`. -/
+theorem phased_last_of {S0 S' : ι → σ} {m0 M : α → V} (hne : K.ids ≠ [])
+    (hdet : ∀ d, Star (WStep K) (S0, m0) d → Stopped K d.1 → d = (S', M))
+    (hh : ∀ i ∈ K.ids, K.step (S' i) = .halt)
+    {d : Config σ α V ι} (hd : Star (PStep K) (S0, m0) d)
+    (hdh : ∀ i ∈ K.ids, K.step (d.1 i) = .halt) : d = (S', M) := by
+  obtain ⟨i0, hi0⟩ := List.exists_mem_of_ne_nil _ hne
+  rcases star_split K hd with h1 | ⟨y, t, hy, hbar, _⟩
+  · exact hdet d h1 (fun i hi => Or.inl (hdh i hi))
+  · have := hdet y hy (fun i hi => Or.inr ⟨t, hbar i hi⟩)
+    obtain ⟨n, hn⟩ := hbar i0 hi0; rw [this, hh i0 hi0] at hn; cases hn
+
+/-- Shared `next` step of `phased_det`, `phased_seq_det`, `phased_detL`, and `phased_det_sg`. -/
+theorem phased_next_of {S0 S' : ι → σ} {m0 M : α → V} {t : T} {fin : Config σ α V ι}
+    (hne : K.ids ≠ [])
+    (hdet : ∀ d, Star (WStep K) (S0, m0) d → Stopped K d.1 → d = (S', M))
+    (hb : ∀ i ∈ K.ids, ∃ n, K.step (S' i) = .bar t n)
+    (ih : ∀ d, Star (PStep K) (barFire K S', M) d → (∀ i ∈ K.ids, K.step (d.1 i) = .halt) → d = fin)
+    {d : Config σ α V ι} (hd : Star (PStep K) (S0, m0) d)
+    (hdh : ∀ i ∈ K.ids, K.step (d.1 i) = .halt) : d = fin := by
+  obtain ⟨i0, hi0⟩ := List.exists_mem_of_ne_nil _ hne
+  rcases star_split K hd with h1 | ⟨y, t', hy, hbar, hrest⟩
+  · have := hdet d h1 (fun i hi => Or.inl (hdh i hi))
+    obtain ⟨n, hn⟩ := hb i0 hi0; subst this; have h0 := hdh i0 hi0; rw [h0] at hn; cases hn
+  · have := hdet y hy (fun i hi => Or.inr ⟨t', hbar i hi⟩)
+    rw [this] at hrest; exact ih d hrest hdh
 
 /-- The run the interpreter performs and checks: barrier interval by barrier interval, each
 interval a recorded execution (any schedule respecting the firing rules) that passes the race
@@ -965,29 +906,13 @@ barriers fire once all threads have arrived) ends in exactly `fin`. -/
 theorem phased_det (hne : K.ids ≠ []) {S0 : ι → σ} {m0 : α → V} {fin : Config σ α V ι}
     (hr : Run K S0 m0 fin) :
     ∀ d, Star (PStep K) (S0, m0) d → (∀ i ∈ K.ids, K.step (d.1 i) = .halt) → d = fin := by
-  obtain ⟨i0, hi0⟩ := List.exists_mem_of_ne_nil _ hne
   induction hr with
-  | @last S0 m0 c hc hch hrf =>
-    intro d hd hdh
-    have hcs : Stopped K c.S := fun i hi => Or.inl (hch i hi)
-    rcases star_split K hd with h1 | ⟨y, t, hy, hbar, _⟩
-    · exact epoch_det K hc hcs hrf h1 (fun i hi => Or.inl (hdh i hi))
-    · have := epoch_det K hc hcs hrf hy (fun i hi => Or.inr ⟨t, hbar i hi⟩)
-      obtain ⟨n, hn⟩ := hbar i0 hi0
-      rw [this] at hn; rw [hch i0 hi0] at hn; cases hn
-  | @next S0 m0 fin c t hc hcb hrf _ ih =>
-    intro d hd hdh
-    have hcs : Stopped K c.S := fun i hi => Or.inr ⟨t, hcb i hi⟩
-    rcases star_split K hd with h1 | ⟨y, t', hy, hbar, hrest⟩
-    · have := epoch_det K hc hcs hrf h1 (fun i hi => Or.inl (hdh i hi))
-      obtain ⟨n, hn⟩ := hcb i0 hi0
-      subst this
-      have h0 := hdh i0 hi0
-      simp only at h0
-      rw [h0] at hn; cases hn
-    · have := epoch_det K hc hcs hrf hy (fun i hi => Or.inr ⟨t', hbar i hi⟩)
-      rw [this] at hrest
-      exact ih d hrest hdh
+  | last c hc hch hrf =>
+    exact fun d hd hdh => phased_last_of K hne
+      (fun d' hd' hds' => epoch_det K hc (fun i hi => Or.inl (hch i hi)) hrf hd' hds') hch hd hdh
+  | next c t hc hcb hrf _ ih =>
+    exact fun d hd hdh => phased_next_of K hne
+      (fun d' hd' hds' => epoch_det K hc (fun i hi => Or.inr ⟨t, hcb i hi⟩) hrf hd' hds') hcb ih hd hdh
 
 /-! ## Barrier-only kernels: composing `seq_sound` across barrier intervals -/
 
@@ -1001,16 +926,13 @@ def proj (step : σ → PAct σ α V T C R) (s : σ) : Act σ α V :=
 theorem reach_frame {x d : Config σ α V ι} (h : Reach (proj K.step) K.ids x d) :
     ∀ j, j ∉ K.ids → d.1 j = x.1 j := by
   induction h with
-  | refl => intro j _; rfl
+  | refl => exact fun _ _ => rfl
   | tail _ hs ih =>
     intro j hj
     cases hs with
-    | @rd S m i a k hi _ =>
-      have : j ≠ i := fun he => hj (he ▸ hi)
-      simp only [upd, this, ite_false]; exact ih j hj
-    | @wr S m i a v n hi _ =>
-      have : j ≠ i := fun he => hj (he ▸ hi)
-      simp only [upd, this, ite_false]; exact ih j hj
+    | rd hi _ | wr hi _ =>
+      have : j ≠ _ := fun he => hj (he ▸ hi)
+      simpa only [upd, this, ite_false] using ih j hj
 
 /-- The interpreter's sequential run of a kernel without collectives: in each barrier interval
 the threads run one after another (`Seq` on the projected threads), the measured check `SeqDRF`
@@ -1038,40 +960,30 @@ theorem seq_epoch (hnd : K.ids.Nodup) {S0 S' : ι → σ} {m0 M : α → V}
     {d : Config σ α V ι} (hd : Star (WStep K) (S0, m0) d) (hds : Stopped K d.1) :
     d = (S', M) := by
   obtain ⟨hDRF, _⟩ := seq_sound (proj K.step) K.ids S0 m0 hnd hseq hdrf
-  have pdone : ∀ (S : ι → σ), Stopped K S → Done (proj K.step) K.ids (S, M) := by
-    intro S hS i hi
-    rcases hS i hi with h | ⟨t, n, h⟩ <;> simp [proj, h]
-  have hdoneS' : Done (proj K.step) K.ids (S', M) := pdone S' hS'
+  have pdone : ∀ {c : Config σ α V ι}, Stopped K c.1 → Done (proj K.step) K.ids c :=
+    fun hS i hi => (hS i hi).elim (by simp [proj, ·]) (fun ⟨_, _, h⟩ => by simp [proj, h])
+  have hdoneS' := pdone (c := (S', M)) hS'
   obtain ⟨hfin, _⟩ := final_mem_eq_solo (proj K.step) K.ids S0 m0 hDRF hR hdoneS'
   have hreachAll : ∀ {e : Config σ α V ι}, Star (WStep K) (S0, m0) e →
       Reach (proj K.step) K.ids (S0, m0) e := by
-    intro e he
-    induction he with
+    intro e he; induction he with
     | refl => exact Reach.refl _
     | tail _ hs ih =>
       cases hs with
       | rd hi hst => exact Reach.tail ih (IStep.rd hi (by simp [proj, hst]))
       | wr hi hst => exact Reach.tail ih (IStep.wr hi (by simp [proj, hst]))
-      | @coll S m g t hex _ =>
-        exfalso
-        obtain ⟨j, hj, _, c, k, hst⟩ := hex
-        obtain ⟨kj, mj, hkj, _⟩ := (inv_reach (proj K.step) K.ids S0 m0 hDRF ih).1 j hj
-        obtain ⟨k', mi', hk', hh', _⟩ := hfin j hj
-        have hpj : proj K.step (S j) = .halt := by simp [proj, hst]
-        have := (halt_unique (proj K.step) hkj hpj hk' hh').1
-        simp only at this
-        rcases hS' j hj with h | ⟨t', n, h⟩ <;> rw [← this, hst] at h <;> cases h
+      | @coll S _ _ _ hex _ =>
+        obtain ⟨j, hj, _, _, _, hst⟩ := hex
+        obtain ⟨_, _, hkj, _⟩ := (inv_reach (proj K.step) K.ids S0 m0 hDRF ih).1 j hj
+        obtain ⟨_, _, hk', hh', _⟩ := hfin j hj
+        have hEq : S j = S' j := (halt_unique (proj K.step) hkj (by simp [proj, hst]) hk' hh').1
+        rcases hS' j hj with h | ⟨_, _, h⟩ <;> rw [← hEq, hst] at h <;> cases h
   have hreach := hreachAll hd
-  have hdone : Done (proj K.step) K.ids d := fun i hi => by
-    rcases hds i hi with h | ⟨t, n, h⟩ <;> simp [proj, h]
-  obtain ⟨h1, h2⟩ := final_unique (proj K.step) K.ids S0 m0 hDRF hreach hdone hR hdoneS'
+  obtain ⟨h1, h2⟩ := final_unique (proj K.step) K.ids S0 m0 hDRF hreach (pdone hds) hR hdoneS'
   obtain ⟨d1, d2⟩ := d
-  simp only at h1 h2
-  have : d1 = S' := funext fun i => by
-    by_cases hi : i ∈ K.ids
-    · exact h1 i hi
-    · exact (reach_frame K hreach i hi).trans (reach_frame K hR i hi).symm
-  rw [this, h2]
+  have : d1 = S' := funext fun i =>
+    if hi : i ∈ K.ids then h1 i hi else (reach_frame K hreach i hi).trans (reach_frame K hR i hi).symm
+  simp only at h2; rw [this, h2]
 
 /-- **Corollary (barrier-only kernels).** Composing `seq_sound` across barrier intervals: if in
 every interval the interpreter's sequential run passes `SeqDRF`, every complete execution of the
@@ -1079,29 +991,13 @@ kernel ends where the sequential run ends. -/
 theorem phased_seq_det (hne : K.ids ≠ []) (hnd : K.ids.Nodup) {S0 : ι → σ} {m0 : α → V}
     {fin : Config σ α V ι} (hr : SeqRun K S0 m0 fin) :
     ∀ d, Star (PStep K) (S0, m0) d → (∀ i ∈ K.ids, K.step (d.1 i) = .halt) → d = fin := by
-  obtain ⟨i0, hi0⟩ := List.exists_mem_of_ne_nil _ hne
   induction hr with
-  | @last S0 m0 M starts S' hseq hdrf hR hh =>
-    intro d hd hdh
-    have hs : Stopped K S' := fun i hi => Or.inl (hh i hi)
-    rcases star_split K hd with h1 | ⟨y, t, hy, hbar, _⟩
-    · exact seq_epoch K hnd hseq hdrf hR hs h1 (fun i hi => Or.inl (hdh i hi))
-    · have := seq_epoch K hnd hseq hdrf hR hs hy (fun i hi => Or.inr ⟨t, hbar i hi⟩)
-      obtain ⟨n, hn⟩ := hbar i0 hi0
-      rw [this] at hn; rw [hh i0 hi0] at hn; cases hn
-  | @next S0 m0 M starts S' t fin hseq hdrf hR hb _ ih =>
-    intro d hd hdh
-    have hs : Stopped K S' := fun i hi => Or.inr ⟨t, hb i hi⟩
-    rcases star_split K hd with h1 | ⟨y, t', hy, hbar, hrest⟩
-    · have := seq_epoch K hnd hseq hdrf hR hs h1 (fun i hi => Or.inl (hdh i hi))
-      obtain ⟨n, hn⟩ := hb i0 hi0
-      subst this
-      have h0 := hdh i0 hi0
-      simp only at h0
-      rw [h0] at hn; cases hn
-    · have := seq_epoch K hnd hseq hdrf hR hs hy (fun i hi => Or.inr ⟨t', hbar i hi⟩)
-      rw [this] at hrest
-      exact ih d hrest hdh
+  | last hseq hdrf hR hh =>
+    exact fun d hd hdh => phased_last_of K hne
+      (fun d' hd' hds' => seq_epoch K hnd hseq hdrf hR (fun i hi => Or.inl (hh i hi)) hd' hds') hh hd hdh
+  | @next _ _ _ _ _ t _ hseq hdrf hR hb _ ih =>
+    exact fun d hd hdh => phased_next_of K hne
+      (fun d' hd' hds' => seq_epoch K hnd hseq hdrf hR (fun i hi => Or.inr ⟨t, hb i hi⟩) hd' hds') hb ih hd hdh
 
 end Main
 

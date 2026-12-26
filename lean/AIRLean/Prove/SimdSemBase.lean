@@ -1,6 +1,7 @@
 import AIRLean.Prove.Simd
 import AIRLean.Prove.ExecSem
 import AIRLean.Prove.RunSemVal
+import AIRLean.Prove.ProofUtil
 
 /-!
 # Soundness of symbolic SIMD-group collectives (`Simd.lean`)
@@ -54,33 +55,44 @@ def mmaStepE (rk ak : FKind) (p0 i : Nat) (m : Array (Array UInt64)) (poison und
     | _ => throw (.unsupported "simdgroup_matrix operand element")
   pure (m.modify i (·.set! (p0 + e) x), poison, undef)
 
-/-! ## `SM` run lemmas & `Range.forIn` helpers -/
+/-! ## `SM` run lemmas & shared combinators -/
 
 section SMRun
 variable {α β : Type}
 
 theorem sm_bind_ok {m : SM α} {f : α → SM β} {s s'' : SS} {b : β}
     (h : (m >>= f).run s = .ok (b, s'')) :
-    ∃ a s', m.run s = .ok (a, s') ∧ (f a).run s' = .ok (b, s'') := by
-  simp only [StateT.run, bind, StateT.bind, Except.bind] at h
-  split at h
-  · cases h
-  · rename_i r hr
-    exact ⟨r.1, r.2, hr, h⟩
+    ∃ a s', m.run s = .ok (a, s') ∧ (f a).run s' = .ok (b, s'') :=
+  ProofUtil.stateExcept_bind_ok h
 
 theorem sm_pure_ok {a b : α} {s s' : SS} (h : (pure a : SM α).run s = .ok (b, s')) :
-    b = a ∧ s' = s := by
-  simp only [StateT.run, pure, StateT.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-  exact ⟨h.1.symm, h.2.symm⟩
+    b = a ∧ s' = s :=
+  ProofUtil.stateExcept_pure_ok h
 
 theorem sm_throw_ok {e : String} {b : α} {s s' : SS}
-    (h : (throw e : SM α).run s = .ok (b, s')) : False := by
-  simp only [StateT.run, throw, throwThe, MonadExceptOf.throw, StateT.lift, liftM, monadLift,
-    MonadLift.monadLift, bind, Except.bind, Except.error] at h
-  cases h
+    (h : (throw e : SM α).run s = .ok (b, s')) : False :=
+  ProofUtil.stateExcept_throw_ok h
 
 theorem sm_unsup_ok {e : String} {b : α} {s s' : SS}
     (h : (unsup e : SM α).run s = .ok (b, s')) : False := sm_throw_ok h
+
+theorem sm_unsup_bind_ok {e : String} {f : α → SM β} {b : β} {s s' : SS}
+    (h : (unsup e >>= f).run s = .ok (b, s')) : False :=
+  sm_unsup_ok (sm_bind_ok h).choose_spec.choose_spec.1
+
+theorem sm_ite_unsup_ok {P : Prop} [Decidable P] {e : String} {m rest : SM α} {b : α} {s s' : SS}
+    (h : (if P then m else (unsup e >>= fun (_ : PUnit) => rest)).run s = .ok (b, s')) :
+    P ∧ m.run s = .ok (b, s') := by
+  by_cases hp : P
+  · simp only [hp, ↓reduceIte] at h; exact ⟨hp, h⟩
+  · simp only [hp, ↓reduceIte] at h; exact (sm_unsup_bind_ok h).elim
+
+theorem sm_ite_unsup_left_ok {P : Prop} [Decidable P] {e : String} {m rest : SM α} {b : α} {s s' : SS}
+    (h : (if P then (unsup e >>= fun (_ : PUnit) => rest) else m).run s = .ok (b, s')) :
+    ¬ P ∧ m.run s = .ok (b, s') := by
+  by_cases hp : P
+  · simp only [hp, ↓reduceIte] at h; exact (sm_unsup_bind_ok h).elim
+  · simp only [hp, ↓reduceIte] at h; exact ⟨hp, h⟩
 
 theorem sm_liftD_ok {f : Dag → Dag × Arg} {a : Arg} {s s' : SS}
     (h : (liftD f).run s = .ok (a, s')) :
@@ -93,12 +105,9 @@ theorem sm_liftD_ok {f : Dag → Dag × Arg} {a : Arg} {s s' : SS}
 theorem sm_modify_push_ok {a : Arg} {why : String} {u : Unit} {s s' : SS}
     (h : (modify (fun s : SS => { s with obls := s.obls.push (a, why) }) : SM Unit).run s = .ok (u, s')) :
     SLe s s' ∧ ∀ e, Good e s' → holds e.V a := by
-  simp only [StateT.run, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet, pure,
-    Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-  obtain ⟨-, rfl⟩ := h
-  refine ⟨⟨Dag.Sub.refl _, fun x hx => ?_⟩, fun e hg => hg.2 (a, why) ?_⟩
-  · exact Array.mem_push.mpr (.inl hx)
-  · exact Array.mem_push.mpr (.inr rfl)
+  have h' := ProofUtil.stateExcept_modify_ok h; subst h'
+  exact ⟨⟨Dag.Sub.refl _, fun _ hx => Array.mem_push.mpr (.inl hx)⟩,
+    fun e hg => hg.2 (a, why) (Array.mem_push.mpr (.inr rfl))⟩
 
 theorem sm_oblige_ok {a : Arg} {why : String} {u : Unit} {s s' : SS}
     (h : (oblige a why).run s = .ok (u, s')) :
@@ -106,29 +115,61 @@ theorem sm_oblige_ok {a : Arg} {why : String} {u : Unit} {s s' : SS}
   unfold oblige at h
   cases a with
   | imm v =>
-    cases v with
-    | zero => exact sm_modify_push_ok h
-    | succ v' =>
-      cases v' with
-      | zero =>
-        obtain ⟨-, rfl⟩ := sm_pure_ok h
-        exact ⟨SLe.refl _, fun e _ => by simp [holds, Arg.val]⟩
-      | succ _ => exact sm_modify_push_ok h
+    rcases v with _ | (_ | _)
+    · exact sm_modify_push_ok h
+    · obtain ⟨-, rfl⟩ := sm_pure_ok h
+      exact ⟨SLe.refl _, fun _ _ => by simp [holds, Arg.val]⟩
+    · exact sm_modify_push_ok h
   | node _ => exact sm_modify_push_ok h
 
 theorem sm_or1_ok {a b r : Arg} {s s' : SS}
     (h : (liftD (·.or1 a b)).run s = .ok (r, s')) :
     SLe s s' ∧ ∀ e, Good e s' → (holds e.V r ↔ holds e.V a ∨ holds e.V b) := by
-  obtain ⟨hf, hob⟩ := sm_liftD_ok h
-  obtain ⟨hs, hv⟩ := or1_val hf
-  exact ⟨⟨hs, fun x hx => hob ▸ hx⟩, fun e hg => hv e.V e.m0 e.mf hg.1⟩
+  obtain ⟨hf, hob⟩ := sm_liftD_ok h; obtain ⟨hs, hv⟩ := or1_val hf
+  exact ⟨⟨hs, fun _ hx => hob ▸ hx⟩, fun e hg => hv e.V e.m0 e.mf hg.1⟩
 
 theorem sm_imp_ok {a b r : Arg} {s s' : SS}
     (h : (liftD (·.imp a b)).run s = .ok (r, s')) :
     SLe s s' ∧ ∀ e, Good e s' → (holds e.V r ↔ (holds e.V a → holds e.V b)) := by
-  obtain ⟨hf, hob⟩ := sm_liftD_ok h
-  obtain ⟨hs, hv⟩ := imp_val hf
-  exact ⟨⟨hs, fun x hx => hob ▸ hx⟩, fun e hg => hv e.V e.m0 e.mf hg.1⟩
+  obtain ⟨hf, hob⟩ := sm_liftD_ok h; obtain ⟨hs, hv⟩ := imp_val hf
+  exact ⟨⟨hs, fun _ hx => hob ▸ hx⟩, fun e hg => hv e.V e.m0 e.mf hg.1⟩
+
+theorem sm_not1_ok {a r : Arg} {s s' : SS}
+    (h : (not1 a).run s = .ok (r, s')) :
+    SLe s s' ∧ ∀ e, Good e s' → (holds e.V r ↔ ¬ holds e.V a) := by
+  obtain ⟨hf, hob⟩ := sm_liftD_ok h; obtain ⟨hs, hv⟩ := not1_val hf
+  exact ⟨⟨hs, fun _ hx => hob ▸ hx⟩, fun e hg => hv e.V e.m0 e.mf hg.1⟩
+
+theorem sm_and1_ok {a b r : Arg} {s s' : SS}
+    (h : (and1 a b).run s = .ok (r, s')) :
+    SLe s s' ∧ ∀ e, Good e s' → (holds e.V r ↔ holds e.V a ∧ holds e.V b) := by
+  obtain ⟨hf, hob⟩ := sm_liftD_ok h; obtain ⟨hs, hv⟩ := and1_val hf
+  exact ⟨⟨hs, fun _ hx => hob ▸ hx⟩, fun e hg => hv e.V e.m0 e.mf hg.1⟩
+
+theorem sm_eq_ok {w : Nat} {a b r : Arg} {s s' : SS}
+    (h : (eqN w a b).run s = .ok (r, s')) :
+    SLe s s' ∧ ∀ e, Good e s' → (holds e.V r ↔ a.val e.V w = b.val e.V w) := by
+  obtain ⟨hf, hob⟩ := sm_liftD_ok h; obtain ⟨hs, hv⟩ := eq_val hf
+  exact ⟨⟨hs, fun _ hx => hob ▸ hx⟩, fun e hg => hv e.V e.m0 e.mf hg.1⟩
+
+theorem sm_bin_ok {op : Symb.Op} (hn : op ≠ .var) {w : Nat} {a b r : Arg} {s s' : SS}
+    (h : (bin op w a b).run s = .ok (r, s')) :
+    SLe s s' ∧ ∀ e, Good e s' → r.val e.V w = ({ op, w, a, b } : Node).sem 0 (fun _ => 0) e.V := by
+  obtain ⟨hf, hob⟩ := sm_liftD_ok h; obtain ⟨hs, hv⟩ := bin_val hn hf
+  exact ⟨⟨hs, fun _ hx => hob ▸ hx⟩, fun e hg => hv e.V e.m0 e.mf hg.1⟩
+
+theorem sm_cmp_ok {op : Symb.Op} (hn : op ≠ .var) {aw : Nat} {a b r : Arg} {s s' : SS}
+    (h : (cmp op aw a b).run s = .ok (r, s')) :
+    SLe s s' ∧ ∀ e, Good e s' → r.val e.V 1 = ({ op, w := 1, aw, a, b } : Node).sem 0 (fun _ => 0) e.V := by
+  obtain ⟨hf, hob⟩ := sm_liftD_ok h; obtain ⟨hs, hv⟩ := cmp_val hn hf
+  exact ⟨⟨hs, fun _ hx => hob ▸ hx⟩, fun e hg => hv e.V e.m0 e.mf hg.1⟩
+
+theorem sm_ite_ok {w : Nat} {c a b r : Arg} {s s' : SS}
+    (h : (ite w c a b).run s = .ok (r, s')) :
+    SLe s s' ∧ ∀ e, Good e s' →
+      r.val e.V w = cond ((c.val e.V 1).getLsbD 0) (a.val e.V w) (b.val e.V w) := by
+  obtain ⟨hf, hob⟩ := sm_liftD_ok h; obtain ⟨hs, hv⟩ := ite_val hf
+  exact ⟨⟨hs, fun _ hx => hob ▸ hx⟩, fun e hg => hv e.V e.m0 e.mf hg.1⟩
 
 theorem sm_mapM_ok {γ : Type} {f : γ → SM β}
     {l : List γ} {s : SS} {r : List β} {s' : SS}
@@ -137,40 +178,15 @@ theorem sm_mapM_ok {γ : Type} {f : γ → SM β}
     (hmono : ∀ x b s s', P x b s → SLe s s' → P x b s')
     (hf : ∀ x ∈ l, ∀ s0 b s1, SLe s s0 → (f x).run s0 = .ok (b, s1) → SLe s0 s1 ∧ P x b s1) :
     SLe s s' ∧ r.length = l.length ∧
-    ∀ i (h1 : i < r.length) (h2 : i < l.length), P l[i] r[i] s' := by
-  induction l generalizing s r s' with
-  | nil =>
-    simp only [List.mapM_nil] at h
-    obtain ⟨rfl, rfl⟩ := sm_pure_ok h
-    exact ⟨SLe.refl _, rfl, fun _ h1 => absurd h1 (Nat.not_lt_zero _)⟩
-  | cons x l ih =>
-    simp only [List.mapM_cons] at h
-    obtain ⟨b1, s1, h1, h2⟩ := sm_bind_ok h
-    obtain ⟨bs, s2, h3, h4⟩ := sm_bind_ok h2
-    obtain ⟨rfl, rfl⟩ := sm_pure_ok h4
-    obtain ⟨le1, p1⟩ := hf x (.head _) s b1 s1 (SLe.refl _) h1
-    obtain ⟨le2, hl, p2⟩ := ih h3
-      (fun y hy s0 b s' hle => hf y (.tail _ hy) s0 b s' (le1.trans hle))
-    refine ⟨le1.trans le2, by simp [hl], fun i h1 h2 => ?_⟩
-    cases i with
-    | zero => exact hmono _ _ _ _ p1 le2
-    | succ i => exact p2 i (Nat.lt_of_succ_lt_succ h1) (Nat.lt_of_succ_lt_succ h2)
+    ∀ i (h1 : i < r.length) (h2 : i < l.length), P l[i] r[i] s' :=
+  ProofUtil.stateExcept_mapM_ok SLe.refl (fun h1 h2 => h1.trans h2) h P hmono hf
 
 theorem sm_foldlM_ok {γ : Type} {f : β → γ → SM β} (l0 : List γ) (P : List γ → β → SS → Prop)
     (hf : ∀ xs x rest b s b' s', xs ++ x :: rest = l0 → P xs b s → (f b x).run s = .ok (b', s') →
       SLe s s' ∧ P (xs ++ [x]) b' s') :
     ∀ (l xs : List γ) (b : β) (s : SS) (r : β) (s' : SS), xs ++ l = l0 → P xs b s →
-      (l.foldlM f b).run s = .ok (r, s') → SLe s s' ∧ P (xs ++ l) r s'
-  | [], xs, b, s, r, s', _, hp, h => by
-    simp only [List.foldlM_nil] at h
-    obtain ⟨rfl, rfl⟩ := sm_pure_ok h
-    exact ⟨SLe.refl _, by simpa using hp⟩
-  | x :: l, xs, b, s, r, s', hl, hp, h => by
-    simp only [List.foldlM_cons] at h
-    obtain ⟨b1, s1, h1, h2⟩ := sm_bind_ok h
-    obtain ⟨le1, p1⟩ := hf xs x l b s b1 s1 hl hp h1
-    obtain ⟨le2, p2⟩ := sm_foldlM_ok l0 P hf l (xs ++ [x]) b1 s1 r s' (by simpa using hl) p1 h2
-    exact ⟨le1.trans le2, by simpa using p2⟩
+      (l.foldlM f b).run s = .ok (r, s') → SLe s s' ∧ P (xs ++ l) r s' :=
+  ProofUtil.stateExcept_foldlM_ok SLe.refl (fun h1 h2 => h1.trans h2) l0 P hf
 
 end SMRun
 
@@ -180,9 +196,33 @@ theorem u64_eq_ofNat_toNat {w : Nat} (hw : w ≤ 64) (x : BitVec w) :
   rw [u64_toNat hw, UInt64.toNat_ofNat',
     Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le x.isLt (Nat.pow_le_pow_right (by omega) hw))]
 
+theorem sm_opq_u64_ok {o : Opq} {a b c r : Arg} {ss ss' : SS}
+    (hw : o.width ≤ 64) (ha : o.argWidth 0 ≤ 64) (hb : o.argWidth 1 ≤ 64) (hc : o.argWidth 2 ≤ 64)
+    (h : (opq o a b c).run ss = .ok (r, ss')) :
+    SLe ss ss' ∧ ∀ e, Good e ss' →
+      Int.u64 (r.val e.V o.width) =
+        o.eval (Int.u64 (a.val e.V (o.argWidth 0))) (Int.u64 (b.val e.V (o.argWidth 1)))
+          (Int.u64 (c.val e.V (o.argWidth 2))) := by
+  obtain ⟨hf, hob⟩ := sm_liftD_ok h; obtain ⟨hs, hv⟩ := FloatBV.opq_val hf
+  refine ⟨⟨hs, fun _ hx => hob ▸ hx⟩, fun e hg => ?_⟩
+  have heq := u64_opq_eq hw ha hb hc (hv e.V e.m0 e.mf hg.1)
+  simpa only [Opq.evalA, u64_eq_ofNat_toNat ha, u64_eq_ofNat_toNat hb, u64_eq_ofNat_toNat hc] using heq
+
+theorem list_foldl_take_step {α β : Type} [Inhabited α] [Inhabited β]
+    {done rest l : List α} {x : α} {xsC : Array β}
+    (hdone : done ++ x :: rest = l) (hsz : xsC.size = l.length) :
+    done.length < l.length ∧ x = l[done.length]! ∧
+    xsC.toList.take (done.length + 1) = xsC.toList.take done.length ++ [xsC[done.length]!] := by
+  have hlen : done.length < l.length := by have := congrArg List.length hdone; simp at this; omega
+  refine ⟨hlen, ?_, ?_⟩
+  · have hget := congrArg (fun u => u[done.length]?) hdone
+    simp only [List.getElem?_append_right (Nat.le_refl _), Nat.sub_self, List.getElem?_cons_zero,
+      List.getElem?_eq_getElem hlen] at hget
+    rw [getElem!_pos l done.length hlen]; exact Option.some.inj hget
+  · rw [List.take_add_one, getElem!_pos xsC done.length (by omega)]
+    simp [Array.getElem?_toList, Array.getElem?_eq_getElem (by omega : done.length < xsC.size)]
 
 theorem r_bind_ok {α β : Type} {a : α} {f : α → R β} :
     ((.ok a : R α) >>= f) = f a := rfl
-
 
 end AIRLean.Prove

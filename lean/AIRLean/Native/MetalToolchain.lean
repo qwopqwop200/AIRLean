@@ -125,11 +125,6 @@ def buildDisasmArgs (inputPath : String) (outPath? : Option String := none)
 def buildMetallibArgs (airPaths : List String) (outPath : String) : List String :=
   ["-sdk", "macosx", "metallib"] ++ airPaths ++ ["-o", outPath]
 
-/-- Build the `xcrun` argument vector for linking multiple `.air` modules with optional flags. -/
-def buildLinkArgs (inputs : List String) (outPath : String)
-    (extraFlags : List String := []) : List String :=
-  ["-sdk", "macosx", "metallib"] ++ extraFlags ++ inputs ++ ["-o", outPath]
-
 /-! ### Pure missing-toolchain classifier and AIR kernel-name extractor -/
 
 /-- Canonical stderr substrings emitted by `xcrun` / `xcode-select` when Apple's
@@ -316,34 +311,6 @@ private def runXcrun (args : List String) : IO (Except String (String × String)
   catch e =>
     pure (.error s!"failed to run xcrun: {e}")
 
-/-- Probe whether `xcrun` and Apple's `metal` compiler are installed and runnable. -/
-def probeToolchain : IO ToolchainStatus := do
-  let xcrunPath? : Option String ←
-    try
-      let w ← IO.Process.output { cmd := "which", args := #["xcrun"] }
-      if w.exitCode == 0 then
-        pure (firstNonEmptyLine w.stdout)
-      else
-        pure none
-    catch _ =>
-      pure none
-  match ← runXcrun ["-sdk", "macosx", "metal", "--version"] with
-  | .ok (stdout, stderr) =>
-    let ver := firstNonEmptyLine stdout <|> firstNonEmptyLine stderr
-    pure {
-      available := true
-      xcrunPath := xcrunPath? <|> some "/usr/bin/xcrun"
-      metalVersion := ver
-      error? := none
-    }
-  | .error e =>
-    pure {
-      available := false
-      xcrunPath := xcrunPath?
-      metalVersion := none
-      error? := some e
-    }
-
 /-- Compile a `.metal` file to textual AIR `.ll` inside `outDir`.
 First invokes `xcrun -sdk macosx metal -S -emit-llvm -c`; if direct `-emit-llvm` fails
 for non-missing-toolchain reasons, falls back to `.air` + `metal-opt -S`. -/
@@ -373,65 +340,5 @@ def compileMetalToLL (srcPath : String) (outDir : String) (opts : CompileOpts :=
         match ← runXcrun disArgs with
         | .ok _ => pure (.ok llPath)
         | .error disErr => pure (.error s!"{firstErr}; fallback metal-opt failed: {disErr}")
-
-/-- Compile a `.metal` file into a `.metallib` at `outPath`. -/
-def compileMetalToMetallib (srcPath : String) (outPath : String) (opts : CompileOpts := {}) :
-    IO (Except String String) := do
-  let outFp := System.FilePath.mk outPath
-  match outFp.parent with
-  | some parentDir =>
-    try IO.FS.createDirAll parentDir catch e =>
-      return .error s!"cannot create parent directory '{parentDir}': {e}"
-  | none => pure ()
-  let tmpDir ← IO.FS.createTempDir
-  try
-    let airPath := (tmpDir / "module.air").toString
-    let compileArgs := buildMetalArgs srcPath airPath opts false
-    match ← runXcrun compileArgs with
-    | .error e => pure (.error e)
-    | .ok _ =>
-      let libArgs := buildMetallibArgs [airPath] outPath
-      match ← runXcrun libArgs with
-      | .error e => pure (.error e)
-      | .ok _ => pure (.ok outPath)
-  finally
-    try IO.FS.removeDirAll tmpDir catch _ => pure ()
-
-/-- Disassemble an Apple `.metallib` into textual AIR `.ll` inside `outDir`. -/
-def disassembleMetallibToLL (metallibPath : String) (outDir : String) :
-    IO (Except String String) := do
-  let dstDir := System.FilePath.mk outDir
-  try
-    IO.FS.createDirAll dstDir
-  catch e =>
-    return .error s!"cannot create output directory '{outDir}': {e}"
-  let stem := fileStemOrDefault metallibPath "library"
-  let llPath := dstDir / s!"{stem}.ll"
-  let disArgs := buildDisasmArgs metallibPath none true
-  match ← runXcrun disArgs with
-  | .error e => pure (.error e)
-  | .ok (stdout, _) =>
-    try
-      IO.FS.writeFile llPath stdout
-      pure (.ok llPath.toString)
-    catch e =>
-      pure (.error s!"failed to write disassembled AIR '{llPath}': {e}")
-
-/-- Write inline MSL `source` to a content-hashed `.metal` file inside `outDir`
-and compile it to textual AIR `.ll`. -/
-def compileSourceTextToLL (source : String) (outDir : String) (opts : CompileOpts := {}) :
-    IO (Except String String) := do
-  let dstDir := System.FilePath.mk outDir
-  try
-    IO.FS.createDirAll dstDir
-  catch e =>
-    return .error s!"cannot create output directory '{outDir}': {e}"
-  let tag := shortSourceHash source
-  let srcPath := dstDir / s!"src_{tag}.metal"
-  try
-    IO.FS.writeFile srcPath source
-  catch e =>
-    return .error s!"failed to write temporary MSL source '{srcPath}': {e}"
-  compileMetalToLL srcPath.toString outDir opts
 
 end AIRLean.Native.MetalToolchain

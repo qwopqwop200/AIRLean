@@ -56,10 +56,6 @@ where
       | some neg => (idx, neg) :: go (idx + 1) rem
       | none => go (idx + 1) rem
 
-/-- Extract just the negated traces from `genNegatedPrefixes`. -/
-def genNegatedTraces (trace : BranchTrace) (bound : Nat := 0) : List BranchTrace :=
-  (genNegatedPrefixes trace bound).map Prod.snd
-
 /-! ## Headline Proved Theorems -/
 
 /-- **Theorem `negateTraceAt_spec`**: for EVERY `trace : BranchTrace` and EVERY index
