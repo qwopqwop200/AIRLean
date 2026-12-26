@@ -3,28 +3,13 @@ import AIRLean.Access.AccessGroup
 
 namespace AIRLean.Cmd.AccessCheck
 
-/-!
-`lake exe airlean-test accesscheck TABLE`: checks interpreter access tables against the definitions of
-`AIRLean.AccessSets` (`safeB`, `crossB`, proved equal to `Safe` and `CrossOK`), grouped per byte
-by `AIRLean.AccessGroup` (`mem_badU`, `mem_badD`: a byte is printed exactly when its accesses in
-table order fail the condition).
-
-Input, one line per recorded access in recording order: `tg epoch space store offset size kind
-value_hex thread`; `kind` is `r`, `w`, `a` (an atomic that wrote) or `l` (one that did not),
-`value_hex` the bytes a plain write stored (`-` otherwise). Addresses are bytes
-`(space, store, offset + i)`; `space` 1 is device memory. The table is read line by line.
-Output, one line each: `addresses n`; `u tg epoch store byte` for a byte of a barrier interval
-that is not `Safe`; `d store byte` for a device byte that is not `CrossOK` across threadgroups.
-Exit code 2 on a malformed table.
--/
+/-! `lake exe airlean-test accesscheck TABLE`: checks interpreter access tables against
+`AIRLean.AccessSets` (`safeB`, `crossB`) grouped per byte by `AIRLean.AccessGroup`. Exit 2 on error. -/
 
 open AIRLean.AccessSets
 
 def kindOf : String → Except String Kind
-  | "r" => pure .r
-  | "w" => pure .w
-  | "a" => pure .a
-  | "l" => pure .l
+  | "r" => pure .r | "w" => pure .w | "a" => pure .a | "l" => pure .l
   | k => throw s!"unknown access kind {k}"
 
 def hexDigit? (c : Char) : Option Nat :=
@@ -44,9 +29,7 @@ def parseHexBytes (s : String) : Except String (Array Nat) :=
   go s.toList #[]
 
 def nat (s : String) : Except String Nat :=
-  match s.toNat? with
-  | some n => pure n
-  | none => throw s!"not a number: {s}"
+  match s.toNat? with | some n => pure n | none => throw s!"not a number: {s}"
 
 abbrev Tables := Std.HashMap IKey (Array Acc) × Std.HashMap DKey (Array Acc)
 
@@ -55,13 +38,8 @@ def parseLine (line : String) : Except String Line := do
     | throw s!"malformed line: {line.trimAsciiEnd}"
   let kind ← kindOf k
   let size ← nat n
-  let valFn ← match kind, hex with
-    | .w, _ =>
-      let bytes ← parseHexBytes hex
-      unless bytes.size == size do
-        throw s!"hex byte length {bytes.size} does not match access size {size}"
-      pure fun i => bytes.getD i 0
-    | _, "-" => pure fun _ => 0
+  let valFn : Nat → Nat ← match kind, hex with
+    | .r, "-" | .a, "-" | .l, "-" => pure fun _ => 0
     | _, _ =>
       let bytes ← parseHexBytes hex
       unless bytes.size == size do
@@ -70,14 +48,12 @@ def parseLine (line : String) : Except String Line := do
   return { tg := ← nat tg, ep := ← nat ep, space := ← nat space, store := ← nat uid,
            off := ← nat off, size, kind, val := valFn, th := ← nat th }
 
-/-- Add one table line. The maps are separate arguments so that each is held once and updated
-in place (a projection of a borrowed pair would copy them at every update). -/
+/-- Add one table line (maps kept separate so updates remain unshared in place). -/
 def addRow (iv : Std.HashMap IKey (Array Acc)) (dev : Std.HashMap DKey (Array Acc))
     (line : String) : Except String Tables := do
   let r ← parseLine line
   return (addAll iv r.ivAccs, addAll dev r.devAccs)
 
-/-- Read the table line by line (a recursive loop: the maps stay unshared). -/
 partial def readTable (h : IO.FS.Handle) (iv : Std.HashMap IKey (Array Acc))
     (dev : Std.HashMap DKey (Array Acc)) : IO Tables := do
   let line ← h.getLine

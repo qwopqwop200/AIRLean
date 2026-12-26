@@ -122,16 +122,26 @@ def Huff.slow (h : Huff) (buf : UInt64) : UInt32 := Id.run do
   let e := h.table[(buf &&& TMASK).toNat]!
   if e &&& 15 != 0 then e else h.slow buf
 
+@[inline] private def takeSym (h : Huff) (buf cnt : UInt64) : Except String (Nat × UInt64 × UInt64) :=
+  let e := h.peek buf
+  let n := (e &&& 15).toUInt64
+  if n == 0 then .error "bad Huffman code"
+  else if n > cnt then .error endsEarly
+  else .ok ((e >>> 4).toNat, buf >>> n, cnt - n)
+
+@[inline] private def takeExtra (ext : ByteArray) (base : Array Nat) (i : Nat) (buf cnt : UInt64) :
+    Except String (Nat × UInt64 × UInt64) :=
+  let eb := (ext.get! i).toUInt64
+  if eb > cnt then .error endsEarly
+  else .ok (base[i]! + (buf &&& ((1 <<< eb) - 1)).toNat, buf >>> eb, cnt - eb)
+
 /-- The next symbol of code `h`. -/
 def decode (h : Huff) : M Nat := do
   let s ← get
   let (pos, buf, cnt) := fill s.src s.pos s.bitbuf s.bitcnt 15
-  let e := h.peek buf
-  let n := (e &&& 15).toUInt64
-  if n == 0 then throw "bad Huffman code"
-  if n > cnt then throw endsEarly
-  set { s with bitbuf := buf >>> n, bitcnt := cnt - n, pos }
-  return (e >>> 4).toNat
+  let (sym, bitbuf, bitcnt) ← StateT.lift (takeSym h buf cnt)
+  set { s with bitbuf, bitcnt, pos }
+  return sym
 
 def lbase : Array Nat := #[3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59,
   67, 83, 99, 115, 131, 163, 195, 227, 258]
@@ -142,23 +152,16 @@ def dbase : Array Nat := #[1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129,
 def dext : ByteArray := ⟨#[0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10,
   11, 11, 12, 12, 13, 13]⟩
 
-/-- `out` followed by `n` bytes copied from position `i` on, byte by byte (the ranges may
-overlap). -/
-def copyBytes (out : ByteArray) (i n : Nat) : ByteArray :=
-  match n with
+/-- `out` followed by `n` bytes copied from position `i` on, byte by byte (ranges may overlap). -/
+def copyBytes (out : ByteArray) (i : Nat) : Nat → ByteArray
   | 0 => out
   | n + 1 => copyBytes (out.push (out.get! i)) (i + 1) n
 
-/-- `out` followed by the `n` bytes that start `dst` bytes before its end (the ranges overlap
-when `dst < n`: the copy repeats with period `dst`). Long copies go by slices, each doubling
-what is copied: a slice cannot be copied within one array in place, so it is extracted first. -/
+/-- `out` followed by `n` bytes starting `dst` bytes before its end (overlapping repeats with period `dst`). -/
 def copyMatch (out : ByteArray) (dst n : Nat) : ByteArray :=
   if n < 32 then copyBytes out (out.size - dst) n else Id.run do
-    let start := out.size
-    let mut out := out
-    let mut done := 0
+    let start := out.size; let mut out := out; let mut done := 0
     while done < n do
-      -- `P[j] = P[j - k * dst]`: the next bytes repeat those `m` (a multiple of `dst`) back
       let m := if done < dst then dst else done - done % dst
       let k := min m (n - done)
       let from_ := start + done - m
@@ -174,42 +177,22 @@ private def codesLoopAux (fuel : Nat) (src : ByteArray) (lit dist : Huff) (limit
   | fuel + 1 =>
     if cnt < 48 && pos < src.size then
       codesLoopAux fuel src lit dist limit window out (pos + 1) (buf ||| (src.get! pos).toUInt64 <<< cnt) (cnt + 8)
-    else
-      let e := lit.peek buf
-      let n := (e &&& 15).toUInt64
-      if n == 0 then .error "bad Huffman code" else
-      if n > cnt then .error endsEarly else
-      let buf := buf >>> n
-      let cnt := cnt - n
-      let sym := (e >>> 4).toNat
+    else do
+      let (sym, buf, cnt) ← takeSym lit buf cnt
       if sym < 256 then
-        if out.size ≥ limit then .error "longer than its length" else
-        codesLoopAux fuel src lit dist limit window (out.push sym.toUInt8) pos buf cnt
+        if out.size ≥ limit then .error "longer than its length"
+        else codesLoopAux fuel src lit dist limit window (out.push sym.toUInt8) pos buf cnt
       else if sym == 256 then .ok (out, pos, buf, cnt)
       else
         let i := sym - 257
         if i ≥ 29 then .error "bad length symbol" else
-        let eb := (lext.get! i).toUInt64
-        if eb > cnt then .error endsEarly else
-        let len := lbase[i]! + (buf &&& ((1 <<< eb) - 1)).toNat
-        let buf := buf >>> eb
-        let cnt := cnt - eb
-        let e := dist.peek buf
-        let n := (e &&& 15).toUInt64
-        if n == 0 then .error "bad Huffman code" else
-        if n > cnt then .error endsEarly else
-        let buf := buf >>> n
-        let cnt := cnt - n
-        let d := (e >>> 4).toNat
+        let (len, buf, cnt) ← takeExtra lext lbase i buf cnt
+        let (d, buf, cnt) ← takeSym dist buf cnt
         if d ≥ 30 then .error "bad distance symbol" else
-        let eb := (dext.get! d).toUInt64
-        if eb > cnt then .error endsEarly else
-        let dst := dbase[d]! + (buf &&& ((1 <<< eb) - 1)).toNat
-        let buf := buf >>> eb
-        let cnt := cnt - eb
-        if dst > out.size || dst > window then .error "distance too far back" else
-        if out.size + len > limit then .error "longer than its length" else
-        codesLoopAux fuel src lit dist limit window (copyMatch out dst len) pos buf cnt
+        let (dst, buf, cnt) ← takeExtra dext dbase d buf cnt
+        if dst > out.size || dst > window then .error "distance too far back"
+        else if out.size + len > limit then .error "longer than its length"
+        else codesLoopAux fuel src lit dist limit window (copyMatch out dst len) pos buf cnt
 
 /-- The symbols of one compressed block after `out`, up to its end code; refused past `limit`
 bytes or for a distance past the `window` the header declares. Returns the output and the bit

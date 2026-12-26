@@ -58,17 +58,16 @@ def asStr (where_ k : String) (v : Json) : Except String String :=
   | some s => pure s
   | none => throw s!"{where_}: {k} is not a string"
 
-def natD (w : String) (j : Json) (k : String) (d : Nat) : Except String Nat :=
-  match get? j k with | none => pure d | some v => asNat w k v
+private def withDef {α} (p : String → String → Json → Except String α) (w : String) (j : Json) (k : String) (d : α) : Except String α :=
+  match get? j k with | none => pure d | some v => p w k v
 
-def strD (w : String) (j : Json) (k : String) (d : String) : Except String String :=
-  match get? j k with | none => pure d | some v => asStr w k v
+private def withOpt {α} (p : String → String → Json → Except String α) (w : String) (j : Json) (k : String) : Except String (Option α) :=
+  match get? j k with | none | some .null => pure none | some v => some <$> p w k v
 
-def optNat (w : String) (j : Json) (k : String) : Except String (Option Nat) :=
-  match get? j k with | none | some .null => pure none | some v => some <$> asNat w k v
-
-def optStr (w : String) (j : Json) (k : String) : Except String (Option String) :=
-  match get? j k with | none | some .null => pure none | some v => some <$> asStr w k v
+def natD := @withDef Nat asNat
+def strD := @withDef String asStr
+def optNat := @withOpt Nat asNat
+def optStr := @withOpt String asStr
 
 def arrD (w : String) (j : Json) (k : String) : Except String (Array Json) :=
   match get? j k with
@@ -114,24 +113,22 @@ def majorOf : Json → Option Nat
 
 /-- Refuse a recording this reader cannot read correctly (`docs/architecture.md`). -/
 def checkFormat (m : Json) (where_ : String) : IO Unit := do
-  let cannot := s!"AIRLean cannot use this recording: {where_}"
+  let fail {α} (msg : String) : IO α := throw (IO.userError s!"AIRLean cannot use this recording: {where_}: {msg}")
   match get? m "format" with
   | none | some .null => pure ()
-  | some (.str s) => if s != FORMAT then throw (IO.userError s!"{cannot}: format {s}, not {FORMAT}")
-  | some _ => throw (IO.userError s!"{cannot}: unreadable format")
+  | some (.str s) => if s != FORMAT then fail s!"format {s}, not {FORMAT}"
+  | some _ => fail "unreadable format"
   match get? m "format_version" with
   | none | some .null => pure ()
   | some v => match majorOf v with
-    | none => throw (IO.userError s!"{cannot}: unreadable format_version")
-    | some k => if k > MAJOR then
-        throw (IO.userError s!"{cannot}: format version {v.compress} is newer than this AIRLean reads ({MAJOR}.x); update AIRLean")
+    | none => fail "unreadable format_version"
+    | some k => if k > MAJOR then fail s!"format version {v.compress} is newer than this AIRLean reads ({MAJOR}.x); update AIRLean"
   match get? m "requires" with
   | none | some .null => pure ()
   | some (.arr rs) =>
     let unknown := rs.filter fun r => !(match r with | .str s => FEATURES.contains s | _ => false)
-    unless unknown.isEmpty do
-      throw (IO.userError s!"{cannot}: it requires {(unknown.map (·.compress)).toList}, which this AIRLean does not implement; update AIRLean")
-  | some r => throw (IO.userError s!"{cannot}: `requires` is not a list: {r.compress}")
+    unless unknown.isEmpty do fail s!"it requires {(unknown.map (·.compress)).toList}, which this AIRLean does not implement; update AIRLean"
+  | some r => fail s!"`requires` is not a list: {r.compress}"
 
 /-! ## The meta file -/
 
@@ -199,115 +196,71 @@ def imageOf (w : String) (m : Json) : Except String Image :=
   return (← natD w m "pid" 0, ← natD w m "epoch" 0)
 
 /-- Whether `path` resolves inside `libs` (and `libs` itself is not a symbolic link). -/
-def untrustedAllowedPath (libs path : System.FilePath) : IO (Except String System.FilePath) := do
-  let lmd ← try libs.symlinkMetadata catch _ =>
-    return .error s!"{path} lies outside the recording's libs/ folder (refused with --untrusted)"
-  if lmd.type == .symlink then
-    return .error s!"{path}: the recording's libs/ folder is a symbolic link (refused with --untrusted)"
-  let rlibs ← try IO.FS.realPath libs catch _ =>
-    return .error s!"{path} lies outside the recording's libs/ folder (refused with --untrusted)"
-  let rpath ← try IO.FS.realPath path catch _ =>
-    return .error s!"{path} lies outside the recording's libs/ folder (refused with --untrusted)"
-  let ls := rlibs.toString
-  let ps := rpath.toString
-  if ps == ls || ps.startsWith (ls ++ "/") then
-    return .ok rpath
-  return .error s!"{path} lies outside the recording's libs/ folder (refused with --untrusted)"
+def untrustedAllowedPath (libs path : System.FilePath) : IO (Except String System.FilePath) :=
+  confineLibsPath libs path
 
 /-- Under `AIRLEAN_UNTRUSTED`, whether shared blob store `bp` resolves to a regular file inside
 `rec`'s (non-symlink) parent directory. -/
 def untrustedAllowedBlobs (rec bp : String) : IO (Option System.FilePath) := do
   let parent := (System.FilePath.mk rec).parent.getD (System.FilePath.mk ".")
-  let pmd ← try parent.symlinkMetadata catch _ => return none
-  if pmd.type == .symlink then return none
-  let rparent ← try IO.FS.realPath parent catch _ => return none
-  let rpath ← try IO.FS.realPath bp catch _ => return none
-  let ls := rparent.toString
-  let ps := rpath.toString
-  let inside := if ls == "/" then ps.startsWith "/" else ps.startsWith (ls ++ "/")
-  if !inside then return none
-  let fmd ← try rpath.metadata catch _ => return none
-  if fmd.type != .file then return none
-  return some rpath
+  match ← confinePath parent bp (allowEqual := false) with
+  | .error _ => return none
+  | .ok rpath =>
+    let fmd ← try rpath.metadata catch _ => return none
+    return if fmd.type == .file then some rpath else none
 
 /-- Read `blobs_path` from `<rec>.meta.jsonl`'s `start` line when present. -/
 def readBlobsPath (rec : String) (notes : IO.Ref (Array String)) : IO (Option String) := do
   let p := rec ++ ".meta.jsonl"
   if !(← System.FilePath.pathExists p) then return none
   forLines p notes none fun acc _ _ _ m => do
-    match jStr? m "phase" with
-    | some "start" => return (jStrNE? m "blobs_path").orElse fun () => acc
-    | _ => return acc
+    return if jStr? m "phase" == some "start" then (jStrNE? m "blobs_path").orElse fun () => acc else acc
 
-/-- Open `<rec>.blobs` or (when absent) shared `blobsPath`, enforcing `AIRLEAN_UNTRUSTED`
-confinement against `rec`'s parent directory. -/
+/-- Open `<rec>.blobs` or (when absent) shared `blobsPath`, enforcing `AIRLEAN_UNTRUSTED` confinement. -/
 def openSharedStore (rec : String) (blobsPath : Option String) (notes : IO.Ref (Array String)) :
     IO (Option Store) := do
   let untrusted := ((← IO.getEnv "AIRLEAN_UNTRUSTED").map (!·.isEmpty)).getD false
+  let tryOpen (p : String) : IO (Option Store) := do
+    if untrusted then
+      match ← untrustedAllowedBlobs rec p with
+      | some rp => some <$> Store.open rp.toString notes
+      | none => pure none
+    else if ← System.FilePath.pathExists p then some <$> Store.open p notes
+    else pure none
   let bp := rec ++ ".blobs"
-  if untrusted then
-    let bpExists ← try
-      let _ ← (System.FilePath.mk bp).symlinkMetadata
-      pure true
-    catch _ =>
-      pure false
-    if bpExists then
-      match ← untrustedAllowedBlobs rec bp with
-      | some rp => return some (← Store.open rp.toString notes)
-      | none => return none
-  else if ← System.FilePath.pathExists bp then
-    return some (← Store.open bp notes)
-  let some sp := blobsPath | return none
-  if untrusted then
-    match ← untrustedAllowedBlobs rec sp with
-    | some rp => return some (← Store.open rp.toString notes)
-    | none => return none
-  else if ← System.FilePath.pathExists sp then
-    return some (← Store.open sp notes)
-  else
-    return none
+  let bpExists ← if untrusted then (try let _ ← (System.FilePath.mk bp).symlinkMetadata; pure true catch _ => pure false)
+    else System.FilePath.pathExists bp
+  if bpExists then return ← tryOpen bp
+  match blobsPath with
+  | some sp => tryOpen sp
+  | none => pure none
 
 /-- Resolve a recording-relative library path (e.g. `libs/...`) against `rec`'s folder. -/
 def resolveLibraryPath (rawPath : String) (rec : String) : System.FilePath :=
   let p : System.FilePath := rawPath
   if rawPath.isEmpty || p.isAbsolute then p
-  else
-    let dir := (System.FilePath.mk rec).parent.getD (System.FilePath.mk ".")
-    dir / p
+  else (System.FilePath.mk rec).parent.getD (System.FilePath.mk ".") / p
 
-/-- Refuse a library file whose contents are not the recorded ones;
-a file that is gone is only noted. Under `AIRLEAN_UNTRUSTED`, paths outside `libs/` are never
-opened or hashed; non-regular files (e.g. `/dev/zero`) are always refused. -/
+/-- Refuse a library file whose contents are not the recorded ones; missing files are noted. -/
 def checkLibrary (m : Json) (where_ : String) (notes : IO.Ref (Array String))
     (rec : Option String := none) : IO Unit := do
   let (path, size, want) ← lift (do
-    return (← asStr where_ "path" ((get? m "path").getD .null), ← asNat where_ "size" ((get? m "size").getD .null),
-      ← asStr where_ "sha256" ((get? m "sha256").getD .null)) : Except String _)
-  let resolved : System.FilePath := match rec with
-    | some r => resolveLibraryPath path r
-    | none => System.FilePath.mk path
-  let untrusted ← IO.getEnv "AIRLEAN_UNTRUSTED"
-  let mut checkPath : System.FilePath := resolved
-  if let some libs := untrusted then
-    if !libs.isEmpty then
-      match ← untrustedAllowedPath libs resolved with
-      | .error msg =>
-        notes.modify (·.push s!"{msg} ({where_})")
-        return
-      | .ok rp => checkPath := rp
+    return (← asStr where_ "path" (jGet m "path"), ← asNat where_ "size" (jGet m "size"),
+      ← asStr where_ "sha256" (jGet m "sha256")) : Except String _)
+  let resolved := rec.elim (System.FilePath.mk path) (resolveLibraryPath path)
+  let libs? := (← IO.getEnv "AIRLEAN_UNTRUSTED").filter (!·.isEmpty)
+  let mut checkPath := resolved
+  if let some libs := libs? then
+    match ← untrustedAllowedPath libs resolved with
+    | .error msg => notes.modify (·.push s!"{msg} ({where_})"); return
+    | .ok rp => checkPath := rp
   if !(← checkPath.pathExists) then
-    notes.modify (·.push s!"{path}, a library of the recorded program, is gone ({where_})")
-    return
+    notes.modify (·.push s!"{path}, a library of the recorded program, is gone ({where_})"); return
   let md ← checkPath.metadata
-  if md.type != .file then
-    throw (IO.userError s!"{path} is not a regular file ({where_})")
-  if let some libs := untrusted then
-    if !libs.isEmpty && md.byteSize.toNat > (256 * 1024 * 1024) then
-      notes.modify (·.push s!"{path} has {md.byteSize.toNat} bytes, above the --untrusted cap ({where_})")
-      return
-  let same := md.byteSize.toNat == size &&
-    Sha256.hex (← fileSha256 checkPath.toString) == want
-  unless same do
+  if md.type != .file then throw (IO.userError s!"{path} is not a regular file ({where_})")
+  if libs?.isSome && md.byteSize.toNat > (256 * 1024 * 1024) then
+    notes.modify (·.push s!"{path} has {md.byteSize.toNat} bytes, above the --untrusted cap ({where_})"); return
+  unless md.byteSize.toNat == size && Sha256.hex (← fileSha256 checkPath.toString) == want do
     throw (IO.userError s!"{path} changed since it was recorded ({where_}): its kernels would be analysed in a version that did not run; record the program again")
 
 /-- A custom-kernel call mark (`airlean/pyhook/_airlean_mlx_kernels.py`). -/
@@ -360,96 +313,69 @@ def readMeta (rec : String) (notes : IO.Ref (Array String)) : IO Meta := do
   let p := rec ++ ".meta.jsonl"
   if !(← System.FilePath.pathExists p) then return {}
   let (md, _) ← forLines p notes (({ hasMeta := true } : Meta), ({} : HashSet (String × String))) fun (md, libs) no _ _ m => do
-    let w := s!"{p}:{no}"
-    let image ← lift (imageOf w m)
+    let w := s!"{p}:{no}"; let image ← lift (imageOf w m)
+    let upd (md' : Meta) := pure (md', libs)
     match jStr? m "phase" with
     | some "start" =>
       checkFormat m w
       let req := match get? m "requires" with | some (.arr rs) => rs | _ => #[]
-      let checked := req.any (· == .str "snapshot-validity")
-      let cr := jBool m "commit_recheck"
-      let bp := (jStrNE? m "blobs_path").orElse fun () => md.blobsPath
-      let startDisp := jNat? m "dispatches"
       let prevStarts := md.starts.getD image 0
-      let startSeq := if prevStarts == 0 then md.startSeq.insert image startDisp
-                      else md.startSeq.insert image none
-      let lateLoad := if jBool m "late_load" && !md.lateLoad.contains image.1 then
-          md.lateLoad.push image.1 else md.lateLoad
-      let execs := if versionGe12 (get? m "format_version") then md.execs.insert image else md.execs.erase image
-      return ({ md with starts := md.starts.insert image (prevStarts + 1),
-                          startSeq, lateLoad, execs,
-                          checked := if checked then md.checked.insert image else md.checked,
-                          commitRecheck := if cr then md.commitRecheck.insert image else md.commitRecheck,
-                          blobsPath := bp }, libs)
+      upd { md with
+        starts := md.starts.insert image (prevStarts + 1),
+        startSeq := md.startSeq.insert image (if prevStarts == 0 then jNat? m "dispatches" else none),
+        lateLoad := if jBool m "late_load" && !md.lateLoad.contains image.1 then md.lateLoad.push image.1 else md.lateLoad,
+        execs := if versionGe12 (get? m "format_version") then md.execs.insert image else md.execs.erase image,
+        checked := if req.any (· == .str "snapshot-validity") then md.checked.insert image else md.checked,
+        commitRecheck := if jBool m "commit_recheck" then md.commitRecheck.insert image else md.commitRecheck,
+        blobsPath := (jStrNE? m "blobs_path").orElse fun () => md.blobsPath }
     | some "exit" =>
-      let exitDisp := jNat? m "dispatches"
       let unrec := (jStrList m "unsupported").foldl (init := md.unrecorded) fun acc s =>
         if isUnrecordedFeature s && !acc.contains s then acc.push s else acc
-      return ({ md with exits := md.exits.insert image exitDisp,
-                          exited := md.exited.insert image,
-                          unrecorded := unrec }, libs)
+      upd { md with exits := md.exits.insert image (jNat? m "dispatches"), exited := md.exited.insert image, unrecorded := unrec }
     | some "exec" =>
-      return ({ md with exits := md.exits.insert image (jNat? m "dispatches"),
-                          exited := md.exited.insert image,
-                          execd := md.execd.insert image }, libs)
+      upd { md with exits := md.exits.insert image (jNat? m "dispatches"), exited := md.exited.insert image, execd := md.execd.insert image }
     | some "exec-failed" =>
-      return ({ md with exited := md.exited.erase image,
-                          exits := md.exits.erase image }, libs)
+      upd { md with exited := md.exited.erase image, exits := md.exits.erase image }
     | some "crashed" =>
-      let sig := (jStrNE? m "signal").getD "signal"
-      return ({ md with crashed := md.crashed.insert image sig,
-                          exits := md.exits.insert image (jNat? m "dispatches") }, libs)
+      upd { md with crashed := md.crashed.insert image ((jStrNE? m "signal").getD "signal"), exits := md.exits.insert image (jNat? m "dispatches") }
     | some "note" =>
       match jStr? m "what" with
       | some "write-failed" =>
-        let f := jStr m "file" "unknown"
         let idx := (jNat? m "seq").orElse fun () => jNat? m "n"
-        return ({ md with writeFailed := md.writeFailed.push (f, image, idx) }, libs)
+        upd { md with writeFailed := md.writeFailed.push (jStr m "file" "unknown", image, idx) }
       | some "late-load" =>
-        let lateLoad := if md.lateLoad.contains image.1 then md.lateLoad else md.lateLoad.push image.1
-        return ({ md with lateLoad }, libs)
-      | _ => return (md, libs)
+        upd { md with lateLoad := if md.lateLoad.contains image.1 then md.lateLoad else md.lateLoad.push image.1 }
+      | _ => upd md
     | some "cb-checked" =>
       match jNat? m "cb" with
-      | some cb =>
-        if cb > 0 then
-          return ({ md with cbChecked := md.cbChecked.insert (image.1, image.2, cb) }, libs)
-        else return (md, libs)
-      | none => return (md, libs)
+      | some cb => upd (if cb > 0 then { md with cbChecked := md.cbChecked.insert (image.1, image.2, cb) } else md)
+      | none => upd md
     | some "invalid" =>
       match jNat? m "seq", jStr? m "buffer" with
-      | some s, some b =>
-        return ({ md with invalid := md.invalid.insert (image.1, image.2, s, b) }, libs)
-      | _, _ => return (md, libs)
+      | some s, some b => upd { md with invalid := md.invalid.insert (image.1, image.2, s, b) }
+      | _, _ => upd md
     | some "table-changed" =>
       match jNat? m "seq", jNat? m "table" with
-      | some s, some t =>
-        return ({ md with tableChanged := md.tableChanged.insert (image.1, image.2, s, t) }, libs)
-      | _, _ => return (md, libs)
+      | some s, some t => upd { md with tableChanged := md.tableChanged.insert (image.1, image.2, s, t) }
+      | _, _ => upd md
     | some "extent" =>
-      -- A bad extent line is recording corruption
       let e ← lift (do
         let n k := match get? m k with | some v => asNat w k v | none => throw s!"{w}: bad extent line"
         let some b := jStr? m "buffer" | throw s!"{w}: bad extent line"
         return (b, ← n "seq_lo", ← n "seq_hi", ← n "nbytes") : Except String _)
-      let k := (image.1, image.2, e.1)
-      return ({ md with extents := md.extents.alter k fun l => some ((l.getD #[]).push e.2) }, libs)
+      upd { md with extents := md.extents.alter (image.1, image.2, e.1) fun l => some ((l.getD #[]).push e.2) }
     | some "library" =>
       let k := ((get? m "path").getD .null |>.compress, (get? m "sha256").getD .null |>.compress)
-      if libs.contains k then return (md, libs)
-      checkLibrary m p notes (some rec)
-      return (md, libs.insert k)
+      if libs.contains k then upd md else do checkLibrary m p notes (some rec); return (md, libs.insert k)
     | some "mark" =>
       match jStr? m "label" with
       | some l =>
-        if !l.startsWith ARGS_MARK then return (md, libs)
-        let r := match Json.parse (l.drop ARGS_MARK.length).toString with
-          | .ok r@(.obj _) => r
-          | _ => Json.mkObj []
-        let seq := jNat m "seq"
-        return ({ md with marks := md.marks.push (image, seq, r) }, libs)
-      | none => return (md, libs)
-    | _ => return (md, libs)
+        if !l.startsWith ARGS_MARK then upd md
+        else
+          let r := match Json.parse (l.drop ARGS_MARK.length).toString with | .ok r@(.obj _) => r | _ => Json.mkObj []
+          upd { md with marks := md.marks.push (image, jNat m "seq", r) }
+      | none => upd md
+    | _ => upd md
   return { md with calls := kernelCalls (md.marks.filter fun (i, _) => md.starts.getD i 0 ≤ 1) }
 
 /-! ## Snapshot bytes -/
@@ -646,17 +572,15 @@ def parseDispatch (w : String) (store : Option Store) (o : Json) : IO Dispatch :
       | _ => pure ((i, .empty), stride)
     let bytesArgs := bytesPairs.map (·.1)
     let bytesArgStrides := bytesPairs.map (·.2)
-    let targets := (← arrD w o "pointer_fixups").filterMap (jStr? · "target")
-    let fixups := (← arrD w o "pointer_fixups").map fun f => do
-      let t ← jStr? f "target"
-      let i ← jStr? f "in"
+    let rawFixups ← arrD w o "pointer_fixups"
+    let targets := rawFixups.filterMap (jStr? · "target")
+    let fixups := rawFixups.map fun f => do
+      let t ← jStr? f "target"; let i ← jStr? f "in"
+      let offset ← jInt? f "offset"; let targetOffset ← jInt? f "target_offset"
       if i == "resource" then
-        let buf ← jStr? f "buffer"
-        pure ({ inBytes := false, inResource := true, buffer := buf,
-                offset := ← jInt? f "offset", target := t, targetOffset := ← jInt? f "target_offset" } : Fixup)
+        pure ({ inBytes := false, inResource := true, buffer := ← jStr? f "buffer", offset, target := t, targetOffset } : Fixup)
       else if i == "bytes" || i == "buffer" then
-        pure ({ inBytes := i == "bytes", inResource := false, index := ← jInt? f "index",
-                offset := ← jInt? f "offset", target := t, targetOffset := ← jInt? f "target_offset" } : Fixup)
+        pure ({ inBytes := i == "bytes", inResource := false, index := ← jInt? f "index", offset, target := t, targetOffset } : Fixup)
       else none
     let indirect := match get? o "indirect_args" with
       | some a@(.obj _) => match jStr? a "buffer", jNat? a "offset", get? a "len" with
@@ -683,32 +607,32 @@ def parseDispatch (w : String) (store : Option Store) (o : Json) : IO Dispatch :
 
 /-! ## Validity and GPU copies -/
 
+private def dispatchFlags (m : Meta) (d : Dispatch) : Bool × Bool × Bool :=
+  let image := (d.pid, d.epoch)
+  let checked := m.checked.contains image
+  let uncommitted := m.commitRecheck.contains image && d.commandBuffer != 0 &&
+    !m.cbChecked.contains (d.pid, d.epoch, d.commandBuffer)
+  (checked, uncommitted, checked && m.invalid.contains (d.pid, d.epoch, d.seq, "*icb*"))
+
+private def appendOrigin (o tag : String) : String :=
+  if o.isEmpty then tag else o ++ " " ++ tag
+
 /-- Apply snapshot validity rules; `fmt`: the line was written by the recorder. -/
 def applyValidity (m : Meta) (fmt : Bool) (d : Dispatch) : Dispatch :=
   let image := (d.pid, d.epoch)
-  let uncommitted :=
-    m.commitRecheck.contains image && d.commandBuffer != 0 &&
-    !m.cbChecked.contains (d.pid, d.epoch, d.commandBuffer)
-  let icbChanged := m.checked.contains image && m.invalid.contains (d.pid, d.epoch, d.seq, "*icb*")
-  let d := if m.checked.contains image && m.invalid.contains (d.pid, d.epoch, d.seq, "*indirect*") then
+  let (checked, uncommitted, icbChanged) := dispatchFlags m d
+  let d := if checked && m.invalid.contains (d.pid, d.epoch, d.seq, "*indirect*") then
     { d with dispatchKind := "indirect", grid := #[0, 0, 0],
-             origin := if d.origin.isEmpty then "indirect(changed-before-commit)"
-                       else d.origin ++ " indirect(changed-before-commit)" }
+             origin := appendOrigin d.origin "indirect(changed-before-commit)" }
   else d
-  let d := if icbChanged then
-    { d with origin := if d.origin.isEmpty then "icb(changed-before-commit)"
-                       else d.origin ++ " icb(changed-before-commit)" }
-  else d
+  let d := if icbChanged then { d with origin := appendOrigin d.origin "icb(changed-before-commit)" } else d
   let inexact (b : Binding) : Bool :=
-    if uncommitted || icbChanged then true
-    else if m.checked.contains image then m.invalid.contains (d.pid, d.epoch, d.seq, b.bufferId)
-    else m.starts.contains image || fmt
+    uncommitted || icbChanged ||
+    (if checked then m.invalid.contains (d.pid, d.epoch, d.seq, b.bufferId) else m.starts.contains image || fmt)
   let f (b : Binding) := if inexact b then { b with valid := false } else b
   { d with buffers := d.buffers.map f, resources := d.resources.map f }
 
-/-- Apply recorded visible function table validity: in an
-image that requires snapshot validity, with no `table-changed` line for one of them, the origin
-word `function-table(unsupported)` becomes `function-table`. -/
+/-- Apply recorded visible function table validity. -/
 def applyTables (m : Meta) (d : Dispatch) : Dispatch :=
   match d.tables with
   | some ts =>
@@ -717,25 +641,23 @@ def applyTables (m : Meta) (d : Dispatch) : Dispatch :=
     else d
   | none => d
 
-/-- Give binding `b` the GPU copy of bytes `[start, ...)` of its MTLBuffer;
-none when the copy does not touch `b` (including a 0-byte right-edge touch for non-empty `b`). -/
-def overlay (b : Binding) (c : Copy) : Option Binding :=
+/-- Offset of binding `b` inside GPU copy `c`, or `none` when `c` does not touch `b`. -/
+def copyOffset? (b : Binding) (c : Copy) : Option Nat :=
   if b.offset < c.start then none
   else
     let k := b.offset - c.start
-    if k > c.src.size || (b.length > 0 && k == c.src.size) then none
-    else
-      some { b with data := some (c.src.sub k b.length),
-                    before := if c.start == 0 && k > 0 then some (c.src.sub 0 k) else none,
-                    valid := c.unordered.isEmpty,
-                    unordered := if c.unordered.isEmpty then none else some c.unordered }
+    if k > c.src.size || (b.length > 0 && k == c.src.size) then none else some k
+
+/-- Give binding `b` the GPU copy of bytes `[start, ...)` of its MTLBuffer. -/
+def overlay (b : Binding) (c : Copy) : Option Binding :=
+  (copyOffset? b c).map fun k =>
+    { b with data := some (c.src.sub k b.length),
+             before := if c.start == 0 && k > 0 then some (c.src.sub 0 k) else none,
+             valid := c.unordered.isEmpty,
+             unordered := if c.unordered.isEmpty then none else some c.unordered }
 
 def copyCovers (b : Binding) (c : Copy) : Option Nat :=
-  if b.offset < c.start then none
-  else
-    let k := b.offset - c.start
-    if k > c.src.size || (b.length > 0 && k == c.src.size) then none
-    else some (min b.length (c.src.size - k))
+  (copyOffset? b c).map fun k => min b.length (c.src.size - k)
 
 /-- Pure per-binding GPU snapshot overlay pass of `applyGpu`. -/
 def applyGpuBindings (marked : Binding → Bool) (indirectSpec : Option (String × Nat × Nat))
@@ -746,39 +668,25 @@ def applyGpuBindings (marked : Binding → Bool) (indirectSpec : Option (String 
       let touching : Array (Copy × Nat) := copies.filterMap fun c =>
         if c.buffer == b.bufferId then (copyCovers b c).map (c, ·) else none
       let maxCov : Nat := touching.foldl (fun acc (_, cov) => max acc cov) 0
-      (touching.foldl (fun (acc : Option Nat × Binding) (x : Copy × Nat) =>
-        let (c, cov) := x
-        let isIa := match indirectSpec with
-          | some (buf, off, n) => c.buffer == buf && c.start == off && c.src.size == n
-          | none => false
+      (touching.foldl (fun (acc : Option Nat × Binding) (c, cov) =>
+        let isIa := indirectSpec.any fun (buf, off, n) => c.buffer == buf && c.start == off && c.src.size == n
         if isIa && maxCov > cov then acc
         else if acc.1.all (· < c.start) then
-          match overlay b c with
-          | some nb => (some c.start, nb)
-          | none => acc
+          match overlay b c with | some nb => (some c.start, nb) | none => acc
         else acc) (none, b)).2
 
-/-- Apply GPU snapshots for one dispatch and its copies in GPU-file order; `read`
-gives the bytes of a copy (for an indirect grid). -/
+/-- Apply GPU snapshots for one dispatch and its copies in GPU-file order. -/
 def applyGpu (m : Meta) (read : Src → IO ByteArray) (copies : Array Copy) (d : Dispatch) : IO Dispatch := do
-  let image := (d.pid, d.epoch)
-  let uncommitted :=
-    m.commitRecheck.contains image && d.commandBuffer != 0 &&
-    !m.cbChecked.contains (d.pid, d.epoch, d.commandBuffer)
-  let icbChanged := m.checked.contains image && m.invalid.contains (d.pid, d.epoch, d.seq, "*icb*")
-  let marked (b : Binding) := m.checked.contains image && !uncommitted && !icbChanged && b.snapGpu &&
-    !m.invalid.contains (d.pid, d.epoch, d.seq, b.bufferId)
-  let indirectSpec :=
-    if d.dispatchKind == "indirect" && m.checked.contains image && !uncommitted && !icbChanged then
-      d.indirectArgs
-    else none
+  let (checked, uncommitted, icbChanged) := dispatchFlags m d
+  let okBase := checked && !uncommitted && !icbChanged
+  let marked (b : Binding) := okBase && b.snapGpu && !m.invalid.contains (d.pid, d.epoch, d.seq, b.bufferId)
+  let indirectSpec := if d.dispatchKind == "indirect" && okBase then d.indirectArgs else none
   let mut d := d
   if let some (buf, off, n) := indirectSpec then
     for c in copies do
       if c.buffer == buf && c.start == off && c.src.size == n && c.unordered.isEmpty then
         let g ← read c.src
-        if g.size != n then
-          corrupt s!"indirect_args GPU copy holds {g.size} bytes, not {n}"
+        if g.size != n then corrupt s!"indirect_args GPU copy holds {g.size} bytes, not {n}"
         d := { d with grid := #[Codec.le32 g 0, Codec.le32 g 4, Codec.le32 g 8],
                       tpt := if n == 24 then #[Codec.le32 g 12, Codec.le32 g 16, Codec.le32 g 20] else d.tpt,
                       dispatchKind := if n == 24 then "threads" else "threadgroups",
@@ -807,85 +715,65 @@ structure IcbCall where
   unseen : Array (Nat × Nat)
   deriving Inhabited
 
-/-- Read the `icb_call` lines of `REC.gpu.jsonl`, the keys of
-commands recorded for them that did not run, and full `IcbCall` metadata;
-`store`: the recording's blob store if open (else opened via `<rec>.blobs` or meta `blobs_path`). -/
+private def parseBlobRef (w : String) (g : Json) : Except String (Option (String × Nat)) :=
+  match get? g "blob" with
+  | none | some .null => pure none
+  | some v => do pure (some (← blobId w v, ← asNat w "len" (jGet g "len")))
+
+/-- Read the `icb_call` lines of `REC.gpu.jsonl`, skipped command keys, and `IcbCall` metadata. -/
 def readIcbCallDetails (rec : String) (store : Option Store) (notes : IO.Ref (Array String)) :
     IO (IcbRanges × HashSet (Nat × Nat × Nat) × HashMap (Nat × Nat × Nat) IcbCall) := do
   let p := rec ++ ".gpu.jsonl"
   if !(← System.FilePath.pathExists p) then return ({}, {}, {})
+  let missingMsg := "the GPU copy of its range is missing (its command buffer did not complete)"
   let (out, gone, details, _) ← forLines p notes
       (({} : IcbRanges), ({} : HashSet (Nat × Nat × Nat)), ({} : HashMap (Nat × Nat × Nat) IcbCall), store)
       fun (acc, gone, det, st) no _ _ g => do
     if (get? g "icb_call").isNone then return (acc, gone, det, st)
     let w := s!"{p}:{no}"
     let bad {α} : IO α := corrupt s!"{w}: not the range copy of an indirect command buffer call"
-    let nat k := asNat w k ((get? g k).getD .null)
-    let run (r : Json) : Except String (Nat × Nat) := do
-      let .arr #[a, b] := r | throw "run"
-      let lo ← asNat w "unseen" a
-      let hi ← asNat w "unseen" b
-      if lo ≥ hi then throw "run"
-      return (lo, hi)
-    let cmd (c : Json) : Except String (Nat × Nat) := do
-      let .arr #[i, q] := c | throw "cmds"
-      return (← asNat w "cmds" i, ← asNat w "cmds" q)
+    let nat k := asNat w k (jGet g k)
     let fields : Except String _ := do
-      let call ← nat "icb_call"
-      let count ← nat "count"
-      let _ ← nat "start"
-      let _ ← asStr w "buffer" ((get? g "buffer").getD .null)
-      let image ← imageOf w g
-      let .arr us := (get? g "unseen").getD .null | throw "unseen"
-      let unseen ← us.mapM run
-      let .arr cs := (get? g "cmds").getD .null | throw "cmds"
-      let cmds ← cs.mapM cmd
+      let call ← nat "icb_call"; let count ← nat "count"; let _ ← nat "start"
+      let _ ← asStr w "buffer" (jGet g "buffer"); let image ← imageOf w g
+      let .arr us := jGet g "unseen" | throw "unseen"
+      let unseen ← us.mapM fun r => do
+        let .arr #[a, b] := r | throw "run"
+        let lo ← asNat w "unseen" a; let hi ← asNat w "unseen" b
+        if lo ≥ hi then throw "run" else pure (lo, hi)
+      let .arr cs := jGet g "cmds" | throw "cmds"
+      let cmds ← cs.mapM fun c => do
+        let .arr #[i, q] := c | throw "cmds"
+        pure (← asNat w "cmds" i, ← asNat w "cmds" q)
       let unordered ← (← arrD w g "unordered").mapM (asInt w "unordered")
-      let blob ← match get? g "blob" with
-        | none | some .null => pure none
-        | some v => pure (some (← blobId w v, ← nat "len"))
-      return (call, count, image, unordered, blob, cmds, unseen)
+      return (call, count, image, unordered, ← parseBlobRef w g, cmds, unseen)
     let .ok (call, count, image, unordered, blob, cmds, unseen) := fields | bad
     let key := (image.1, image.2, call)
     if acc.contains key then corrupt s!"{w}: a second range copy of call {call}"
+    let fail (why : String) (st' : Option Store) :=
+      pure (acc.insert key none, gone, det.insert key { range := none, why, cmds, unseen }, st')
     match blob with
     | some (id, 8) =>
-      if get? g "status" != some (.num 4) then
-        let why := "the GPU copy of its range is missing (its command buffer did not complete)"
-        return (acc.insert key none, gone, det.insert key { range := none, why, cmds, unseen }, st)
+      if get? g "status" != some (.num 4) then return ← fail missingMsg st
       if !unordered.isEmpty then
-        let why := "dispatches that ran unordered with the GPU copy of its range may have changed it"
-        return (acc.insert key none, gone, det.insert key { range := none, why, cmds, unseen }, st)
+        return ← fail "dispatches that ran unordered with the GPU copy of its range may have changed it" st
       let s ← match st with
         | some s => pure s
         | none =>
-          let sp ← readBlobsPath rec notes
-          match ← openSharedStore rec sp notes with
+          match ← openSharedStore rec (← readBlobsPath rec notes) notes with
           | some s => pure s
           | none => corrupt s!"the range copy of call {call} is in the blob store, which is missing"
       let b ← s.read id 0 8
-      let lo := Codec.le32 b 0
-      let hi := lo + Codec.le32 b 4
-      if hi > count then
-        let why := s!"its range [{lo}, {hi}) is past the {count} commands of the buffer"
-        return (acc.insert key none, gone, det.insert key { range := none, why, cmds, unseen }, some s)
+      let lo := Codec.le32 b 0; let hi := lo + Codec.le32 b 4
+      if hi > count then return ← fail s!"its range [{lo}, {hi}) is past the {count} commands of the buffer" (some s)
       let gone := cmds.foldl (fun gs (i, q) => if lo ≤ i && i < hi then gs else gs.insert (image.1, image.2, q)) gone
       return (acc.insert key (some (lo, hi)), gone,
-              det.insert key { range := some (lo, hi), why := "", cmds, unseen }, some s)
-    | _ =>
-      let why := "the GPU copy of its range is missing (its command buffer did not complete)"
-      return (acc.insert key none, gone, det.insert key { range := none, why, cmds, unseen }, st)
+        det.insert key { range := some (lo, hi), why := "", cmds, unseen }, some s)
+    | _ => fail missingMsg st
   return (out, gone, details)
 
-/-- Read the `icb_call` lines of `REC.gpu.jsonl` and the keys of
-commands recorded for them that did not run. -/
-def readIcbCalls (rec : String) (store : Option Store) (notes : IO.Ref (Array String)) :
-    IO (IcbRanges × HashSet (Nat × Nat × Nat)) := do
-  let (out, gone, _) ← readIcbCallDetails rec store notes
-  return (out, gone)
-
 def readIcbRanges (rec : String) (store : Option Store) (notes : IO.Ref (Array String)) : IO IcbRanges :=
-  (·.1) <$> readIcbCalls rec store notes
+  (·.1) <$> readIcbCallDetails rec store notes
 
 /-- Whether dispatch line `o` ran: not a candidate, or a candidate whose call's
 range holds it. -/
@@ -940,42 +828,24 @@ def readCopies (rec : String) (store : Option Store) (notes : IO.Ref (Array Stri
   let p := rec ++ ".gpu.jsonl"
   if !(← System.FilePath.pathExists p) then return {}
   forLines p notes {} fun acc no ofs _ g => do
+    if (get? g "icb_call").isSome then return acc
     let w := s!"{p}:{no}"
     let bad {α} : IO α := corrupt s!"{w}: not a GPU snapshot"
-    let ok := (get? g "icb_call").isSome || (match get? g "seq" with | some (.num _) => true | _ => false) &&
-      (match get? g "buffer" with | some (.str _) => true | _ => false) &&
-      (match get? g "data" with | none | some .null | some (.str _) => true | _ => false)
-    unless ok do bad
-    if (get? g "icb_call").isSome then return acc   -- a call's range (`readIcbRanges`)
-    let some (key, start, buffer) := (do
-        let seq ← (asNat w "seq" ((get? g "seq").getD .null)).toOption
-        let start ← (asNat w "start" ((get? g "start").getD .null)).toOption
-        let (pid, epoch) ← (imageOf w g).toOption
-        let buffer ← (asStr w "buffer" ((get? g "buffer").getD .null)).toOption
-        return ((pid, epoch, seq), start, buffer)) | bad
-    let blob ← match get? g "blob" with
-      | none | some .null => pure none
-      | some v => match blobId w v, get? g "len" with
-        | .ok id, some l => match asNat w "len" l with
-          | .ok n => pure (some (id, n))
-          | .error _ => bad
-        | _, _ => bad
-    let unordered ← match get? g "unordered" with
-      | none => pure #[]
-      | some (.arr a) => match a.mapM (asInt w "unordered") with
-        | .ok u => pure u
-        | .error _ => bad
-      | some _ => bad
-    let data := get? g "data"
-    let usable := get? g "status" == some (.num 4) &&
-      ((match data with | some (.str _) => true | _ => false) || blob.isSome)
-    if !usable then return acc
+    let parsed : Except String _ := do
+      let data ← match get? g "data" with
+        | none | some .null => pure none | some (.str s) => pure (some s) | some _ => throw "data"
+      let seq ← asNat w "seq" (jGet g "seq"); let start ← asNat w "start" (jGet g "start")
+      let (pid, epoch) ← imageOf w g; let buffer ← asStr w "buffer" (jGet g "buffer")
+      let blob ← parseBlobRef w g
+      let unordered ← (← arrD w g "unordered").mapM (asInt w "unordered")
+      return ((pid, epoch, seq), start, buffer, blob, unordered, data)
+    let .ok (key, start, buffer, blob, unordered, data) := parsed | bad
+    if get? g "status" != some (.num 4) || (data.isNone && blob.isNone) then return acc
     let src ← match blob, data with
       | some (id, n), _ =>
-        if store.isNone then
-          corrupt s!"the GPU snapshot of seq {key.2.2} is in the blob store, which is missing"
+        if store.isNone then corrupt s!"the GPU snapshot of seq {key.2.2} is in the blob store, which is missing"
         pure (Src.blob id 0 n)
-      | none, some (.str s) => pure (Src.gpuLine ofs 0 (Codec.base64Len s))
+      | none, some s => pure (Src.gpuLine ofs 0 (Codec.base64Len s))
       | _, _ => bad
     return acc.alter key fun l => some ((l.getD #[]).push { buffer, start, src, unordered })
 
@@ -1234,64 +1104,10 @@ def missingSeqRuns (seen : List Nat) (lo hi : Option Nat := none) : List (Nat ×
     let nxt := match seen.getLast?, lo with
       | some last, some l => some (max l (last + 1))
       | some last, none => some (last + 1)
-      | none, some l => some l
-      | none, none => none
+      | none, o => o
     match nxt with
     | some x => if h > x then base ++ [(x, h - 1)] else base
     | none => base
-
-private theorem missingSeqRunsAux_valid (seen : List Nat) (nxt : Option Nat) (acc : List (Nat × Nat))
-    (hacc : ∀ p ∈ acc, p.1 ≤ p.2) :
-    ∀ p ∈ missingSeqRunsAux seen nxt acc, p.1 ≤ p.2 := by
-  induction seen generalizing nxt acc with
-  | nil =>
-    intro p hp
-    simp only [missingSeqRunsAux, List.mem_reverse] at hp
-    exact hacc p hp
-  | cons v vs ih =>
-    simp only [missingSeqRunsAux]
-    apply ih
-    intro p hp
-    cases nxt with
-    | none => exact hacc p hp
-    | some x =>
-      by_cases hvx : v > x
-      · simp only [hvx, ↓reduceIte, List.mem_cons] at hp
-        rcases hp with rfl | hp'
-        · omega
-        · exact hacc p hp'
-      · simp only [hvx, ↓reduceIte] at hp
-        exact hacc p hp
-
-/-- Every inclusive run `(a, b)` returned by `missingSeqRuns` is non-empty (`a ≤ b`). -/
-theorem missingSeqRuns_valid (seen : List Nat) (lo hi : Option Nat) :
-    ∀ p ∈ missingSeqRuns seen lo hi, p.1 ≤ p.2 := by
-  unfold missingSeqRuns
-  have hbase := missingSeqRunsAux_valid seen lo [] (fun _ h => nomatch h)
-  cases hi with
-  | none => exact hbase
-  | some h =>
-    dsimp only
-    cases seen.getLast? <;> cases lo <;> dsimp only
-    · exact hbase
-    · split
-      · intro p hp
-        rcases List.mem_append.mp hp with hp1 | hp2
-        · exact hbase p hp1
-        · simp only [List.mem_singleton] at hp2; subst hp2; omega
-      · exact hbase
-    · split
-      · intro p hp
-        rcases List.mem_append.mp hp with hp1 | hp2
-        · exact hbase p hp1
-        · simp only [List.mem_singleton] at hp2; subst hp2; omega
-      · exact hbase
-    · split
-      · intro p hp
-        rcases List.mem_append.mp hp with hp1 | hp2
-        · exact hbase p hp1
-        · simp only [List.mem_singleton] at hp2; subst hp2; omega
-      · exact hbase
 
 /-- Group a sorted list of natural numbers into inclusive `[a, b]` runs. -/
 def runsOfSorted : List Nat → List (Nat × Nat)
@@ -1300,16 +1116,10 @@ def runsOfSorted : List Nat → List (Nat × Nat)
 where
   go (lo hi : Nat) : List Nat → List (Nat × Nat) → List (Nat × Nat)
     | [], acc => ((lo, hi) :: acc).reverse
-    | v :: vs, acc =>
-      if v ≤ hi + 1 then go lo (max hi v) vs acc
-      else go v v vs ((lo, hi) :: acc)
+    | v :: vs, acc => if v ≤ hi + 1 then go lo (max hi v) vs acc else go v v vs ((lo, hi) :: acc)
 
-private def sumRuns (rs : List (Nat × Nat)) : Nat :=
-  rs.foldl (fun acc (a, b) => acc + (b + 1 - a)) 0
+private def sumRuns (rs : List (Nat × Nat)) : Nat := rs.foldl (fun acc (a, b) => acc + (b + 1 - a)) 0
 
-/-- Extract the file path prefix from a `"torn last"` note (`File.forLines` writes
-`"{path}:{line}: torn last line dropped (...)"`; `Blobs.Store.open` writes
-`"{path}: torn last blob record dropped (...)"`), falling back to `fallback`. -/
 def tornNoteFile (note fallback : String) : String :=
   match note.splitOn ": torn last " with
   | head :: rest :: _ =>
@@ -1330,137 +1140,82 @@ def tornNoteFile (note fallback : String) : String :=
 def Recording.gaps (r : Recording) : IO (Array Gap) := do
   let mut out : Array Gap := #[]
   let notesRef ← IO.mkRef (← r.notes.get)
-  -- 1. Collect dispatch seqs per image (non-rejecting: torn last line goes into `notesRef`).
-  let mut dispByImg : HashMap Image (Array Nat) := {}
-  if ← System.FilePath.pathExists r.path then
-    dispByImg ← forLines r.path notesRef {} fun acc no _ _ o => do
-      let w := s!"{r.path}:{no}"
-      let origin := jStr o "origin"
-      let pid ← lift (natD w o "pid" (pidOfOrigin origin))
-      let ep ← lift (natD w o "epoch" 0)
-      let seq ← lift (natD w o "seq" 0)
-      return acc.alter (pid, ep) fun xs => some ((xs.getD #[]).push seq)
-  -- 2. Collect event `n` counters per image if `.events.jsonl` exists.
-  let mut evByImg : HashMap Image (Array Nat) := {}
-  let evPath := r.path ++ ".events.jsonl"
-  if ← System.FilePath.pathExists evPath then
-    evByImg ← forLines evPath notesRef {} fun acc no _ _ e => do
-      let w := s!"{evPath}:{no}"
-      let img ← lift (imageOf w e)
-      let n ← lift (natD w e "n" 0)
-      return acc.alter img fun xs => some ((xs.getD #[]).push n)
-  -- 3. Torn lines / torn blob records captured in `notesRef`.
+  let evPath := r.path ++ ".events.jsonl"; let metaFile := r.path ++ ".meta.jsonl"; let gpuFile := r.path ++ ".gpu.jsonl"
+  let mkGap (kind file detail : String) (pid epoch : Option Nat := none) (runs : Array (Nat × Nat) := #[]) (count : Nat := 1) : Gap :=
+    { kind, file, pid, epoch, runs, count, detail }
+  let imgLe (a b : Image) : Bool := a.1 < b.1 || (a.1 == b.1 && a.2 ≤ b.2)
+  let collectSeqs (path key : String) (useOrigin : Bool) : IO (HashMap Image (Array Nat)) := do
+    if !(← System.FilePath.pathExists path) then return {}
+    forLines path notesRef {} fun acc no _ _ o => do
+      let w := s!"{path}:{no}"
+      let img ← lift (if useOrigin then return (← natD w o "pid" (pidOfOrigin (jStr o "origin")), ← natD w o "epoch" 0) else imageOf w o)
+      let seq ← lift (natD w o key 0)
+      return acc.alter img fun xs => some ((xs.getD #[]).push seq)
+  let mut dispByImg ← collectSeqs r.path "seq" true
+  let evByImg ← collectSeqs evPath "n" false
   let mut seenTorn : HashSet String := {}
-  let notes ← notesRef.get
-  for note in notes do
+  for note in ← notesRef.get do
     if (note.splitOn "torn last").length > 1 && !seenTorn.contains note then
       seenTorn := seenTorn.insert note
-      out := out.push { kind := "torn-record", file := tornNoteFile note r.path, count := 1, detail := note }
-  -- 4. Meta file without any start line.
+      out := out.push (mkGap "torn-record" (tornNoteFile note r.path) note)
   if r.md.hasMeta && r.md.starts.isEmpty then
-    out := out.push {
-      kind := "missing-start", file := r.path ++ ".meta.jsonl", count := 1,
-      detail := "the meta file has no start line (it was cut or damaged)" }
-  -- 5. Recorder write-failed notes.
-  let mut lostDisp : HashMap Image (List Nat) := {}
-  let mut lostEv : HashMap Image (List Nat) := {}
+    out := out.push (mkGap "missing-start" metaFile "the meta file has no start line (it was cut or damaged)")
+  let mut lostDisp : HashMap Image (List Nat) := {}; let mut lostEv : HashMap Image (List Nat) := {}
   for (file, img, idx?) in r.md.writeFailed do
-    if file == "dispatches" then
-      if let some q := idx? then
-        lostDisp := lostDisp.insert img (q :: lostDisp.getD img [])
-    else if file == "events" then
-      if let some q := idx? then
-        lostEv := lostEv.insert img (q :: lostEv.getD img [])
-    out := out.push {
-      kind := "write-failed", file, pid := some img.1, epoch := some img.2,
-      runs := match idx? with | some q => #[(q, q)] | none => #[],
-      count := 1, detail := s!"recorder write-failed in {file}" }
-  -- 5b. GPU-written ICB ranges: fold recorded candidate seqs into `dispByImg` and report unknown/unseen ranges.
+    if let some q := idx? then
+      if file == "dispatches" then lostDisp := lostDisp.insert img (q :: lostDisp.getD img [])
+      else if file == "events" then lostEv := lostEv.insert img (q :: lostEv.getD img [])
+    out := out.push (mkGap "write-failed" file s!"recorder write-failed in {file}" (some img.1) (some img.2) (idx?.elim #[] (fun q => #[(q, q)])))
   let sortedIcb := r.icbCalls.toList.mergeSort fun a b =>
-    a.1.1 < b.1.1 || (a.1.1 == b.1.1 && (a.1.2.1 < b.1.2.1 || (a.1.2.1 == b.1.2.1 && a.1.2.2 ≤ b.1.2.2)))
+    imgLe (a.1.1, a.1.2.1) (b.1.1, b.1.2.1) && (a.1.1 != b.1.1 || a.1.2.1 != b.1.2.1 || a.1.2.2 ≤ b.1.2.2)
   for ((pid, ep, call), ic) in sortedIcb do
     for (_, q) in ic.cmds do
-      dispByImg := dispByImg.alter (pid, ep) fun xs =>
-        let arr := xs.getD #[]
-        some (if arr.contains q then arr else arr.push q)
+      dispByImg := dispByImg.alter (pid, ep) fun xs => let arr := xs.getD #[]; some (if arr.contains q then arr else arr.push q)
     let who := s!"executeCommandsInBuffer call {call} of process {pid} (epoch {ep})"
     match ic.range with
     | none =>
       if !ic.cmds.isEmpty || !ic.unseen.isEmpty then
-        let uRuns := ic.unseen.map fun (lo, hi) => (lo, hi - 1)
-        let cnt := if ic.cmds.isEmpty then ic.unseen.foldl (fun acc (lo, hi) => acc + (hi - lo)) 0
-                   else ic.cmds.size
-        out := out.push {
-          kind := "icb-range-unknown", file := r.path ++ ".gpu.jsonl",
-          pid := some pid, epoch := some ep, runs := uRuns, count := cnt,
-          detail := s!"the commands of {who} were not analysed: the GPU wrote its range, and {ic.why}" }
+        let cnt := if ic.cmds.isEmpty then ic.unseen.foldl (fun acc (lo, hi) => acc + (hi - lo)) 0 else ic.cmds.size
+        out := out.push (mkGap "icb-range-unknown" gpuFile
+          s!"the commands of {who} were not analysed: the GPU wrote its range, and {ic.why}"
+          (some pid) (some ep) (ic.unseen.map fun (lo, hi) => (lo, hi - 1)) cnt)
     | some (rl, rh) =>
       let hitRuns := ic.unseen.filterMap fun (lo, hi) =>
         if rl < rh && lo < rh && rl < hi then some (max lo rl, min hi rh - 1) else none
       if !hitRuns.isEmpty then
-        out := out.push {
-          kind := "icb-unseen-commands", file := r.path ++ ".gpu.jsonl",
-          pid := some pid, epoch := some ep, runs := hitRuns, count := sumRuns hitRuns.toList,
-          detail := s!"{who} ran indirect commands the recorder did not see encoded (GPU-encoded, changed by a blit, or never set): their GPU work was not recorded" }
-  -- 6. Per-image dispatch seq holes, late dispatches, crashes, and missing exits.
+        out := out.push (mkGap "icb-unseen-commands" gpuFile
+          s!"{who} ran indirect commands the recorder did not see encoded (GPU-encoded, changed by a blit, or never set): their GPU work was not recorded"
+          (some pid) (some ep) hitRuns (sumRuns hitRuns.toList))
+  let pushHoles (out : Array Gap) (kind file noun : String) (k : Image) (seen : List Nat) (lo hi : Option Nat) : Array Gap :=
+    let holes := missingSeqRuns seen lo hi
+    if holes.isEmpty then out
+    else let n := sumRuns holes; out.push (mkGap kind file s!"{n} {noun} line(s) missing" (some k.1) (some k.2) holes.toArray n)
   let mut allImgs : HashSet Image := {}
-  for (k, _) in dispByImg.toList do allImgs := allImgs.insert k
-  for (k, _) in r.md.starts.toList do allImgs := allImgs.insert k
-  for (k, _) in r.md.exits.toList do allImgs := allImgs.insert k
-  for (k, _) in r.md.crashed.toList do allImgs := allImgs.insert k
-  let sortedImgs := allImgs.toList.mergeSort fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 ≤ b.2)
+  for k in dispByImg.toList.map (·.1) ++ r.md.starts.toList.map (·.1) ++ r.md.exits.toList.map (·.1) ++ r.md.crashed.toList.map (·.1) do
+    allImgs := allImgs.insert k
+  let sortedImgs := allImgs.toList.mergeSort imgLe
   for k in sortedImgs do
     let seenArr := dispByImg.getD k #[]
     let multiStart := r.md.starts.getD k 0 > 1
     let start? := if multiStart then none else r.md.startSeq.getD k none
     let exit? := if multiStart then none else r.md.exits.getD k none
-    let lost := lostDisp.getD k []
     if !seenArr.isEmpty || (start?.isSome && exit?.isSome) then
-      let seen := (seenArr.toList ++ lost).mergeSort (· ≤ ·)
-      let holes := missingSeqRuns seen start? exit?
-      if !holes.isEmpty then
-        out := out.push {
-          kind := "missing-dispatches", file := r.path, pid := some k.1, epoch := some k.2,
-          runs := holes.toArray, count := sumRuns holes,
-          detail := s!"{sumRuns holes} dispatch line(s) missing" }
+      out := pushHoles out "missing-dispatches" r.path "dispatch" k ((seenArr.toList ++ lostDisp.getD k []).mergeSort (· ≤ ·)) start? exit?
     if let some ex := exit? then
       let late := (seenArr.toList.filter (· ≥ ex)).mergeSort (· ≤ ·)
       if !late.isEmpty then
-        let lrs := runsOfSorted late
-        out := out.push {
-          kind := "late-dispatches", file := r.path, pid := some k.1, epoch := some k.2,
-          runs := lrs.toArray, count := late.length,
-          detail := s!"{late.length} dispatch line(s) after exit" }
+        out := out.push (mkGap "late-dispatches" r.path s!"{late.length} dispatch line(s) after exit"
+          (some k.1) (some k.2) (runsOfSorted late).toArray late.length)
     let execdLater := !r.md.execs.contains k && sortedImgs.any fun (p, e) => p == k.1 && e > k.2
     if let some sig := r.md.crashed.get? k then
-      out := out.push {
-        kind := "crashed", file := r.path ++ ".meta.jsonl", pid := some k.1, epoch := some k.2,
-        count := 1, detail := s!"process crashed ({sig})" }
-    else if (!seenArr.isEmpty || r.md.starts.getD k 0 > 0) && r.md.hasMeta &&
-        !r.md.exited.contains k && !execdLater then
-      out := out.push {
-        kind := "missing-exit", file := r.path ++ ".meta.jsonl", pid := some k.1, epoch := some k.2,
-        count := 1, detail := "process has no exit line" }
-  -- 7. Per-image events `n` holes.
-  let sortedEvImgs := evByImg.toList.mergeSort fun a b => a.1.1 < b.1.1 || (a.1.1 == b.1.1 && a.1.2 ≤ b.1.2)
-  for (k, ns) in sortedEvImgs do
-    let seen := (ns.toList ++ lostEv.getD k []).mergeSort (· ≤ ·)
-    let lo := if r.md.starts.getD k 0 == 1 then some 0 else none
-    let holes := missingSeqRuns seen lo none
-    if !holes.isEmpty then
-      out := out.push {
-        kind := "missing-events", file := evPath, pid := some k.1, epoch := some k.2,
-        runs := holes.toArray, count := sumRuns holes,
-        detail := s!"{sumRuns holes} events line(s) missing" }
-  -- 8. Late load and unrecorded GPU features.
-  for pid in r.md.lateLoad do
-    out := out.push {
-      kind := "late-load", file := r.path ++ ".meta.jsonl", pid := some pid, count := 1,
-      detail := "recorder loaded after program start" }
-  for feat in r.md.unrecorded do
-    out := out.push {
-      kind := "unrecorded-feature", file := r.path ++ ".meta.jsonl", count := 1,
-      detail := feat }
+      out := out.push (mkGap "crashed" metaFile s!"process crashed ({sig})" (some k.1) (some k.2))
+    else if (!seenArr.isEmpty || r.md.starts.getD k 0 > 0) && r.md.hasMeta && !r.md.exited.contains k && !execdLater then
+      out := out.push (mkGap "missing-exit" metaFile "process has no exit line" (some k.1) (some k.2))
+  for (k, ns) in evByImg.toList.mergeSort (fun a b => imgLe a.1 b.1) do
+    out := pushHoles out "missing-events" evPath "events" k ((ns.toList ++ lostEv.getD k []).mergeSort (· ≤ ·))
+      (if r.md.starts.getD k 0 == 1 then some 0 else none) none
+  for pid in r.md.lateLoad do out := out.push (mkGap "late-load" metaFile "recorder loaded after program start" (some pid))
+  for feat in r.md.unrecorded do out := out.push (mkGap "unrecorded-feature" metaFile feat)
   return out
 
 /-- Open recording `rec` and return `(gaps, incomplete)` without rejecting incomplete recordings. -/

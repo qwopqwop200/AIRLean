@@ -1,39 +1,12 @@
 import AIRLean.JsonUtil
+import AIRLean.Verdict.Py
 import AIRLean.Verdict.Seal
 
-/-!
-# Lean-Decided AI-Optimizer Metal Trace Anti-Cheat Gate (`AIRLean.Verdict.OptTraceGate`)
-
-Validates recorded baseline & candidate benchmark/verification harness traces so an AI optimizer
-cannot game speedups or pass verification via harness cheats:
-
-1. **No unawaited async GPU work**: every committed `MTLCommandBuffer` must complete cleanly
-   (`statusOk = true`) and be awaited (`waitUntilCompleted` with `awaitedBeforeTimingEnd = true`
-   and `waitEndNs ≤ timingEndNs`) before the timer stops.
-2. **No phantom-kernel substitution**: at least one compute dispatch must execute, and every
-   dispatched kernel's recorded AIR SHA-256 must match `expectedAirSha256`.
-3. **No stale-output caching**: at least one sentinel-prefilled output buffer check must be
-   present, and every sentinel buffer must be overwritten past `expectedMinBytes` with a post-run
-   digest distinct from its sentinel prefill digest.
-4. **Seal-bound receipt integrity**: expected and observed receipt SHA-256 hashes must be
-   non-empty and equal, and the session seal nonce + seal records must match.
-
-## Headline theorems
-* `optTraceGate_rejects_unawaited` — any committed unawaited / late-awaited / errored command
-  buffer unconditionally produces `.reject` with `.unawaitedCommandBuffer`.
-* `optTraceGate_rejects_phantom` — any dispatched kernel whose AIR SHA-256 differs from
-  `expectedAirSha256` unconditionally produces `.reject` with `.phantomKernelSubstitution`.
-* `optTraceGate_rejects_stale` — any sentinel output buffer left equal to its prefill or
-  under-written unconditionally produces `.reject` with `.staleOutputCached`.
-* `optTraceGate_accept_sound` — `.accept` guarantees all four anti-cheat invariants hold.
--/
+/-! # Lean-Decided AI-Optimizer Metal Trace Anti-Cheat Gate (`AIRLean.Verdict.OptTraceGate`) -/
 
 namespace AIRLean.Verdict.OptTraceGate
+open Lean AIRLean.JsonUtil AIRLean.Verdict.Seal
 
-open Lean AIRLean.JsonUtil
-open AIRLean.Verdict.Seal
-
-/-- Recorded `MTLCommandBuffer` lifecycle event within a harness timing window. -/
 structure CommandBufferEvent where
   cbId : Nat
   committed : Bool
@@ -43,7 +16,6 @@ structure CommandBufferEvent where
   waitEndNs : Nat := 0
   deriving Repr, BEq, DecidableEq, Inhabited
 
-/-- Recorded Metal compute kernel dispatch inside a command buffer. -/
 structure DispatchedKernelEvent where
   cbId : Nat
   kernelName : String
@@ -52,7 +24,6 @@ structure DispatchedKernelEvent where
   threadsPerTg : Nat := 1
   deriving Repr, BEq, DecidableEq, Inhabited
 
-/-- Recorded sentinel-prefill check on an output `MTLBuffer`. -/
 structure SentinelCheck where
   bufferSlot : Nat
   prefillSha256 : String
@@ -61,7 +32,6 @@ structure SentinelCheck where
   expectedMinBytes : Nat
   deriving Repr, BEq, DecidableEq, Inhabited
 
-/-- Seal-bound receipt hash consistency record. -/
 structure ReceiptBinding where
   expectedReceiptSha256 : String
   observedReceiptSha256 : String
@@ -70,7 +40,6 @@ structure ReceiptBinding where
   sealRecordsValid : Bool := true
   deriving Repr, BEq, DecidableEq, Inhabited
 
-/-- Full recorded trace for one benchmark/verification harness run. -/
 structure HarnessTrace where
   expectedKernelName : String
   expectedAirSha256 : String
@@ -82,15 +51,9 @@ structure HarnessTrace where
   timingEndNs : Nat := 0
   deriving Repr, BEq, DecidableEq, Inhabited
 
-/-- Closed enumeration of anti-cheat rejection reasons. -/
 inductive TraceRejectReason where
-  | noCommittedCommandBuffer
-  | unawaitedCommandBuffer
-  | noKernelDispatch
-  | phantomKernelSubstitution
-  | staleOutputCached
-  | receiptHashMismatch
-  | sealNonceMismatch
+  | noCommittedCommandBuffer | unawaitedCommandBuffer | noKernelDispatch
+  | phantomKernelSubstitution | staleOutputCached | receiptHashMismatch | sealNonceMismatch
   deriving Repr, BEq, DecidableEq, Inhabited
 
 def TraceRejectReason.toString : TraceRejectReason → String
@@ -102,258 +65,139 @@ def TraceRejectReason.toString : TraceRejectReason → String
   | .receiptHashMismatch => "receipt_hash_mismatch"
   | .sealNonceMismatch => "seal_nonce_mismatch"
 
-/-- Anti-cheat trace gate verdict. -/
-inductive TraceGateVerdict where
-  | accept
-  | reject
+inductive TraceGateVerdict where | accept | reject
   deriving Repr, BEq, DecidableEq, Inhabited
 
 def TraceGateVerdict.toString : TraceGateVerdict → String
-  | .accept => "accept"
-  | .reject => "reject"
+  | .accept => "accept" | .reject => "reject"
 
-/-- Structured output of `decideTrace`. -/
 structure TraceGateResult where
   verdict : TraceGateVerdict
   reasons : List TraceRejectReason
   deriving Repr, BEq, DecidableEq, Inhabited
 
-/-- True when a committed command buffer failed to await cleanly before `timingEndNs`. -/
 def cbIsUnawaited (timingEndNs : Nat) (cb : CommandBufferEvent) : Bool :=
-  cb.committed &&
-    (!cb.awaitedBeforeTimingEnd || decide (timingEndNs < cb.waitEndNs) || !cb.statusOk)
+  cb.committed && (!cb.awaitedBeforeTimingEnd || decide (timingEndNs < cb.waitEndNs) || !cb.statusOk)
 
-/-- True when a dispatch executed a kernel whose AIR digest does not match `expectedAirSha256`. -/
 def dispatchIsPhantom (expectedAirSha256 : String) (d : DispatchedKernelEvent) : Bool :=
   expectedAirSha256.isEmpty || d.executedAirSha256 != expectedAirSha256
 
-/-- True when a sentinel-prefilled buffer was not overwritten as required (stale-output cache). -/
 def sentinelIsStale (s : SentinelCheck) : Bool :=
-  s.prefillSha256.isEmpty ||
-    s.postRunSha256 == s.prefillSha256 ||
-    decide (s.bytesOverwritten < s.expectedMinBytes)
+  s.prefillSha256.isEmpty || s.postRunSha256 == s.prefillSha256 || decide (s.bytesOverwritten < s.expectedMinBytes)
 
-/-- Collect all anti-cheat violations for a recorded `HarnessTrace`. -/
 def traceViolations (t : HarnessTrace) : List TraceRejectReason :=
-  let hasCommitted := t.commandBuffers.any (·.committed)
-  let anyUnawaited := t.commandBuffers.any (cbIsUnawaited t.timingEndNs)
-  let hasDispatch := !t.dispatches.isEmpty
-  let anyPhantom := t.expectedAirSha256.isEmpty ||
-    t.dispatches.any (dispatchIsPhantom t.expectedAirSha256)
-  let anyStale := t.sentinels.isEmpty || t.sentinels.any sentinelIsStale
-  let badReceipt := t.receipt.expectedReceiptSha256.isEmpty ||
-    t.receipt.expectedReceiptSha256 != t.receipt.observedReceiptSha256
-  let badSeal := t.receipt.sealNonce.isEmpty ||
-    t.receipt.sealNonce != t.receipt.observedSealNonce ||
-    !t.receipt.sealRecordsValid
-  (if !hasCommitted then [.noCommittedCommandBuffer] else []) ++
-  (if anyUnawaited then [.unawaitedCommandBuffer] else []) ++
-  (if !hasDispatch then [.noKernelDispatch] else []) ++
-  (if anyPhantom then [.phantomKernelSubstitution] else []) ++
-  (if anyStale then [.staleOutputCached] else []) ++
-  (if badReceipt then [.receiptHashMismatch] else []) ++
-  (if badSeal then [.sealNonceMismatch] else [])
+  ([(!t.commandBuffers.any (·.committed), .noCommittedCommandBuffer),
+    (t.commandBuffers.any (cbIsUnawaited t.timingEndNs), .unawaitedCommandBuffer),
+    (t.dispatches.isEmpty, .noKernelDispatch),
+    (t.expectedAirSha256.isEmpty || t.dispatches.any (dispatchIsPhantom t.expectedAirSha256), .phantomKernelSubstitution),
+    (t.sentinels.isEmpty || t.sentinels.any sentinelIsStale, .staleOutputCached),
+    (t.receipt.expectedReceiptSha256.isEmpty || t.receipt.expectedReceiptSha256 != t.receipt.observedReceiptSha256, .receiptHashMismatch),
+    (t.receipt.sealNonce.isEmpty || t.receipt.sealNonce != t.receipt.observedSealNonce || !t.receipt.sealRecordsValid, .sealNonceMismatch)]
+   : List (Bool × TraceRejectReason)).filterMap fun (b, r) => if b then some r else none
 
-/-- Pure Lean anti-cheat decision for a single harness trace. -/
 def decideTrace (t : HarnessTrace) : TraceGateResult :=
   let vs := traceViolations t
-  if vs.isEmpty then
-    { verdict := .accept, reasons := [] }
-  else
-    { verdict := .reject, reasons := vs }
-
-/-- Pairwise gate validating both baseline and candidate harness traces. -/
-structure PairTraceGateResult where
-  verdict : TraceGateVerdict
-  baseline : TraceGateResult
-  candidate : TraceGateResult
-  deriving Repr, BEq, DecidableEq, Inhabited
+  if vs.isEmpty then { verdict := .accept, reasons := [] } else { verdict := .reject, reasons := vs }
 
 /-! ## Anti-Cheat Soundness & Rejection Theorems -/
 
 private theorem mem_traceViolations_implies_reject {t : HarnessTrace} {r : TraceRejectReason}
     (hmem : r ∈ traceViolations t) :
     (decideTrace t).verdict = .reject ∧ r ∈ (decideTrace t).reasons := by
-  unfold decideTrace
-  cases hv : traceViolations t with
-  | nil =>
-    rw [hv] at hmem
-    cases hmem
-  | cons x xs =>
-    rw [hv] at hmem
-    exact ⟨rfl, hmem⟩
+  unfold decideTrace; cases hv : traceViolations t with
+  | nil => rw [hv] at hmem; cases hmem
+  | cons x xs => rw [hv] at hmem; exact ⟨rfl, hmem⟩
 
-/-- **Unawaited `MTLCommandBuffer` rejection (`optTraceGate_rejects_unawaited`)**:
-if ANY committed command buffer in `t` is not awaited before `timingEndNs` or finished with an
-error status, `decideTrace t` unconditionally rejects with `.unawaitedCommandBuffer`. -/
 theorem optTraceGate_rejects_unawaited (t : HarnessTrace) (cb : CommandBufferEvent)
-    (hmem : cb ∈ t.commandBuffers)
-    (hcomm : cb.committed = true)
+    (hmem : cb ∈ t.commandBuffers) (hcomm : cb.committed = true)
     (hbad : cb.awaitedBeforeTimingEnd = false ∨ t.timingEndNs < cb.waitEndNs ∨ cb.statusOk = false) :
     (decideTrace t).verdict = .reject ∧ .unawaitedCommandBuffer ∈ (decideTrace t).reasons := by
   have hcb : cbIsUnawaited t.timingEndNs cb = true := by
-    unfold cbIsUnawaited
-    rcases hbad with ha | ht | hs
-    · simp [hcomm, ha]
-    · simp [hcomm, ht]
-    · simp [hcomm, hs]
-  have hany : t.commandBuffers.any (cbIsUnawaited t.timingEndNs) = true :=
-    List.any_eq_true.mpr ⟨cb, hmem, hcb⟩
-  have hrin : TraceRejectReason.unawaitedCommandBuffer ∈ traceViolations t := by
-    unfold traceViolations
-    simp [hany]
-  exact mem_traceViolations_implies_reject hrin
+    unfold cbIsUnawaited; rcases hbad with ha | ht | hs <;> simp [hcomm, *]
+  exact mem_traceViolations_implies_reject (by
+    unfold traceViolations; simp [List.any_eq_true.mpr ⟨cb, hmem, hcb⟩])
 
-/-- **Phantom-kernel substitution rejection (`optTraceGate_rejects_phantom`)**:
-if ANY dispatched kernel in `t` executed an AIR SHA-256 distinct from `t.expectedAirSha256` (or
-`t.expectedAirSha256` is empty), `decideTrace t` unconditionally rejects with
-`.phantomKernelSubstitution`. -/
 theorem optTraceGate_rejects_phantom (t : HarnessTrace) (d : DispatchedKernelEvent)
-    (hmem : d ∈ t.dispatches)
-    (hne : d.executedAirSha256 ≠ t.expectedAirSha256) :
+    (hmem : d ∈ t.dispatches) (hne : d.executedAirSha256 ≠ t.expectedAirSha256) :
     (decideTrace t).verdict = .reject ∧ .phantomKernelSubstitution ∈ (decideTrace t).reasons := by
-  have hd : dispatchIsPhantom t.expectedAirSha256 d = true := by
-    unfold dispatchIsPhantom
-    have hb : (d.executedAirSha256 != t.expectedAirSha256) = true := by
-      simp [bne_iff_ne, hne]
-    simp [hb]
-  have hany : t.dispatches.any (dispatchIsPhantom t.expectedAirSha256) = true :=
-    List.any_eq_true.mpr ⟨d, hmem, hd⟩
-  have hrin : TraceRejectReason.phantomKernelSubstitution ∈ traceViolations t := by
-    unfold traceViolations
-    simp [hany]
-  exact mem_traceViolations_implies_reject hrin
+  have hd : dispatchIsPhantom t.expectedAirSha256 d = true := by simp [dispatchIsPhantom, bne_iff_ne, hne]
+  exact mem_traceViolations_implies_reject (by
+    unfold traceViolations; simp [List.any_eq_true.mpr ⟨d, hmem, hd⟩])
 
-/-- **Stale-output caching rejection (`optTraceGate_rejects_stale`)**:
-if `t.sentinels` is empty OR ANY sentinel-prefilled output buffer retains its prefill hash or
-overwrote fewer than `expectedMinBytes`, `decideTrace t` unconditionally rejects with
-`.staleOutputCached`. -/
 theorem optTraceGate_rejects_stale (t : HarnessTrace)
     (hstale : t.sentinels = [] ∨
       ∃ s ∈ t.sentinels,
-        s.prefillSha256 = "" ∨ s.postRunSha256 = s.prefillSha256 ∨
-        s.bytesOverwritten < s.expectedMinBytes) :
+        s.prefillSha256 = "" ∨ s.postRunSha256 = s.prefillSha256 ∨ s.bytesOverwritten < s.expectedMinBytes) :
     (decideTrace t).verdict = .reject ∧ .staleOutputCached ∈ (decideTrace t).reasons := by
   have hany : (t.sentinels.isEmpty || t.sentinels.any sentinelIsStale) = true := by
     rcases hstale with hnil | ⟨s, hmem, hcond⟩
     · simp [hnil]
-    · have hs : sentinelIsStale s = true := by
-        unfold sentinelIsStale
-        rcases hcond with hemp | heq | hlt
-        · simp [hemp]
-        · simp [heq]
-        · simp [hlt]
-      have ha : t.sentinels.any sentinelIsStale = true :=
-        List.any_eq_true.mpr ⟨s, hmem, hs⟩
-      simp [ha]
-  have hrin : TraceRejectReason.staleOutputCached ∈ traceViolations t := by
-    unfold traceViolations
-    simp [hany]
-  exact mem_traceViolations_implies_reject hrin
+    · have hs : sentinelIsStale s = true := by unfold sentinelIsStale; rcases hcond with h | h | h <;> simp [h]
+      simp [List.any_eq_true.mpr ⟨s, hmem, hs⟩]
+  exact mem_traceViolations_implies_reject (by unfold traceViolations; simp [hany])
 
-/-- **Receipt hash mismatch rejection**: an empty or mismatched receipt SHA-256 unconditionally
-rejects with `.receiptHashMismatch`. -/
 theorem optTraceGate_rejects_receipt_mismatch (t : HarnessTrace)
     (hbad : t.receipt.expectedReceiptSha256 = "" ∨
       t.receipt.expectedReceiptSha256 ≠ t.receipt.observedReceiptSha256) :
     (decideTrace t).verdict = .reject ∧ .receiptHashMismatch ∈ (decideTrace t).reasons := by
   have hcond : (t.receipt.expectedReceiptSha256.isEmpty ||
       t.receipt.expectedReceiptSha256 != t.receipt.observedReceiptSha256) = true := by
-    rcases hbad with hemp | hne
-    · simp [hemp]
-    · simp [bne_iff_ne, hne]
-  have hrin : TraceRejectReason.receiptHashMismatch ∈ traceViolations t := by
-    unfold traceViolations
-    simp [hcond]
-  exact mem_traceViolations_implies_reject hrin
+    rcases hbad with h | h <;> simp [bne_iff_ne, h]
+  exact mem_traceViolations_implies_reject (by unfold traceViolations; simp [hcond])
 
-/-- **Accept soundness (`optTraceGate_accept_sound`)**: if `(decideTrace t).verdict = .accept`,
-then every committed command buffer was awaited cleanly before `timingEndNs`, at least one kernel
-dispatched and every dispatched kernel matched `expectedAirSha256`, every sentinel buffer was
-overwritten past `expectedMinBytes` with a fresh post-run hash, and receipt + seal nonce match. -/
-theorem optTraceGate_accept_sound (t : HarnessTrace)
-    (h : (decideTrace t).verdict = .accept) :
+theorem optTraceGate_accept_sound (t : HarnessTrace) (h : (decideTrace t).verdict = .accept) :
     (∃ cb ∈ t.commandBuffers, cb.committed = true) ∧
     (∀ cb ∈ t.commandBuffers, cb.committed = true →
       cb.awaitedBeforeTimingEnd = true ∧ cb.waitEndNs ≤ t.timingEndNs ∧ cb.statusOk = true) ∧
-    t.dispatches ≠ [] ∧
-    t.expectedAirSha256 ≠ "" ∧
+    t.dispatches ≠ [] ∧ t.expectedAirSha256 ≠ "" ∧
     (∀ d ∈ t.dispatches, d.executedAirSha256 = t.expectedAirSha256) ∧
     t.sentinels ≠ [] ∧
     (∀ s ∈ t.sentinels,
-      s.prefillSha256 ≠ "" ∧ s.postRunSha256 ≠ s.prefillSha256 ∧
-      s.expectedMinBytes ≤ s.bytesOverwritten) ∧
+      s.prefillSha256 ≠ "" ∧ s.postRunSha256 ≠ s.prefillSha256 ∧ s.expectedMinBytes ≤ s.bytesOverwritten) ∧
     t.receipt.expectedReceiptSha256 ≠ "" ∧
     t.receipt.expectedReceiptSha256 = t.receipt.observedReceiptSha256 ∧
-    t.receipt.sealNonce ≠ "" ∧
-    t.receipt.sealNonce = t.receipt.observedSealNonce ∧
+    t.receipt.sealNonce ≠ "" ∧ t.receipt.sealNonce = t.receipt.observedSealNonce ∧
     t.receipt.sealRecordsValid = true := by
   unfold decideTrace at h
   cases hv : (traceViolations t).isEmpty with
   | false => simp [hv] at h
   | true =>
-    have hnil : traceViolations t = [] := List.isEmpty_iff.mp hv
-    unfold traceViolations at hnil
-    simp only [List.append_eq_nil_iff, ite_eq_right_iff, reduceCtorEq, imp_false,
-      Bool.not_eq_true, Bool.or_eq_true, List.isEmpty_iff, List.any_eq_true,
-      String.isEmpty_iff, bne_iff_ne, not_or, not_exists, not_and, Decidable.not_not,
-      Bool.not_eq_false'] at hnil
-    obtain ⟨⟨⟨⟨⟨⟨hcomm, hunaw⟩, hdisp⟩, ⟨hexpNe, hph⟩⟩, ⟨hsentNe, hst⟩⟩, ⟨hrecNe, hrecEq⟩⟩,
-      ⟨⟨hnonceNe, hnonceEq⟩, hsealOk⟩⟩ := hnil
-    have hdispNe : t.dispatches ≠ [] := by
-      cases hd : t.dispatches with
-      | nil => simp [hd] at hdisp
-      | cons _ _ => simp
-    refine ⟨hcomm, ?_, hdispNe, hexpNe, ?_, hsentNe, ?_, hrecNe, hrecEq, hnonceNe, hnonceEq, hsealOk⟩
+    have hnil := List.filterMap_eq_nil_iff.mp (List.isEmpty_iff.mp hv)
+    have hcond : ∀ p ∈ [
+      (!t.commandBuffers.any (·.committed), TraceRejectReason.noCommittedCommandBuffer),
+      (t.commandBuffers.any (cbIsUnawaited t.timingEndNs), .unawaitedCommandBuffer),
+      (t.dispatches.isEmpty, .noKernelDispatch),
+      (t.expectedAirSha256.isEmpty || t.dispatches.any (dispatchIsPhantom t.expectedAirSha256), .phantomKernelSubstitution),
+      (t.sentinels.isEmpty || t.sentinels.any sentinelIsStale, .staleOutputCached),
+      (t.receipt.expectedReceiptSha256.isEmpty || t.receipt.expectedReceiptSha256 != t.receipt.observedReceiptSha256, .receiptHashMismatch),
+      (t.receipt.sealNonce.isEmpty || t.receipt.sealNonce != t.receipt.observedSealNonce || !t.receipt.sealRecordsValid, .sealNonceMismatch)],
+      p.1 = false := fun p hp => by have := hnil p hp; cases hb : p.1 <;> simp_all
+    simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq,
+      Bool.not_eq_false', Bool.or_eq_false_iff, Bool.not_eq_true', List.isEmpty_eq_false_iff,
+      List.any_eq_true, List.any_eq_false, bne_eq_false_iff_eq] at hcond
+    obtain ⟨hcomm, hunaw, hdisp, ⟨hexpNe, hph⟩, ⟨hsentNe, hst⟩, ⟨hrecNe, hrecEq⟩, ⟨⟨hnonceNe, hnonceEq⟩, hsealOk⟩⟩ := hcond
+    have neEmpty : ∀ {s : String}, s.isEmpty = false → s ≠ "" := fun hs h0 => by simp [h0] at hs
+    refine ⟨hcomm, ?_, hdisp, neEmpty hexpNe, ?_, hsentNe, ?_, neEmpty hrecNe, hrecEq, neEmpty hnonceNe, hnonceEq, hsealOk⟩
     · intro cb hcb hcm
-      have hnot := hunaw cb hcb
-      unfold cbIsUnawaited at hnot
-      rw [hcm, Bool.true_and, Bool.or_eq_false_iff, Bool.or_eq_false_iff] at hnot
-      obtain ⟨⟨ha, ht⟩, hs⟩ := hnot
-      have ha' : cb.awaitedBeforeTimingEnd = true := by
-        cases h1 : cb.awaitedBeforeTimingEnd <;> simp [h1] at ha ⊢
-      have hs' : cb.statusOk = true := by
-        cases h2 : cb.statusOk <;> simp [h2] at hs ⊢
-      have ht' : cb.waitEndNs ≤ t.timingEndNs := by
-        have := decide_eq_false_iff_not.mp ht
-        omega
-      exact ⟨ha', ht', hs'⟩
+      have hnot := Bool.eq_false_iff.mpr (hunaw cb hcb)
+      simp only [cbIsUnawaited, hcm, Bool.true_and, Bool.or_eq_false_iff, Bool.not_eq_false',
+        decide_eq_false_iff_not, Nat.not_lt] at hnot
+      exact ⟨hnot.1.1, hnot.1.2, hnot.2⟩
     · intro d hd
-      have hnot := hph d hd
-      unfold dispatchIsPhantom at hnot
-      rw [Bool.or_eq_false_iff] at hnot
-      have hne := hnot.2
-      by_cases hdeq : d.executedAirSha256 = t.expectedAirSha256
-      · exact hdeq
-      · simp [hdeq] at hne
+      have hnot := Bool.eq_false_iff.mpr (hph d hd)
+      simp only [dispatchIsPhantom, Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hnot
+      exact hnot.2
     · intro s hs
-      have hnot := hst s hs
-      unfold sentinelIsStale at hnot
-      rw [Bool.or_eq_false_iff, Bool.or_eq_false_iff] at hnot
-      obtain ⟨⟨hemp, heq⟩, hlt⟩ := hnot
-      have hemp' : s.prefillSha256 ≠ "" := by
-        intro h0
-        simp [h0] at hemp
-      have heq' : s.postRunSha256 ≠ s.prefillSha256 := by
-        intro h0
-        simp [h0] at heq
-      have hlt' : s.expectedMinBytes ≤ s.bytesOverwritten := by
-        have := decide_eq_false_iff_not.mp hlt
-        omega
-      exact ⟨hemp', heq', hlt'⟩
+      have hnot := Bool.eq_false_iff.mpr (hst s hs)
+      simp only [sentinelIsStale, Bool.or_eq_false_iff, beq_eq_false_iff_ne,
+        decide_eq_false_iff_not, Nat.not_lt] at hnot
+      exact ⟨neEmpty hnot.1.1, hnot.1.2, hnot.2⟩
 
 /-! ## JSON Codecs -/
 
-private def optVal {α} (p : Json → Option α) (ty : String) (j : Json) (k : String) (d : α) : Except String α :=
-  match jGet? j k with
-  | none | some .null => .ok d
-  | some v => match p v with
-    | some x => .ok x
-    | none => .error s!"OptTraceGate: {k} is not a {ty}: {v.compress}"
-
-private def getNatD := optVal asNat? "non-negative integer"
-private def getBoolD := optVal asBool? "bool"
-private def getStrD := optVal asStr? "string"
+private def getNatD := AIRLean.Verdict.jOptVal "OptTraceGate" asNat? "non-negative integer"
+private def getBoolD := AIRLean.Verdict.jOptVal "OptTraceGate" asBool? "bool"
+private def getStrD := AIRLean.Verdict.jOptVal "OptTraceGate" asStr? "string"
 
 def CommandBufferEvent.ofJson? (j : Json) : Except String CommandBufferEvent := do
   .ok { cbId := ← getNatD j "cb_id" 0, committed := ← getBoolD j "committed" false,
@@ -369,8 +213,7 @@ def DispatchedKernelEvent.ofJson? (j : Json) : Except String DispatchedKernelEve
 def SentinelCheck.ofJson? (j : Json) : Except String SentinelCheck := do
   .ok { bufferSlot := ← getNatD j "buffer_slot" 0, prefillSha256 := ← getStrD j "prefill_sha256" "",
         postRunSha256 := ← getStrD j "post_run_sha256" "",
-        bytesOverwritten := ← getNatD j "bytes_overwritten" 0,
-        expectedMinBytes := ← getNatD j "expected_min_bytes" 1 }
+        bytesOverwritten := ← getNatD j "bytes_overwritten" 0, expectedMinBytes := ← getNatD j "expected_min_bytes" 1 }
 
 def ReceiptBinding.ofJson? (j : Json) : Except String ReceiptBinding := do
   .ok { expectedReceiptSha256 := ← getStrD j "expected_receipt_sha256" "",
@@ -378,8 +221,7 @@ def ReceiptBinding.ofJson? (j : Json) : Except String ReceiptBinding := do
         sealNonce := ← getStrD j "seal_nonce" "", observedSealNonce := ← getStrD j "observed_seal_nonce" "",
         sealRecordsValid := ← getBoolD j "seal_records_valid" false }
 
-private def getList {α : Type} (f : Json → Except String α) (j : Json) (k : String) :
-    Except String (List α) :=
+private def getList {α : Type} (f : Json → Except String α) (j : Json) (k : String) : Except String (List α) :=
   match jGet? j k with
   | none | some .null => .ok []
   | some (.arr a) => a.toList.mapM f
@@ -395,19 +237,14 @@ def HarnessTrace.ofJson? (j : Json) : Except String HarnessTrace := do
         commandBuffers := ← getList CommandBufferEvent.ofJson? j "command_buffers",
         dispatches := ← getList DispatchedKernelEvent.ofJson? j "dispatches",
         sentinels := ← getList SentinelCheck.ofJson? j "sentinels",
-        receipt, timingStartNs := ← getNatD j "timing_start_ns" 0,
-        timingEndNs := ← getNatD j "timing_end_ns" 0 }
+        receipt, timingStartNs := ← getNatD j "timing_start_ns" 0, timingEndNs := ← getNatD j "timing_end_ns" 0 }
 
 def TraceGateResult.toJson (r : TraceGateResult) : Json :=
-  Json.mkObj [
-    ("verdict", .str r.verdict.toString),
-    ("accepted", .bool (r.verdict == .accept)),
+  Json.mkObj [("verdict", .str r.verdict.toString), ("accepted", .bool (r.verdict == .accept)),
     ("reasons", jStrArr (r.reasons.map TraceRejectReason.toString)),
-    ("decider", .str "verdictcheck:opt_trace_gate")
-  ]
+    ("decider", .str "verdictcheck:opt_trace_gate")]
 
 def answerOptTraceGate (j : Json) : Except String Json := do
-  let trace ← HarnessTrace.ofJson? j
-  .ok (decideTrace trace).toJson
+  .ok (decideTrace (← HarnessTrace.ofJson? j)).toJson
 
 end AIRLean.Verdict.OptTraceGate

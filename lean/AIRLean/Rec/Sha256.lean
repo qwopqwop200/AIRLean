@@ -117,15 +117,8 @@ def State.update (s : State) (b : ByteArray) : State := Id.run do
   out.push (x >>> 24).toUInt8 |>.push (x >>> 16).toUInt8 |>.push (x >>> 8).toUInt8 |>.push x.toUInt8
 
 def H8.toBytes (h : H8) : ByteArray :=
-  let out := ByteArray.emptyWithCapacity 32
-  let out := pushWord out h.a
-  let out := pushWord out h.b
-  let out := pushWord out h.c
-  let out := pushWord out h.d
-  let out := pushWord out h.e
-  let out := pushWord out h.f
-  let out := pushWord out h.g
-  pushWord out h.h
+  ByteArray.emptyWithCapacity 32 |> (pushWord · h.a) |> (pushWord · h.b) |> (pushWord · h.c) |>
+    (pushWord · h.d) |> (pushWord · h.e) |> (pushWord · h.f) |> (pushWord · h.g) |> (pushWord · h.h)
 
 def State.finish (s : State) : ByteArray := Id.run do
   let bits := 8 * s.len

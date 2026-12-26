@@ -42,24 +42,19 @@ theorem maj_eq (a b c : UInt32) :
 (`2, 6, 7, 11, 13, 17, 18, 19, 22, 25`). -/
 theorem rotr_spec (x : UInt32) (n : UInt32) (hlo : 0 < n.toNat) (hhi : n.toNat < 32) :
     (rotr x n).toBitVec = x.toBitVec.rotateRight n.toNat := by
-  unfold rotr
-  apply BitVec.eq_of_getLsbD_eq
-  intro i
+  unfold rotr; apply BitVec.eq_of_getLsbD_eq; intro i
   have hle : n ≤ (32 : UInt32) := by change n.toNat ≤ 32; omega
   have hsub : ((32 : UInt32) - n).toNat = 32 - n.toNat := by
     simpa using UInt32.toNat_sub_of_le (32 : UInt32) n hle
   have hn : n.toNat % 32 = n.toNat := Nat.mod_eq_of_lt hhi
-  have hsm : ((32 : UInt32) - n).toNat % 32 = 32 - n.toNat := by
-    rw [hsub]; exact Nat.mod_eq_of_lt (by omega)
+  have hsm : ((32 : UInt32) - n).toNat % 32 = 32 - n.toNat := by rw [hsub]; exact Nat.mod_eq_of_lt (by omega)
   have h32 : (32 : BitVec 32).toNat = 32 := rfl
   simp only [UInt32.toBitVec_or, UInt32.toBitVec_shiftRight, UInt32.toBitVec_shiftLeft,
     BitVec.ushiftRight_eq', BitVec.shiftLeft_eq', BitVec.getLsbD_or, BitVec.getLsbD_rotateRight,
     BitVec.getLsbD_ushiftRight, BitVec.getLsbD_shiftLeft, BitVec.toNat_umod,
     UInt32.toNat_toBitVec, h32, hn, hsm]
   by_cases hi : i < 32
-  · by_cases hlt : i < 32 - n.toNat
-    · simp [hi, hlt, Nat.add_comm]
-    · simp [hi, hlt, BitVec.getLsbD_of_ge _ _ (show 32 ≤ n.toNat + i by omega)]
+  · by_cases hlt : i < 32 - n.toNat <;> simp (disch := omega) [hi, hlt, Nat.add_comm, BitVec.getLsbD_of_ge]
   · simp [hi]
 
 /-- `word b i h` packs four bytes in big-endian order: byte `b[i]` in bits 24..31,
@@ -71,26 +66,12 @@ theorem word_big_endian (b : ByteArray) (i : Nat) (h : i + 4 ≤ b.size) :
      (word b i h).toUInt8 = b[i + 3]) := by
   unfold word
   refine ⟨?_, ?_, ?_, ?_⟩ <;> {
-    apply UInt8.eq_of_toBitVec_eq
-    apply BitVec.eq_of_getLsbD_eq
-    intro k
+    apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro k
     simp only [UInt32.toBitVec_toUInt8, UInt32.toBitVec_shiftRight, UInt32.toBitVec_or,
       UInt32.toBitVec_shiftLeft, UInt8.toBitVec_toUInt32, BitVec.ushiftRight_eq',
       BitVec.shiftLeft_eq', BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight,
       BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.toNat_umod]
-    by_cases hk : k < 8
-    · simp [hk, show ¬ (24 + k < 24) by omega, show ¬ (16 + k < 16) by omega,
-        show ¬ (8 + k < 8) by omega, show 16 + k < 24 by omega, show 8 + k < 16 by omega,
-        show 8 + k < 24 by omega, show k < 16 by omega, show k < 24 by omega,
-        show k < 32 by omega, show 8 + k < 32 by omega, show 16 + k < 32 by omega,
-        show 24 + k < 32 by omega,
-        BitVec.getLsbD_of_ge _ _ (show 8 ≤ 8 + k by omega),
-        BitVec.getLsbD_of_ge _ _ (show 8 ≤ 16 + k by omega),
-        BitVec.getLsbD_of_ge _ _ (show 8 ≤ 24 + k by omega),
-        BitVec.getLsbD_of_ge _ _ (show 8 ≤ 24 + k - 16 by omega),
-        BitVec.getLsbD_of_ge _ _ (show 8 ≤ 24 + k - 8 by omega),
-        BitVec.getLsbD_of_ge _ _ (show 8 ≤ 16 + k - 8 by omega)]
-    · simp [hk, BitVec.getLsbD_of_ge _ _ (show 8 ≤ k by omega)]
+    by_cases hk : k < 8 <;> simp (disch := omega) [hk, BitVec.getLsbD_of_ge] <;> grind
   }
 
 /-! ## Output length and hex-digit invariants -/
@@ -103,9 +84,7 @@ theorem toBytes_size (h : H8) : h.toBytes.size = 32 := by
 
 /-- `State.finish` always emits a 32-byte (256-bit) digest. -/
 theorem finish_size (s : State) : s.finish.size = 32 := by
-  unfold State.finish
-  dsimp only [Id.run]
-  exact toBytes_size _
+  unfold State.finish; exact toBytes_size _
 
 /-- `Sha256.hash` always emits a 32-byte (256-bit) digest. -/
 theorem hash_size (b : ByteArray) : (Sha256.hash b).size = 32 :=

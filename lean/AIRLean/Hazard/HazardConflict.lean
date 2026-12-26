@@ -3,16 +3,11 @@ import AIRLean.Hazard.HazardConflictDefs
 /-!
 # The conflict between two access sets (`hazardcheck` `conflict`)
 
-Soundness proofs for `AIRLean.HazardConflictDefs`:
-* `stepT_eq`, `scan_eq` — the 729-entry class-table scan matches `scanSpec`;
-* `conflict_definite` — every witness of a DEFINITE conflict is the byte at its offset and backs
-  its direction.
+Soundness proofs for `AIRLean.HazardConflictDefs`: `stepT_eq`, `scan_eq`, and `conflict_definite`.
 -/
 
 namespace AIRLean.HazardConflict
 open Lean AIRLean.HazardRules
-
-/-! ## The scan by mask classes -/
 
 theorem table_size : table.size = 729 := Array.size_ofFn
 
@@ -37,15 +32,12 @@ theorem stepC_eq (v : View) (s : Scan) (i : Nat)
         gbs v.aid v.aiv i == 1) && (!(gb v.bw i != 0 && gb v.aw i == 0) || gbs v.bid v.biv i == 1)) =
       (byteV v i).known := by
     simp only [Byte.known, byteV, bne, Bool.not_not]
-  have hd : ((byteV v i).writes && (seenV v (byteV v i).dir i).1 != (seenV v (byteV v i).dir i).2) =
-      differs (byteV v i) := by rw [seenV_fst, seenV_snd]; rfl
-  have hh : (maskByte (gb v.ar i) (gb v.aw i) (gb v.ax i) (gb v.br i) (gb v.bw i) (gb v.bx i)).hit = (byteV v i).hit := rfl
-  have hb : kindBits (maskByte (gb v.ar i) (gb v.aw i) (gb v.ax i) (gb v.br i) (gb v.bw i) (gb v.bx i)) = kindBits (byteV v i) := rfl
-  have ha : anyc (maskByte (gb v.ar i) (gb v.aw i) (gb v.ax i) (gb v.br i) (gb v.bw i) (gb v.bx i)) = anyc (byteV v i) := rfl
-  have hr : (maskByte (gb v.ar i) (gb v.aw i) (gb v.ax i) (gb v.br i) (gb v.bw i) (gb v.bx i)).dir = (byteV v i).dir := rfl
-  have hw : (maskByte (gb v.ar i) (gb v.aw i) (gb v.ax i) (gb v.br i) (gb v.bw i) (gb v.bx i)).writes = (byteV v i).writes := rfl
-  simp only [stepC, step, clsOf, ht, Bool.not_false, closeAt, hh, hb, ha, hr, hw, hk, hd,
-    Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  let mb := maskByte (gb v.ar i) (gb v.aw i) (gb v.ax i) (gb v.br i) (gb v.bw i) (gb v.bx i)
+  have hd : (mb.writes && (seenV v mb.dir i).1 != (seenV v mb.dir i).2) = differs (byteV v i) := by
+    change ((byteV v i).writes && (seenV v (byteV v i).dir i).1 != (seenV v (byteV v i).dir i).2) = _
+    rw [seenV_fst, seenV_snd]; rfl
+  simp only [stepC, step, clsOf, ht, Bool.not_false, closeAt, hk, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  change (if mb.hit then _ else _) = _; rw [hd]; rfl
 
 theorem stepT_eq (v : View) (s : Scan) (i : Nat) : stepT v s i = step v s i := by
   unfold stepT; dsimp only; split
@@ -73,24 +65,21 @@ theorem witnesses_backs (a b : Side) (s : Scan) :
 theorem exactV_definite (a b : Side) (s : Scan) (hd : (exactV a b s).tier = .definite) :
     (exactV a b s).wit ≠ [] ∧ ∀ p ∈ (exactV a b s).wit, (byteAt a b p.2).backs = some p.1 := by
   unfold exactV at *; dsimp only at hd ⊢
-  have hw : witnesses a b s ≠ [] := by
-    intro h; simp only [h, List.isEmpty_nil, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hd; grind
-  have hne : (!(witnesses a b s).isEmpty) = true := by simpa [List.isEmpty_iff] using hw
-  simp only [hne, ↓reduceIte]
+  have hw : witnesses a b s ≠ [] := fun h => by simp [h] at hd; grind
+  simp only [show (!(witnesses a b s).isEmpty) = true by simpa [List.isEmpty_iff] using hw, ↓reduceIte]
   exact ⟨hw, witnesses_backs a b s⟩
 
-/-- **A DEFINITE candidate's witnesses.** Every witness of a DEFINITE conflict is the byte the
-two access sets show at its offset, and it backs its direction; there is at least one. -/
+/-- **A DEFINITE candidate's witnesses.** -/
 theorem conflict_definite {a? b? : Option Side} {k : Bool} {v : Verdict}
     (h : conflict a? b? k = .inr v) (hd : v.tier = .definite) :
     v.wit ≠ [] ∧ ∃ a b, known? a? = some a ∧ known? b? = some b ∧
       ∀ p ∈ v.wit, (byteAt a b p.2).backs = some p.1 := by
   unfold conflict at h; split at h
-  · rename_i a b ha hb; simp only [] at h
+  · rename_i a b ha hb
     have hdis := disjointV_tier a b
-    have heq : ∃ s, v = exactV a b s := by grind
-    obtain ⟨s, rfl⟩ := heq; have hex := exactV_definite a b s hd
-    exact ⟨hex.1, a, b, ha, hb, hex.2⟩
+    obtain ⟨s, rfl⟩ : ∃ s, v = exactV a b s := by grind
+    have ⟨h1, h2⟩ := exactV_definite a b s hd
+    exact ⟨h1, a, b, ha, hb, h2⟩
   · cases h; simp [unknownV] at hd
 
 end AIRLean.HazardConflict

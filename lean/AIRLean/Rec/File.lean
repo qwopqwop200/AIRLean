@@ -42,11 +42,15 @@ def Reader.fill (r : Reader) : IO Bool := do
   r.ahead.modify (· ++ b)
   return true
 
+/-- Pop up to `n` buffered bytes from `ahead`. -/
+private def Reader.drainAhead (r : Reader) (n : Nat) : IO ByteArray := do
+  let a ← r.ahead.swap .empty
+  r.ahead.set (a.extract n a.size)
+  return a.extract 0 n
+
 /-- Up to `n` bytes from the current position (fewer only at the end of the file). -/
 def Reader.read (r : Reader) (n : Nat) : IO ByteArray := do
-  let a ← r.ahead.swap .empty
-  let mut out := a.extract 0 n
-  r.ahead.set (a.extract n a.size)
+  let mut out ← r.drainAhead n
   while out.size < n do
     let b ← r.h.read (min (n - out.size) (1 <<< 22)).toUSize
     if b.isEmpty then break
@@ -54,39 +58,31 @@ def Reader.read (r : Reader) (n : Nat) : IO ByteArray := do
   r.pos.modify (· + out.size)
   return out
 
-/-- Move to byte `at`. -/
+/-- Move to byte `ofs`. -/
 def Reader.seek (r : Reader) (ofs : Nat) : IO Unit := do
   if ofs < (← r.pos.get) then
-    r.h.rewind
-    r.pos.set 0
-    r.ahead.set .empty
-  let a ← r.ahead.swap .empty
-  let drop := min (ofs - (← r.pos.get)) a.size
-  r.ahead.set (a.extract drop a.size)
-  r.pos.modify (· + drop)
+    r.h.rewind; r.pos.set 0; r.ahead.set .empty
+  let dropped ← r.drainAhead (ofs - (← r.pos.get))
+  r.pos.modify (· + dropped.size)
   while (← r.pos.get) < ofs do
     let b ← r.h.read (min (ofs - (← r.pos.get)) (1 <<< 22)).toUSize
     if b.isEmpty then break
     r.pos.modify (· + b.size)
 
-/-- The bytes from the current position to the next `\n` (excluded, and passed) or the end of
-the file. -/
+/-- The bytes from the current position to the next `\n` (excluded, and passed) or EOF. -/
 def Reader.line (r : Reader) : IO ByteArray := do
   let mut i := 0
   repeat
     let a ← r.ahead.get
-    while i < a.size && i ≤ maxLineBytes && a[i]! != 10 do
-      i := i + 1
-    if i > maxLineBytes then
-      corrupt s!"{r.path}: line exceeds {maxLineBytes} bytes"
+    while i < a.size && i ≤ maxLineBytes && a[i]! != 10 do i := i + 1
+    if i > maxLineBytes then corrupt s!"{r.path}: line exceeds {maxLineBytes} bytes"
     if i < a.size then break
     unless ← r.fill do break
   let a ← r.ahead.swap .empty
-  let line := a.extract 0 i
   let next := min (i + 1) a.size
   r.ahead.set (a.extract next a.size)
   r.pos.modify (· + next)
-  return line
+  return a.extract 0 i
 
 def isBlank (b : ByteArray) : Bool :=
   b.foldl (init := true) fun ok c => ok && (c == 32 || (9 ≤ c && c ≤ 13))
@@ -94,42 +90,33 @@ def isBlank (b : ByteArray) : Bool :=
 /-- The JSON object of a line, or why it is not one. -/
 def parseLine (b : ByteArray) : Except String Json := do
   let some s := String.fromUTF8? b | throw "not UTF-8"
-  let j ← Json.parse s
-  match j with
-  | .obj _ => return j
+  match ← Json.parse s with
+  | j@(.obj _) => return j
   | _ => throw "not a JSON object"
 
 /-- Fold `f` over (line number from 1, byte offset, raw bytes without `\n`) of every line. -/
 def forRawLines {σ} (path : System.FilePath) (init : σ)
     (f : σ → Nat → Nat → ByteArray → IO σ) : IO σ := do
   let h ← IO.FS.Handle.mk path .read
-  let mut acc := init
-  let mut carry := ByteArray.empty
-  let mut ofs := 0           -- file offset of the first byte of `carry`
-  let mut no := 0
+  let checkLen (len no : Nat) : IO Unit :=
+    if len > maxLineBytes then corrupt s!"{path}:{no + 1}: line exceeds {maxLineBytes} bytes" else pure ()
+  let mut acc := init; let mut carry := ByteArray.empty; let mut ofs := 0; let mut no := 0
   repeat
     let b ← h.read 1048576
     if b.isEmpty then break
     let mut start := 0
     for i in [0:b.size] do
       if b[i]! == 10 then
-        if carry.size + (i - start) > maxLineBytes then
-          corrupt s!"{path}:{no + 1}: line exceeds {maxLineBytes} bytes"
+        checkLen (carry.size + (i - start)) no
         let line := carry ++ b.extract start i
-        no := no + 1
-        acc ← f acc no ofs line
-        ofs := ofs + line.size + 1
-        carry := .empty
-        start := i + 1
-    if carry.size + (b.size - start) > maxLineBytes then
-      corrupt s!"{path}:{no + 1}: line exceeds {maxLineBytes} bytes"
+        no := no + 1; acc ← f acc no ofs line
+        ofs := ofs + line.size + 1; carry := .empty; start := i + 1
+    checkLen (carry.size + (b.size - start)) no
     carry := carry ++ b.extract start b.size
-  if !carry.isEmpty then
-    acc ← f acc (no + 1) ofs carry
+  if !carry.isEmpty then acc ← f acc (no + 1) ofs carry
   return acc
 
-/-- Fold `f` over (line number, byte offset, raw line, object) of the non-blank lines of a
-JSONL file under the reader policy; a dropped torn last line is appended to `notes`. -/
+/-- Fold `f` over non-blank lines of a JSONL file; drops a torn last line with a note. -/
 def forLines {σ} (path : System.FilePath) (notes : IO.Ref (Array String)) (init : σ)
     (f : σ → Nat → Nat → ByteArray → Json → IO σ) : IO σ := do
   let (acc, bad) ← forRawLines path (init, (none : Option (Nat × String))) fun (acc, bad) no ofs raw => do
@@ -151,5 +138,26 @@ def fileSha256 (path : System.FilePath) : IO ByteArray := do
     if b.isEmpty then break
     s := s.update b
   return s.finish
+
+/-- Check that `dir` is not a symlink and `path` resolves inside `dir` (or equals `dir` when
+`allowEqual`). Returns `.ok realPath`, `.error true` if `dir` is a symlink, or `.error false`. -/
+def confinePath (dir path : System.FilePath) (allowEqual : Bool := true) :
+    IO (Except Bool System.FilePath) := do
+  let dmd ← try dir.symlinkMetadata catch _ => return .error false
+  if dmd.type == .symlink then return .error true
+  let rdir ← try IO.FS.realPath dir catch _ => return .error false
+  let rpath ← try IO.FS.realPath path catch _ => return .error false
+  let ls := rdir.toString; let ps := rpath.toString
+  let inside := (allowEqual && ps == ls) ||
+    (if ls == "/" then ps.startsWith "/" else ps.startsWith (ls ++ "/"))
+  return if inside then .ok rpath else .error false
+
+/-- Under `--untrusted`, check that `path` resolves inside the recording's non-symlink `libs/`. -/
+def confineLibsPath (libs path : System.FilePath) (label : String := path.toString) :
+    IO (Except String System.FilePath) := do
+  match ← confinePath libs path true with
+  | .ok rp => return .ok rp
+  | .error true => return .error s!"{label}: the recording's libs/ folder is a symbolic link (refused with --untrusted)"
+  | .error false => return .error s!"{label} lies outside the recording's libs/ folder (refused with --untrusted)"
 
 end AIRLean.Rec

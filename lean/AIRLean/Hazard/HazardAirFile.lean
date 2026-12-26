@@ -4,35 +4,18 @@ import AIRLean.IR.Kernel
 
 /-!
 # The AIR facts of a kernel in an AIR file (`hazardcheck` `air_file`)
-
-`HazardAir`'s facts (`forms_pointers`, `host_sync`, `modes`) of what a kernel uses of an AIR
-file (`IR.Kernel.parseKernel`), dispatched natively by `Cmd.HazardCheck` / `Cmd.HazardExtCmd`.
-A row is `[path, kernel, function constants]`; the answer is the facts, or `"!why"` when the file
-cannot be read or parsed.
 -/
 
 namespace AIRLean.HazardAirFile
 open Lean AIRLean.IR
 
-/-- The answer to one `air_file` row. -/
+/-- The answer to one `air_file` row `[path, kernel, function constants]`. -/
 def answer (r : Json) : IO Json := do
-  let row : Except String (String × String × Json) := do
-    pure (← (← r.getArrVal? 0).getStr?, ← (← r.getArrVal? 1).getStr?, (r.getArrVal? 2).toOption.getD .null)
-  let (path, kname, fcs) ← match row with
+  let (path, kname) ← match (do pure (← (← r.getArrVal? 0).getStr?, ← (← r.getArrVal? 1).getStr?) : Except String _) with
     | .ok x => pure x
     | .error e => return Json.str s!"!{e}"
-  let fcs := match fcs with
-    | .obj o => Json.obj o
-    | _ => Json.mkObj []
   let b ← try IO.FS.readBinFile path catch e => return Json.str s!"!cannot read {path}: {e}"
-  match Kernel.parseKernel b kname with
-  | .error e => return Json.str s!"!parse error at line {e.line}: {e.msg}"
-  | .ok m =>
-    let md := match HazardAir.modes m kname fcs with
-      | .ok j => j
-      | .error e => Json.str ("!" ++ e)
-    return Json.mkObj [("forms_pointers", Json.bool (HazardAir.formsPointers m kname)),
-      ("host_sync", Json.bool (HazardAir.hostSync m)), ("modes", md)]
+  return HazardAir.answerModule kname (HazardAir.normFcs (r.getArrVal? 2).toOption) (Kernel.parseKernel b kname)
 
 /-- `[("air_file", answers)]` for a request with `air_file` rows, else nothing. -/
 def answers (j : Json) : IO (List (String × Json)) := do

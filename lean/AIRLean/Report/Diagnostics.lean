@@ -6,24 +6,11 @@ import AIRLean.Report.Formats
 
 Deterministic, kernel-checked Lean 4 operational recording diagnostics (`Cmd.ReportCmd`):
 reports non-tiered operational signals (`tiered = false` always):
-* `gpu-timeout` — Metal command-buffer timeouts (`MTLCommandBufferErrorTimeout`, code 2),
-  uncompleted committed command buffers, and process-level timeout meta notes
-* `command-buffer-error` — other non-zero Metal command-buffer error codes
-* `resource-growth` — unbounded live Metal buffer count or byte growth across dispatches
-* `zero-work-dispatch` — dispatches launched with a zero grid or threadgroup dimension
-* `threadgroup-underutilization` — threadgroup sizes not aligned to SIMD width 32 with
-  tail SIMD group <= 50% active lanes
-* `command-buffer-fragmentation` — many tiny command buffers (<= 1.2 dispatches/CB average)
-* `kernel-selection-nondeterminism` — comparing two recordings of the same workload for
-  kernel sequence, count, or launch-geometry drift
+`gpu-timeout`, `command-buffer-error`, `resource-growth`, `zero-work-dispatch`,
+`threadgroup-underutilization`, `command-buffer-fragmentation`, and
+`kernel-selection-nondeterminism`.
 
 100% pure Lean 4: zero `sorry`, zero `partial def`, zero FFI, standard axioms only.
-
-## Headline theorems
-* `diagnostics_empty_ok` — an empty recording produces zero diagnostics.
-* `diagnostics_compare_refl_zero_delta` — comparing any recording against itself produces
-  `dispatchDelta = 0`, `sequenceMatch = true`, `geometryDiffs = 0`, and `diagnostics = []`.
-* `diagnoseRecording_all_non_tiered` — every diagnostic emitted has `tiered = false`.
 -/
 
 namespace AIRLean.Report.Diagnostics
@@ -42,12 +29,8 @@ structure Diagnostic where
   deriving BEq, Inhabited
 
 def Diagnostic.toJson (d : Diagnostic) : Json :=
-  Json.mkObj [
-    ("channel", .str d.channel),
-    ("tiered", .bool d.tiered),
-    ("summary", .str d.summary),
-    ("details", d.details)
-  ]
+  Json.mkObj [("channel", .str d.channel), ("tiered", .bool d.tiered),
+              ("summary", .str d.summary), ("details", d.details)]
 
 structure Dim3 where
   x : Nat := 1
@@ -71,9 +54,7 @@ structure DispatchRecord where
   deriving Repr, BEq, DecidableEq, Inhabited
 
 def DispatchRecord.effectiveThreads (d : DispatchRecord) : Nat :=
-  match d.threadsPerGrid with
-  | some tg => tg.prod
-  | none => d.grid.prod * d.tptg.prod
+  d.threadsPerGrid.elim (d.grid.prod * d.tptg.prod) Dim3.prod
 
 structure CbInfo where
   pid : Nat := 0
@@ -124,14 +105,10 @@ private def mkDiag (channel summary : String) (details : Json := Json.mkObj []) 
 
 private def incCounter {α : Type} [BEq α] (k : α) : List (α × Nat) → List (α × Nat)
   | [] => [(k, 1)]
-  | (k', n) :: rest =>
-    if k' == k then (k', n + 1) :: rest
-    else (k', n) :: incCounter k rest
+  | (k', n) :: rest => if k' == k then (k', n + 1) :: rest else (k', n) :: incCounter k rest
 
 private def lookupCounter {α : Type} [BEq α] (xs : List (α × Nat)) (k : α) : Nat :=
-  match xs.find? (fun p => p.1 == k) with
-  | some (_, n) => n
-  | none => 0
+  (xs.find? (·.1 == k)).elim 0 Prod.snd
 
 private def countList {α : Type} [BEq α] (xs : List α) : List (α × Nat) :=
   xs.foldl (fun acc x => incCounter x acc) []
@@ -141,40 +118,32 @@ private def countList {α : Type} [BEq α] (xs : List α) : List (α × Nat) :=
 def isTimeoutError (code : Option Int) (err : String) : Bool :=
   let low := toLowerStr err
   code == some mtlCommandBufferErrorTimeout ||
-  containsSubstr low "timeout" ||
-  containsSubstr low "timed out" ||
-  containsSubstr low "hung"
+  containsSubstr low "timeout" || containsSubstr low "timed out" || containsSubstr low "hung"
 
 def gpuTimeoutDiagnostics (rec : RecordingInput) : List Diagnostic :=
+  let mkCbDiag (cb : CbInfo) (channel summary : String) (extra : List (String × Json)) : Diagnostic :=
+    mkDiag channel summary (Json.mkObj ([("pid", .num cb.pid), ("cb", .num cb.cb)] ++ extra ++ [("kernels", jStrArr cb.kernels)]))
   let cbDiags := rec.cbs.filterMap fun cb =>
     if isTimeoutError cb.code cb.error then
-      let codeStr := match cb.code with | some c => toString c | none => "none"
-      some (mkDiag "gpu-timeout"
+      let codeStr := cb.code.elim "none" toString
+      some (mkCbDiag cb "gpu-timeout"
         s!"command buffer {cb.cb} timed out on GPU (code={codeStr}, {cb.kernels.length} dispatch(es))"
-        (Json.mkObj [
-          ("pid", .num cb.pid), ("cb", .num cb.cb), ("code", jOptInt cb.code),
-          ("error", .str cb.error), ("kernels", jStrArr cb.kernels)]))
+        [("code", jOptInt cb.code), ("error", .str cb.error)])
     else if cb.committed && !cb.completed then
-      some (mkDiag "gpu-timeout"
+      some (mkCbDiag cb "gpu-timeout"
         s!"committed command buffer {cb.cb} never completed before recording ended ({cb.kernels.length} dispatch(es))"
-        (Json.mkObj [
-          ("pid", .num cb.pid), ("cb", .num cb.cb), ("status", .str "uncompleted"),
-          ("kernels", jStrArr cb.kernels)]))
-    else
-      match cb.code with
+        [("status", .str "uncompleted")])
+    else match cb.code with
       | some c =>
         if c != 0 then
-          some (mkDiag "command-buffer-error"
+          some (mkCbDiag cb "command-buffer-error"
             s!"command buffer {cb.cb} failed with Metal error code {c} ({cb.kernels.length} dispatch(es))"
-            (Json.mkObj [
-              ("pid", .num cb.pid), ("cb", .num cb.cb), ("code", .num c),
-              ("error", .str cb.error), ("kernels", jStrArr cb.kernels)]))
+            [("code", .num c), ("error", .str cb.error)])
         else none
       | none => none
   let metaDiags := rec.metaRows.filterMap fun m =>
     if m.timedOut || m.phase == "timeout" || m.phase == "gpu-timeout" then
-      let label := if m.phase.isEmpty then "meta" else m.phase
-      some (mkDiag "gpu-timeout" s!"recorded program timed out ({label})" (Json.mkObj [("meta", m.raw)]))
+      some (mkDiag "gpu-timeout" s!"recorded program timed out ({if m.phase.isEmpty then "meta" else m.phase})" (Json.mkObj [("meta", m.raw)]))
     else none
   cbDiags ++ metaDiags
 
@@ -192,71 +161,44 @@ private structure GrowthState where
   samplesBytesRev : List Nat := []
   deriving Repr, Inhabited
 
-private def upsertBuf (uid len : Nat) : List (Nat × Nat) → List (Nat × Nat) × Option Nat
-  | [] => ([(uid, len)], none)
+private def updateBuf (uid : Nat) (newLen? : Option Nat) : List (Nat × Nat) → List (Nat × Nat) × Option Nat
+  | [] => (newLen?.elim [] (fun len => [(uid, len)]), none)
   | (u, prev) :: rest =>
-    if u == uid then ((u, len) :: rest, some prev)
-    else
-      let (rest', old?) := upsertBuf uid len rest
-      ((u, prev) :: rest', old?)
-
-private def removeBuf (uid : Nat) : List (Nat × Nat) → List (Nat × Nat) × Option Nat
-  | [] => ([], none)
-  | (u, prev) :: rest =>
-    if u == uid then (rest, some prev)
-    else
-      let (rest', old?) := removeBuf uid rest
-      ((u, prev) :: rest', old?)
+    if u == uid then (newLen?.elim rest (fun len => (u, len) :: rest), some prev)
+    else let (rest', old?) := updateBuf uid newLen? rest; ((u, prev) :: rest', old?)
 
 private def stepGrowthState (st : GrowthState) (e : BufferEvent) : GrowthState :=
   if e.ev == "buffer" then
     match e.uid with
     | none => st
     | some uid =>
-      let (live', old?) := upsertBuf uid e.length st.live
-      let (created', bytes') := match old? with
-        | none => (st.created + 1, st.liveBytes + e.length)
-        | some prev => (st.created, st.liveBytes + e.length - prev)
-      let cnt := live'.length
-      { st with
-        live := live'
-        liveBytes := bytes'
-        created := created'
-        peakCount := max st.peakCount cnt
-        peakBytes := max st.peakBytes bytes' }
+      let (live', old?) := updateBuf uid (some e.length) st.live
+      let (created', bytes') := old?.elim (st.created + 1, st.liveBytes + e.length)
+        (fun prev => (st.created, st.liveBytes + e.length - prev))
+      { st with live := live', liveBytes := bytes', created := created',
+                peakCount := max st.peakCount live'.length, peakBytes := max st.peakBytes bytes' }
   else if e.ev == "buffer_free" || (e.ev == "release" && e.how == "free") then
     match e.uid with
     | none => st
     | some uid =>
-      let (live', old?) := removeBuf uid st.live
-      match old? with
-      | none => st
-      | some prev =>
-        { st with
-          live := live'
-          liveBytes := st.liveBytes - prev
-          released := st.released + 1 }
+      let (live', old?) := updateBuf uid none st.live
+      old?.elim st fun prev =>
+        { st with live := live', liveBytes := st.liveBytes - prev, released := st.released + 1 }
   else if e.ev == "dispatch" then
-    { st with
-      samplesCountRev := st.live.length :: st.samplesCountRev
-      samplesBytesRev := st.liveBytes :: st.samplesBytesRev }
+    { st with samplesCountRev := st.live.length :: st.samplesCountRev,
+              samplesBytesRev := st.liveBytes :: st.samplesBytesRev }
   else st
 
 private def updatePidState (pid : Nat) (e : BufferEvent) : List GrowthState → List GrowthState
   | [] => [stepGrowthState { pid } e]
-  | st :: rest =>
-    if st.pid == pid then stepGrowthState st e :: rest
-    else st :: updatePidState pid e rest
-
-private def sumList (xs : List Nat) : Nat :=
-  xs.foldl (· + ·) 0
+  | st :: rest => if st.pid == pid then stepGrowthState st e :: rest else st :: updatePidState pid e rest
 
 /-- Detect unbounded Metal buffer growth across dispatches using exact rational cross-multiplication
 (`minGrowthNum / minGrowthDen`, defaulting to `15 / 10 = 1.5`). -/
 def resourceGrowthDiagnostics (events : List BufferEvent)
     (minDispatches : Nat := 8) (minNetBuffers : Nat := 8)
     (minGrowthNum : Nat := 15) (minGrowthDen : Nat := 10) : List Diagnostic :=
-  let states := (events.foldl (fun acc e => updatePidState e.pid e acc) []).mergeSort (fun a b => a.pid ≤ b.pid)
+  let states := (events.foldl (fun acc e => updatePidState e.pid e acc) []).mergeSort (·.pid ≤ ·.pid)
   states.filterMap fun st =>
     let samplesCount := st.samplesCountRev.reverse
     let samplesBytes := st.samplesBytesRev.reverse
@@ -268,17 +210,11 @@ def resourceGrowthDiagnostics (events : List BufferEvent)
       let mid := nDisp / 2
       let n1 := max mid 1
       let n2 := max (nDisp - mid) 1
-      let firstSumC := sumList (samplesCount.take mid)
-      let secondSumC := sumList (samplesCount.drop mid)
-      let firstSumB := sumList (samplesBytes.take mid)
-      let secondSumB := sumList (samplesBytes.drop mid)
-      -- second_mean / max(first_mean, 1) >= minGrowthNum / minGrowthDen
-      -- i.e. secondSum * n1 * minGrowthDen >= max(firstSum, n1) * n2 * minGrowthNum
-      let countGrew := secondSumC * n1 * minGrowthDen ≥ max firstSumC n1 * n2 * minGrowthNum
-      let bytesGrew := secondSumB * n1 * minGrowthDen ≥ max firstSumB n1 * n2 * minGrowthNum
-      -- final_count >= floor(peak_count * 0.8) <=> final_count * 10 >= peak_count * 8
-      let nearPeak := finalCount * 10 ≥ st.peakCount * 8
-      if nearPeak && (countGrew || bytesGrew) then
+      let firstSumC := (samplesCount.take mid).sum
+      let secondSumC := (samplesCount.drop mid).sum
+      let grew (s1 s2 : Nat) : Bool := s2 * n1 * minGrowthDen ≥ max s1 n1 * n2 * minGrowthNum
+      if finalCount * 10 ≥ st.peakCount * 8 &&
+         (grew firstSumC secondSumC || grew (samplesBytes.take mid).sum (samplesBytes.drop mid).sum) then
         let firstMean10 := (firstSumC * 10) / n1
         let secondMean10 := (secondSumC * 10) / n2
         some (mkDiag "resource-growth"
@@ -299,18 +235,11 @@ def zeroWorkDispatchDiagnostics (ds : List DispatchRecord) : List Diagnostic :=
   if zeros.isEmpty then []
   else
     let samples := (zeros.take 20).map fun d =>
-      Json.mkObj [
-        ("seq", jOptNat d.seq),
-        ("kernel", .str d.kernel),
-        ("grid", d.grid.toJson),
-        ("threads_per_threadgroup", d.tptg.toJson)
-      ]
-    [{
-      channel := "zero-work-dispatch"
-      tiered := false
-      summary := s!"{zeros.length} dispatch(es) launched with a zero grid or threadgroup dimension"
-      details := Json.mkObj [("count", .num zeros.length), ("samples", .arr samples.toArray)]
-    }]
+      Json.mkObj [("seq", jOptNat d.seq), ("kernel", .str d.kernel),
+                  ("grid", d.grid.toJson), ("threads_per_threadgroup", d.tptg.toJson)]
+    [mkDiag "zero-work-dispatch"
+      s!"{zeros.length} dispatch(es) launched with a zero grid or threadgroup dimension"
+      (Json.mkObj [("count", .num zeros.length), ("samples", .arr samples.toArray)])]
 
 def threadgroupUnderutilizationDiagnostics (ds : List DispatchRecord)
     (simdWidth : Nat := 32) (minDispatches : Nat := 4) : List Diagnostic :=
@@ -318,83 +247,55 @@ def threadgroupUnderutilizationDiagnostics (ds : List DispatchRecord)
   else
     let under := ds.filterMap fun d =>
       let tptg := d.tptg.prod
-      let total := d.effectiveThreads
-      if tptg == 0 || total < simdWidth * 2 then none
+      if tptg == 0 || d.effectiveThreads < simdWidth * 2 then none
       else
         let rem := tptg % simdWidth
         if rem != 0 && tptg > simdWidth && rem ≤ simdWidth / 2 then
-          some (Json.mkObj [
-            ("seq", jOptNat d.seq),
-            ("kernel", .str d.kernel),
-            ("threads_per_threadgroup", d.tptg.toJson),
-            ("tptg_size", .num tptg),
-            ("simd_rem", .num rem)
-          ])
+          some (Json.mkObj [("seq", jOptNat d.seq), ("kernel", .str d.kernel),
+            ("threads_per_threadgroup", d.tptg.toJson), ("tptg_size", .num tptg), ("simd_rem", .num rem)])
         else none
     if under.length < minDispatches then []
     else
-      [{
-        channel := "threadgroup-underutilization"
-        tiered := false
-        summary :=
-          s!"{under.length} dispatch(es) use threadgroup sizes not aligned to SIMD width {simdWidth} " ++
-          s!"(tail SIMD group <= {simdWidth / 2} active lanes)"
-        details := Json.mkObj [
-          ("count", .num under.length),
-          ("simd_width", .num simdWidth),
-          ("samples", .arr (under.take 20).toArray)
-        ]
-      }]
+      [mkDiag "threadgroup-underutilization"
+        (s!"{under.length} dispatch(es) use threadgroup sizes not aligned to SIMD width {simdWidth} " ++
+         s!"(tail SIMD group <= {simdWidth / 2} active lanes)")
+        (Json.mkObj [("count", .num under.length), ("simd_width", .num simdWidth),
+                     ("samples", .arr (under.take 20).toArray)])]
 
 def commandBufferFragmentationDiagnostics (ds : List DispatchRecord)
     (minCommandBuffers : Nat := 16) (maxAvgNum : Nat := 12) (maxAvgDen : Nat := 10) :
     List Diagnostic :=
-  let cbKeys := ds.filterMap fun d =>
-    if d.commandBuffer == 0 then none
-    else some (d.pid, d.epoch, d.commandBuffer)
-  let counts := countList cbKeys
+  let counts := countList <| ds.filterMap fun d =>
+    if d.commandBuffer == 0 then none else some (d.pid, d.epoch, d.commandBuffer)
   let nCb := counts.length
   if nCb < minCommandBuffers then []
   else
-    let totalD := counts.foldl (fun acc (_, c) => acc + c) 0
+    let totalD := (counts.map Prod.snd).sum
     if totalD * maxAvgDen > nCb * maxAvgNum then []
     else
-      let singleCb := (counts.filter fun (_, c) => c == 1).length
+      let singleCb := (counts.filter (·.2 == 1)).length
       let avg100 := (totalD * 100) / nCb
       let frac := avg100 % 100
       let fracStr := if frac < 10 then s!"0{frac}" else toString frac
-      [{
-        channel := "command-buffer-fragmentation"
-        tiered := false
-        summary :=
-          s!"{nCb} command buffers hold {totalD} dispatches " ++
-          s!"(avg {avg100 / 100}.{fracStr}/CB; {singleCb} single-dispatch CBs)"
-        details := Json.mkObj [
-          ("command_buffers", .num nCb),
-          ("dispatches", .num totalD),
-          ("single_dispatch_cbs", .num singleCb)
-        ]
-      }]
+      [mkDiag "command-buffer-fragmentation"
+        (s!"{nCb} command buffers hold {totalD} dispatches " ++
+         s!"(avg {avg100 / 100}.{fracStr}/CB; {singleCb} single-dispatch CBs)")
+        (Json.mkObj [("command_buffers", .num nCb), ("dispatches", .num totalD),
+                     ("single_dispatch_cbs", .num singleCb)])]
 
 /-! ## 4. Compare Two Recordings (`compareRecordings`) -/
 
 private def firstSeqDiffAux (idx : Nat) : List String → List String → Option (Nat × String × String)
-  | a :: as, b :: bs =>
-    if a != b then some (idx, a, b) else firstSeqDiffAux (idx + 1) as bs
+  | a :: as, b :: bs => if a != b then some (idx, a, b) else firstSeqDiffAux (idx + 1) as bs
   | _, _ => none
 
 private def geomDiffsAux (idx : Nat) : List DispatchRecord → List DispatchRecord → List Json
   | a :: as, b :: bs =>
     let rest := geomDiffsAux (idx + 1) as bs
     if a.grid != b.grid || a.tptg != b.tptg then
-      Json.mkObj [
-        ("index", .num idx),
-        ("kernel", .str a.kernel),
-        ("grid_a", a.grid.toJson),
-        ("grid_b", b.grid.toJson),
-        ("tptg_a", a.tptg.toJson),
-        ("tptg_b", b.tptg.toJson)
-      ] :: rest
+      Json.mkObj [("index", .num idx), ("kernel", .str a.kernel),
+        ("grid_a", a.grid.toJson), ("grid_b", b.grid.toJson),
+        ("tptg_a", a.tptg.toJson), ("tptg_b", b.tptg.toJson)] :: rest
     else rest
   | _, _ => []
 
@@ -410,177 +311,100 @@ def compareRecordings (recA recB : RecordingInput) : CompareResult :=
     let cntB := countList seqB
     let keysA := uniqueSorted seqA
     let keysB := uniqueSorted seqB
-    let allKeys := uniqueSorted (keysA ++ keysB)
-    let onlyInA := keysA.filter fun k => !keysB.contains k
-    let onlyInB := keysB.filter fun k => !keysA.contains k
-    let countDiffs := allKeys.filterMap fun k =>
-      let ca := lookupCounter cntA k
-      let cb := lookupCounter cntB k
-      if ca != cb then some (k, Json.mkObj [("run_a", .num ca), ("run_b", .num cb)])
-      else none
-    let firstDiffJson := match firstSeqDiffAux 0 seqA seqB with
-      | some (idx, ra, rb) => Json.mkObj [("index", .num idx), ("run_a", .str ra), ("run_b", .str rb)]
-      | none => .null
-    let diag : Diagnostic := {
-      channel := "kernel-selection-nondeterminism"
-      tiered := false
-      summary :=
-        s!"kernel selection differed between runs " ++
-        s!"({seqA.length} vs {seqB.length} dispatches, {countDiffs.length} kernel count diff(s))"
-      details := Json.mkObj [
-        ("dispatches_a", .num seqA.length),
-        ("dispatches_b", .num seqB.length),
+    let countDiffs := (uniqueSorted (keysA ++ keysB)).filterMap fun k =>
+      let ca := lookupCounter cntA k; let cb := lookupCounter cntB k
+      if ca != cb then some (k, Json.mkObj [("run_a", .num ca), ("run_b", .num cb)]) else none
+    let firstDiffJson := (firstSeqDiffAux 0 seqA seqB).elim .null fun (idx, ra, rb) =>
+      Json.mkObj [("index", .num idx), ("run_a", .str ra), ("run_b", .str rb)]
+    let diag := mkDiag "kernel-selection-nondeterminism"
+      (s!"kernel selection differed between runs " ++
+       s!"({seqA.length} vs {seqB.length} dispatches, {countDiffs.length} kernel count diff(s))")
+      (Json.mkObj [
+        ("dispatches_a", .num seqA.length), ("dispatches_b", .num seqB.length),
         ("first_sequence_diff", firstDiffJson),
-        ("only_in_a", jStrArr onlyInA),
-        ("only_in_b", jStrArr onlyInB),
-        ("count_diffs", Json.mkObj countDiffs)
-      ]
-    }
-    {
-      dispatchesA := da.length
-      dispatchesB := db.length
-      dispatchDelta := delta
-      sequenceMatch := false
-      geometryDiffs := 0
-      diagnostics := [diag]
-    }
+        ("only_in_a", jStrArr (keysA.filter (!keysB.contains ·))),
+        ("only_in_b", jStrArr (keysB.filter (!keysA.contains ·))),
+        ("count_diffs", Json.mkObj countDiffs)])
+    { dispatchesA := da.length, dispatchesB := db.length, dispatchDelta := delta,
+      sequenceMatch := false, geometryDiffs := 0, diagnostics := [diag] }
   else
     let gDiffs := geomDiffsAux 0 da db
     let diags := if gDiffs.isEmpty then [] else
-      [{
-        channel := "kernel-selection-nondeterminism"
-        tiered := false
-        summary := s!"launch geometry differed for {gDiffs.length} dispatch(es) with identical kernel order"
-        details := Json.mkObj [
-          ("geometry_diffs", .arr (gDiffs.take 20).toArray),
-          ("total_geometry_diffs", .num gDiffs.length)
-        ]
-      }]
-    {
-      dispatchesA := da.length
-      dispatchesB := db.length
-      dispatchDelta := delta
-      sequenceMatch := true
-      geometryDiffs := gDiffs.length
-      diagnostics := diags
-    }
+      [mkDiag "kernel-selection-nondeterminism"
+        s!"launch geometry differed for {gDiffs.length} dispatch(es) with identical kernel order"
+        (Json.mkObj [("geometry_diffs", .arr (gDiffs.take 20).toArray),
+                     ("total_geometry_diffs", .num gDiffs.length)])]
+    { dispatchesA := da.length, dispatchesB := db.length, dispatchDelta := delta,
+      sequenceMatch := true, geometryDiffs := gDiffs.length, diagnostics := diags }
 
 /-! ## 5. Top-Level Recording Diagnostics & Formatting -/
 
 def diagnoseRecording (rec : RecordingInput) (compareTo : Option RecordingInput := none) :
     List Diagnostic :=
-  let d1 := gpuTimeoutDiagnostics rec
-  let d2 := resourceGrowthDiagnostics rec.events
-  let d3 := if rec.dispatches.isEmpty then [] else
+  gpuTimeoutDiagnostics rec ++
+  resourceGrowthDiagnostics rec.events ++
+  (if rec.dispatches.isEmpty then [] else
     zeroWorkDispatchDiagnostics rec.dispatches ++
     threadgroupUnderutilizationDiagnostics rec.dispatches ++
-    commandBufferFragmentationDiagnostics rec.dispatches
-  let d4 := match compareTo with
-    | some other => (compareRecordings rec other).diagnostics
-    | none => []
-  d1 ++ d2 ++ d3 ++ d4
+    commandBufferFragmentationDiagnostics rec.dispatches) ++
+  compareTo.elim [] (fun other => (compareRecordings rec other).diagnostics)
 
 def formatDiagnostics (diags : List Diagnostic) : String :=
   if diags.isEmpty then "diagnostics: none (non-tiered)"
-  else
-    let head := s!"diagnostics: {diags.length} note(s) (non-tiered, exit status unchanged)"
-    String.intercalate "\n" (head :: diags.map fun d => s!"  [{d.channel}] {d.summary}")
+  else String.intercalate "\n"
+    (s!"diagnostics: {diags.length} note(s) (non-tiered, exit status unchanged)" ::
+      diags.map fun d => s!"  [{d.channel}] {d.summary}")
 
 /-! ## JSON Codecs for `ReportCmd` -/
 
 private def parseDim3 (j : Json) (d : Dim3 := {}) : Dim3 :=
-  match asArr? j with
-  | some xs =>
-    match xs.map fun v => (asNat? v).getD 0 with
-    | [x, y, z] => { x, y, z }
-    | [x, y] => { x, y, z := 1 }
-    | [x] => { x, y := 1, z := 1 }
-    | _ => d
-  | none => d
+  match (asArr? j).map (·.map fun v => (asNat? v).getD 0) with
+  | some [x, y, z] => { x, y, z }
+  | some [x, y] => { x, y, z := 1 }
+  | some [x] => { x, y := 1, z := 1 }
+  | _ => d
 
 def DispatchRecord.ofJson (j : Json) : DispatchRecord :=
-  let grid := parseDim3 (jGet j "grid")
   let tptg := parseDim3 ((jGet? j "threads_per_threadgroup").orElse (fun _ => jGet? j "tptg") |>.getD .null)
-  let tpg := match jGet? j "threads_per_grid" with
-    | some v@(.arr _) => some (parseDim3 v)
-    | _ => none
-  {
-    seq := jNat? j "seq"
-    pid := jNat j "pid"
-    epoch := jNat j "epoch"
-    kernel := jStr j "kernel"
-    grid
-    tptg
-    threadsPerGrid := tpg
-    commandBuffer := jNat j "command_buffer" (jNat j "cb")
-  }
+  let tpg := match jGet? j "threads_per_grid" with | some v@(.arr _) => some (parseDim3 v) | _ => none
+  { seq := jNat? j "seq", pid := jNat j "pid", epoch := jNat j "epoch",
+    kernel := jStr j "kernel", grid := parseDim3 (jGet j "grid"), tptg,
+    threadsPerGrid := tpg, commandBuffer := jNat j "command_buffer" (jNat j "cb") }
 
 def CbInfo.ofJson (j : Json) : CbInfo :=
-  let hasCommit := match jGet? j "commit" with
-    | some .null => false
-    | some (.bool b) => b
-    | some _ => true
-    | none => jBool j "committed" false
-  let hasComplete := match jGet? j "complete" with
-    | some .null => false
-    | some (.bool b) => b
-    | some _ => true
-    | none => jBool j "completed" true
-  {
-    pid := jNat j "pid"
-    cb := jNat j "cb"
-    code := jInt? j "code"
-    error := jStr j "error"
-    committed := hasCommit
-    completed := hasComplete
-    kernels := jStrList j "kernels"
-  }
+  let flag (k fallback : String) (d : Bool) : Bool :=
+    match jGet? j k with
+    | some .null => false | some (.bool b) => b | some _ => true | none => jBool j fallback d
+  { pid := jNat j "pid", cb := jNat j "cb", code := jInt? j "code", error := jStr j "error",
+    committed := flag "commit" "committed" false, completed := flag "complete" "completed" true,
+    kernels := jStrList j "kernels" }
 
 def BufferEvent.ofJson (j : Json) : BufferEvent :=
-  {
-    pid := jNat j "pid"
-    ev := jStr j "ev"
-    uid := jNat? j "uid"
-    length := jNat j "len" (jNat j "size")
-    how := jStr j "how" "free"
-    cb := jNat? j "cb"
-    kernel := jStr j "kernel"
-  }
+  { pid := jNat j "pid", ev := jStr j "ev", uid := jNat? j "uid",
+    length := jNat j "len" (jNat j "size"), how := jStr j "how" "free",
+    cb := jNat? j "cb", kernel := jStr j "kernel" }
 
 def MetaRow.ofJson (j : Json) : MetaRow :=
-  {
-    phase := jStr j "phase"
-    timedOut := jBool j "timed_out"
-    raw := j
-  }
+  { phase := jStr j "phase", timedOut := jBool j "timed_out", raw := j }
 
 def RecordingInput.ofJson (j : Json) : RecordingInput :=
-  {
-    dispatches := (jArr j "dispatches").map DispatchRecord.ofJson
-    cbs := (jArr j "cbs").map CbInfo.ofJson
-    events := (jArr j "events").map BufferEvent.ofJson
-    metaRows := (jArr j "meta_rows").map MetaRow.ofJson
-  }
+  { dispatches := (jArr j "dispatches").map DispatchRecord.ofJson,
+    cbs := (jArr j "cbs").map CbInfo.ofJson,
+    events := (jArr j "events").map BufferEvent.ofJson,
+    metaRows := (jArr j "meta_rows").map MetaRow.ofJson }
 
 def diagnoseRecordingJson (recJson : Json) (compareJson? : Option Json := none) : Json :=
   let recIn := RecordingInput.ofJson recJson
   let cmp? := compareJson?.map RecordingInput.ofJson
   let diags := diagnoseRecording recIn cmp?
-  let cmpField := match cmp? with
-    | some other =>
-      let cr := compareRecordings recIn other
-      [("compare", Json.mkObj [
-        ("dispatches_a", .num cr.dispatchesA),
-        ("dispatches_b", .num cr.dispatchesB),
-        ("dispatch_delta", .num cr.dispatchDelta),
-        ("sequence_match", .bool cr.sequenceMatch),
-        ("geometry_diffs", .num cr.geometryDiffs)
-      ])]
-    | none => []
+  let cmpField := cmp?.elim [] fun other =>
+    let cr := compareRecordings recIn other
+    [("compare", Json.mkObj [
+      ("dispatches_a", .num cr.dispatchesA), ("dispatches_b", .num cr.dispatchesB),
+      ("dispatch_delta", .num cr.dispatchDelta), ("sequence_match", .bool cr.sequenceMatch),
+      ("geometry_diffs", .num cr.geometryDiffs)])]
   Json.mkObj ([
-    ("schema", .str "airlean-diagnostics"),
-    ("schema_version", .num 1),
-    ("tiered", .bool false),
+    ("schema", .str "airlean-diagnostics"), ("schema_version", .num 1), ("tiered", .bool false),
     ("diagnostics", .arr (diags.map Diagnostic.toJson).toArray),
     ("summary_text", .str (formatDiagnostics diags))
   ] ++ cmpField)
@@ -588,25 +412,20 @@ def diagnoseRecordingJson (recJson : Json) (compareJson? : Option Json := none) 
 /-! ## Headline Theorems -/
 
 /-- An empty recording produces zero operational diagnostics. -/
-theorem diagnostics_empty_ok :
-    diagnoseRecording {} none = [] := by
+theorem diagnostics_empty_ok : diagnoseRecording {} none = [] := by
   simp [diagnoseRecording, gpuTimeoutDiagnostics, resourceGrowthDiagnostics]
 
 private theorem geomDiffsAux_refl (idx : Nat) (ds : List DispatchRecord) :
     geomDiffsAux idx ds ds = [] := by
   induction ds generalizing idx with
   | nil => rfl
-  | cons d rest ih =>
-    simp [geomDiffsAux, ih]
+  | cons d rest ih => simp [geomDiffsAux, ih]
 
 /-- Comparing any recording against itself produces zero dispatch delta, `sequenceMatch = true`,
 zero geometry diffs, and no diagnostics. -/
 theorem diagnostics_compare_refl_zero_delta (rec : RecordingInput) :
     let cr := compareRecordings rec rec
-    cr.dispatchDelta = 0 ∧
-    cr.sequenceMatch = true ∧
-    cr.geometryDiffs = 0 ∧
-    cr.diagnostics = [] := by
+    cr.dispatchDelta = 0 ∧ cr.sequenceMatch = true ∧ cr.geometryDiffs = 0 ∧ cr.diagnostics = [] := by
   simp [compareRecordings, geomDiffsAux_refl]
 
 local macro "close_non_tiered" h:ident : tactic =>
@@ -633,7 +452,7 @@ theorem diagnoseRecording_all_non_tiered (rec : RecordingInput) (cmp? : Option R
       · unfold threadgroupUnderutilizationDiagnostics at h; dsimp only at h; close_non_tiered h
       · unfold commandBufferFragmentationDiagnostics at h; dsimp only at h; close_non_tiered h
   · cases cmp? with
-    | none => cases h4
-    | some other => unfold compareRecordings at h4; dsimp only at h4; close_non_tiered h4
+    | none => simp at h4
+    | some other => simp only [Option.elim] at h4; unfold compareRecordings at h4; dsimp only at h4; close_non_tiered h4
 
 end AIRLean.Report.Diagnostics

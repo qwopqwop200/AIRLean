@@ -3,14 +3,13 @@ import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.MonitorCheck
 
-/-!
-Thin CLI entrypoint for `lake exe airlean-bin monitorcheck`.
-All taint-monitor execution and finding-tier logic lives in `AIRLean.Sem.MonitorDriver`
-(`MonitorCheck.*`).
--/
+/-! Thin CLI entrypoint for `lake exe airlean-bin monitorcheck` (`AIRLean.Sem.MonitorDriver`). -/
 
 open Lean (Json)
 open AIRLean.Cmd.JsonRpc
+
+private def parseU64? (s : String) : Option UInt64 :=
+  s.toNat?.bind fun n => if n < 2 ^ 64 then some n.toUInt64 else none
 
 def main (args : List String) : IO UInt32 := do
   let table (f : String) : IO ByteArray := do
@@ -20,8 +19,7 @@ def main (args : List String) : IO UInt32 := do
   if args == ["--case"] then
     return ← runLinesIO fun raw => do
       let dir : System.FilePath := raw
-      let r ← try (MonitorCheck.writeCase dir).run
-        catch e => pure (.error (toString e))
+      let r ← try (MonitorCheck.writeCase dir).run catch e => pure (.error (toString e))
       pure (some (Json.compress (match r with
         | .ok () => Json.mkObj [("case", dir.toString), ("status", "ok")]
         | .error e => Json.mkObj [("case", dir.toString),
@@ -36,8 +34,7 @@ def main (args : List String) : IO UInt32 := do
     return ← runLinesIO fun raw =>
       pure (some (match raw.splitOn " " with
         | [n, x] => match AIRLean.Sem.MathTab.fn? t true n, x.toNat? with
-          | some (_, g), some b =>
-            if b < 2 ^ 64 then toString (g b.toUInt64) else "error"
+          | some (_, g), some b => if b < 2 ^ 64 then toString (g b.toUInt64) else "error"
           | _, _ => "none"
         | _ => "error"))
   let rcp? ← match math?, args with
@@ -45,19 +42,15 @@ def main (args : List String) : IO UInt32 := do
     | none, ["--fdiv", f] => do
       let t ← table f
       return ← runLinesIO fun raw =>
-        pure (some (match raw.splitOn " " |>.map String.toNat? with
-          | [some x, some y] =>
-            if x < 2 ^ 64 && y < 2 ^ 64 then
-              toString (AIRLean.Sem.FastDiv.fdiv t x.toUInt64 y.toUInt64)
-            else "error"
+        pure (some (match raw.splitOn " " |>.map parseU64? with
+          | [some x, some y] => toString (AIRLean.Sem.FastDiv.fdiv t x y)
           | _ => "error"))
     | _, [] => pure none
     | _, _ =>
       IO.eprintln "usage: monitorcheck [--math FILE] [--rcp FILE] < CASES | monitorcheck --case | monitorcheck --fdiv FILE | monitorcheck --math FILE --eval"
       return 2
   runLinesIO fun dir => do
-    let r ← try (MonitorCheck.runCase rcp? dir math?).run
-      catch e => pure (.error (toString e))
+    let r ← try (MonitorCheck.runCase rcp? dir math?).run catch e => pure (.error (toString e))
     pure (some (MonitorCheck.jsonOf dir r).compress)
 
 end AIRLean.Cmd.MonitorCheck

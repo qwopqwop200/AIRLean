@@ -2,13 +2,7 @@ import AIRLean.IR.Syntax
 import AIRLean.IR.Dump
 
 /-!
-# AIR printer
-
-`Print.module` writes an `AIRLean.IR.Module` back as LLVM 14 text that `AIRLean.IR.Parse`
-reads into the same module, up to line numbers (the round-trip test, `lake exe airlean-test airparse
---roundtrip`). What the AST drops is not printed: `tail`, call-site return and argument
-attributes, `source_filename`. Metadata is printed from its raw text, so the kernel
-descriptions, compile options and function constants come back from it.
+# AIR printer (`AIRLean.IR.Module` -> LLVM 14 text)
 -/
 
 namespace AIRLean.IR.Print
@@ -24,24 +18,23 @@ def hex (w : Nat) (n : Nat) : String :=
   let h := Dump.hexU n
   String.ofList (List.replicate (w - h.length) '0') ++ h
 
-/-- An LLVM float literal for bits `b` of kind `k`: `0xH`, `0xR`, or the binary64 hex form
-(exact for a binary32 value). -/
+/-- An LLVM float literal for bits `b` of kind `k`: `0xH`, `0xR`, or binary64 hex form. -/
 def floatLit (k : FKind) (b : Nat) : String :=
   match k with
   | .half => "0xH" ++ hex 4 b
   | .bfloat => "0xR" ++ hex 4 b
   | .double => "0x" ++ hex 16 b
   | .float =>
-    let sign := b >>> 31
-    let exp := (b >>> 23) % 256
-    let mant := b % 2 ^ 23
+    let sign := b >>> 31; let exp := (b >>> 23) % 256; let mant := b % 2 ^ 23
     let d := if exp == 255 then (sign <<< 63) ||| (0x7FF <<< 52) ||| (mant <<< 29)
       else if exp == 0 && mant == 0 then sign <<< 63
-      else if exp == 0 then   -- subnormal: normalise
+      else if exp == 0 then
         let p := Nat.log2 mant
         (sign <<< 63) ||| ((p + 1023 - 149 : Nat) <<< 52) ||| ((mant <<< (52 - p)) % 2 ^ 52)
       else (sign <<< 63) ||| ((exp + 1023 - 127) <<< 52) ||| (mant <<< 29)
     "0x" ++ hex 16 d
+
+def flags (fl : Flags) : String := String.join (fl.map (" " ++ ·))
 
 mutual
 def bareAux (fuel : Nat) (v : Value) (resolve : Ty → Ty) : String :=
@@ -81,24 +74,21 @@ def cexprAux (fuel : Nat) (t : Ty) (e : ConstExpr) (resolve : Ty → Ty) : Strin
   match fuel with
   | 0 => "..."
   | fuel + 1 =>
+    let args (xs : List Value) := " (" ++ ", ".intercalate (xs.map (typedAux fuel · resolve)) ++ ")"
     match e with
     | .gep src inb base idx =>
       "getelementptr" ++ (if inb then " inbounds" else "") ++ " (" ++ ty src ++ ", "
         ++ ", ".intercalate ((base :: idx).map (typedAux fuel · resolve)) ++ ")"
     | .cast op v => op ++ " (" ++ typedAux fuel v resolve ++ " to " ++ ty t ++ ")"
-    | .bin op fl a b =>
-      Dump.binop op ++ String.join (fl.map (" " ++ ·)) ++ " (" ++ typedAux fuel a resolve ++ ", " ++ typedAux fuel b resolve ++ ")"
-    | .icmp p a b => "icmp " ++ Dump.icmp p ++ " (" ++ typedAux fuel a resolve ++ ", " ++ typedAux fuel b resolve ++ ")"
-    | .fcmp p a b => "fcmp " ++ Dump.fcmp p ++ " (" ++ typedAux fuel a resolve ++ ", " ++ typedAux fuel b resolve ++ ")"
-    | .select c a b => "select (" ++ typedAux fuel c resolve ++ ", " ++ typedAux fuel a resolve ++ ", " ++ typedAux fuel b resolve ++ ")"
+    | .bin op fl a b => Dump.binop op ++ flags fl ++ args [a, b]
+    | .icmp p a b => "icmp " ++ Dump.icmp p ++ args [a, b]
+    | .fcmp p a b => "fcmp " ++ Dump.fcmp p ++ args [a, b]
+    | .select c a b => "select" ++ args [c, a, b]
 end
 
 /-- A value without its type. -/
 def bare (v : Value) (resolve : Ty → Ty := id) : String := bareAux 10000 v resolve
-
 def typed (v : Value) (resolve : Ty → Ty := id) : String := typedAux 10000 v resolve
-
-def flags (fl : Flags) : String := String.join (fl.map (" " ++ ·))
 
 def align : Option Nat → String
   | some a => s!", align {a}"
@@ -126,18 +116,15 @@ def op (i : Instr) (resolve : Ty → Ty := id) : String :=
   | .store v p al => "store" ++ fl ++ " " ++ vals [v, p] resolve ++ align al
   | .alloca t n al =>
     let asp := match i.ty with | .ptr _ a => if a == 0 then "" else s!", addrspace({a})" | _ => ""
-    "alloca" ++ fl ++ " " ++ ty t ++ (match n with | some c => ", " ++ typed c resolve | none => "")
-      ++ align al ++ asp
+    "alloca" ++ fl ++ " " ++ ty t ++ (n.map (", " ++ typed · resolve)).getD "" ++ align al ++ asp
   | .call f fty args attrs =>
-    "call" ++ fl ++ " " ++ ty fty ++ " @" ++ q f ++ "(" ++ vals args resolve ++ ")"
-      ++ String.join (attrs.map (" " ++ ·))
+    "call" ++ fl ++ " " ++ ty fty ++ " @" ++ q f ++ "(" ++ vals args resolve ++ ")" ++ flags attrs
   | .br t => "br label " ++ lab t
   | .condbr c t f => "br " ++ typed c resolve ++ ", label " ++ lab t ++ ", label " ++ lab f
   | .switch c d cases =>
     "switch " ++ typed c resolve ++ ", label " ++ lab d ++ " ["
-      ++ String.join (cases.map fun (v, l) => " " ++ ty (Dump.valTy c) ++ s!" {v}, label " ++ lab l)
-      ++ " ]"
-  | .ret v => "ret " ++ (match v with | some v => typed v resolve | none => "void")
+      ++ String.join (cases.map fun (v, l) => " " ++ ty (Dump.valTy c) ++ s!" {v}, label " ++ lab l) ++ " ]"
+  | .ret v => "ret " ++ (v.map (typed · resolve)).getD "void"
   | .unreachable => "unreachable"
   | .extractelement v k => "extractelement " ++ vals [v, k] resolve
   | .insertelement v e k => "insertelement " ++ vals [v, e, k] resolve
@@ -153,17 +140,16 @@ def op (i : Instr) (resolve : Ty → Ty := id) : String :=
   | .fence ord => "fence " ++ Dump.ordering ord
 
 def instr (i : Instr) (resolve : Ty → Ty := id) : String :=
-  "  " ++ (match i.res with | some r => "%" ++ q r ++ " = " | none => "") ++ op i resolve
+  "  " ++ (i.res.map fun r => "%" ++ q r ++ " = ").getD "" ++ op i resolve
     ++ String.join (i.md.map fun (k, v) => ", !" ++ k ++ " " ++ v)
 
 def function (f : Function) (resolve : Ty → Ty := id) : Array String := Id.run do
   let va := f.attrs.head? == some "..."
   let attrs := if va then f.attrs.tail else f.attrs
-  let ps := f.params.map (fun p => ty p.ty ++ String.join (p.attrs.map (" " ++ ·)) ++ " %" ++ q p.name)
+  let ps := f.params.map fun p => ty p.ty ++ flags p.attrs ++ " %" ++ q p.name
   let head := (if f.isDecl then "declare " else "define ") ++ ty f.ret ++ " @" ++ q f.name ++ "("
-    ++ ", ".intercalate (ps ++ if va then ["..."] else []) ++ ")"
-    ++ String.join (attrs.map (" " ++ ·))
-    ++ (match f.sect with | some s => " section " ++ qq s | none => "")
+    ++ ", ".intercalate (ps ++ if va then ["..."] else []) ++ ")" ++ flags attrs
+    ++ (f.sect.map fun s => " section " ++ qq s).getD ""
   if f.isDecl then return #[head]
   let mut out := #[head ++ " {"]
   for b in f.blocks do
@@ -176,15 +162,13 @@ def global (g : GlobalVar) (resolve : Ty → Ty := id) : String :=
     ++ (if g.as == 0 then "" else s!"addrspace({g.as}) ")
     ++ (if g.externallyInitialized then "externally_initialized " else "")
     ++ (if g.isConst then "constant " else "global ") ++ ty g.ty
-    ++ (match g.init with | some v => " " ++ bare v resolve | none => "")
-    ++ (match g.sect with | some s => ", section " ++ qq s | none => "")
-    ++ align g.align
+    ++ (g.init.map (" " ++ bare · resolve)).getD ""
+    ++ (g.sect.map (", section " ++ qq ·)).getD "" ++ align g.align
 
 /-- The module as `.ll` text, a few lines at a time. -/
 def module {m : Type → Type} [Monad m] (md : Module) (emit : Array String → m Unit) : m Unit := do
   let resolve := md.resolve
-  emit #["target datalayout = \"" ++ md.datalayout ++ "\"",
-         "target triple = \"" ++ md.triple ++ "\""]
+  emit #["target datalayout = \"" ++ md.datalayout ++ "\"", "target triple = \"" ++ md.triple ++ "\""]
   emit (md.types.toArray.map fun (n, t) => "%" ++ q n ++ " = type " ++ ty t)
   emit (md.opaqueTypes.toArray.map fun n => "%" ++ q n ++ " = type opaque")
   emit (md.globals.toArray.map (global · resolve))

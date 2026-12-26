@@ -37,24 +37,24 @@ def tracks (s : Setup) (ks : Array Nat) : Bool × Bool :=
   let w := ks.any fun k => s.allocs[k]!.space == 1
   (w, w && s.views.any fun v => ks.contains v.alloc && s.wflags[v.wflag]!)
 
-/-- The holder made for views `ks` of store `st` as case allocation `k` (its bytes `a<k>.bin`):
-named as the first view, in the device space, from the store's first byte. -/
+private def holderBase (s : Setup) (st : Nat) (a : Alloc) : List (String × Json) :=
+  [("name", toJson a.name), ("kind", toJson "buffer"), ("space", toJson 1), ("size", toJson s.stores[st]!.size)]
+
+/-- The holder made for views `ks` of store `st` as case allocation `k` (its bytes `a<k>.bin`). -/
 def holderJson (s : Setup) (k st : Nat) (ks : Array Nat) (state : Array (UInt8 × Nat × Nat)) : Json :=
-  let a := s.allocs[ks[0]!]!
-  let (w, r) := tracks s ks
-  Json.mkObj ([("id", toJson k), ("name", toJson a.name), ("kind", toJson "buffer"), ("space", toJson 1),
-    ("size", toJson s.stores[st]!.size), ("file", toJson s!"a{k}.bin"),
-    ("generated", pairs (runs state 2)), ("stale", pairs (runs state 4)),
-    ("holder", Json.arr #[toJson w, toJson r])] ++
+  let a := s.allocs[ks[0]!]!; let (w, r) := tracks s ks
+  Json.mkObj ([("id", toJson k)] ++ holderBase s st a ++
+    [("file", toJson s!"a{k}.bin"), ("generated", pairs (runs state 2)), ("stale", pairs (runs state 4)),
+     ("holder", Json.arr #[toJson w, toJson r])] ++
     (if a.abase != a.sbase then [("abase", toJson (a.abase - a.sbase))] else []) ++
-    (match a.storeId with | some sid => [("store", toJson sid)] | none => []))
+    AIRLean.JsonUtil.jOptField "store" toJson a.storeId)
 
 /-- The holder's entry in the setup's allocations (`FinderCase.finderOf`'s `table`). -/
 def holderInfo (s : Setup) (st : Nat) (ks : Array Nat) : Json :=
   let a := s.allocs[ks[0]!]!
-  Json.mkObj [("name", toJson a.name), ("size", toJson s.stores[st]!.size), ("space", toJson 1),
-    ("kind", toJson "buffer"), ("abase", toJson (a.abase - a.sbase)), ("store", toJson a.storeId),
-    ("ext_in", .null), ("ext_src", .null), ("resource", toJson false), ("sbase", toJson 0),
-    ("view", .null), ("holder", toJson true)]
+  Json.mkObj (holderBase s st a ++
+    [("abase", toJson (a.abase - a.sbase)), ("store", toJson a.storeId),
+     ("ext_in", .null), ("ext_src", .null), ("resource", toJson false), ("sbase", toJson 0),
+     ("view", .null), ("holder", toJson true)])
 
 end AIRLean.Rec.Views

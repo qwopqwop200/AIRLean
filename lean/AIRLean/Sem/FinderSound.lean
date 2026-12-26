@@ -1089,8 +1089,9 @@ private theorem flushWW_wwOK {C : RaceDet.Cfg} {S S' : RaceDet.St} {outs : Array
       rcases e with ⟨info, definite⟩; dsimp only
       have hpush_f : ∀ inf, Q (os1.push { info := inf, definite := false }) := fun inf o ho hd =>
         (Array.mem_push.1 ho).elim (fun h => hos1 o h hd) (fun h => by subst h; cases hd)
-      exact ite_prop (ForInStepOK _) (hpush_f _) (ite_prop (ForInStepOK _) (hpush_f _) (ite_prop (ForInStepOK _) (hpush_f _)
-        fun o ho hd => (Array.mem_push.1 ho).elim (fun h => hos1 o h hd) (fun h => by subst h; exact hS p hp' (info, definite) he')))
+      split
+      · exact hpush_f _
+      · exact fun o ho hd => (Array.mem_push.1 ho).elim (fun h => hos1 o h hd) (fun h => by subst h; exact hS p hp' (info, definite) he')
 
 private theorem syncFence_ww (S : RaceDet.St) (th : Nat) (sem : RaceDet.Sem) : (S.syncFence th sem).ww = S.ww := rfl
 private theorem syncAtomic_ww (S : RaceDet.St) (th : Nat) (key : Nat × Nat × Nat) (k : RaceDet.AKind) (sem : RaceDet.Sem) :

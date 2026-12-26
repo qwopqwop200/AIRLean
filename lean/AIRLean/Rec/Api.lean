@@ -23,8 +23,7 @@ open Lean Std
 /-- Parse a thread id as a natural number (`null`/`false` -> `0`). -/
 def tidOf (w k : String) (e : Json) : Except String Nat :=
   match get? e k with
-  | none | some .null => pure 0
-  | some (.bool false) => pure 0
+  | none | some .null | some (.bool false) => pure 0
   | some v => asNat w k v
 
 /-- Build the API-check table for image `t` (`validation`: its meta messages), with each
@@ -32,47 +31,37 @@ def tidOf (w k : String) (e : Json) : Except String Nat :=
 first line, with the fields of its last. -/
 def apiTable (w : String) (t : TraceAcc) (validation : Array String) (quiet : HashSet Nat)
     (uses : HashSet (Nat × Nat)) : Except String Json := do
-  let rel := t.api.filter fun (_, e) =>
-    let ev := get? e "ev"
-    ev == some (.str "release") || ev == some (.str "allocator_reset")
+  let rel := t.api.filter fun (_, e) => let ev := get? e "ev"; ev == some (.str "release") || ev == some (.str "allocator_reset")
   let sig : HashSet Nat := Id.run do
     let mut s : HashSet Nat := {}
-    for r in t.signals do
-      if let .arr #[_, .num c, _, _] := r then s := s.insert c.mantissa.toNat
+    for r in t.signals do if let .arr #[_, .num c, _, _] := r then s := s.insert c.mantissa.toNat
     for r in t.qSignals do
       if let .arr #[.num sn, .num sq, _, _] := r then
-        let qn := sq.mantissa.toNat
-        let tn := sn.mantissa.toNat
+        let (qn, tn) := (sq.mantissa.toNat, sn.mantissa.toNat)
         for (cb, c) in t.cbs.toList do
           if (qn == 0 || c.q == 0 || c.q == qn) && c.commit.any (· < tn) then s := s.insert cb
-    for op in t.opRows do
-      if op.dispatch && !quiet.contains op.n then s := s.insert op.cb
+    for op in t.opRows do if op.dispatch && !quiet.contains op.n then s := s.insert op.cb
     return s
   let accessed (cb u : Nat) : Bool := t.opRows.any fun op =>
-    op.cb == cb && (op.bid? u).isSome &&
-      (if op.dispatch then uses.contains (op.n, u) else op.moved.contains u)
+    op.cb == cb && (op.bid? u).isSome && (if op.dispatch then uses.contains (op.n, u) else op.moved.contains u)
   let cbs := if rel.isEmpty then #[] else
-    (t.cbIds.foldl (fun (seen, out) cb => if seen.contains cb then (seen, out) else
-      (seen.insert cb, out.push cb)) (({} : HashSet Nat), (#[] : Array Nat))).2.filterMap fun cb =>
+    (t.cbIds.foldl (fun (seen, out) cb => if seen.contains cb then (seen, out) else (seen.insert cb, out.push cb))
+      (({} : HashSet Nat), (#[] : Array Nat))).2.filterMap fun cb =>
       (t.cbs.get? cb).map fun c => Json.arr #[nj cb, nj c.q, .bool c.unretained, oj c.commit,
         oj c.enqueue, oj c.host, oj c.complete, .bool (sig.contains cb)]
   let releases ← rel.mapM fun (n, e) => do
-    let uid ← asNat w "uid" (field e "uid")
-    let isAlloc := get? e "ev" == some (.str "allocator_reset")
-    let how := if isAlloc then "allocator_reset" else
-      match get? e "how" with | none => "" | some (.str s) => s | some v => v.compress
+    let uid ← asNat w "uid" (field e "uid"); let isAlloc := get? e "ev" == some (.str "allocator_reset")
+    let how := if isAlloc then "allocator_reset" else match get? e "how" with | none => "" | some (.str s) => s | some v => v.compress
     let pend ← match field e "pending" with
       | .arr ps => ps.mapM fun p => do
         let .arr #[cb, st, cm] := p | throw s!"{w}: a pending entry is not [cb, status, committed]"
         let cb ← asNat w "pending" cb
-        pure (Json.arr #[nj cb, .num (← asInt w "pending" st), .bool (truthy cm),
-          .bool (isAlloc || accessed cb uid)])
+        pure (Json.arr #[nj cb, .num (← asInt w "pending" st), .bool (truthy cm), .bool (isAlloc || accessed cb uid)])
       | v => if truthy v then throw s!"{w}: pending is not a list" else pure #[]
     pure (Json.arr #[nj n, nj uid, .str how, .arr pend])
   let conc ← (t.api.filter fun (_, e) => get? e "ev" == some (.str "concurrent")).mapM fun (n, e) => do
     pure (Json.arr #[nj (← tidOf w "tid" e), nj (← tidOf w "other_tid" e), nj n])
-  return Json.mkObj [("cbs", .arr cbs), ("releases", .arr releases), ("concurrent", .arr conc),
-    ("validation", .arr (validation.map .str))]
+  return Json.mkObj [("cbs", .arr cbs), ("releases", .arr releases), ("concurrent", .arr conc), ("validation", .arr (validation.map .str))]
 
 /-- A census entry as the residency row reads it: whether it is
 complete (`true`, nothing else) and the selectors of its calls, once per (class, selector) in

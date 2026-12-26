@@ -1,174 +1,86 @@
 import Lean.Data.Json
 
-/-!
-# Canonical stop-reason codes and orthogonal per-stage checks (`Verdict/StopReasons.lean`)
-
-Single source of truth for canonical machine-readable stop / incomplete / not-analysed reason
-codes (`StopReason`) and the orthogonal per-stage status matrix (`CheckStatus`, `ChecksMatrix`).
-Legacy human-readable stop reasons from coverage, replay, and pipeline reports map deterministically
-to canonical codes via `StopReason.fromLegacy`.
--/
+/-! # Canonical stop-reason codes and orthogonal per-stage checks (`Verdict/StopReasons.lean`) -/
 
 namespace AIRLean.Verdict.StopReasons
 open Lean
 
-/-- Canonical stop / incomplete / not-analysed reasons across all AIRLean stages. -/
 inductive StopReason where
-  | ok
-  | timeLimit
-  | stepLimit
-  | moveLimit
-  | traceLimit
-  | byteLimit
-  | oom
-  | unsupportedConstruct
-  | noAir
-  | appleCode
-  | tensorOps
-  | bufferTooLarge
-  | interpreterError
-  | interrupted
-  | budgetExceeded
-  | filtered
-  | unchanged
-  | unverifiedHardware
-  | solverTimeout
-  | solverConflictLimit
+  | ok | timeLimit | stepLimit | moveLimit | traceLimit | byteLimit | oom
+  | unsupportedConstruct | noAir | appleCode | tensorOps | bufferTooLarge
+  | interpreterError | interrupted | budgetExceeded | filtered | unchanged
+  | unverifiedHardware | solverTimeout | solverConflictLimit
   deriving DecidableEq, Repr, Inhabited
 
-/-- Complete enumeration of all 20 canonical stop reasons. -/
+def StopReason.code : StopReason → String
+  | .ok => "ok" | .timeLimit => "time_limit" | .stepLimit => "step_limit"
+  | .moveLimit => "move_limit" | .traceLimit => "trace_limit" | .byteLimit => "byte_limit"
+  | .oom => "oom" | .unsupportedConstruct => "unsupported_construct" | .noAir => "no_air"
+  | .appleCode => "apple_code" | .tensorOps => "tensor_ops" | .bufferTooLarge => "buffer_too_large"
+  | .interpreterError => "interpreter_error" | .interrupted => "interrupted"
+  | .budgetExceeded => "budget_exceeded" | .filtered => "filtered" | .unchanged => "unchanged"
+  | .unverifiedHardware => "unverified_hardware" | .solverTimeout => "solver_timeout"
+  | .solverConflictLimit => "solver_conflict_limit"
 def StopReason.all : List StopReason := [
   .ok, .timeLimit, .stepLimit, .moveLimit, .traceLimit, .byteLimit, .oom,
   .unsupportedConstruct, .noAir, .appleCode, .tensorOps, .bufferTooLarge,
   .interpreterError, .interrupted, .budgetExceeded, .filtered, .unchanged,
-  .unverifiedHardware, .solverTimeout, .solverConflictLimit
-]
-
-/-- Canonical `snake_case` wire code for each `StopReason`. -/
-def StopReason.code : StopReason → String
-  | .ok => "ok"
-  | .timeLimit => "time_limit"
-  | .stepLimit => "step_limit"
-  | .moveLimit => "move_limit"
-  | .traceLimit => "trace_limit"
-  | .byteLimit => "byte_limit"
-  | .oom => "oom"
-  | .unsupportedConstruct => "unsupported_construct"
-  | .noAir => "no_air"
-  | .appleCode => "apple_code"
-  | .tensorOps => "tensor_ops"
-  | .bufferTooLarge => "buffer_too_large"
-  | .interpreterError => "interpreter_error"
-  | .interrupted => "interrupted"
-  | .budgetExceeded => "budget_exceeded"
-  | .filtered => "filtered"
-  | .unchanged => "unchanged"
-  | .unverifiedHardware => "unverified_hardware"
-  | .solverTimeout => "solver_timeout"
-  | .solverConflictLimit => "solver_conflict_limit"
-
+  .unverifiedHardware, .solverTimeout, .solverConflictLimit]
 instance : ToString StopReason := ⟨StopReason.code⟩
-
-/-- JSON encoding of a `StopReason` as its canonical code string. -/
 def StopReason.toJson (r : StopReason) : Json := .str r.code
+def StopReason.fromCode? (s : String) : Option StopReason := StopReason.all.find? (·.code == s)
 
-/-- Parse a canonical `snake_case` code string into a `StopReason`. -/
-def StopReason.fromCode? (s : String) : Option StopReason :=
-  StopReason.all.find? (·.code == s)
-
-/-- True iff the stop reason represents a resource limit (time, steps, moves, trace, bytes,
-memory, wall budget, or solver timeout/conflict cap). -/
 def StopReason.isResourceLimit : StopReason → Bool
   | .timeLimit | .stepLimit | .moveLimit | .traceLimit | .byteLimit
   | .oom | .budgetExceeded | .solverTimeout | .solverConflictLimit => true
   | _ => false
 
-/-- Substring predicate helper using total list-based search. -/
-private def hasSubstr (haystack needle : String) : Bool :=
-  (haystack.splitOn needle).length > 1
+private def hasSubstr (haystack needle : String) : Bool := (haystack.splitOn needle).length > 1
 
-/-- Whole-word predicate helper splitting on non-alphanumeric characters. -/
 private def hasWord (haystack word : String) : Bool :=
-  let rec go (cs : List Char) (cur : List Char) : Bool :=
-    match cs with
-    | [] => String.ofList cur.reverse == word
-    | c :: rest =>
+  let rec go : List Char → List Char → Bool
+    | [], cur => String.ofList cur.reverse == word
+    | c :: rest, cur =>
       if c.isAlphanum then go rest (c :: cur)
-      else if String.ofList cur.reverse == word then true
-      else go rest []
+      else String.ofList cur.reverse == word || go rest []
   go haystack.toList []
 
-/-- Ordered legacy stop-reason matching rules `(substrings, wholeWords, reason)`. -/
 private def legacyStopRules : List (List String × List String × StopReason) := [
   (["solver timeout", "sat timeout", "cadical timeout"], [], .solverTimeout),
   (["solver conflict", "conflict limit"], [], .solverConflictLimit),
-  (["buffer too large"], [], .bufferTooLarge),
-  (["tensor op"], [], .tensorOps),
+  (["buffer too large"], [], .bufferTooLarge), (["tensor op"], [], .tensorOps),
   (["apple code"], [], .appleCode),
   (["no air", "kernel not found in air index", "compile failed",
     "air index is for another version", "metallib extract failed"], [], .noAir),
-  (["unchanged"], [], .unchanged),
-  (["filtered"], [], .filtered),
+  (["unchanged"], [], .unchanged), (["filtered"], [], .filtered),
   (["interrupted", "sigint"], [], .interrupted),
   (["unverified hardware", "untested hardware", "untested_hardware"], [], .unverifiedHardware),
   (["out of memory", "memory limit", "sigkill"], ["oom"], .oom),
   (["step limit", "step budget", "out of steps", "max_steps"], [], .stepLimit),
   (["move limit", "move budget", "scheduler moves"], [], .moveLimit),
-  (["trace limit", "trace cap"], [], .traceLimit),
-  (["byte limit", "byte budget"], [], .byteLimit),
+  (["trace limit", "trace cap"], [], .traceLimit), (["byte limit", "byte budget"], [], .byteLimit),
   (["time limit", "timeout", "timed out", "time_limited"], [], .timeLimit),
   (["budget"], [], .budgetExceeded),
-  (["unsupported", "not modelled", "grid not known", "linked functions",
-    "interpreter off"], [], .unsupportedConstruct)
-]
+  (["unsupported", "not modelled", "grid not known", "linked functions", "interpreter off"], [], .unsupportedConstruct)]
 
-/-- Map a legacy human-readable stop / not-analysed reason string (or canonical code) to a
-canonical `StopReason`. Specific patterns are matched before generic ones; unrecognised
-non-empty error strings fail closed to `.interpreterError`. -/
 def StopReason.fromLegacy (s : String) : StopReason :=
   let low := s.trimAscii.toString.toLower
-  match StopReason.fromCode? low with
-  | some r => r
-  | none =>
+  (StopReason.fromCode? low).getD <|
     if low.isEmpty || low == "ok" then .ok
-    else
-      match legacyStopRules.find? fun (subs, words, _) =>
-        subs.any (hasSubstr low) || words.any (hasWord low) with
-      | some (_, _, r) => r
-      | none => .interpreterError
+    else ((legacyStopRules.find? fun (subs, words, _) =>
+      subs.any (hasSubstr low) || words.any (hasWord low)).map (·.2.2)).getD .interpreterError
 
-/-- Orthogonal execution status of an individual analysis stage. -/
 inductive CheckStatus where
-  | passed
-  | failed
-  | incomplete
-  | notRun
-  | notRequested
+  | passed | failed | incomplete | notRun | notRequested
   deriving DecidableEq, Repr, Inhabited
 
-/-- Complete enumeration of all 5 check statuses. -/
-def CheckStatus.all : List CheckStatus := [
-  .passed,
-  .failed,
-  .incomplete,
-  .notRun,
-  .notRequested
-]
-
-/-- Canonical `snake_case` wire string for a `CheckStatus`. -/
 def CheckStatus.toString : CheckStatus → String
-  | .passed => "passed"
-  | .failed => "failed"
-  | .incomplete => "incomplete"
-  | .notRun => "not_run"
-  | .notRequested => "not_requested"
-
+  | .passed => "passed" | .failed => "failed" | .incomplete => "incomplete"
+  | .notRun => "not_run" | .notRequested => "not_requested"
+def CheckStatus.all : List CheckStatus := [.passed, .failed, .incomplete, .notRun, .notRequested]
 instance : ToString CheckStatus := ⟨CheckStatus.toString⟩
-
-/-- JSON encoding of a `CheckStatus`. -/
 def CheckStatus.toJson (s : CheckStatus) : Json := .str s.toString
 
-/-- Orthogonal per-stage check status matrix covering stages A–D and inter-dispatch hazards. -/
 structure ChecksMatrix where
   stageA : CheckStatus := .notRun
   stageB : CheckStatus := .notRun
@@ -177,33 +89,21 @@ structure ChecksMatrix where
   interDispatch : CheckStatus := .notRun
   deriving DecidableEq, Repr, Inhabited
 
-/-- JSON serialization of a `ChecksMatrix`. -/
 def ChecksMatrix.toJson (m : ChecksMatrix) : Json :=
-  Json.mkObj [
-    ("stage_a", m.stageA.toJson),
-    ("stage_b", m.stageB.toJson),
-    ("stage_c", m.stageC.toJson),
-    ("stage_d", m.stageD.toJson),
-    ("inter_dispatch", m.interDispatch.toJson)
-  ]
+  Json.mkObj [("stage_a", m.stageA.toJson), ("stage_b", m.stageB.toJson),
+    ("stage_c", m.stageC.toJson), ("stage_d", m.stageD.toJson), ("inter_dispatch", m.interDispatch.toJson)]
 
 /-! ## Headline Theorems -/
 
-/-- Every `StopReason` has a unique canonical `snake_case` code. -/
-theorem StopReason.code_injective : ∀ a b : StopReason, a.code = b.code → a = b := by
-  intro a b h
-  cases a <;> cases b <;> first | rfl | exact absurd h (by decide)
-
-/-- The `.ok` stop reason is never classified as a resource limit. -/
-theorem StopReason.ok_not_resourceLimit : StopReason.ok.isResourceLimit = false := rfl
-
-/-- Every `CheckStatus` has a unique canonical string representation. -/
-theorem CheckStatus.toString_injective : ∀ a b : CheckStatus, a.toString = b.toString → a = b := by
-  intro a b h
-  cases a <;> cases b <;> first | rfl | exact absurd h (by decide)
-
-/-- `StopReason.fromCode?` is a left inverse of `StopReason.code`. -/
 theorem StopReason.fromCode?_code (r : StopReason) : StopReason.fromCode? r.code = some r := by
   cases r <;> rfl
+
+theorem StopReason.code_injective : ∀ a b : StopReason, a.code = b.code → a = b := fun a b h => by
+  have := congrArg StopReason.fromCode? h; simpa [StopReason.fromCode?_code] using this
+
+theorem StopReason.ok_not_resourceLimit : StopReason.ok.isResourceLimit = false := rfl
+
+theorem CheckStatus.toString_injective : ∀ a b : CheckStatus, a.toString = b.toString → a = b := fun a b h => by
+  cases a <;> cases b <;> first | rfl | exact absurd h (by decide)
 
 end AIRLean.Verdict.StopReasons

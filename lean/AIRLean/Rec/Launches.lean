@@ -30,31 +30,25 @@ it may need `Recording.open` (unresolved indirect or encode-resolved indirect su
 commit-time invalidation) and its launch. -/
 def lineLaunch (w : String) (o : Json) : Except String (Bool × Launch) := do
   let origin ← strD w o "origin" ""
-  if (get? o "kernel").isNone then throw s!"{w}: not a dispatch: no kernel"
-  let _ ← asStr w "kernel" ((get? o "kernel").getD .null)
+  let some kv := get? o "kernel" | throw s!"{w}: not a dispatch: no kernel"
+  let _ ← asStr w "kernel" kv
   let nats k := do if (get? o k).isSome then (← arrD w o k).mapM (asNat w k) else pure #[1, 1, 1]
   let kind ← strD w o "dispatch_kind" "threadgroups"
   let key := (← natD w o "pid" (pidOfOrigin origin), ← natD w o "epoch" 0, ← natD w o "seq" 0)
-  let needsFull := kind == "indirect" || (origin.splitOn "indirect(").length > 1 ||
-    (origin.splitOn "indirect-range").length > 1
-  return (needsFull, key, tgTotal kind (← nats "grid") (← nats "threads_per_threadgroup"),
-    truthy (field o "skipped"))
+  let needsFull := kind == "indirect" || (origin.splitOn "indirect(").length > 1 || (origin.splitOn "indirect-range").length > 1
+  return (needsFull, key, tgTotal kind (← nats "grid") (← nats "threads_per_threadgroup"), truthy (field o "skipped"))
 
 /-- The launches of recording `rec`, in file order. -/
 def launches (rec : String) : IO (Array Launch) := do
   let notes ← IO.mkRef #[]
-  let mut hasIndirectInvalid := false
   let mp := rec ++ ".meta.jsonl"
-  if ← System.FilePath.pathExists mp then
-    hasIndirectInvalid ← forLines mp notes false fun ind no _ _ m => do
-      let w := s!"{mp}:{no}"
+  let hasIndirectInvalid ← if ← System.FilePath.pathExists mp then
+    forLines mp notes false fun ind no _ _ m => do
       match get? m "phase" with
-      | some (.str "start") =>
-        checkFormat m w
-        return ind
-      | some (.str "invalid") =>
-        return ind || get? m "buffer" == some (.str "*indirect*")
+      | some (.str "start") => checkFormat m s!"{mp}:{no}"; return ind
+      | some (.str "invalid") => return ind || get? m "buffer" == some (.str "*indirect*")
       | _ => return ind
+  else pure false
   let ranges ← readIcbRanges rec none notes
   let (ls, indirect) ← forLines rec notes (#[], hasIndirectInvalid) fun (ls, ind) no _ _ o => do
     let w := s!"{rec}:{no}"
@@ -63,8 +57,7 @@ def launches (rec : String) : IO (Array Launch) := do
     let (needsFull, l) ← lift (lineLaunch w o)
     return (ls.push l, ind || needsFull)
   if !indirect then return ls
-  let r ← Recording.open rec
-  let ds ← r.forDispatches #[] fun acc _ _ d => return acc.push (d.key, tgTotal d.dispatchKind d.grid d.tpt)
+  let ds ← (← Recording.open rec).forDispatches #[] fun acc _ _ d => return acc.push (d.key, tgTotal d.dispatchKind d.grid d.tpt)
   return (ds.zip ls).map fun ((k, n), l) => (k, n, l.2.2)
 
 end AIRLean.Rec

@@ -50,23 +50,17 @@ def lineIndex (rec : String) (images : Array Image) : IO (HashMap Key (Array (Na
 
 /-- The operations of `t` (image `pid`, `epoch`) that are indirect command buffer commands. -/
 def icbOps (t : TraceAcc) (idx : HashMap Key (Array (Nat × String))) (pid epoch : Nat) : List Nat :=
-  t.opRows.toList.filterMap fun op =>
-    match op.dispatch, op.seq with
-    | true, some s =>
-      if ((idx.getD (pid, epoch, s) #[]).any fun (_, o) => (o.splitOn " icb(").length > 1) then some op.n
-      else none
+  t.opRows.toList.filterMap fun op => match op.dispatch, op.seq with
+    | true, some s => if (idx.getD (pid, epoch, s) #[]).any fun (_, o) => (o.splitOn " icb(").length > 1 then some op.n else none
     | _, _ => none
 
 /-- The error code and whether the error domain is Metal's (or none) of command buffer `cb`,
 which failed (status Error); an error when the recording shows no such failure. -/
 def cbError (t : TraceAcc) (cb : Nat) : Except String (Option Nat × Bool) := do
   let some c := t.cbs.get? cb | throw s!"the recording has no command buffer {cb}"
-  unless (match c.status with | .num x => x.exponent == 0 && x.mantissa == 5 | _ => false) do
+  unless AIRLean.JsonUtil.asNat? c.status == some 5 do
     throw s!"the recording shows no failure of command buffer {cb}"
-  let code := match c.code with
-    | .num x => if x.exponent == 0 && x.mantissa ≥ 0 then some x.mantissa.toNat else none
-    | _ => none
-  return (code, [Json.str "MTLCommandBufferErrorDomain", .str "", .null].contains c.domain)
+  return (AIRLean.JsonUtil.asNat? c.code, [Json.str "MTLCommandBufferErrorDomain", .str "", .null].contains c.domain)
 
 /-- A host trap as the question gives it: the trap's `n`, the operation's, the command buffer
 and its status at the trap, read or write, the buffer uid and the byte offset. -/
@@ -81,11 +75,10 @@ structure TrapObs where
 
 /-- Why the recording does not show trap `x` on operation `x.op` (none: it does). -/
 def trapMismatch (t : TraceAcc) (x : TrapObs) : Option String := Id.run do
-  let st : Json := match x.status with | some s => nj s | none => .null
   let some (_, e) := t.traps.find? (·.1 == x.n) | return some "the recording has no such trap"
   let cbs := match field e "cbs" with | .arr cs => cs | _ => #[]
   unless field e "uid" == nj x.uid && field e "off" == nj x.off && truthy (field e "write") == x.write &&
-      cbs.contains (.arr #[nj x.cb, st]) do
+      cbs.contains (.arr #[nj x.cb, oj x.status]) do
     return some "the trap is not the recording's"
   unless t.opRows.any (fun op => op.n == x.op && op.cb == x.cb && (op.bid? x.uid).isSome) do
     return some "the operation is not one of the trap's command buffer on its buffer"
@@ -104,10 +97,8 @@ def inputByte (r : Recording) (d : Dispatch) (bid : String) (off : Nat) : IO (Na
   let mut v := (0, 0)
   for b in bs do
     if !b.valid then continue
-    if let some s := b.before then
-      if off < s.size then v ← byte s off
-    if let some s := b.data then
-      if b.offset ≤ off && off < b.offset + s.size then v ← byte s (off - b.offset)
+    if let some s := b.before then if off < s.size then v ← byte s off
+    if let some s := b.data then if b.offset ≤ off && off < b.offset + s.size then v ← byte s (off - b.offset)
   return v
 
 /-- The snapshot reader of one process image: dispatch `(pid, epoch, seq)` read once. -/
@@ -183,9 +174,7 @@ an unknown dispatch). -/
 def Snapshots.before (s : Snapshots) (op : OpRow) (bid : Json) (off : Nat) : IO (Nat × Nat) := do
   match op.dispatch, op.seq, bid with
   | true, some q, .str b =>
-    match ← s.dispatch q with
-    | some d => inputByte s.r d b off
-    | none => return (0, 0)
+    if let some d ← s.dispatch q then inputByte s.r d b off else return (0, 0)
   | _, _, _ => return (0, 0)
 
 end AIRLean.Rec

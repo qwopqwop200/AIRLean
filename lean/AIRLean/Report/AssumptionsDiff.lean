@@ -6,18 +6,9 @@ import AIRLean.JsonUtil
 Deterministic, kernel-checked Lean 4 assumptions ledger diff (`Cmd.ReportCmd`):
 extracts per-target `(target, assumption_id) ↦ TriggerState` footprints from `airlean-findings`
 documents (or direct footprint objects), compares baseline vs current ledgers, partitions every
-key into `added`, `removed`, `unchanged`, or `changed`, and detects trust weakenings / regressions
-(`added_triggered`, `upgraded_to_triggered`, `violated`, `weakened`, `regressed`).
+key into `added`, `removed`, `unchanged`, or `changed`, and detects trust weakenings / regressions.
 
 100% pure Lean 4: zero `sorry`, zero `partial def`, zero FFI, standard axioms only.
-
-## Headline theorems
-* `assumptionsDiff_refl_empty` — diffing any ledger against itself produces empty `added`,
-  `removed`, `changed`, `weakened`, `addedTriggered`, `upgradedToTriggered`, `violated`,
-  and `regressed = false`.
-* `assumptionsDiff_partition_complete` — every key `(target, id)` present in either the
-  normalized baseline or current ledger appears in at least one of `added`, `removed`,
-  `unchanged`, or `changed`.
 -/
 
 namespace AIRLean.Report.AssumptionsDiff
@@ -27,44 +18,28 @@ open Lean AIRLean.JsonUtil
 
 /-- Canonical assumption trigger state ordered by trust severity (`0 < 1 < 2 < 3`). -/
 inductive TriggerState where
-  | notTriggered
-  | unknown
-  | triggered
-  | violated
+  | notTriggered | unknown | triggered | violated
   deriving Repr, DecidableEq, Inhabited
 
 def TriggerState.rank : TriggerState → Nat
-  | .notTriggered => 0
-  | .unknown      => 1
-  | .triggered    => 2
-  | .violated     => 3
+  | .notTriggered => 0 | .unknown => 1 | .triggered => 2 | .violated => 3
 
 def TriggerState.toString : TriggerState → String
-  | .notTriggered => "not_triggered"
-  | .unknown      => "unknown"
-  | .triggered    => "triggered"
-  | .violated     => "violated"
-
-private def isAsciiUpper (c : Char) : Bool := 'A' ≤ c && c ≤ 'Z'
-
-private def toLowerStr (s : String) : String :=
-  String.ofList (s.toList.map fun c => if isAsciiUpper c then Char.ofNat (c.toNat + 32) else c)
+  | .notTriggered => "not_triggered" | .unknown => "unknown"
+  | .triggered => "triggered" | .violated => "violated"
 
 def normalizeTriggerStateStr (raw : String) : TriggerState :=
-  let t := toLowerStr (raw.trimAscii.toString)
-  let s := String.ofList (t.toList.dropWhile (· == '.'))
-  match s with
+  match String.ofList (raw.trimAscii.toString.toLower.toList.dropWhile (· == '.')) with
   | "triggered" | "true" => .triggered
   | "not_triggered" | "not-triggered" | "nottriggered" | "not_applicable" | "notapplicable" | "false" => .notTriggered
   | "violated" => .violated
   | _ => .unknown
 
 def normalizeTriggerStateJson : Json → TriggerState
-  | .bool true  => .triggered
+  | .bool true => .triggered
   | .bool false => .notTriggered
-  | .null       => .unknown
-  | .str s      => normalizeTriggerStateStr s
-  | _           => .unknown
+  | .str s => normalizeTriggerStateStr s
+  | _ => .unknown
 
 /-! ## Ledger Entries & Diff Result -/
 
@@ -79,18 +54,10 @@ structure AssumptionEntry where
 def AssumptionEntry.key (e : AssumptionEntry) : AssumptionKey := (e.target, e.id)
 
 def AssumptionEntry.toJson (e : AssumptionEntry) : Json :=
-  Json.mkObj [
-    ("target", .str e.target),
-    ("id", .str e.id),
-    ("state", .str e.state.toString)
-  ]
+  Json.mkObj [("target", .str e.target), ("id", .str e.id), ("state", .str e.state.toString)]
 
 def AssumptionEntry.toRemovedJson (e : AssumptionEntry) : Json :=
-  Json.mkObj [
-    ("target", .str e.target),
-    ("id", .str e.id),
-    ("baseline_state", .str e.state.toString)
-  ]
+  Json.mkObj [("target", .str e.target), ("id", .str e.id), ("baseline_state", .str e.state.toString)]
 
 structure AssumptionChange where
   target : String
@@ -103,8 +70,7 @@ def AssumptionChange.key (c : AssumptionChange) : AssumptionKey := (c.target, c.
 
 def AssumptionChange.toJson (c : AssumptionChange) : Json :=
   Json.mkObj [
-    ("target", .str c.target),
-    ("id", .str c.id),
+    ("target", .str c.target), ("id", .str c.id),
     ("from", jOpt (fun st => .str st.toString) c.fromState),
     ("to", .str c.toState.toString)
   ]
@@ -133,10 +99,8 @@ def upsertStrongest (e : AssumptionEntry) : List AssumptionEntry → List Assump
   | [] => [e]
   | cur :: rest =>
     if cur.key == e.key then
-      if e.state.rank > cur.state.rank then e :: rest
-      else cur :: rest
-    else
-      cur :: upsertStrongest e rest
+      if e.state.rank > cur.state.rank then e :: rest else cur :: rest
+    else cur :: upsertStrongest e rest
 
 /-- Normalize a raw list of assumption entries into a deduplicated key-unique ledger. -/
 def normalizeLedgerAux (acc : List AssumptionEntry) : List AssumptionEntry → List AssumptionEntry
@@ -148,11 +112,8 @@ def normalizeLedgerAux (acc : List AssumptionEntry) : List AssumptionEntry → L
 def normalizeLedger (xs : List AssumptionEntry) : List AssumptionEntry :=
   normalizeLedgerAux [] xs
 
-private def sortEntries (xs : List AssumptionEntry) : List AssumptionEntry :=
-  xs.mergeSort fun a b => a.target < b.target || (a.target == b.target && a.id ≤ b.id)
-
-private def sortChanges (xs : List AssumptionChange) : List AssumptionChange :=
-  xs.mergeSort fun a b => a.target < b.target || (a.target == b.target && a.id ≤ b.id)
+private def sortByKey {α : Type} (target id : α → String) (xs : List α) : List α :=
+  xs.mergeSort fun a b => target a < target b || (target a == target b && id a ≤ id b)
 
 /-- Compare `baseline` and `current` assumption ledgers.
 Both ledgers are normalized first so keys are unique. -/
@@ -162,75 +123,49 @@ def diffLedgers (baseline current : List AssumptionEntry) : AssumptionsDiffResul
   let added := cur.filter fun e => (lookupEntry base e.key).isNone
   let removed := base.filter fun e => (lookupEntry cur e.key).isNone
   let unchanged := cur.filter fun e =>
-    match lookupEntry base e.key with
-    | some bSt => bSt == e.state
-    | none => false
+    match lookupEntry base e.key with | some bSt => bSt == e.state | none => false
   let changed := cur.filterMap fun e =>
     match lookupEntry base e.key with
-    | some bSt =>
-      if bSt != e.state then
-        some { target := e.target, id := e.id, fromState := some bSt, toState := e.state }
-      else none
+    | some bSt => if bSt != e.state then some { target := e.target, id := e.id, fromState := some bSt, toState := e.state } else none
     | none => none
   let addedWeakened := added.filterMap fun e =>
     if e.state == .triggered || e.state == .violated then
       some { target := e.target, id := e.id, fromState := none, toState := e.state }
     else none
   let changedWeakened := changed.filter fun c =>
-    match c.fromState with
-    | some bSt => c.toState.rank > bSt.rank
-    | none => true
-  let weakened := addedWeakened ++ changedWeakened
-  let addedTriggered := added.filter fun e => e.state == .triggered
+    match c.fromState with | some bSt => c.toState.rank > bSt.rank | none => true
+  let addedTriggered := added.filter (·.state == .triggered)
   let addedViolated := added.filterMap fun e =>
-    if e.state == .violated then
-      some { target := e.target, id := e.id, fromState := none, toState := .violated }
-    else none
+    if e.state == .violated then some { target := e.target, id := e.id, fromState := none, toState := .violated } else none
   let upgradedToTriggered := changed.filter fun c =>
-    c.toState == .triggered &&
-    match c.fromState with
-    | some .triggered | some .violated => false
-    | _ => true
-  let newlyViolated := changed.filter fun c =>
-    c.toState == .violated && c.fromState != some .violated
+    c.toState == .triggered && match c.fromState with | some .triggered | some .violated => false | _ => true
+  let newlyViolated := changed.filter fun c => c.toState == .violated && c.fromState != some .violated
   let violated := addedViolated ++ newlyViolated
-  let regressed := !addedTriggered.isEmpty || !upgradedToTriggered.isEmpty || !violated.isEmpty
   {
-    added
-    removed
-    unchanged
-    changed
-    weakened
-    addedTriggered
-    upgradedToTriggered
-    violated
-    regressed
+    added, removed, unchanged, changed,
+    weakened := addedWeakened ++ changedWeakened,
+    addedTriggered, upgradedToTriggered, violated,
+    regressed := !addedTriggered.isEmpty || !upgradedToTriggered.isEmpty || !violated.isEmpty
   }
 
 /-! ## JSON Extraction & Serialization (`Cmd.ReportCmd`) -/
 
-private def ingestObj (target : String) (entries : List (String × Json)) : List AssumptionEntry :=
-  entries.filterMap fun (aid, rawSt) =>
-    let clean := aid.trimAscii.toString
-    if clean.isEmpty then none
-    else some { target, id := clean, state := normalizeTriggerStateJson rawSt }
+private def mkEntry? (target rawId : String) (state : TriggerState) : Option AssumptionEntry :=
+  let clean := rawId.trimAscii.toString
+  if clean.isEmpty then none else some { target, id := clean, state }
 
-private def ingestItem (defaultTarget : String) (item : Json) : List AssumptionEntry :=
-  match item with
-  | .str s =>
-    let aid := s.trimAscii.toString
-    if aid.isEmpty then [] else [{ target := defaultTarget, id := aid, state := .triggered }]
-  | .obj _ =>
-    let target := (jStrNE? item "target").orElse (fun _ => jStrNE? item "kernel") |>.getD defaultTarget
-    let aid := (jStr item "id").trimAscii.toString
-    if aid.isEmpty then []
-    else
-      let st :=
-        if jBool item "violated" then TriggerState.violated
-        else match (jGet? item "state").orElse (fun _ => jGet? item "triggered") with
-          | some v => normalizeTriggerStateJson v
-          | none => .unknown
-      [{ target, id := aid, state := st }]
+private def ingestObj (target : String) (entries : List (String × Json)) : List AssumptionEntry :=
+  entries.filterMap fun (aid, rawSt) => mkEntry? target aid (normalizeTriggerStateJson rawSt)
+
+private def ingestItem (defaultTarget : String) : Json → List AssumptionEntry
+  | .str s => (mkEntry? defaultTarget s .triggered).toList
+  | item@(.obj _) =>
+    let target := (jStrNE? item "target" <|> jStrNE? item "kernel").getD defaultTarget
+    let st :=
+      if jBool item "violated" then .violated
+      else match jGet? item "state" <|> jGet? item "triggered" with
+        | some v => normalizeTriggerStateJson v | none => .unknown
+    (mkEntry? target (jStr item "id") st).toList
   | _ => []
 
 /-- Extract per-target assumption ledger entries from either a `findings-v1` document or a
@@ -238,40 +173,27 @@ direct `{target: {assumption_id: state}}` footprint object. -/
 def extractFootprintEntries (doc : Json) : List AssumptionEntry :=
   match doc with
   | .obj _ =>
-    let hasFindings := (jGet? doc "findings").isSome
-    let hasTopAssumptions := match jGet? doc "assumptions" with
-      | some (.obj _) | some (.arr _) => true
-      | _ => false
-    if hasFindings || hasTopAssumptions then
+    let topAssumptions := jGet? doc "assumptions"
+    let hasTop := match topAssumptions with | some (.obj _) | some (.arr _) => true | _ => false
+    if (jGet? doc "findings").isSome || hasTop then
       let fromFindings := (jArr doc "findings").flatMap fun f =>
         let target := (jStrNE? f "kernel").getD "<global>"
         let trust := jGet (jGet f "details") "trust"
         match jGet? trust "assumption_states" with
         | some (.arr stArr) => stArr.toList.flatMap (ingestItem target)
         | some (.obj stObj) => ingestObj target stObj.toList
-        | _ =>
-          (jStrList trust "assumptions").filterMap fun s =>
-            let clean := s.trimAscii.toString
-            if clean.isEmpty then none
-            else some { target, id := clean, state := .triggered }
-      let fromTop := match jGet? doc "assumptions" with
+        | _ => (jStrList trust "assumptions").filterMap (mkEntry? target · .triggered)
+      let fromTop := match topAssumptions with
         | some (.obj topObj) =>
-          topObj.toList.flatMap fun (key, val) =>
-            match val with
+          topObj.toList.flatMap fun (key, val) => match val with
             | .obj inner => ingestObj key inner.toList
-            | _ =>
-              let clean := key.trimAscii.toString
-              if clean.isEmpty then []
-              else [{ target := "<global>", id := clean, state := normalizeTriggerStateJson val }]
+            | _ => (mkEntry? "<global>" key (normalizeTriggerStateJson val)).toList
         | some (.arr topArr) => topArr.toList.flatMap (ingestItem "<global>")
         | _ => []
       normalizeLedger (fromFindings ++ fromTop)
     else
-      let direct := (jObjEntries doc).flatMap fun (target, val) =>
-        match val with
-        | .obj inner => ingestObj target inner.toList
-        | _ => []
-      normalizeLedger direct
+      normalizeLedger <| (jObjEntries doc).flatMap fun (target, val) =>
+        match val with | .obj inner => ingestObj target inner.toList | _ => []
   | _ => []
 
 private def insertTargetEntry (e : AssumptionEntry) :
@@ -282,8 +204,7 @@ private def insertTargetEntry (e : AssumptionEntry) :
     else (t, kvs) :: insertTargetEntry e rest
 
 def ledgerToFootprintJson (xs : List AssumptionEntry) : Json :=
-  let sorted := sortEntries xs
-  let grouped := sorted.foldl (fun acc e => insertTargetEntry e acc) []
+  let grouped := (sortByKey (·.target) (·.id) xs).foldl (fun acc e => insertTargetEntry e acc) []
   Json.mkObj (grouped.map fun (t, kvs) => (t, Json.mkObj kvs))
 
 def formatAssumptionDiff (res : AssumptionsDiffResult) : String :=
@@ -295,16 +216,15 @@ def formatAssumptionDiff (res : AssumptionsDiffResult) : String :=
       s!"assumptions diff: {status} " ++
       s!"(violated={res.violated.length}, added_triggered={res.addedTriggered.length}, " ++
       s!"upgraded_to_triggered={res.upgradedToTriggered.length}, removed={res.removed.length})"
-    let vLines := (sortChanges res.violated).map fun c =>
-      let src := match c.fromState with | some st => st.toString | none => "absent"
-      s!"  [violated] {c.target}: {c.id} ({src} -> violated)"
-    let aLines := (sortEntries res.addedTriggered).map fun e =>
-      s!"  [+triggered] {e.target}: {e.id}"
-    let uLines := (sortChanges res.upgradedToTriggered).map fun c =>
-      let src := match c.fromState with | some st => st.toString | none => "absent"
-      s!"  [upgraded] {c.target}: {c.id} ({src} -> {c.toState.toString})"
-    let rLines := (sortEntries res.removed).map fun e =>
-      s!"  [-removed] {e.target}: {e.id} (was {e.state.toString})"
+    let sortE := sortByKey AssumptionEntry.target AssumptionEntry.id
+    let sortC := sortByKey AssumptionChange.target AssumptionChange.id
+    let fmtChange (tag toLabel : String) (c : AssumptionChange) : String :=
+      let src := c.fromState.elim "absent" TriggerState.toString
+      s!"  [{tag}] {c.target}: {c.id} ({src} -> {toLabel})"
+    let vLines := (sortC res.violated).map (fmtChange "violated" "violated")
+    let aLines := (sortE res.addedTriggered).map fun e => s!"  [+triggered] {e.target}: {e.id}"
+    let uLines := (sortC res.upgradedToTriggered).map fun c => fmtChange "upgraded" c.toState.toString c
+    let rLines := (sortE res.removed).map fun e => s!"  [-removed] {e.target}: {e.id} (was {e.state.toString})"
     String.intercalate "\n" (head :: (vLines ++ aLines ++ uLines ++ rLines))
 
 /-- Compare `currentDoc` against `baselineDoc` JSON and return the canonical diff JSON. -/
@@ -312,15 +232,19 @@ def compareAssumptionFootprintsJson (currentDoc baselineDoc : Json) : Json :=
   let cur := extractFootprintEntries currentDoc
   let base := extractFootprintEntries baselineDoc
   let res := diffLedgers base cur
+  let entriesJ (f : AssumptionEntry → Json) (xs : List AssumptionEntry) : Json :=
+    .arr ((sortByKey (·.target) (·.id) xs).map f).toArray
+  let changesJ (xs : List AssumptionChange) : Json :=
+    .arr ((sortByKey (·.target) (·.id) xs).map AssumptionChange.toJson).toArray
   Json.mkObj [
-    ("added", .arr ((sortEntries res.added).map AssumptionEntry.toJson).toArray),
-    ("unchanged", .arr ((sortEntries res.unchanged).map AssumptionEntry.toJson).toArray),
-    ("changed", .arr ((sortChanges res.changed).map AssumptionChange.toJson).toArray),
-    ("weakened", .arr ((sortChanges res.weakened).map AssumptionChange.toJson).toArray),
-    ("added_triggered", .arr ((sortEntries res.addedTriggered).map AssumptionEntry.toJson).toArray),
-    ("upgraded_to_triggered", .arr ((sortChanges res.upgradedToTriggered).map AssumptionChange.toJson).toArray),
-    ("violated", .arr ((sortChanges res.violated).map AssumptionChange.toJson).toArray),
-    ("removed", .arr ((sortEntries res.removed).map AssumptionEntry.toRemovedJson).toArray),
+    ("added", entriesJ AssumptionEntry.toJson res.added),
+    ("unchanged", entriesJ AssumptionEntry.toJson res.unchanged),
+    ("changed", changesJ res.changed),
+    ("weakened", changesJ res.weakened),
+    ("added_triggered", entriesJ AssumptionEntry.toJson res.addedTriggered),
+    ("upgraded_to_triggered", changesJ res.upgradedToTriggered),
+    ("violated", changesJ res.violated),
+    ("removed", entriesJ AssumptionEntry.toRemovedJson res.removed),
     ("regressed", .bool res.regressed),
     ("current", ledgerToFootprintJson cur),
     ("baseline", ledgerToFootprintJson base),
@@ -335,15 +259,11 @@ private theorem lookupEntry_mem_of_nodup :
   | [], _, _, hMem => by cases hMem
   | cur :: rest, e, hNodup, hMem => by
     simp only [List.map_cons, List.nodup_cons] at hNodup
-    obtain ⟨hNotIn, hRestNodup⟩ := hNodup
     rcases List.mem_cons.mp hMem with rfl | hTail
     · simp [lookupEntry]
-    · have hNe : cur.key ≠ e.key := by
-        intro hEq
-        exact hNotIn (hEq ▸ List.mem_map.mpr ⟨e, hTail, rfl⟩)
-      have hBeq : (cur.key == e.key) = false := beq_false_of_ne hNe
-      simp only [lookupEntry, hBeq, Bool.false_eq_true, ↓reduceIte]
-      exact lookupEntry_mem_of_nodup rest e hRestNodup hTail
+    · have hNe : cur.key ≠ e.key := fun hEq => hNodup.1 (hEq ▸ List.mem_map.mpr ⟨e, hTail, rfl⟩)
+      simp only [lookupEntry, beq_false_of_ne hNe, Bool.false_eq_true, ↓reduceIte]
+      exact lookupEntry_mem_of_nodup rest e hNodup.2 hTail
 
 private theorem mem_map_key_upsertStrongest (e : AssumptionEntry) (xs : List AssumptionEntry)
     (k : AssumptionKey) :
@@ -354,22 +274,10 @@ private theorem mem_map_key_upsertStrongest (e : AssumptionEntry) (xs : List Ass
   | cons cur rest ih =>
     simp only [upsertStrongest]
     by_cases hEq : cur.key = e.key
-    · have hBeq : (cur.key == e.key) = true := beq_iff_eq.mpr hEq
-      simp only [hBeq, ↓reduceIte]
-      by_cases hGt : e.state.rank > cur.state.rank
-      · simp [hGt, hEq]
-      · simp [hGt, hEq]
-    · have hBeq : (cur.key == e.key) = false := beq_false_of_ne hEq
-      simp only [hBeq, Bool.false_eq_true, ↓reduceIte, List.map_cons, List.mem_cons, ih]
-      constructor
-      · rintro (h1 | h2 | h3)
-        · exact Or.inr (Or.inl h1)
-        · exact Or.inl h2
-        · exact Or.inr (Or.inr h3)
-      · rintro (h1 | h2 | h3)
-        · exact Or.inr (Or.inl h1)
-        · exact Or.inl h2
-        · exact Or.inr (Or.inr h3)
+    · simp only [beq_iff_eq.mpr hEq, ↓reduceIte]
+      split <;> simp [hEq]
+    · simp only [beq_false_of_ne hEq, Bool.false_eq_true, ↓reduceIte, List.map_cons, List.mem_cons, ih]
+      exact or_left_comm
 
 private theorem nodup_upsertStrongest (e : AssumptionEntry) (xs : List AssumptionEntry)
     (h : (xs.map AssumptionEntry.key).Nodup) :
@@ -378,22 +286,15 @@ private theorem nodup_upsertStrongest (e : AssumptionEntry) (xs : List Assumptio
   | nil => simp [upsertStrongest]
   | cons cur rest ih =>
     simp only [List.map_cons, List.nodup_cons] at h
-    obtain ⟨hNotIn, hRest⟩ := h
     simp only [upsertStrongest]
     by_cases hEq : cur.key = e.key
-    · have hBeq : (cur.key == e.key) = true := beq_iff_eq.mpr hEq
-      simp only [hBeq, ↓reduceIte]
-      by_cases hGt : e.state.rank > cur.state.rank
-      · simp only [hGt, ↓reduceIte, List.map_cons, List.nodup_cons]
-        exact ⟨hEq ▸ hNotIn, hRest⟩
-      · simp [hGt, hNotIn, hRest]
-    · have hBeq : (cur.key == e.key) = false := beq_false_of_ne hEq
-      simp only [hBeq, Bool.false_eq_true, ↓reduceIte, List.map_cons, List.nodup_cons]
-      refine ⟨?_, ih hRest⟩
-      intro hIn
+    · simp only [beq_iff_eq.mpr hEq, ↓reduceIte]
+      split <;> exact List.nodup_cons.mpr ⟨by simpa [hEq] using h.1, h.2⟩
+    · simp only [beq_false_of_ne hEq, Bool.false_eq_true, ↓reduceIte, List.map_cons, List.nodup_cons]
+      refine ⟨fun hIn => ?_, ih h.2⟩
       rcases (mem_map_key_upsertStrongest e rest cur.key).mp hIn with h1 | h2
       · exact hEq h1
-      · exact hNotIn h2
+      · exact h.1 h2
 
 private theorem nodup_normalizeLedgerAux (acc xs : List AssumptionEntry)
     (hAcc : (acc.map AssumptionEntry.key).Nodup) :
@@ -418,46 +319,26 @@ private theorem lookupEntry_isSome_iff_mem_keys (xs : List AssumptionEntry) (k :
     simp only [lookupEntry, List.map_cons, List.mem_cons]
     by_cases hEq : cur.key = k
     · simp [hEq]
-    · have hBeq : (cur.key == k) = false := beq_false_of_ne hEq
-      simp only [hBeq, Bool.false_eq_true, ↓reduceIte, ih]
-      constructor
-      · intro h; exact Or.inr h
-      · rintro (rfl | h)
-        · exact absurd rfl hEq
-        · exact h
+    · simp [beq_false_of_ne hEq, ih, Ne.symm hEq]
 
 /-- Diffing any assumption ledger against itself yields zero additions, zero removals,
 zero changes/weakenings/violations, and `regressed = false`. -/
 theorem assumptionsDiff_refl_empty (xs : List AssumptionEntry) :
     let res := diffLedgers xs xs
-    res.added = [] ∧
-    res.removed = [] ∧
-    res.changed = [] ∧
-    res.weakened = [] ∧
-    res.addedTriggered = [] ∧
-    res.upgradedToTriggered = [] ∧
-    res.violated = [] ∧
+    res.added = [] ∧ res.removed = [] ∧ res.changed = [] ∧ res.weakened = [] ∧
+    res.addedTriggered = [] ∧ res.upgradedToTriggered = [] ∧ res.violated = [] ∧
     res.regressed = false := by
   have hNodup := nodup_normalizeLedger xs
   have hAdded : ((normalizeLedger xs).filter fun e => (lookupEntry (normalizeLedger xs) e.key).isNone) = [] := by
     rw [List.filter_eq_nil_iff]
-    intro e he
-    rw [lookupEntry_mem_of_nodup (normalizeLedger xs) e hNodup he]
-    simp
+    intro e he; simp [lookupEntry_mem_of_nodup _ _ hNodup he]
   have hChanged : ((normalizeLedger xs).filterMap fun e =>
       match lookupEntry (normalizeLedger xs) e.key with
-      | some bSt =>
-        if bSt != e.state then
-          some ({ target := e.target, id := e.id, fromState := some bSt, toState := e.state } : AssumptionChange)
-        else none
+      | some bSt => if bSt != e.state then some ({ target := e.target, id := e.id, fromState := some bSt, toState := e.state } : AssumptionChange) else none
       | none => none) = [] := by
     rw [List.filterMap_eq_nil_iff]
-    intro e he
-    rw [lookupEntry_mem_of_nodup (normalizeLedger xs) e hNodup he]
-    simp
-  simp only [diffLedgers]
-  rw [hAdded, hChanged]
-  simp
+    intro e he; simp [lookupEntry_mem_of_nodup _ _ hNodup he]
+  simp only [diffLedgers]; rw [hAdded, hChanged]; simp
 
 /-- Every assumption key `(target, id)` present in either the normalized `baseline` or normalized `current`
 ledger is classified into `added`, `removed`, `unchanged`, or `changed`. -/
@@ -470,65 +351,28 @@ theorem assumptionsDiff_partition_complete (baseline current : List AssumptionEn
     k ∈ res.unchanged.map AssumptionEntry.key ∨
     k ∈ res.changed.map AssumptionChange.key := by
   dsimp only [diffLedgers]
-  rcases hMem with hBase | hCur
-  · -- k is in normalized baseline
-    by_cases hInCur : k ∈ (normalizeLedger current).map AssumptionEntry.key
-    · -- k is in both baseline and current -> unchanged or changed
-      rw [List.mem_map] at hInCur
-      rcases hInCur with ⟨e, heCur, rfl⟩
-      have hLookupSome : (lookupEntry (normalizeLedger baseline) e.key).isSome = true :=
-        (lookupEntry_isSome_iff_mem_keys (normalizeLedger baseline) e.key).mpr hBase
-      cases hL : lookupEntry (normalizeLedger baseline) e.key with
-      | none => simp [hL] at hLookupSome
-      | some bSt =>
-        by_cases hEq : bSt = e.state
-        · -- unchanged
-          right; right; left
-          rw [List.mem_map]
-          refine ⟨e, List.mem_filter.mpr ⟨heCur, ?_⟩, rfl⟩
-          simp [hL, hEq]
-        · -- changed
-          right; right; right
-          rw [List.mem_map]
-          refine ⟨{ target := e.target, id := e.id, fromState := some bSt, toState := e.state }, ?_, rfl⟩
-          rw [List.mem_filterMap]
-          refine ⟨e, heCur, ?_⟩
-          have hNe : (bSt != e.state) = true := bne_iff_ne.mpr hEq
-          simp [hL, hNe]
-    · -- k is in baseline only -> removed
-      right; left
-      rw [List.mem_map] at hBase ⊢
-      rcases hBase with ⟨e, heBase, rfl⟩
-      refine ⟨e, List.mem_filter.mpr ⟨heBase, ?_⟩, rfl⟩
-      cases hL : lookupEntry (normalizeLedger current) e.key with
-      | none => rfl
-      | some _ =>
-        have hS : (lookupEntry (normalizeLedger current) e.key).isSome = true := by simp [hL]
-        exact absurd ((lookupEntry_isSome_iff_mem_keys _ _).mp hS) hInCur
-  · -- k is in normalized current
-    rw [List.mem_map] at hCur
-    rcases hCur with ⟨e, heCur, rfl⟩
+  have ofCur : k ∈ (normalizeLedger current).map AssumptionEntry.key →
+      k ∈ ((normalizeLedger current).filter fun e => (lookupEntry (normalizeLedger baseline) e.key).isNone).map AssumptionEntry.key ∨
+      k ∈ ((normalizeLedger baseline).filter fun e => (lookupEntry (normalizeLedger current) e.key).isNone).map AssumptionEntry.key ∨
+      k ∈ ((normalizeLedger current).filter fun e => match lookupEntry (normalizeLedger baseline) e.key with | some bSt => bSt == e.state | none => false).map AssumptionEntry.key ∨
+      k ∈ ((normalizeLedger current).filterMap fun e => match lookupEntry (normalizeLedger baseline) e.key with | some bSt => if bSt != e.state then some ({ target := e.target, id := e.id, fromState := some bSt, toState := e.state } : AssumptionChange) else none | none => none).map AssumptionChange.key := by
+    intro hCur
+    rcases List.mem_map.mp hCur with ⟨e, heCur, rfl⟩
     cases hL : lookupEntry (normalizeLedger baseline) e.key with
-    | none =>
-      -- added
-      left
-      rw [List.mem_map]
-      refine ⟨e, List.mem_filter.mpr ⟨heCur, ?_⟩, rfl⟩
-      simp [hL]
+    | none => exact Or.inl (List.mem_map.mpr ⟨e, List.mem_filter.mpr ⟨heCur, by simp [hL]⟩, rfl⟩)
     | some bSt =>
       by_cases hEq : bSt = e.state
-      · -- unchanged
-        right; right; left
-        rw [List.mem_map]
-        refine ⟨e, List.mem_filter.mpr ⟨heCur, ?_⟩, rfl⟩
-        simp [hL, hEq]
-      · -- changed
-        right; right; right
-        rw [List.mem_map]
-        refine ⟨{ target := e.target, id := e.id, fromState := some bSt, toState := e.state }, ?_, rfl⟩
-        rw [List.mem_filterMap]
-        refine ⟨e, heCur, ?_⟩
-        have hNe : (bSt != e.state) = true := bne_iff_ne.mpr hEq
-        simp [hL, hNe]
+      · exact Or.inr (Or.inr (Or.inl (List.mem_map.mpr ⟨e, List.mem_filter.mpr ⟨heCur, by simp [hL, hEq]⟩, rfl⟩)))
+      · refine Or.inr (Or.inr (Or.inr (List.mem_map.mpr ⟨{ target := e.target, id := e.id, fromState := some bSt, toState := e.state }, ?_, rfl⟩)))
+        exact List.mem_filterMap.mpr ⟨e, heCur, by simp [hL, bne_iff_ne.mpr hEq]⟩
+  rcases hMem with hBase | hCur
+  · by_cases hInCur : k ∈ (normalizeLedger current).map AssumptionEntry.key
+    · exact ofCur hInCur
+    · rcases List.mem_map.mp hBase with ⟨e, heBase, rfl⟩
+      refine Or.inr (Or.inl (List.mem_map.mpr ⟨e, List.mem_filter.mpr ⟨heBase, ?_⟩, rfl⟩))
+      cases hL : lookupEntry (normalizeLedger current) e.key with
+      | none => rfl
+      | some _ => exact absurd ((lookupEntry_isSome_iff_mem_keys _ _).mp (by simp [hL])) hInCur
+  · exact ofCur hCur
 
 end AIRLean.Report.AssumptionsDiff

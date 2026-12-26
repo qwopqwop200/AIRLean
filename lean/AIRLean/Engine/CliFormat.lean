@@ -1,18 +1,7 @@
 import AIRLean.JsonUtil
 
 /-!
-# Pure Lean 4 MSL/Itanium Symbol Demangler, CLI Formatter & `findings-v1` Assembler
-
-Pure-computation CLI formatting core (`Cmd.EngineCmd` / `AIRLean.Native.Pipeline`):
-- Terminal control-character / ANSI / Unicode bidi & tag sanitizer (`sanitizeInline`,
-  `sanitizeBlock`) and Markdown escaping (`mdEscape`).
-- Binary human-readable byte-size formatter (`sizeText`: `B`, `KiB`, `MiB`, `GiB`).
-- Pure-Lean C++/Metal Itanium `_Z...` symbol demangler (`demangle`) and threadgroup
-  local-static text demangler (`demangleText`).
-- Human summary/finding/coverage formatters (`summaryLine`, `formatFinding`, `formatCoverage`)
-  and `findings-v1` JSON document envelope assembler (`buildFindingsV1`).
-
-All definitions are total (zero `sorry`, zero `partial def`, standard 3 axioms only).
+# Pure Lean 4 MSL/Itanium Symbol Demangler, CLI Formatter & `findings-v1` Assembler (`AIRLean.Engine.CliFormat`)
 -/
 
 namespace AIRLean.Engine.CliFormat
@@ -22,40 +11,21 @@ open Lean AIRLean.JsonUtil
 /-! ## Terminal Sanitization (`sanitizeInline`, `sanitizeBlock`, `mdEscape`) -/
 
 def hexChar (n : Nat) : Char :=
-  match n % 16 with
-  | 0 => '0'
-  | 1 => '1'
-  | 2 => '2'
-  | 3 => '3'
-  | 4 => '4'
-  | 5 => '5'
-  | 6 => '6'
-  | 7 => '7'
-  | 8 => '8'
-  | 9 => '9'
-  | 10 => 'a'
-  | 11 => 'b'
-  | 12 => 'c'
-  | 13 => 'd'
-  | 14 => 'e'
-  | _ => 'f'
+  let d := n % 16
+  if d < 10 then Char.ofNat ('0'.toNat + d) else Char.ofNat ('a'.toNat + d - 10)
 
-def hex2Chars (n : Nat) : List Char :=
-  [hexChar (n / 16), hexChar n]
+def hexChars : Nat → Nat → List Char
+  | 0, _ => []
+  | k + 1, n => hexChars k (n / 16) ++ [hexChar n]
 
-def hex4Chars (n : Nat) : List Char :=
-  [hexChar (n / 4096), hexChar (n / 256), hexChar (n / 16), hexChar n]
+def hex2Chars (n : Nat) : List Char := hexChars 2 n
+def hex4Chars (n : Nat) : List Char := hexChars 4 n
+def hex8Chars (n : Nat) : List Char := hexChars 8 n
 
-def hex8Chars (n : Nat) : List Char :=
-  hex4Chars (n / 65536) ++ hex4Chars (n % 65536)
-
-/-- Unicode bidirectional overrides and tag characters stripped/escaped by `sanitizeInline`. -/
+/-- Unicode bidirectional overrides and tag characters escaped by `sanitizeInline`. -/
 def isBidiOrTag (cp : Nat) : Bool :=
-  cp == 0x061C ||
-    (0x200E ≤ cp && cp ≤ 0x200F) ||
-    (0x202A ≤ cp && cp ≤ 0x202E) ||
-    (0x2066 ≤ cp && cp ≤ 0x2069) ||
-    (0xE0000 ≤ cp && cp ≤ 0xE007F)
+  cp == 0x061C || (0x200E ≤ cp && cp ≤ 0x200F) || (0x202A ≤ cp && cp ≤ 0x202E) ||
+    (0x2066 ≤ cp && cp ≤ 0x2069) || (0xE0000 ≤ cp && cp ≤ 0xE007F)
 
 /-- Character-level sanitizer escaping control, ANSI, bidi, and tag characters. -/
 def sanitizeCharList (c : Char) : List Char :=
@@ -65,289 +35,168 @@ def sanitizeCharList (c : Char) : List Char :=
     else if c == '\n' then ['\\', 'n']
     else if c == '\t' then ['\\', 't']
     else '\\' :: 'x' :: hex2Chars cp
-  else if cp == 0x7F || (0x80 ≤ cp && cp ≤ 0x9F) then
-    '\\' :: 'x' :: hex2Chars cp
+  else if cp == 0x7F || (0x80 ≤ cp && cp ≤ 0x9F) then '\\' :: 'x' :: hex2Chars cp
   else if isBidiOrTag cp then
-    if cp ≤ 0xFFFF then '\\' :: 'u' :: hex4Chars cp
-    else '\\' :: 'U' :: hex8Chars cp
-  else
-    [c]
+    if cp ≤ 0xFFFF then '\\' :: 'u' :: hex4Chars cp else '\\' :: 'U' :: hex8Chars cp
+  else [c]
 
-/-- Escape ANSI/C0/DEL/C1 control characters, Unicode bidi overrides, and tag characters. -/
 def sanitizeInline (text : String) : String :=
   String.ofList (text.toList.flatMap sanitizeCharList)
 
-private def normalizeCrLf (s : String) : String :=
-  String.intercalate "\n" (s.splitOn "\r\n")
-
-/-- Render untrusted multi-line text inside a gutter with every line sanitized. -/
 def sanitizeBlock (text : String) (gutter : String := "  | ") : String :=
   if text.isEmpty then ""
   else
-    let norm := normalizeCrLf text
+    let norm := String.intercalate "\n" (text.splitOn "\r\n")
     String.intercalate "\n" ((norm.splitOn "\n").map fun line => gutter ++ sanitizeInline line)
 
 private def isMarkdownMeta (c : Char) : Bool :=
-  c == '\\' || c == '`' || c == '*' || c == '_' || c == '[' || c == ']' ||
-    c == '<' || c == '>' || c == '|' || c == '~'
+  "\\`*_[]<>|~".contains c
 
 /-- Collapse whitespace and escape Markdown metacharacters. -/
 def mdEscape (text : String) : String :=
-  let words := (text.splitOn " ").foldr (fun chunk acc =>
-    let sub := (chunk.splitOn "\n").foldr (fun a b =>
-      ((a.splitOn "\t").filter (fun t => !t.isEmpty)) ++ b) []
-    sub ++ acc) []
+  let words := (text.splitOn " ").flatMap fun chunk =>
+    (chunk.splitOn "\n").flatMap fun a => (a.splitOn "\t").filter (!·.isEmpty)
   let joined := String.intercalate " " words
   String.ofList (joined.toList.flatMap fun c => if isMarkdownMeta c then ['\\', c] else [c])
 
 /-! ## Binary Byte-Size Formatter (`sizeText`: `B` / `KiB` / `MiB` / `GiB`) -/
 
 private def formatScaled1 (n denom : Nat) (unit : String) : String :=
-  let tenths := (n * 10 + denom / 2) / denom
-  let whole := tenths / 10
-  let frac := tenths % 10
-  s!"{whole}.{frac} " ++ unit
+  let t := (n * 10 + denom / 2) / denom
+  s!"{t / 10}.{t % 10} " ++ unit
 
-/-- Human-readable binary byte size (`512 B`, `1.5 KiB`, `2.0 MiB`, `3.2 GiB`). -/
 def sizeText (n : Nat) : String :=
-  if n < 1024 then
-    toString n ++ " B"
-  else if n < 1024 * 1024 then
-    formatScaled1 n 1024 "KiB"
-  else if n < 1024 * 1024 * 1024 then
-    formatScaled1 n (1024 * 1024) "MiB"
-  else
-    formatScaled1 n (1024 * 1024 * 1024) "GiB"
+  if n < 1024 then toString n ++ " B"
+  else if n < 1024 * 1024 then formatScaled1 n 1024 "KiB"
+  else if n < 1024 * 1024 * 1024 then formatScaled1 n (1024 * 1024) "MiB"
+  else formatScaled1 n (1024 * 1024 * 1024) "GiB"
 
 /-! ## Pure-Lean MSL / Itanium `_Z...` Symbol Demangler -/
 
 private def parseNatPrefix : List Char → Nat → Bool → Option (Nat × List Char)
   | c :: rest, acc, seen =>
-    if c.isDigit then
-      parseNatPrefix rest (acc * 10 + (c.toNat - '0'.toNat)) true
-    else if seen then
-      some (acc, c :: rest)
-    else
-      none
-  | [], acc, seen =>
-    if seen then some (acc, []) else none
+    if c.isDigit then parseNatPrefix rest (acc * 10 + (c.toNat - '0'.toNat)) true
+    else if seen then some (acc, c :: rest) else none
+  | [], acc, seen => if seen then some (acc, []) else none
 
 private def parseLenName (cs : List Char) : Option (String × List Char) :=
   match parseNatPrefix cs 0 false with
-  | some (n, rest) =>
-    if n > 0 && rest.length ≥ n then
-      some (String.ofList (rest.take n), rest.drop n)
-    else
-      none
+  | some (n, rest) => if n > 0 && rest.length ≥ n then some (String.ofList (rest.take n), rest.drop n) else none
   | none => none
 
+private def builtinTypeTable : List (Char × String) :=
+  [('v', "void"), ('b', "bool"), ('c', "char"), ('a', "signed char"), ('h', "uchar"),
+   ('s', "short"), ('t', "ushort"), ('i', "int"), ('j', "uint"), ('l', "long"),
+   ('m', "ulong"), ('x', "long long"), ('y', "ulong long"), ('f', "float"), ('d', "double")]
+
 private def decodeBuiltinType : List Char → Option (String × List Char)
-  | 'v' :: rest => some ("void", rest)
-  | 'b' :: rest => some ("bool", rest)
-  | 'c' :: rest => some ("char", rest)
-  | 'a' :: rest => some ("signed char", rest)
-  | 'h' :: rest => some ("uchar", rest)
-  | 's' :: rest => some ("short", rest)
-  | 't' :: rest => some ("ushort", rest)
-  | 'i' :: rest => some ("int", rest)
-  | 'j' :: rest => some ("uint", rest)
-  | 'l' :: rest => some ("long", rest)
-  | 'm' :: rest => some ("ulong", rest)
-  | 'x' :: rest => some ("long long", rest)
-  | 'y' :: rest => some ("ulong long", rest)
-  | 'f' :: rest => some ("float", rest)
-  | 'd' :: rest => some ("double", rest)
   | 'D' :: 'h' :: rest => some ("half", rest)
   | 'D' :: 'f' :: '1' :: '6' :: 'b' :: rest => some ("bfloat", rest)
   | 'u' :: rest => parseLenName rest
-  | _ => none
+  | c :: rest => (builtinTypeTable.lookup c).map (·, rest)
+  | [] => none
 
-/-- Fuel-bounded parser for Itanium template arguments `I...E`. -/
-private def parseTemplateArgs (fuel : Nat) (cs : List Char) (acc : List String) :
-    Option (List String × List Char) :=
-  match fuel with
-  | 0 => none
-  | fuel' + 1 =>
-    match cs with
-    | 'E' :: rest => some (acc.reverse, rest)
-    | 'L' :: rest =>
-      -- Literal non-type template arg `L<type><digits>E`
-      match decodeBuiltinType rest with
-      | some (_, afterTy) =>
-        let litChars := afterTy.takeWhile (· != 'E')
-        match afterTy.drop litChars.length with
-        | 'E' :: afterLit =>
-          let lit := String.ofList litChars
-          parseTemplateArgs fuel' afterLit (lit :: acc)
-        | _ => none
-      | none => none
-    | _ =>
-      match decodeBuiltinType cs with
-      | some (ty, rest) => parseTemplateArgs fuel' rest (ty :: acc)
-      | none =>
-        match parseLenName cs with
-        | some (nm, rest) => parseTemplateArgs fuel' rest (nm :: acc)
-        | none => none
+private def parseTemplateArgs : Nat → List Char → List String → Option (List String × List Char)
+  | 0, _, _ => none
+  | fuel' + 1, 'E' :: rest, acc => some (acc.reverse, rest)
+  | fuel' + 1, 'L' :: rest, acc =>
+    match decodeBuiltinType rest with
+    | some (_, afterTy) =>
+      let litChars := afterTy.takeWhile (· != 'E')
+      match afterTy.drop litChars.length with
+      | 'E' :: afterLit => parseTemplateArgs fuel' afterLit (String.ofList litChars :: acc)
+      | _ => none
+    | none => none
+  | fuel' + 1, cs, acc =>
+    match decodeBuiltinType cs <|> parseLenName cs with
+    | some (s, rest) => parseTemplateArgs fuel' rest (s :: acc)
+    | none => none
 
-/-- Fuel-bounded parser for nested Itanium names `N...E`. -/
-private def parseNestedName (fuel : Nat) (cs : List Char) (acc : List String) :
-    Option (List String × List Char) :=
-  match fuel with
-  | 0 => none
-  | fuel' + 1 =>
-    match cs with
-    | 'E' :: rest => if acc.isEmpty then none else some (acc.reverse, rest)
-    | 'K' :: rest | 'V' :: rest | 'r' :: rest | 'L' :: rest =>
-      parseNestedName fuel' rest acc
-    | 'I' :: rest =>
-      match parseTemplateArgs fuel' rest [], acc with
-      | some (targs, afterT), last :: prev =>
-        let templated := s!"{last}<{String.intercalate ", " targs}>"
-        parseNestedName fuel' afterT (templated :: prev)
-      | _, _ => none
-    | _ =>
-      match parseLenName cs with
-      | some (seg, rest) => parseNestedName fuel' rest (seg :: acc)
-      | none => none
+private def parseNestedName : Nat → List Char → List String → Option (List String × List Char)
+  | 0, _, _ => none
+  | _, 'E' :: rest, acc => if acc.isEmpty then none else some (acc.reverse, rest)
+  | fuel' + 1, 'K' :: rest, acc | fuel' + 1, 'V' :: rest, acc
+  | fuel' + 1, 'r' :: rest, acc | fuel' + 1, 'L' :: rest, acc => parseNestedName fuel' rest acc
+  | fuel' + 1, 'I' :: rest, last :: prev =>
+    match parseTemplateArgs fuel' rest [] with
+    | some (targs, afterT) => parseNestedName fuel' afterT (s!"{last}<{String.intercalate ", " targs}>" :: prev)
+    | none => none
+  | fuel' + 1, cs, acc =>
+    match parseLenName cs with
+    | some (seg, rest) => parseNestedName fuel' rest (seg :: acc)
+    | none => none
 
-/-- Decode an Itanium `_Z...` mangled symbol body (after stripping `_Z` or `@_Z`). -/
 private def demangleItaniumBody (body : List Char) (fuel : Nat) : Option String :=
   match body with
   | 'Z' :: rest =>
-    -- Function-local static `_ZZ<func>E<len><local>`
     match parseNestedName fuel rest [] with
     | some (fnParts, afterE) =>
-      match parseLenName afterE with
-      | some (localName, _) =>
-        some (String.intercalate "::" (fnParts ++ [localName]))
-      | none => some (String.intercalate "::" fnParts)
+      some (String.intercalate "::" (match parseLenName afterE with
+        | some (localName, _) => fnParts ++ [localName]
+        | none => fnParts))
     | none =>
       match parseLenName rest with
       | some (fnName, afterFn) =>
         match afterFn.dropWhile (· != 'E') with
-        | 'E' :: afterE =>
-          match parseLenName afterE with
-          | some (localName, _) => some s!"{fnName}::{localName}"
-          | none => some fnName
+        | 'E' :: afterE => some (match parseLenName afterE with
+            | some (localName, _) => s!"{fnName}::{localName}" | none => fnName)
         | _ => some fnName
       | none => none
-  | 'N' :: rest =>
-    match parseNestedName fuel rest [] with
-    | some (parts, _) => some (String.intercalate "::" parts)
-    | none => none
-  | 'L' :: rest =>
-    match parseLenName rest with
-    | some (nm, 'I' :: afterI) =>
-      match parseTemplateArgs fuel afterI [] with
-      | some (targs, _) => some s!"{nm}<{String.intercalate ", " targs}>"
-      | none => some nm
-    | some (nm, _) => some nm
-    | none => none
+  | 'N' :: rest => (parseNestedName fuel rest []).map fun (parts, _) => String.intercalate "::" parts
   | _ =>
-    match parseLenName body with
+    let cs := match body with | 'L' :: rest => rest | _ => body
+    match parseLenName cs with
     | some (nm, 'I' :: afterI) =>
-      match parseTemplateArgs fuel afterI [] with
-      | some (targs, _) => some s!"{nm}<{String.intercalate ", " targs}>"
-      | none => some nm
+      some (match parseTemplateArgs fuel afterI [] with
+        | some (targs, _) => s!"{nm}<{String.intercalate ", " targs}>" | none => nm)
     | some (nm, _) => some nm
     | none => none
 
-/-- Pure-Lean C++/Metal Itanium `_Z...` symbol demangler.
-Non-mangled identifiers (not starting with `_Z` or `@_Z`) pass through verbatim. -/
+/-- Pure-Lean C++/Metal Itanium `_Z...` symbol demangler. -/
 def demangle (sym : String) : String :=
-  if sym.startsWith "_Z" then
-    let body := (sym.drop 2).toString.toList
-    (demangleItaniumBody body (body.length + 1)).getD sym
-  else if sym.startsWith "@_Z" then
-    let body := (sym.drop 3).toString.toList
-    (demangleItaniumBody body (body.length + 1)).getD sym
-  else
-    sym
+  let drop? := if sym.startsWith "_Z" then some 2 else if sym.startsWith "@_Z" then some 3 else none
+  match drop? with
+  | some k => let body := (sym.drop k).toString.toList; (demangleItaniumBody body (body.length + 1)).getD sym
+  | none => sym
 
-private def isIdentChar (c : Char) : Bool :=
-  c.isAlphanum || c == '_'
+private def isIdentChar (c : Char) : Bool := c.isAlphanum || c == '_'
 
 private def isIdentStr (s : String) : Bool :=
-  match s.toList with
-  | [] => false
-  | c :: rest => (c.isAlpha || c == '_') && rest.all isIdentChar
+  match s.toList with | [] => false | c :: rest => (c.isAlpha || c == '_') && rest.all isIdentChar
 
-/-- Extract `'NAME'` from a function-local static `_ZZ<func>E<len><NAME>` token. -/
 def demangleLocalStaticToken (tok : String) : String :=
-  let rec tryAfterE (cs : List Char) : Option String :=
-    match cs with
+  let rec tryAfterE : List Char → Option String
     | [] => none
     | 'E' :: rest =>
       match parseNatPrefix rest 0 false with
       | some (n, tail) =>
         let name := String.ofList tail
-        if tail.length == n && isIdentStr name then some s!"'{name}'"
-        else tryAfterE rest
+        if tail.length == n && isIdentStr name then some s!"'{name}'" else tryAfterE rest
       | none => tryAfterE rest
     | _ :: rest => tryAfterE rest
-  if tok.startsWith "_ZZ" || tok.startsWith "@_ZZ" then
-    (tryAfterE tok.toList).getD tok
-  else
-    tok
+  if tok.startsWith "_ZZ" || tok.startsWith "@_ZZ" then (tryAfterE tok.toList).getD tok else tok
 
-/-- Demangle embedded `_ZZ...` local static names inside a free-form message string. -/
 def demangleText (text : String) : String :=
-  let rec go (cs : List Char) (cur : List Char) (acc : List Char) : String :=
-    match cs with
-    | [] =>
+  let rec go : List Char → List Char → List Char → String
+    | [], cur, acc =>
       let tail := if cur.isEmpty then [] else (demangleLocalStaticToken (String.ofList cur.reverse)).toList
       String.ofList (acc.reverse ++ tail)
-    | c :: rest =>
-      if isIdentChar c || (cur.isEmpty && c == '@') then
-        go rest (c :: cur) acc
-      else if cur.isEmpty then
-        go rest [] (c :: acc)
-      else
-        let tok := demangleLocalStaticToken (String.ofList cur.reverse)
-        go rest [] (c :: (tok.toList.reverse ++ acc))
+    | c :: rest, cur, acc =>
+      if isIdentChar c || (cur.isEmpty && c == '@') then go rest (c :: cur) acc
+      else if cur.isEmpty then go rest [] (c :: acc)
+      else go rest [] (c :: ((demangleLocalStaticToken (String.ofList cur.reverse)).toList.reverse ++ acc))
   go text.toList [] []
 
-/-! ## Human Summary, Finding, Coverage & `findings-v1` Document Assembly -/
+/-! ## Human Summary & `findings-v1` Document Assembly -/
 
-/-- Render the one-line human summary for a completed run. -/
 def summaryLine (fullLaunches totalLaunches suspectCount suspectGroups : Nat)
     (suspectShown : Bool := false) : String :=
   if suspectCount > 0 then
-    let groups :=
-      if suspectGroups > 0 && suspectGroups < suspectCount then
-        s!" in {suspectGroups} groups"
-      else ""
+    let groups := if suspectGroups > 0 && suspectGroups < suspectCount then s!" in {suspectGroups} groups" else ""
     let hint := if suspectShown then "" else ", shown with --all"
     s!"no CONFIRMED/DEFINITE findings in {fullLaunches} of {totalLaunches} launches ({suspectCount} SUSPECT{groups}{hint})"
-  else
-    s!"no findings in {fullLaunches} of {totalLaunches} launches"
+  else s!"no findings in {fullLaunches} of {totalLaunches} launches"
 
-/-- Compact finding record for one-line human formatting. -/
-structure FindingLineInput where
-  tier : String
-  kind : String
-  kernel : String
-  message : String
-  fingerprint : String
-  owner : Option String := none
-  src : Option String := none
-  line : Option Nat := none
-  seq : Option Nat := none
-  deriving Repr, DecidableEq, BEq, Inhabited
-
-/-- Coverage summary record rendered into CLI coverage lines. -/
-structure CoverageInput where
-  launches : Nat := 0
-  full : Nat := 0
-  generated : Nat := 0
-  represented : Nat := 0
-  fromCache : Nat := 0
-  appleReplayed : Nat := 0
-  recordingNotes : List String := []
-  recorderNotes : List String := []
-  deriving Repr, DecidableEq, BEq, Inhabited
-
-/-- Input envelope for constructing a schema-version-1 `findings-v1` JSON document. -/
 structure FindingsV1Envelope where
   airleanVersion : String
   cwd : String
@@ -365,145 +214,62 @@ structure FindingsV1Envelope where
   repo : Option String := none
   deriving Inhabited
 
-/-- Assemble a canonical `airlean-findings` schema v1 JSON document. -/
 def buildFindingsV1 (env : FindingsV1Envelope) : Json :=
-  let base : List (String × Json) :=
-    [ ("schema", .str "airlean-findings")
-    , ("schema_version", .num 1)
-    , ("airlean_version", .str env.airleanVersion)
-    ] ++
-    jOptField "command" .str env.command ++
-    jOptField "repo" .str env.repo ++
-    [ ("kernels", .arr env.kernels.toArray)
-    , ("skipped", .arr env.skipped.toArray)
-    , ("environment", env.environment)
-    , ("cwd", .str env.cwd)
-    , ("exit_code", .num env.exitCode)
-    , ("docs", .str env.docs)
-    , ("notes", jStrArr env.notes)
-    , ("stats", env.stats)
-    , ("coverage", env.coverage)
-    , ("findings", .arr env.findings.toArray)
-    , ("not_analysed", .arr env.notAnalysed.toArray)
-    ]
-  Json.mkObj base
+  Json.mkObj <|
+    [("schema", .str "airlean-findings"), ("schema_version", .num 1), ("airlean_version", .str env.airleanVersion)] ++
+    jOptField "command" .str env.command ++ jOptField "repo" .str env.repo ++
+    [("kernels", .arr env.kernels.toArray), ("skipped", .arr env.skipped.toArray),
+     ("environment", env.environment), ("cwd", .str env.cwd), ("exit_code", .num env.exitCode),
+     ("docs", .str env.docs), ("notes", jStrArr env.notes), ("stats", env.stats), ("coverage", env.coverage),
+     ("findings", .arr env.findings.toArray), ("not_analysed", .arr env.notAnalysed.toArray)]
 
 /-! ## Headline Theorems -/
 
 private theorem hexChar_safe (n : Nat) :
     hexChar n ≠ '\x1b' ∧ hexChar n ≠ '\n' ∧ hexChar n ≠ '\r' := by
-  unfold hexChar
-  split <;> decide
+  have h : ∀ d : Fin 16, hexChar d.1 ≠ '\x1b' ∧ hexChar d.1 ≠ '\n' ∧ hexChar d.1 ≠ '\r' := by decide
+  simpa [hexChar, Nat.mod_mod] using h ⟨n % 16, Nat.mod_lt n (by decide)⟩
 
-private theorem hex2Chars_safe (n : Nat) :
-    ∀ ch ∈ hex2Chars n, ch ≠ '\x1b' ∧ ch ≠ '\n' ∧ ch ≠ '\r' := by
-  intro ch hch
-  simp only [hex2Chars, List.mem_cons, List.not_mem_nil, or_false] at hch
-  rcases hch with rfl | rfl
-  · exact hexChar_safe (n / 16)
-  · exact hexChar_safe n
-
-private theorem hex4Chars_safe (n : Nat) :
-    ∀ ch ∈ hex4Chars n, ch ≠ '\x1b' ∧ ch ≠ '\n' ∧ ch ≠ '\r' := by
-  intro ch hch
-  simp only [hex4Chars, List.mem_cons, List.not_mem_nil, or_false] at hch
-  rcases hch with rfl | rfl | rfl | rfl
-  · exact hexChar_safe (n / 4096)
-  · exact hexChar_safe (n / 256)
-  · exact hexChar_safe (n / 16)
-  · exact hexChar_safe n
-
-private theorem hex8Chars_safe (n : Nat) :
-    ∀ ch ∈ hex8Chars n, ch ≠ '\x1b' ∧ ch ≠ '\n' ∧ ch ≠ '\r' := by
-  intro ch hch
-  unfold hex8Chars at hch
-  rw [List.mem_append] at hch
-  rcases hch with h1 | h2
-  · exact hex4Chars_safe _ ch h1
-  · exact hex4Chars_safe _ ch h2
+private theorem hexChars_safe (k n : Nat) :
+    ∀ ch ∈ hexChars k n, ch ≠ '\x1b' ∧ ch ≠ '\n' ∧ ch ≠ '\r' := by
+  induction k generalizing n with
+  | zero => intro _ h; cases h
+  | succ k ih =>
+    intro ch h; simp only [hexChars, List.mem_append, List.mem_singleton] at h
+    rcases h with h | rfl
+    · exact ih (n / 16) ch h
+    · exact hexChar_safe n
 
 private theorem sanitizeCharList_safe (c : Char) :
     ∀ ch ∈ sanitizeCharList c, ch ≠ '\x1b' ∧ ch ≠ '\n' ∧ ch ≠ '\r' := by
-  intro ch hch
-  unfold sanitizeCharList at hch
-  dsimp only at hch
-  by_cases hlt : c.toNat < 0x20
-  · simp only [hlt, ↓reduceIte] at hch
-    by_cases hr : (c == '\r') = true
-    · simp only [hr, ↓reduceIte, List.mem_cons, List.not_mem_nil, or_false] at hch
-      rcases hch with rfl | rfl <;> decide
-    · simp only [hr, Bool.false_eq_true, ↓reduceIte] at hch
-      by_cases hn : (c == '\n') = true
-      · simp only [hn, ↓reduceIte, List.mem_cons, List.not_mem_nil, or_false] at hch
-        rcases hch with rfl | rfl <;> decide
-      · simp only [hn, Bool.false_eq_true, ↓reduceIte] at hch
-        by_cases ht : (c == '\t') = true
-        · simp only [ht, ↓reduceIte, List.mem_cons, List.not_mem_nil, or_false] at hch
-          rcases hch with rfl | rfl <;> decide
-        · simp only [ht, Bool.false_eq_true, ↓reduceIte, List.mem_cons] at hch
-          rcases hch with rfl | rfl | hhex
-          · decide
-          · decide
-          · exact hex2Chars_safe _ ch hhex
-  · simp only [hlt, ↓reduceIte] at hch
-    by_cases hc1 : (c.toNat == 0x7F || (0x80 ≤ c.toNat && c.toNat ≤ 0x9F)) = true
-    · simp only [hc1, ↓reduceIte, List.mem_cons] at hch
-      rcases hch with rfl | rfl | hhex
-      · decide
-      · decide
-      · exact hex2Chars_safe _ ch hhex
-    · simp only [hc1, Bool.false_eq_true, ↓reduceIte] at hch
-      by_cases hbidi : isBidiOrTag c.toNat = true
-      · simp only [hbidi, ↓reduceIte] at hch
-        by_cases hbmp : c.toNat ≤ 0xFFFF
-        · simp only [hbmp, ↓reduceIte, List.mem_cons] at hch
-          rcases hch with rfl | rfl | hhex
-          · decide
-          · decide
-          · exact hex4Chars_safe _ ch hhex
-        · simp only [hbmp, ↓reduceIte, List.mem_cons] at hch
-          rcases hch with rfl | rfl | hhex
-          · decide
-          · decide
-          · exact hex8Chars_safe _ ch hhex
-      · simp only [hbidi, Bool.false_eq_true, ↓reduceIte, List.mem_cons, List.not_mem_nil, or_false] at hch
-        subst hch
-        refine ⟨?_, ?_, ?_⟩ <;> intro heq <;> subst heq <;> exact hlt (by decide)
+  intro ch hch; unfold sanitizeCharList at hch; dsimp only at hch
+  repeat' split at hch
+  all_goals simp only [List.mem_cons, List.not_mem_nil, or_false] at hch
+  · rcases hch with rfl | rfl <;> decide
+  · rcases hch with rfl | rfl <;> decide
+  · rcases hch with rfl | rfl <;> decide
+  · rcases hch with rfl | rfl | h <;> first | decide | exact hexChars_safe _ _ ch h
+  · rcases hch with rfl | rfl | h <;> first | decide | exact hexChars_safe _ _ ch h
+  · rcases hch with rfl | rfl | h <;> first | decide | exact hexChars_safe _ _ ch h
+  · rcases hch with rfl | rfl | h <;> first | decide | exact hexChars_safe _ _ ch h
+  · rename_i hlt _ _; subst hch; refine ⟨?_, ?_, ?_⟩ <;> intro heq <;> subst heq <;> exact hlt (by decide)
 
-/-- **Theorem `sanitizeInline_no_esc_or_newline`**: `sanitizeInline` guarantees that no ASCII ESC
-(`0x1b`), LF (`'\n'`), or CR (`'\r'`) character ever appears in its output. -/
 theorem sanitizeInline_no_esc_or_newline (s : String) :
     ∀ ch ∈ (sanitizeInline s).toList, ch ≠ '\x1b' ∧ ch ≠ '\n' ∧ ch ≠ '\r' := by
-  intro ch hch
-  unfold sanitizeInline at hch
+  intro ch hch; unfold sanitizeInline at hch
   rw [String.toList_ofList, List.mem_flatMap] at hch
-  rcases hch with ⟨c, _, hc⟩
-  exact sanitizeCharList_safe c ch hc
+  rcases hch with ⟨c, _, hc⟩; exact sanitizeCharList_safe c ch hc
 
 private theorem append_ne_empty_of_right {a b : String} (hb : b.length > 0) : a ++ b ≠ "" := by
-  intro h
-  have hlen : (a ++ b).length = 0 := by rw [h]; rfl
-  rw [String.length_append] at hlen
-  omega
+  intro h; have hlen : (a ++ b).length = 0 := by rw [h]; rfl
+  rw [String.length_append] at hlen; omega
 
-/-- **Theorem `sizeText_nonempty`**: `sizeText` always produces a non-empty string for any byte count. -/
 theorem sizeText_nonempty (n : Nat) : sizeText n ≠ "" := by
   unfold sizeText formatScaled1
-  split
-  · exact append_ne_empty_of_right (by decide)
-  · split
-    · exact append_ne_empty_of_right (by decide)
-    · split
-      · exact append_ne_empty_of_right (by decide)
-      · exact append_ne_empty_of_right (by decide)
+  repeat (first | exact append_ne_empty_of_right (by decide) | split)
 
-/-- **Theorem `demangle_plain_id`**: plain identifiers not starting with `_Z` or `@_Z` pass
-through `demangle` completely unchanged. -/
-theorem demangle_plain_id (s : String)
-    (h1 : s.startsWith "_Z" = false)
-    (h2 : s.startsWith "@_Z" = false) :
+theorem demangle_plain_id (s : String) (h1 : s.startsWith "_Z" = false) (h2 : s.startsWith "@_Z" = false) :
     demangle s = s := by
-  unfold demangle
-  simp [h1, h2]
+  simp [demangle, h1, h2]
 
 end AIRLean.Engine.CliFormat

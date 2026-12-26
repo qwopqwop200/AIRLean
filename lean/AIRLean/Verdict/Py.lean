@@ -1,38 +1,20 @@
-import Lean.Data.Json
+import AIRLean.JsonUtil
 
-/-!
-# JSON value helpers for verdict rules
-
-The verdict rules in `AIRLean.Verdict` (`Guards`, `Diffexec`, `StageA`, `Observed`) read findings
-whose `details` are JSON objects using consistent dynamic-value helpers:
-truthiness, strict boolean `isTrue`, numeric/bool equality `pyEq`, string/repr formatting,
-prefix/substring tests, whitespace splitting, and `fnmatchcase` glob matching.
-
-Model choices: strings are compared as code points; `words` splits on Unicode/ASCII whitespace;
-`pyRepr` escapes control characters and the C1 range; `fnmatch` sets support items and ranges
-`a-z`, with `!` negation and leading `]` taken literally. Covered by `CmdTest.NativeSuite` and
-`tests/test_contracts.py`.
--/
+/-! # JSON value helpers for verdict rules (`AIRLean.Verdict`) -/
 
 namespace AIRLean.Verdict
 open Lean
 
 /-- Dynamic truthiness on JSON values (`null`, `false`, `0`, empty string/array/object are false). -/
 def truthy : Json → Bool
-  | .null => false
-  | .bool b => b
-  | .num n => n.mantissa != 0
-  | .str s => !s.isEmpty
-  | .arr a => !a.isEmpty
-  | .obj o => !o.isEmpty
+  | .null => false | .bool b => b | .num n => n.mantissa != 0
+  | .str s => !s.isEmpty | .arr a => !a.isEmpty | .obj o => !o.isEmpty
 
 /-- `d.get(k)` with presence: `none` when `d` has no key `k` (a key bound to null is `some null`). -/
-def get? (d : Json) (k : String) : Option Json :=
-  (d.getObjVal? k).toOption
+def get? (d : Json) (k : String) : Option Json := (d.getObjVal? k).toOption
 
 /-- `d.get(k)`: null when absent. -/
-def get (d : Json) (k : String) : Json :=
-  (get? d k).getD .null
+def get (d : Json) (k : String) : Json := (get? d k).getD .null
 
 /-- `x is True`. -/
 def isTrue (j : Json) : Bool := j == .bool true
@@ -42,63 +24,50 @@ def strictInt : Json → Option Int
   | .num ⟨m, 0⟩ => some m
   | _ => none
 
-/-- The integer a JSON number or a bool stands for (`true` = 1, `false` = 0); `none` for
-anything else, a fraction included. Short-circuits zero and exponents larger than the digit
-count of `m` to avoid unbounded `10 ^ e` allocation. -/
+/-- The integer a JSON number or a bool stands for (`true` = 1, `false` = 0); `none` otherwise. -/
 def int? : Json → Option Int
   | .num ⟨m, 0⟩ => some m
-  | .num ⟨0, _⟩ => some 0
-  | .num ⟨m, e⟩ =>
-    if e ≥ (toString m.natAbs).length then none
-    else if m % (10 ^ e : Nat) == 0 then some (m / (10 ^ e : Nat)) else none
   | .bool b => some (if b then 1 else 0)
-  | _ => none
+  | j => JsonUtil.asInt? j
+
+/-- Strict-type optional JSON field extractor with tagged error message. -/
+def jOptVal (tag : String) {α} (p : Json → Option α) (ty : String) (j : Json) (k : String) (d : α) :
+    Except String α :=
+  match JsonUtil.jGet? j k with
+  | none | some .null => .ok d
+  | some v => match p v with
+    | some x => .ok x
+    | none => .error s!"{tag}: {k} is not a {ty}: {v.compress}"
 
 /-- Exact ordering on JSON numbers (`mantissa * 10^(-exponent)`) without computing `10 ^ exponent`. -/
 def cmpJsonNumber (a b : JsonNumber) : Ordering :=
-  let sa : Int := if a.mantissa < 0 then -1 else if a.mantissa > 0 then 1 else 0
-  let sb : Int := if b.mantissa < 0 then -1 else if b.mantissa > 0 then 1 else 0
+  let sgn (m : Int) : Int := if m < 0 then -1 else if m > 0 then 1 else 0
+  let sa := sgn a.mantissa; let sb := sgn b.mantissa
   if sa != sb then compare sa sb
   else if sa == 0 then .eq
   else
-    let da := toString a.mantissa.natAbs
-    let db := toString b.mantissa.natAbs
+    let da := toString a.mantissa.natAbs; let db := toString b.mantissa.natAbs
     let ea : Int := (da.length : Int) - (a.exponent : Int)
     let eb : Int := (db.length : Int) - (b.exponent : Int)
-    let magOrd :=
-      if ea != eb then compare ea eb
-      else
-        let na := String.ofList (da.toList.reverse.dropWhile (· == '0')).reverse
-        let nb := String.ofList (db.toList.reverse.dropWhile (· == '0')).reverse
-        compare na nb
-    if sa < 0 then
-      match magOrd with
-      | .lt => .gt
-      | .eq => .eq
-      | .gt => .lt
-    else magOrd
+    let strip (s : String) := String.ofList (s.toList.reverse.dropWhile (· == '0')).reverse
+    let magOrd := if ea != eb then compare ea eb else compare (strip da) (strip db)
+    if sa < 0 then magOrd.swap else magOrd
 
-private def pyEqAux (fuel : Nat) (x y : Json) : Bool :=
-  match fuel with
-  | 0 => false
-  | fuel + 1 =>
-    match x, y with
-    | .num a, .num b => cmpJsonNumber a b == .eq
-    | .num a, .bool b => cmpJsonNumber a ⟨if b then 1 else 0, 0⟩ == .eq
-    | .bool a, .num b => cmpJsonNumber ⟨if a then 1 else 0, 0⟩ b == .eq
-    | .bool a, .bool b => a == b
-    | .null, .null => true
-    | .str a, .str b => a == b
-    | .arr a, .arr b => a.size == b.size && (a.toList.zip b.toList).all fun (u, v) => pyEqAux fuel u v
-    | .obj a, .obj b =>
-      a.toList.length == b.toList.length &&
-        a.toList.all fun (k, v) => match b.get? k with
-          | some w => pyEqAux fuel v w
-          | none => false
-    | _, _ => false
+private def pyEqAux : Nat → Json → Json → Bool
+  | 0, _, _ => false
+  | fuel + 1, .num a, .num b => cmpJsonNumber a b == .eq
+  | _ + 1, .num a, .bool b => cmpJsonNumber a ⟨if b then 1 else 0, 0⟩ == .eq
+  | _ + 1, .bool a, .num b => cmpJsonNumber ⟨if a then 1 else 0, 0⟩ b == .eq
+  | _ + 1, .bool a, .bool b => a == b
+  | _ + 1, .null, .null => true
+  | _ + 1, .str a, .str b => a == b
+  | fuel + 1, .arr a, .arr b => a.size == b.size && (a.toList.zip b.toList).all fun (u, v) => pyEqAux fuel u v
+  | fuel + 1, .obj a, .obj b =>
+    a.toList.length == b.toList.length &&
+      a.toList.all fun (k, v) => (b.get? k).any (pyEqAux fuel v)
+  | _ + 1, _, _ => false
 
-/-- Python `==` on JSON values: numbers (and bools) by value, lists element-wise, objects by
-their key-value sets. -/
+/-- Python `==` on JSON values. -/
 def pyEq (x y : Json) : Bool := pyEqAux 10000 x y
 
 /-- `x in xs` for a list of JSON values. -/
@@ -106,25 +75,20 @@ def pyIn (x : Json) (xs : List Json) : Bool := xs.any (pyEq x)
 
 /-! ## Strings -/
 
-/-- `s.startswith(p)`. -/
 def startsWith (s p : String) : Bool := p.toList.isPrefixOf s.toList
 
-/-- `p in s` on character lists. -/
 def infixL (p : List Char) : List Char → Bool
   | [] => p.isEmpty
   | c :: cs => p.isPrefixOf (c :: cs) || infixL p cs
 
-/-- `p in s`. -/
 def contains (s p : String) : Bool := infixL p.toList s.toList
 
-/-- `str.isspace` of one character. -/
 def pySpace (c : Char) : Bool :=
   let n := c.toNat
   (9 ≤ n && n ≤ 13) || (28 ≤ n && n ≤ 32) || n == 0x85 || n == 0xa0 || n == 0x1680 ||
     (0x2000 ≤ n && n ≤ 0x200a) || n == 0x2028 || n == 0x2029 || n == 0x202f || n == 0x205f ||
     n == 0x3000
 
-/-- `s.split()`: the words between runs of white space. -/
 def words (s : String) : List String :=
   let rec go : List Char → List Char → List String
     | [], w => if w.isEmpty then [] else [String.ofList w.reverse]
@@ -133,67 +97,48 @@ def words (s : String) : List String :=
       else go cs (c :: w)
   go s.toList []
 
-/-- `s.split(sep)` for a non-empty separator. -/
 def splitOn (s sep : String) : List String := s.splitOn sep
 
 /-! ## `str()` and `repr()` -/
 
-def hexDigitChar (n : Nat) : Char :=
-  if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
+def hexDigitChar (n : Nat) : Char := Char.ofNat (if n < 10 then 48 + n else 87 + n)
 
-/-- `repr` of a string: single quotes unless the string holds `'` and no `"`. -/
 def reprStr (s : String) : String :=
   let q := if s.contains '\'' && !s.contains '"' then '"' else '\''
   let esc (c : Char) : String :=
     let n := c.toNat
     if c == '\\' then "\\\\"
     else if c == q then "\\" ++ c.toString
-    else if c == '\n' then "\\n"
-    else if c == '\r' then "\\r"
-    else if c == '\t' then "\\t"
+    else if c == '\n' then "\\n" else if c == '\r' then "\\r" else if c == '\t' then "\\t"
     else if n < 32 || (0x7f ≤ n && n ≤ 0xa0) then
       "\\x" ++ (hexDigitChar (n / 16)).toString ++ (hexDigitChar (n % 16)).toString
     else c.toString
   q.toString ++ String.join (s.toList.map esc) ++ q.toString
 
-/-- A JSON number as Python prints it (an integer, else Lean's decimal form). -/
-def numStr (n : JsonNumber) : String :=
-  match int? (.num n) with
-  | some i => toString i
-  | none => toString n
+def numStr (n : JsonNumber) : String := (int? (.num n)).map toString |>.getD (toString n)
 
 mutual
-private def pyReprAux (fuel : Nat) (j : Json) : String :=
-  match fuel with
-  | 0 => "..."
-  | fuel + 1 =>
-    match j with
-    | .str s => reprStr s
-    | j => pyStrAux fuel j
+private def pyReprAux : Nat → Json → String
+  | 0, _ => "..."
+  | _ + 1, .str s => reprStr s
+  | fuel + 1, j => pyStrAux fuel j
 
-private def pyStrAux (fuel : Nat) (j : Json) : String :=
-  match fuel with
-  | 0 => "..."
-  | fuel + 1 =>
-    match j with
-    | .null => "None"
-    | .bool b => if b then "True" else "False"
-    | .num n => numStr n
-    | .str s => s
-    | .arr a => "[" ++ ", ".intercalate (a.toList.map (pyReprAux fuel)) ++ "]"
-    | .obj o => "{" ++ ", ".intercalate (o.toList.map fun (k, v) => reprStr k ++ ": " ++ pyReprAux fuel v) ++ "}"
+private def pyStrAux : Nat → Json → String
+  | 0, _ => "..."
+  | _ + 1, .null => "None"
+  | _ + 1, .bool b => if b then "True" else "False"
+  | _ + 1, .num n => numStr n
+  | _ + 1, .str s => s
+  | fuel + 1, .arr a => "[" ++ ", ".intercalate (a.toList.map (pyReprAux fuel)) ++ "]"
+  | fuel + 1, .obj o =>
+    "{" ++ ", ".intercalate (o.toList.map fun (k, v) => reprStr k ++ ": " ++ pyReprAux fuel v) ++ "}"
 end
 
-/-- `repr(x)` of the Python value a JSON value stands for. -/
 def pyRepr (j : Json) : String := pyReprAux 10000 j
-
-/-- `str(x)`. -/
 def pyStr (j : Json) : String := pyStrAux 10000 j
 
 /-! ## `fnmatch.fnmatchcase` -/
 
-/-- The items of a set `[...]` (after `[` and an optional `!`), up to its `]`: single
-characters and ranges; `none` when the set is not closed (then `[` is a literal). -/
 def setItems : List Char → Bool → Option (List (Char × Char) × List Char)
   | [], _ => none
   | ']' :: rest, false => some ([], rest)
@@ -202,29 +147,24 @@ def setItems : List Char → Bool → Option (List (Char × Char) × List Char)
     else (setItems rest false).map fun (it, r) => ((a, b) :: it, r)
   | a :: rest, _ => (setItems rest false).map fun (it, r) => ((a, a) :: it, r)
 
-private def globLAux (fuel : Nat) (pat name : List Char) : Bool :=
-  match fuel with
-  | 0 => false
-  | fuel + 1 =>
-    match pat, name with
-    | [], n => n.isEmpty
-    | '*' :: p, n => globLAux fuel p n || (match n with | [] => false | _ :: n' => globLAux fuel ('*' :: p) n')
-    | '?' :: p, n => match n with | [] => false | _ :: n' => globLAux fuel p n'
-    | '[' :: p, n =>
-      let (neg, body) := match p with | '!' :: b => (true, b) | b => (false, b)
-      match setItems body true with
-      | none => match n with | '[' :: n' => globLAux fuel p n' | _ => false
-      | some (items, rest) => match n with
-        | [] => false
-        | c :: n' =>
-          let hit := items.any fun (lo, hi) => lo ≤ c && c ≤ hi
-          hit != neg && globLAux fuel rest n'
-    | c :: p, n => match n with | d :: n' => c == d && globLAux fuel p n' | [] => false
+private def globLAux : Nat → List Char → List Char → Bool
+  | 0, _, _ => false
+  | _ + 1, [], n => n.isEmpty
+  | fuel + 1, '*' :: p, n =>
+    globLAux fuel p n || match n with | [] => false | _ :: n' => globLAux fuel ('*' :: p) n'
+  | fuel + 1, '?' :: p, _ :: n' => globLAux fuel p n'
+  | _ + 1, '?' :: _, [] => false
+  | fuel + 1, '[' :: p, n =>
+    let (neg, body) := match p with | '!' :: b => (true, b) | b => (false, b)
+    match setItems body true, n with
+    | none, '[' :: n' => globLAux fuel p n'
+    | some (items, rest), c :: n' =>
+      (items.any fun (lo, hi) => lo ≤ c && c ≤ hi) != neg && globLAux fuel rest n'
+    | _, _ => false
+  | fuel + 1, c :: p, d :: n' => c == d && globLAux fuel p n'
+  | _ + 1, _ :: _, [] => false
 
-/-- `fnmatchcase(name, pat)` on character lists: `*`, `?`, sets. -/
 def globL (pat name : List Char) : Bool := globLAux (pat.length + name.length + 1) pat name
-
-/-- `fnmatch.fnmatchcase(name, pat)`. -/
 def fnmatch (name pat : String) : Bool := globL pat.toList name.toList
 
 end AIRLean.Verdict

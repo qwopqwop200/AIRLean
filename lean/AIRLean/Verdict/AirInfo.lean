@@ -1,65 +1,38 @@
 import AIRLean.IR.Kernel
 import AIRLean.IR.Devirt
 import AIRLean.IR.Dump
+import AIRLean.JsonUtil
 import AIRLean.Verdict.AirFacts
 import AIRLean.Verdict.Py
 
-/-!
-# Kernel AIR metadata queries (`verdictcheck`)
-
-Answers kernel metadata queries directly from the `.ll` file (`IR.Kernel.parseKernel`) for
-`AIRLean.Native.Pipeline` and `Cmd.VerdictCheck`:
-
-* `kernel` `{ll, kernel}` -> `{parsed: true, args, function_constants, ext_globals, store_kind}`,
-  or `{parsed: false, reason}`: the kernel's arguments (`[{index, kind, name, type_name,
-  address_space, location_index, access, unused, elem}]`, `elem` the float type or `int` of a
-  buffer's MSL element type, `AirFacts.elemType`), the function constants and externally
-  initialised globals (sorted) the kernel reaches, and the one float type of its device stores
-  (`AirFacts.deviceStoreKind`);
-* `kernels` `{ll}` -> `{kernels}` (or `{reason}`): the names `!air.kernel` lists, in order;
-* `guard_site` `{ll, kernel, line}` -> `{site}`: the load or store of the kernel at an AIR line
-  whose address is `getelementptr` of a kernel parameter and one local index (the advisory
-  patch's guard, `AIRLean.Report.PatchGen`), or null;
-* `devirtualize` `{text, kernel, tables}` -> `{text, changed, called}` or `{unsupported}`
-  (`IR.Devirt.devirtualize`; `tables` the dispatch's `function_tables`);
-  `devirt_check` `{text, called}` -> `{unsupported}` (`IR.Devirt.checkCalled`, null when fine).
-
-Answers of `kernel`, `kernels` and `guard_site` are kept per file (path, size and modification
-time) and request.
--/
+/-! # Kernel AIR metadata queries (`verdictcheck`) -/
 
 namespace AIRLean.Verdict.AirInfo
 open Lean AIRLean.IR AIRLean.Verdict.AirFacts
+open AIRLean.JsonUtil (jOpt jOptNat jOptStr jStr jStrArr)
 
-def jstr (s : String) : Json := .str s
-def jnat (n : Nat) : Json := .num (n : Int)
-def jopt {α} (f : α → Json) : Option α → Json
-  | some x => f x
-  | none => .null
+private def unparsed (reason : String) : Json :=
+  Json.mkObj [("parsed", .bool false), ("reason", .str reason)]
 
-def str? (j : Json) (k : String) : Option String :=
-  match get j k with | .str s => some s | _ => none
+private def unsupported (e : String) : Json :=
+  Json.mkObj [("unsupported", .str e)]
 
 initialize cache : IO.Ref (Std.HashMap String Json) ← IO.mkRef {}
 
-/-- The answer `f` gives the bytes of file `ll`, kept per path, size, modification time and `key`. -/
 def cached (ll key : String) (f : ByteArray → Json) : IO Json := do
   let md ← try some <$> System.FilePath.metadata ll catch _ => pure none
-  let some md := md | return Json.mkObj [("parsed", .bool false), ("reason", jstr s!"cannot read {ll}")]
+  let some md := md | return unparsed s!"cannot read {ll}"
   let k := s!"{ll}\x00{md.byteSize}\x00{md.modified.sec}.{md.modified.nsec}\x00{key}"
   if let some a := (← cache.get)[k]? then return a
-  let b ← try IO.FS.readBinFile ll
-    catch e => return Json.mkObj [("parsed", .bool false), ("reason", jstr s!"cannot read {ll}: {e}")]
+  let b ← try IO.FS.readBinFile ll catch e => return unparsed s!"cannot read {ll}: {e}"
   let a := f b
   cache.modify fun c => (if c.size ≥ 256 then {} else c).insert k a
   return a
 
-/-- Recognize Metal 4.1 OCP packed float buffer element types (`fp8_e4m3`, `fp8_e5m2`,
-`fp8_ue8m0`, `fp4_e2m1`) from an AIR `arg_type_name` string using exact Metal type tokens. -/
 def packedElem? (raw : String) : Option String :=
   let s := ((raw.toLower.splitOn "<").headD "").trimAscii.toString
-  let ws := (s.splitOn " ").filter (!·.isEmpty)
-  let nonQual := ws.filter fun w => w != "const" && w != "volatile" && w != "device" && w != "constant"
+  let nonQual := (s.splitOn " ").filter fun w =>
+    !w.isEmpty && !["const", "volatile", "device", "constant"].contains w
   match nonQual with
   | [tok] =>
     let tok := if tok.startsWith "metal::" then (tok.drop 7).toString else tok
@@ -75,44 +48,38 @@ def packedElem? (raw : String) : Option String :=
 def argJson (a : KernelArg) : Json :=
   let t := elemType a.typeName
   let elem := match Fk.ofString? t with
-    | some k => jstr k.name
+    | some k => .str k.name
     | none => match packedElem? a.typeName with
-      | some pk => jstr pk
-      | none => if (intSizes.lookup t).isSome then jstr "int" else .null
-  Json.mkObj [("index", jnat a.index), ("kind", jstr (Dump.argKind a.kind)), ("name", jstr a.name),
-    ("type_name", jstr a.typeName), ("address_space", jopt jnat a.addressSpace),
-    ("location_index", jopt jnat a.location), ("access", jopt jstr a.access),
+      | some pk => .str pk
+      | none => if (intSizes.lookup t).isSome then .str "int" else .null
+  Json.mkObj [("index", .num a.index), ("kind", .str (Dump.argKind a.kind)), ("name", .str a.name),
+    ("type_name", .str a.typeName), ("address_space", jOptNat a.addressSpace),
+    ("location_index", jOptNat a.location), ("access", jOptStr a.access),
     ("unused", .bool a.unused), ("elem", elem),
-    ("type_size", jopt jnat a.typeSize), ("align_size", jopt jnat a.alignSize),
-    ("buffer_size", jopt jnat a.bufferSize), ("builtin", jopt jstr a.builtin)]
+    ("type_size", jOptNat a.typeSize), ("align_size", jOptNat a.alignSize),
+    ("buffer_size", jOptNat a.bufferSize), ("builtin", jOptStr a.builtin)]
 
-/-- The globals the kernel reaches: from it, the static initialisers and the globals its
-arguments' metadata names (`air.function_constant` guards), through code and initialisers. -/
 def reached (m : AIRLean.IR.Module) (ki : KernelInfo) : Std.HashSet String :=
   let mdGlobals := ki.args.flatMap fun a => (a.raw.filter (·.startsWith "@")).map (·.drop 1 |>.toString)
-  reach m (ki.name :: m.staticInits ++ (if m.staticInits.isEmpty then [] else ["llvm.global_ctors"])
-    ++ mdGlobals)
+  reach m (ki.name :: m.staticInits ++ (if m.staticInits.isEmpty then [] else ["llvm.global_ctors"]) ++ mdGlobals)
 
 def kernelAnswer (b : ByteArray) (kernel : String) : Json :=
   match Kernel.parseKernel b kernel with
-  | .error e => Json.mkObj [("parsed", .bool false), ("reason", jstr s!"line {e.line}: {e.msg}")]
+  | .error e => unparsed s!"line {e.line}: {e.msg}"
   | .ok m =>
     match m.kernels.find? (·.name == kernel) with
-    | none => Json.mkObj [("parsed", .bool false), ("reason", jstr s!"{kernel} is not a kernel")]
+    | none => unparsed s!"{kernel} is not a kernel"
     | some ki =>
       let r := reached m ki
-      let fcs := m.functionConstants.filter fun c => match c.global with
-        | some g => r.contains g
-        | none => false
+      let fcs := m.functionConstants.filter fun c => c.global.any r.contains
+      let ext := ((m.globals.filter fun g => g.externallyInitialized && r.contains g.name).map (·.name)).toArray.qsort (· < ·)
       Json.mkObj [("parsed", .bool true), ("args", .arr (ki.args.map argJson).toArray),
-        ("function_constants", .arr (fcs.map fun c => Json.mkObj [("global", jopt jstr c.global),
-          ("type", jopt jstr c.type), ("name", jopt jstr c.name), ("index", jopt jnat c.index)]).toArray),
-        ("ext_globals", .arr (((m.globals.filter fun g => g.externallyInitialized && r.contains g.name).map
-          (·.name)).toArray.qsort (· < ·) |>.map jstr)),
-        ("store_kind", jopt (jstr ·.name) (deviceStoreKind m.functions)),
-        ("max_work_group_size", jopt jnat ki.maxWorkGroupSize)]
+        ("function_constants", .arr (fcs.map fun c => Json.mkObj [("global", jOptStr c.global),
+          ("type", jOptStr c.type), ("name", jOptStr c.name), ("index", jOptNat c.index)]).toArray),
+        ("ext_globals", .arr (ext.map .str)),
+        ("store_kind", jOpt (fun k => .str k.name) (deviceStoreKind m.functions)),
+        ("max_work_group_size", jOptNat ki.maxWorkGroupSize)]
 
-/-- The name of the first `@` token of a metadata node's text (`"quoted"` or plain). -/
 def firstGlobal? (t : String) : Option String :=
   let cs := t.toList.toArray
   let plain (c : Char) : Bool := c.isAlphanum || "-$._".toList.contains c
@@ -127,55 +94,42 @@ def firstGlobal? (t : String) : Option String :=
 
 def kernelsAnswer (b : ByteArray) : Json :=
   match Parse.scan b true with
-  | .error e => Json.mkObj [("reason", jstr s!"line {e.line}: {e.msg}")]
+  | .error e => Json.mkObj [("reason", .str s!"line {e.line}: {e.msg}")]
   | .ok (t, _, _) =>
-    let refs := Parse.entryRefs t
-    Json.mkObj [("kernels", .arr (refs.filterMap fun r =>
-      (t.mdRaw.get? r).bind fun (txt, _) => (firstGlobal? txt).map jstr))]
+    Json.mkObj [("kernels", .arr ((Parse.entryRefs t).filterMap fun r =>
+      (t.mdRaw.get? r).bind fun (txt, _) => (firstGlobal? txt).map .str))]
 
 def zeroOf : Ty → String
-  | .int _ => "0"
-  | .float _ => "0.0"
-  | .ptr .. => "null"
-  | _ => "zeroinitializer"
+  | .int _ => "0" | .float _ => "0.0" | .ptr .. => "null" | _ => "zeroinitializer"
 
-/-- The guard site at `line` (`guard_site`), or none. -/
 def guardSite (m : AIRLean.IR.Module) (kernel : String) (line : Nat) : Option Json := do
   let (fn, blk, acc) ← m.functions.findSome? fun f => f.blocks.toList.findSome? fun b =>
     (b.instrs.find? (·.line == line)).map (f, b, ·)
   guard (fn.name == kernel)
-  let (isLoad, ptr) ← match acc.op with
-    | .load _ p _ => some (true, p)
-    | .store _ p _ => some (false, p)
-    | _ => none
+  let (isLoad, ptr) ← match acc.op with | .load _ p _ => some (true, p) | .store _ p _ => some (false, p) | _ => none
   let .local pn _ := ptr | none
   let gep ← fn.blocks.toList.findSome? fun b => b.instrs.find? (·.res == some pn)
   let .gep _ (.local base _) [.local idx idxTy] := gep.op | none
   let pi ← fn.params.findIdx? (·.name == base)
-  let ki ← m.kernels.find? (·.name == kernel)
-  let arg ← ki.args[pi]?
+  let arg ← (← m.kernels.find? (·.name == kernel)).args[pi]?
   let phis := fn.blocks.toList.flatMap fun b => b.instrs.toList.filterMap fun i =>
-    match i.op with
-    | .phi inc => if inc.any (·.2 == blk.label) then some (jnat i.line) else none
-    | _ => none
-  return Json.mkObj [("op", jstr (if isLoad then "load" else "store")), ("res", jopt jstr acc.res),
-    ("ty", if isLoad then jstr (Dump.ty acc.ty) else .null),
-    ("zero", if isLoad then jstr (zeroOf acc.ty) else .null), ("label", jstr blk.label),
-    ("gep_line", jnat gep.line), ("idx", jstr idx), ("idx_ty", jstr (Dump.ty idxTy)),
+    match i.op with | .phi inc => if inc.any (·.2 == blk.label) then some (.num i.line) else none | _ => none
+  return Json.mkObj [("op", .str (if isLoad then "load" else "store")), ("res", jOptStr acc.res),
+    ("ty", if isLoad then .str (Dump.ty acc.ty) else .null),
+    ("zero", if isLoad then .str (zeroOf acc.ty) else .null), ("label", .str blk.label),
+    ("gep_line", .num gep.line), ("idx", .str idx), ("idx_ty", .str (Dump.ty idxTy)),
     ("arg", argJson arg), ("phis", .arr phis.toArray)]
 
 def calledOf (j : Json) : List (String × String × List String) :=
   match get j "called" with
-  | .arr a => a.toList.filterMap fun c => match c with
-    | .arr #[.str n, .str r, .arr ps] => some (n, r, ps.toList.filterMap fun | .str s => some s | _ => none)
+  | .arr a => a.toList.filterMap fun
+    | .arr #[.str n, .str r, .arr ps] => some (n, r, ps.toList.filterMap JsonUtil.asStr?)
     | _ => none
   | _ => []
 
 def calledJson (cs : List (String × String × List String)) : Json :=
-  .arr (cs.map fun (n, r, ps) => Json.arr #[jstr n, jstr r, .arr (ps.map jstr).toArray]).toArray
+  .arr (cs.map fun (n, r, ps) => Json.arr #[.str n, .str r, jStrArr ps]).toArray
 
-/-- Parse recorded visible function tables (`function_tables`), or report why they cannot be
-read: every table's entries are a list of its size, each null or a `[\w.$]+` name. -/
 def tablesOf (j : Json) : Except String (List Devirt.Table) := do
   let .arr ts := get j "tables" | throw "function_tables is not a list"
   ts.toList.mapM fun t => do
@@ -190,10 +144,8 @@ def tablesOf (j : Json) : Except String (List Devirt.Table) := do
       | _ => throw bad
     return { index := idx.toNat, entries }
 
-/-- The answer to a request of this file's ops, `none` for another op. -/
 def answer? (j : Json) : IO (Option Json) := do
-  let ll := (str? j "ll").getD ""
-  let kernel := (str? j "kernel").getD ""
+  let ll := jStr j "ll"; let kernel := jStr j "kernel"
   match get j "op" with
   | .str "kernel" => return some (← cached ll s!"kernel\x00{kernel}" (kernelAnswer · kernel))
   | .str "kernels" => return some (← cached ll "kernels" kernelsAnswer)
@@ -204,16 +156,13 @@ def answer? (j : Json) : IO (Option Json) := do
       | .ok m => Json.mkObj [("site", (guardSite m kernel line).getD .null)]
       | .error _ => Json.mkObj [("site", .null)])
   | .str "devirtualize" =>
-    let r := do
-      let tables ← tablesOf j
-      Devirt.devirtualize ((str? j "text").getD "") kernel tables
-    return some <| match r with
-      | .error e => Json.mkObj [("unsupported", jstr e)]
+    return some <| match (do Devirt.devirtualize (jStr j "text") kernel (← tablesOf j)) with
+      | .error e => unsupported e
       | .ok (text, changed, called) =>
-        Json.mkObj [("text", jstr text), ("changed", .bool changed), ("called", calledJson called)]
+        Json.mkObj [("text", .str text), ("changed", .bool changed), ("called", calledJson called)]
   | .str "devirt_check" =>
-    return some <| match Devirt.checkCalled ((str? j "text").getD "") (calledOf j) with
-      | .error e => Json.mkObj [("unsupported", jstr e)]
+    return some <| match Devirt.checkCalled (jStr j "text") (calledOf j) with
+      | .error e => unsupported e
       | .ok () => Json.mkObj [("unsupported", .null)]
   | _ => return none
 

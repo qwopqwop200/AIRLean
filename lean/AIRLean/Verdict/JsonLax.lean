@@ -1,37 +1,18 @@
 import Lean.Data.Json
 
-/-!
-# Lax JSON parsing for non-finite float tokens
-
-Some JSON producers write a non-finite float as the bare token `NaN`, `Infinity` or
-`-Infinity`, which strict JSON does not allow and `Lean.Json.parse` refuses. `parse` reads them as
-the strings `"nan"`, `"inf"`, `"-inf"`: the form the rules of `AIRLean.Verdict` reason on ("a
-string NMSE is NaN or infinite"). The tokens are replaced outside strings
-only, and only where a JSON value can stand (at the top, after `[` or `,` in a list, after `:`
-in an object); anywhere else the text is refused. The rest is `Json.parse`, which refuses trailing
-text, trailing commas, leading zeros and control characters in strings (tested by
-`CmdTest.NativeSuite`).
-
-Model choice: a token and the string `"nan"` (`"inf"`, `"-inf"`) are the same value here.
--/
+/-! # Lax JSON parsing for bare `NaN`/`Infinity`/`-Infinity` tokens -/
 
 namespace AIRLean.Verdict.JsonLax
 open Lean
 
-/-- Can a JSON value stand after `last` (the last character outside strings that is not white
-space; `none` at the start) in the innermost open container (`true`: an object)? -/
 def valueAt : List Bool → Option Char → Bool
   | [], none => true
   | false :: _, some '[' | false :: _, some ',' => true
   | true :: _, some ':' => true
   | _, _ => false
 
-/-- JSON's white space. -/
 def ws (c : Char) : Bool := c == ' ' || c == '\t' || c == '\n' || c == '\r'
 
-/-- The text with the non-finite tokens outside strings replaced (`acc` holds what is done);
-`none` for a token where no value can stand. `str`/`esc`: inside a string, after a backslash;
-`open_`: the open containers, innermost first. -/
 def subst : List Char → Bool → Bool → List Bool → Option Char → String → Option String
   | [], _, _, _, _, acc => some acc
   | c :: cs, true, esc, open_, last, acc =>
@@ -50,7 +31,6 @@ def subst : List Char → Bool → Bool → List Bool → Option Char → String
       else if c == '}' || c == ']' then open_.tail else open_
     subst cs (c == '"') false open_ (if ws c then last else some c) (acc.push c)
 
-/-- Parse a JSON line allowing bare `NaN`/`Infinity`/`-Infinity` tokens as `"nan"`/`"inf"`/`"-inf"`. -/
 def parse (s : String) : Except String Json :=
   if !(s.contains "NaN" || s.contains "Infinity") then Json.parse s
   else match subst s.toList false false [] none "" with
