@@ -5,63 +5,32 @@ import AIRLean.Model.Grid
 /-!
 # Scheduler bridges to `Model/SimdPhases` and `Model/Grid`
 
-Connects the executable threadgroup/grid scheduler (`Sem/Group.lean`, `Sem/GroupSpec.lean`)
-directly to the two higher-level concurrency models:
-
-1. **Scheduler ↔ `Model/SimdPhases.lean`** (intra-SIMD-group phase ordering across collectives):
-   - `runP_of_run`: every `Phases.Run` is a `SimdPhases.RunP`.
-   - `PhaseRow`, `TablePhaseExcl`: phase-tagged access rows permitting conflicting accesses between
-     distinct lanes of the same SIMD group at different collective phases (`TablePhaseExcl` is
-     strictly weaker than `TableExcl`, `tablePhaseExcl_of_tableExcl`).
-   - `loopP`: total phase-tracking mirror of `Group.loop` (`loopP_eq_loop`), proving that a clean
-     run whose phase-tagged access log passes `TablePhaseExcl` yields `SimdPhases.RunP`
-     (`loopP_runP`), uniqueness of every complete `PStep` execution (`loopP_unique_sg`), and
-     schedule independence across all clean `Group.loop` runs (`loopP_sched_indep_sg`).
-2. **Scheduler ↔ `Model/Grid.lean`** (multi-threadgroup grid independence):
-   - `TgLoc`, `DevLoc`, `splitLoc`, `unsplitLoc`, `liftKernel`: lossless split of flat `Loc`
-     addresses into threadgroup-local and device-shared spaces (`isTgSpace l := l.space == 3`).
-   - `tg_det_sg`, `grid_phased_det_sg`: `Grid.tg_det` and `Grid.grid_phased_det` strengthened from
-     `Phases.Run` to `SimdPhases.RunP`.
-   - `liftKernel_run`, `liftKernel_runP`, `pstep_to_solo`, `sched_tg_det`, `sched_tg_det_sg`,
-     `sched_grid_det`, `sched_grid_det_sg`: clean scheduler runs with `TableExcl` (or `loopP` with
-     `TablePhaseExcl`) yield single-threadgroup `Grid.Det` and grid-level determinism under
-     `Grid.Indep`.
-   - `sched_runGrid_seqRun`, `sched_runGrid_det`: a clean sequential `Group.runGrid` execution
-     induces a `Grid.SeqRun` on `Grid.dispatch`, so under `Grid.Indep` and per-threadgroup
-     determinism every concurrent `Grid.GStep` execution ends with the exact same final device
-     memory and per-threadgroup states.
+Connects `Sem/Group` / `Sem/GroupSpec` to intra-SIMD-group phase ordering (`SimdPhases.RunP`,
+`loopP_runP`, `loopP_unique_sg`, `loopP_sched_indep_sg`) and multi-threadgroup grid independence
+(`liftKernel`, `tg_det_sg`, `grid_phased_det_sg`, `sched_tg_det*`, `sched_grid_det*`,
+`sched_runGrid_seqRun`, `sched_runGrid_det`).
 -/
 
 namespace AIRLean.Sem.GroupModelBridge
 open AIRLean.Epoch (Config upd upd_same upd_other)
-open AIRLean.Phases
-open AIRLean.SimdPhases
-open AIRLean.Grid
-open AIRLean.Sem.Group
+open AIRLean.Phases AIRLean.SimdPhases AIRLean.Grid AIRLean.Sem.Group
 open AIRLean.AccessSets (Acc Excl)
 
 set_option linter.unusedSectionVars false
 
 /-! ## Section 1: Scheduler ↔ `Model/SimdPhases.lean` -/
 
-/-- Every `Phases.Run` is a `SimdPhases.RunP` (`RaceFree` implies `PhaseRaceFree`). -/
 theorem runP_of_run {σ α V ι T C R G : Type} [DecidableEq α] [DecidableEq ι] [DecidableEq G]
     (K : Kernel σ α V ι T C R G) {S0 : ι → σ} {m0 : α → V} {fin : Config σ α V ι}
     (hr : Run K S0 m0 fin) : RunP K S0 m0 fin := by
   induction hr with
-  | last c hc hch hrf =>
-    exact RunP.last c hc hch (phaseRaceFree_of_raceFree K hrf)
-  | next c t hc hcb hrf _ ih =>
-    exact RunP.next c t hc hcb (phaseRaceFree_of_raceFree K hrf) ih
+  | last c hc hch hrf => exact RunP.last c hc hch (phaseRaceFree_of_raceFree K hrf)
+  | next c t hc hcb hrf _ ih => exact RunP.next c t hc hcb (phaseRaceFree_of_raceFree K hrf) ih
 
-/-- An access-table row tagged with the accessing thread's SIMD-group collective phase. -/
 structure PhaseRow where
   row : Row
   sgPhase : Nat
 
-/-- Phase-aware exclusivity on a phase-tagged access log: conflicting accesses in the same
-threadgroup and barrier interval are allowed only between distinct lanes of the same SIMD group
-at different collective phases. -/
 def TablePhaseExcl (plog : List PhaseRow) : Prop :=
   ∀ r1 ∈ plog, ∀ r2 ∈ plog,
     r1.row.tg = r2.row.tg → r1.row.epoch = r2.row.epoch →
@@ -69,33 +38,25 @@ def TablePhaseExcl (plog : List PhaseRow) : Prop :=
     (∃ a, covers r1.row a ∧ covers r2.row a) →
     r1.row.thread / SIMD = r2.row.thread / SIMD ∧ r1.sgPhase ≠ r2.sgPhase
 
-/-- `TableExcl` on the underlying rows implies `TablePhaseExcl`. -/
 theorem tablePhaseExcl_of_tableExcl {plog : List PhaseRow}
     (hx : TableExcl (plog.map (·.row))) : TablePhaseExcl plog := by
   intro r1 hr1 r2 hr2 htg hep hne hkw ⟨a, hc1, hc2⟩
-  exfalso
   have hm1 : (⟨r1.row.thread, r1.row.kind, (r1.row.val.data[a.off - r1.row.loc.off]?.getD 0).toNat⟩ : Acc) ∈
-      accsAt (plog.map (·.row)) r1.row.tg r1.row.epoch a := by
-    refine List.mem_filterMap.mpr ⟨r1.row, List.mem_map.mpr ⟨r1, hr1, rfl⟩, ?_⟩
-    simp [hc1]
+      accsAt (plog.map (·.row)) r1.row.tg r1.row.epoch a :=
+    List.mem_filterMap.mpr ⟨r1.row, List.mem_map.mpr ⟨r1, hr1, rfl⟩, by simp [hc1]⟩
   have hm2 : (⟨r2.row.thread, r2.row.kind, (r2.row.val.data[a.off - r2.row.loc.off]?.getD 0).toNat⟩ : Acc) ∈
-      accsAt (plog.map (·.row)) r1.row.tg r1.row.epoch a := by
-    refine List.mem_filterMap.mpr ⟨r2.row, List.mem_map.mpr ⟨r2, hr2, rfl⟩, ?_⟩
-    simp [htg, hep, hc2]
-  exact hne (hx r1.row.tg r1.row.epoch a _ hm1 (by simp [hkw, AccessSets.Kind.mods]) _ hm2).symm
+      accsAt (plog.map (·.row)) r1.row.tg r1.row.epoch a :=
+    List.mem_filterMap.mpr ⟨r2.row, List.mem_map.mpr ⟨r2, hr2, rfl⟩, by simp [htg, hep, hc2]⟩
+  exact absurd (hx r1.row.tg r1.row.epoch a _ hm1 (by simp [hkw, AccessSets.Kind.mods]) _ hm2).symm hne
 
-/-- Thread `j` at SIMD-group phase `p` has a phase-tagged row of kind `k` covering `a`. -/
 def PhaseCovered (plog : List PhaseRow) (tg e j p : Nat) (k : AccessSets.Kind) (a : Loc) : Prop :=
   ∃ pr ∈ plog, pr.row.tg = tg ∧ pr.row.epoch = e ∧ pr.row.thread = j ∧
     pr.sgPhase = p ∧ pr.row.kind = k ∧ covers pr.row a
 
 theorem PhaseCovered.mono {L L' : List PhaseRow} {tg e j p k a}
-    (h : PhaseCovered L tg e j p k a) (hs : ∀ r ∈ L, r ∈ L') : PhaseCovered L' tg e j p k a := by
-  obtain ⟨r, hr, h⟩ := h
-  exact ⟨r, hs r hr, h⟩
+    (h : PhaseCovered L tg e j p k a) (hs : ∀ r ∈ L, r ∈ L') : PhaseCovered L' tg e j p k a :=
+  let ⟨r, hr, h⟩ := h; ⟨r, hs r hr, h⟩
 
-/-- Phase-tagged footprint invariant: every read/write event in every thread's history is covered
-at its exact collective phase `SimdPhases.ph p`. -/
 def PhaseFootInv {T : Type} (K : Kernel T Loc UInt8 Nat Nat CA Out Nat) (S0 : Nat → T)
     (m0 : Loc → UInt8) (plog : List PhaseRow) (tg e : Nat)
     (H : Nat → List (Ev UInt8 Nat CA Nat)) : Prop :=
@@ -109,49 +70,39 @@ theorem PhaseFootInv.mono {L L' : List PhaseRow} {tg e H} (h : PhaseFootInv K S0
   FootInvP.mono K h fun _ _ _ _ hc => hc.mono hs
 
 theorem phaseFootInv_start (L : List PhaseRow) (tg e : Nat) :
-    PhaseFootInv K S0 m0 L tg e (XCfg.start S0 m0 : XCfg T Loc UInt8 Nat CA Nat).H :=
-  footInvP_start K _
+    PhaseFootInv K S0 m0 L tg e (XCfg.start S0 m0 : XCfg T Loc UInt8 Nat CA Nat).H := footInvP_start K _
 
 theorem phaseFoot_coll {L : List PhaseRow} {tg e : Nat} {x : XCfg T Loc UInt8 Nat CA Nat}
     (hW : Wf K S0 m0 x) (hF : PhaseFootInv K S0 m0 L tg e x.H) (g t : Nat) :
-    PhaseFootInv K S0 m0 L tg e (fireH K x.S x.H g t) :=
-  footP_coll K hW hF g t
+    PhaseFootInv K S0 m0 L tg e (fireH K x.S x.H g t) := footP_coll K hW hF g t
 
 end PhaseFoot
 
-/-- **Phase-aware race freedom from a phase-tagged access table.** If the footprints of the
-recorded histories are covered by a phase-tagged table `L` whose rows appear in `Lf` passing
-`TablePhaseExcl`, the histories satisfy `SimdPhases.PhaseRaceFree`. -/
 theorem phaseRaceFree_of_phaseTable {σ M : Type} [Inhabited σ] {next : σ → Yield σ M} {n : Nat}
     {S0 : Nat → MTh σ M} {m0 : Loc → UInt8} {L Lf : List PhaseRow} {tg e : Nat}
     {H : Nat → List (Ev UInt8 Nat CA Nat)}
     (hF : PhaseFootInv (kernel next n) S0 m0 L tg e H)
     (hs : ∀ r ∈ L, r ∈ Lf) (hx : TablePhaseExcl Lf) :
     PhaseRaceFree (kernel next n) S0 m0 H := by
-  intro i _ j _ hij a p1 p2 hw hj'
-  obtain ⟨q1, e1, h1, s1, mi1, v1, nx1, hh1, hr1, hst1, hp1⟩ := hw
+  intro i _ j _ hij a p1 p2 ⟨q1, e1, h1, s1, mi1, v1, nx1, hh1, hr1, hst1, hp1⟩ hj'
   obtain ⟨pr1, hpr1, htg1, hep1, hth1, hph1, hkw1, hcov1⟩ := (hF i q1 e1 h1 s1 mi1 hh1 hr1).2 a v1 nx1 hst1
-  have hcov2 : ∃ pr2 ∈ Lf, pr2.row.tg = tg ∧ pr2.row.epoch = e ∧ pr2.row.thread = j ∧
-      pr2.sgPhase = p2 ∧ covers pr2.row a := by
+  have ⟨pr2, hpr2, htg2, hep2, hth2, hph2, hc2⟩ : ∃ pr2 ∈ Lf, pr2.row.tg = tg ∧ pr2.row.epoch = e ∧
+      pr2.row.thread = j ∧ pr2.sgPhase = p2 ∧ covers pr2.row a := by
     rcases hj' with ⟨q2, e2, h2, s2, mi2, k2, hh2, hr2, hst2, hp2⟩ |
                     ⟨q2, e2, h2, s2, mi2, v2, nx2, hh2, hr2, hst2, hp2⟩
-    · obtain ⟨pr2, hpr2, htg2, hep2, hth2, hph2, _, hcov2⟩ := (hF j q2 e2 h2 s2 mi2 hh2 hr2).1 a k2 hst2
+    · obtain ⟨pr2, hpr2, htg2, hep2, hth2, _, _, hcov2⟩ := (hF j q2 e2 h2 s2 mi2 hh2 hr2).1 a k2 hst2
       exact ⟨pr2, hs pr2 hpr2, htg2, hep2, hth2, by omega, hcov2⟩
-    · obtain ⟨pr2, hpr2, htg2, hep2, hth2, hph2, _, hcov2⟩ := (hF j q2 e2 h2 s2 mi2 hh2 hr2).2 a v2 nx2 hst2
+    · obtain ⟨pr2, hpr2, htg2, hep2, hth2, _, _, hcov2⟩ := (hF j q2 e2 h2 s2 mi2 hh2 hr2).2 a v2 nx2 hst2
       exact ⟨pr2, hs pr2 hpr2, htg2, hep2, hth2, by omega, hcov2⟩
-  obtain ⟨pr2, hpr2, htg2, hep2, hth2, hph2, hc2⟩ := hcov2
   have hres := hx pr1 (hs pr1 hpr1) pr2 hpr2 (htg1.trans htg2.symm) (hep1.trans hep2.symm)
     (by rw [hth1, hth2]; exact hij) hkw1 ⟨a, hcov1, hc2⟩
-  rw [hth1, hth2, hph1, hp1, hph2] at hres
-  exact hres
+  rwa [hth1, hth2, hph1, hp1, hph2] at hres
 
 /-! ### Phase-tracking mirror of `Group.loop` -/
 
 section PhaseLoop
-variable {σ M : Type} [Inhabited σ] [Inhabited M] (next : σ → Yield σ M) (mem : Group.Mem M)
-  (get : M → Loc → UInt8)
+variable {σ M : Type} [Inhabited σ] [Inhabited M] (next : σ → Yield σ M) (mem : Group.Mem M) (get : M → Loc → UInt8)
 
-/-- Phase-tagged result of one scheduler move. -/
 inductive MoveP (σ M : Type) where
   | step (st : St σ M) (sch : List Choice) (sgPhase : Nat → Nat) (plog : Array PhaseRow)
   | stop (st : St σ M) (done : Bool) (plog : Array PhaseRow)
@@ -173,8 +124,7 @@ def fireSgP (st : St σ M) (g : Nat) (sgPhase : Nat → Nat) (plog : Array Phase
   | .error e => .error e
   | .ok st' =>
     let sgPhase' := match bestSite st.ths (sgLanes st.ths.size g) with
-      | some _ => upd sgPhase g (sgPhase g + 1)
-      | none => sgPhase
+      | some _ => upd sgPhase g (sgPhase g + 1) | none => sgPhase
     .ok (st', sgPhase', plog)
 
 def fireSgsP : List Nat → St σ M → (Nat → Nat) → Array PhaseRow →
@@ -182,8 +132,7 @@ def fireSgsP : List Nat → St σ M → (Nat → Nat) → Array PhaseRow →
   | [], st, sgPhase, plog => .ok (st, sgPhase, plog)
   | g :: gs, st, sgPhase, plog =>
     match fireSgP next st g sgPhase plog with
-    | .error e => .error e
-    | .ok (st1, sgPhase1, plog1) => fireSgsP gs st1 sgPhase1 plog1
+    | .error e => .error e | .ok (st1, sgPhase1, plog1) => fireSgsP gs st1 sgPhase1 plog1
 
 def fireRoundP (st : St σ M) (sgPhase : Nat → Nat) (plog : Array PhaseRow) :
     Except (Stopped σ M) (St σ M × (Nat → Nat) × Array PhaseRow) :=
@@ -208,37 +157,29 @@ def pickP (st : St σ M) (c : Choice) (rest : List Choice) (sgPhase : Nat → Na
 def moveP (st : St σ M) (sch : List Choice) (sgPhase : Nat → Nat) (plog : Array PhaseRow) :
     Except (Stopped σ M) (MoveP σ M) :=
   match firstFrom st.ths st.cur with
-  | some t =>
-    match sch with
+  | some t => match sch with
     | c :: rest => pickP next mem st c rest sgPhase plog
-    | [] => (actP next mem { st with cur := t } t sgPhase plog).map fun (st', ph', pl') =>
-        .step st' [] ph' pl'
-  | none =>
-    match wake next mem st with
+    | [] => (actP next mem { st with cur := t } t sgPhase plog).map fun (st', ph', pl') => .step st' [] ph' pl'
+  | none => match wake next mem st with
     | some st' => .ok (.step st' sch sgPhase plog)
     | none =>
-      if st.ths.any (·.isColl) then
-        match sch with
+      if st.ths.any (·.isColl) then match sch with
         | c :: rest => pickP next mem st c rest sgPhase plog
         | [] => (fireRoundP next st sgPhase plog).map fun (st', ph', pl') => .step st' [] ph' pl'
       else if st.ths.any (·.isSpin) then .ok (.stop st false plog)
       else if st.ths.all (·.isDone) then .ok (.stop st true plog)
       else (fireBarrierP next st plog).map fun (st', ph', pl') => .step st' sch ph' pl'
 
-/-- Total phase-tracking mirror of `Group.loop`: performs the exact same moves and produces the
-exact same `(St, Bool)` while recording each SIMD group's collective phase on every access row. -/
 def loopP : Nat → St σ M → List Choice → (Nat → Nat) → Array PhaseRow →
     Except (Stopped σ M) (St σ M × Bool × Array PhaseRow)
   | 0, st, _, _, _ => .error (.fault st.tg none 0 .budget, st)
   | fuel + 1, st, sch, sgPhase, plog =>
     match moveP next mem st sch sgPhase plog with
-    | .error e => .error e
-    | .ok (.stop st' b pl') => .ok (st', b, pl')
+    | .error e => .error e | .ok (.stop st' b pl') => .ok (st', b, pl')
     | .ok (.step st' sch' ph' pl') => loopP fuel st' sch' ph' pl'
 
 private def MoveP.forget : MoveP σ M → Move σ M
-  | .step st sch _ _ => .step st sch
-  | .stop st b _ => .stop st b
+  | .step st sch _ _ => .step st sch | .stop st b _ => .stop st b
 
 private theorem actP_fst (st : St σ M) (j : Nat) (ph : Nat → Nat) (plog : Array PhaseRow) :
     (actP next mem st j ph plog).map Prod.fst = act next mem st j := by
@@ -251,45 +192,39 @@ private theorem fireSgP_fst (st : St σ M) (g : Nat) (ph : Nat → Nat) (plog : 
 private theorem map_stepP_forget {ε : Type} (x : Except ε (St σ M × (Nat → Nat) × Array PhaseRow))
     (rest : List Choice) :
     (x.map fun (st', ph', pl') => MoveP.step st' rest ph' pl').map MoveP.forget =
-      (x.map Prod.fst).map (Move.step · rest) := by
-  cases x <;> rfl
+      (x.map Prod.fst).map (Move.step · rest) := by cases x <;> rfl
 
 private theorem fireSgsP_fst : ∀ (gs : List Nat) (st : St σ M) (ph : Nat → Nat) (plog : Array PhaseRow),
     (fireSgsP next gs st ph plog).map Prod.fst = gs.foldlM (fireSg next) st
   | [], _, _, _ => rfl
   | g :: gs, st, ph, plog => by
-    simp only [fireSgsP, List.foldlM_cons]
-    have h1 := fireSgP_fst next st g ph plog
+    simp only [fireSgsP, List.foldlM_cons]; have h1 := fireSgP_fst next st g ph plog
     cases hf : fireSgP next st g ph plog with
-    | error e => rw [hf] at h1; simp [← h1, Except.map, Bind.bind, Except.bind]
+    | error _ => rw [hf] at h1; simp [← h1, Except.map, Bind.bind, Except.bind]
     | ok r => rw [hf] at h1; simp only [← h1, Bind.bind, Except.bind]; exact fireSgsP_fst gs r.1 r.2.1 r.2.2
 
 private theorem fireBarrierP_fst (st : St σ M) (plog : Array PhaseRow) :
     (fireBarrierP next st plog).map Prod.fst = fireBarrier next st := by
   unfold fireBarrierP; cases fireBarrier next st <;> rfl
 
-private theorem pickP_forget (st : St σ M) (c : Choice) (rest : List Choice)
-    (ph : Nat → Nat) (plog : Array PhaseRow) :
+private theorem pickP_forget (st : St σ M) (c : Choice) (rest : List Choice) (ph : Nat → Nat)
+    (plog : Array PhaseRow) :
     (pickP next mem st c rest ph plog).map MoveP.forget = pick next mem st c rest := by
-  unfold pickP pick
-  cases c with
+  unfold pickP pick; cases c with
   | run t =>
-    dsimp only
-    by_cases h : t < st.ths.size ∧ st.ths[t]!.runnable
+    dsimp only; by_cases h : t < st.ths.size ∧ st.ths[t]!.runnable
     · simp only [h, and_self, ↓reduceIte, map_stepP_forget, actP_fst]
     · simp [h, Except.map]
   | fire g =>
-    dsimp only
-    by_cases h : canFire st g
+    dsimp only; by_cases h : canFire st g
     · simp only [h, ↓reduceIte, map_stepP_forget, fireSgP_fst]
     · simp [h, Except.map]
 
-private theorem moveP_forget (st : St σ M) (sch : List Choice) (ph : Nat → Nat)
-    (plog : Array PhaseRow) :
+private theorem moveP_forget (st : St σ M) (sch : List Choice) (ph : Nat → Nat) (plog : Array PhaseRow) :
     (moveP next mem st sch ph plog).map MoveP.forget = move next mem st sch := by
   unfold moveP move fireRoundP fireRound
   cases firstFrom st.ths st.cur with
-  | some t => cases sch with
+  | some _ => cases sch with
     | cons c rest => exact pickP_forget next mem st c rest ph plog
     | nil => simp only [map_stepP_forget, actP_fst]
   | none => cases wake next mem st with
@@ -307,34 +242,25 @@ private theorem moveP_forget (st : St σ M) (sch : List Choice) (ph : Nat → Na
           · simp [hd, Except.map, MoveP.forget]
           · simp only [hd, Bool.false_eq_true, ↓reduceIte, map_stepP_forget, fireBarrierP_fst]
 
-/-- **`loopP` is observationally identical to `Group.loop`** on `(St, Bool)`. -/
 theorem loopP_eq_loop : ∀ (fuel : Nat) (st : St σ M) (sch : List Choice) (ph : Nat → Nat)
     (plog : Array PhaseRow),
     (loopP next mem fuel st sch ph plog).map (fun r => (r.1, r.2.1)) = loop next mem fuel st sch
   | 0, _, _, _, _ => rfl
   | fuel + 1, st, sch, ph, plog => by
-    simp only [loopP, loop]
-    have hm := moveP_forget next mem st sch ph plog
+    simp only [loopP, loop]; have hm := moveP_forget next mem st sch ph plog
     cases hmp : moveP next mem st sch ph plog with
-    | error e =>
-      rw [hmp] at hm
-      have : move next mem st sch = .error e := hm.symm
-      simp [this, Except.map]
+    | error e => rw [hmp] at hm; simp [hm.symm, Except.map]
     | ok mp =>
-      rw [hmp] at hm
-      cases mp with
-      | stop st' b pl' =>
+      rw [hmp] at hm; cases mp with
+      | stop st' b _ =>
         have : move next mem st sch = .ok (.stop st' b) := hm.symm
         simp [this, Except.map]
-      | step st' sch' ph' pl' =>
-        have : move next mem st sch = .ok (.step st' sch') := hm.symm
-        simp only [this]
-        exact loopP_eq_loop fuel st' sch' ph' pl'
+      | step st' sch' ph' pl' => simp only [hm.symm]; exact loopP_eq_loop fuel st' sch' ph' pl'
 
 private theorem phaseCovered_row (L : List PhaseRow) (tg e j sgPh : Nat) (l : Loc) (cnt : Nat)
     (k : AccessSets.Kind) (v : ByteArray) :
     ∀ i < cnt, PhaseCovered (L ++ [⟨⟨tg, e, l, cnt, k, v, j⟩, sgPh⟩]) tg e j sgPh k (l.add i) :=
-  fun i hi => ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl, rfl, rfl, rfl,
+  fun _ hi => ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl, rfl, rfl, rfl,
     rfl, rfl, by simp [Loc.add], by simp [Loc.add]; omega⟩
 
 private theorem ph_upd_step {H H0 : Nat → List (Ev UInt8 Nat CA Nat)} {j : Nat}
@@ -347,22 +273,19 @@ private theorem ph_upd_step {H H0 : Nat → List (Ev UInt8 Nat CA Nat)} {j : Nat
 private theorem load_steps_phase {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8}
     {L : List PhaseRow} {tg e sgPh : Nat} {x : Cfg σ M} {j : Nat} (hj : j < n)
     {l : Loc} {cnt line : Nat} {s : σ} {k : σ → ByteArray → σ}
-    (hx : x.S j = ⟨.load l cnt line s k, 0, #[]⟩)
-    (hpos : 0 < cnt) (hph0 : ph (x.H j) = sgPh)
+    (hx : x.S j = ⟨.load l cnt line s k, 0, #[]⟩) (hpos : 0 < cnt) (hph0 : ph (x.H j) = sgPh)
     (hstar : XStar (kernel next n) (XCfg.start S0 m0) x)
     (hF : PhaseFootInv (kernel next n) S0 m0 L tg e x.H)
     (hcov : ∀ i < cnt, PhaseCovered L tg e j sgPh .r (l.add i)) :
     ∃ y, XStar (kernel next n) x y ∧ y.S = upd x.S j ⟨next (k s ⟨readN x.m l cnt⟩), 0, #[]⟩ ∧
-      y.m = x.m ∧ PhaseFootInv (kernel next n) S0 m0 L tg e y.H ∧
-      (∀ t, ph (y.H t) = ph (x.H t)) :=
+      y.m = x.m ∧ PhaseFootInv (kernel next n) S0 m0 L tg e y.H ∧ (∀ t, ph (y.H t) = ph (x.H t)) :=
   load_stepsP next n (Inv := fun H => ∀ t, ph (H t) = ph (x.H t)) hj hx hpos hstar hF (fun _ => rfl)
     (fun _ _ => ph_upd_step fun _ => rfl) fun i hi _ hph => by rw [hph j, hph0]; exact hcov i hi
 
 private theorem store_steps_phase {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8}
     {L : List PhaseRow} {tg e sgPh : Nat} {x : Cfg σ M} {j : Nat} (hj : j < n)
     {l : Loc} {bs : ByteArray} {line : Nat} {nx : σ}
-    (hx : x.S j = ⟨.store l bs line nx, 0, #[]⟩)
-    (hpos : 0 < bs.size) (hph0 : ph (x.H j) = sgPh)
+    (hx : x.S j = ⟨.store l bs line nx, 0, #[]⟩) (hpos : 0 < bs.size) (hph0 : ph (x.H j) = sgPh)
     (hstar : XStar (kernel next n) (XCfg.start S0 m0) x)
     (hF : PhaseFootInv (kernel next n) S0 m0 L tg e x.H)
     (hcov : ∀ i < bs.size, PhaseCovered L tg e j sgPh .w (l.add i)) :
@@ -372,8 +295,6 @@ private theorem store_steps_phase {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc �
   store_stepsP next n (Inv := fun H => ∀ t, ph (H t) = ph (x.H t)) hj hx hpos hstar hF (fun _ => rfl)
     (fun _ => ph_upd_step fun _ => rfl) fun i hi _ hph => by rw [hph j, hph0]; exact hcov i hi
 
-/-- Simulation invariant for `loopP`: executable state, model configuration, phase-tagged
-footprints, and exact SIMD-group phase tracking for every live lane. -/
 structure PhaseRel (n : Nat) (S0 : Nat → MTh σ M) (m0 : Loc → UInt8)
     (st : St σ M) (sgPhase : Nat → Nat) (plog : Array PhaseRow) (x : Cfg σ M) : Prop where
   size : st.ths.size = n
@@ -393,51 +314,43 @@ private theorem actP_sim {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8}
       plog.toList <+: plog'.toList := by
   unfold actP at h
   cases ha : act next mem st j with
-  | error e => rw [ha] at h; cases h
-  | ok s1 =>
-    rw [ha] at h
-    simp only [Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl, rfl⟩ := h
-    have hj : j < n := by
-      apply Classical.byContradiction; intro hj
-      have := not_lt_done (hR.size ▸ hj : ¬ j < st.ths.size)
-      simp [act, this] at ha
+  | error _ => rw [ha] at h; cases h
+  | ok _ =>
+    rw [ha] at h; simp only [Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl, rfl⟩ := h
+    have hj : j < n := Classical.byContradiction fun hj => by
+      have := not_lt_done (hR.size ▸ hj : ¬ j < st.ths.size); simp [act, this] at ha
     have hjs : j < st.ths.size := hR.size ▸ hj
     have hx : x.S j = ⟨st.ths[j]!, 0, #[]⟩ := by rw [hR.hS]; rfl
     have hgph : ∀ {y : Cfg σ M} {th}, y.S = upd x.S j th → (∀ t, ph (y.H t) = ph (x.H t)) →
         ph (x.H j) = sgPhase (j / SIMD) →
         ∀ t < n, (kernel next n).step (y.S t) ≠ .halt → ph (y.H t) = sgPhase (t / SIMD) := by
-      intro y th hyS hyph hphj t ht htl; rw [hyph t]
+      intro y _ hyS hyph hphj t ht htl; rw [hyph t]
       by_cases htj : t = j
       · subst htj; exact hphj
       · exact hR.gph t ht (by rw [hyS, upd_other _ _ htj] at htl; exact htl)
-    unfold act at ha; dsimp only at ha
-    split at ha
-    · -- load
-      rename_i l cnt line s0 k hy
+    unfold act at ha; dsimp only at ha; split at ha
+    · rename_i l cnt line s0 k hy
       split at ha; · simp at ha
       split at ha; · simp at ha
       rename_i hpos bs hld; simp only [Except.ok.injEq] at ha; subst ha
       have hphj := hR.gph j hj (by rw [hx, hy]; simp [kernel, kstep, show 0 < cnt by omega])
       obtain ⟨y, hxy, hyS, hym, hyF, hyph⟩ := load_steps_phase next hj (hy ▸ hx) (by omega) hphj
-        hR.star (PhaseFootInv.mono _ hR.pfoot fun r hr => List.mem_append_left _ hr)
+        hR.star (PhaseFootInv.mono _ hR.pfoot fun _ hr => List.mem_append_left _ hr)
         (phaseCovered_row plog.toList st.tg st.epoch j (sgPhase (j / SIMD)) l cnt .r .empty)
       refine ⟨y, hxy, ⟨by simp [St.answer_eq, St.ev, St.row, hR.size], ?_,
         by simpa [St.answer_eq, St.ev, St.row, hR.hm] using hym, hR.star.trans hxy,
         by simpa [hy, Array.toList_push, St.answer_eq, St.ev, St.row] using hyF,
         hgph hyS hyph hphj⟩, by simp [hy, Array.toList_push, List.prefix_append]⟩
       rw [hyS, hR.hS]; simp only [St.answer_eq, St.ev, St.sev, St.row]
-      rw [toS_set _ (by simpa using hjs), hy]
-      simp [Yield.answer, hR.hm, readN, ← hL.load _ _ _ _ hld]
-    · -- store
-      rename_i l bs line nx hy
+      rw [toS_set _ (by simpa using hjs), hy]; simp [Yield.answer, hR.hm, readN, ← hL.load _ _ _ _ hld]
+    · rename_i l bs line nx hy
       split at ha; · simp at ha
       split at ha; · simp at ha
       rename_i hpos st1 hst; simp only [Except.ok.injEq] at ha; subst ha
       obtain ⟨m', hst', rfl⟩ := St.store_ok mem hst
       have hphj := hR.gph j hj (by rw [hx, hy]; simp [kernel, kstep, show 0 < bs.size by omega])
       obtain ⟨y, hxy, hyS, hym, hyF, hyph⟩ := store_steps_phase next hj (hy ▸ hx) (by omega) hphj
-        hR.star (PhaseFootInv.mono _ hR.pfoot fun r hr => List.mem_append_left _ hr)
+        hR.star (PhaseFootInv.mono _ hR.pfoot fun _ hr => List.mem_append_left _ hr)
         (phaseCovered_row plog.toList st.tg st.epoch j (sgPhase (j / SIMD)) l bs.size .w bs)
       refine ⟨y, hxy, ⟨by simp [St.answer_eq, St.ev, St.row, hR.size], ?_,
         by rw [hym, hR.hm]; simp [St.answer_eq, St.ev, St.row, writeN, hL.store _ _ _ _ hst'],
@@ -445,8 +358,7 @@ private theorem actP_sim {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8}
         hgph hyS hyph hphj⟩, by simp [hy, Array.toList_push, List.prefix_append]⟩
       rw [hyS, hR.hS]; simp only [St.answer_eq, St.ev, St.sev, St.row]
       rw [toS_set _ (by simpa using hjs), hy]; rfl
-    · -- atomic (contradicts hsy)
-      (repeat' split at ha) <;> first
+    · (repeat' split at ha) <;> first
         | (simp at ha; done)
         | (simp only [Except.ok.injEq] at ha; subst ha; simp [St.answer_eq, St.ev, St.rowA] at hsy; done)
         | (rename_i hst; simp only [Except.ok.injEq] at ha; subst ha
@@ -462,34 +374,30 @@ private theorem fireSgP_sim {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt
     (hno : st'.notes.size ≤ st.notes.size) :
     ∃ y, XStar (kernel next n) x y ∧ PhaseRel next get n S0 m0 st' sgPhase' plog' y ∧
       plog' = plog ∧ st'.notes = st.notes ∧ st'.syncs = st.syncs := by
-  let K := kernel next n
-  unfold fireSgP at h
+  let K := kernel next n; unfold fireSgP at h
   cases hf : fireSg next st g with
-  | error e => rw [hf] at h; cases h
-  | ok s1 =>
-    rw [hf] at h; simp only [Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl, rfl⟩ := h
+  | error _ => rw [hf] at h; cases h
+  | ok _ =>
+    rw [hf] at h; simp only [Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl, rfl⟩ := h
     rcases fireSg_core next get hR.size hR.hS hR.hm hf hno with
       ⟨hnone, rfl⟩ | ⟨site, hbest, hxs, hsz, hS, hm, htg, hep, hnt, _, hsy, hlane⟩
     · rw [hnone]; exact ⟨x, Star.refl _, hR, rfl, rfl, rfl⟩
     · rw [hbest]; dsimp only
       refine ⟨_, Star.tail (Star.refl _) hxs, ⟨hsz, hS, hm, hR.star.tail hxs,
-        htg ▸ hep ▸ phaseFoot_coll K (xstar_inv K S0 m0 hR.star).1 hR.pfoot g site, ?_⟩,
-        rfl, hnt, hsy⟩
+        htg ▸ hep ▸ phaseFoot_coll K (xstar_inv K S0 m0 hR.star).1 hR.pfoot g site, ?_⟩, rfl, hnt, hsy⟩
       intro j hj hlive; dsimp only at hlive ⊢
       have hSj : x.S j = ⟨st.ths[j]!, 0, #[]⟩ := by rw [hR.hS]; rfl
       by_cases hg : j / SIMD = g
       · rcases hlane j hj hg with ⟨_, hy⟩ | ⟨_, c', a', s', k', hy⟩
         · have hhalt : K.step (x.S j) = .halt := by rw [hSj, hy]; rfl
           rw [fire_of_none K (part_none_of_halt K hhalt)] at hlive; exact absurd hhalt hlive
-        · have hk : K.step (x.S j) = .coll site (c', a') fun o => ⟨next (k' s' o), 0, #[]⟩ := by
-            rw [hSj, hy]; rfl
+        · have hk : K.step (x.S j) = .coll site (c', a') fun o => ⟨next (k' s' o), 0, #[]⟩ := by rw [hSj, hy]; rfl
           rw [fireH_of_some K (part_of_coll K (List.mem_range.mpr hj) hg hk), hg, upd_same]
           have hph0 := hR.gph j hj (by rw [hk]; exact fun h => by cases h)
           rw [hg] at hph0; change ph (x.H j) + 1 = sgPhase g + 1; omega
       · have hp : part K x.S g j = none := part_none_of_not K fun ⟨_, h⟩ => hg h
-        rw [fireH_of_none K hp, upd_other _ _ hg]
-        rw [fire_of_none K hp] at hlive; exact hR.gph j hj hlive
+        rw [fireH_of_none K hp, upd_other _ _ hg]; rw [fire_of_none K hp] at hlive
+        exact hR.gph j hj hlive
 
 private theorem fireSgsP_sim {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8} :
     ∀ {gs : List Nat} {st st' : St σ M} {sgPhase sgPhase' : Nat → Nat}
@@ -497,22 +405,16 @@ private theorem fireSgsP_sim {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UIn
       PhaseRel next get n S0 m0 st sgPhase plog x →
       fireSgsP next gs st sgPhase plog = .ok (st', sgPhase', plog') →
       st'.notes.size ≤ st.notes.size →
-      ∃ y, XStar (kernel next n) x y ∧ PhaseRel next get n S0 m0 st' sgPhase' plog' y ∧
-        plog' = plog
-  | [], _, _, _, _, _, _, _, hR, h, _ => by
-    cases h; exact ⟨_, Star.refl _, hR, rfl⟩
-  | g :: gs, st, st', ph0, ph', pl0, pl', x, hR, h, hno => by
+      ∃ y, XStar (kernel next n) x y ∧ PhaseRel next get n S0 m0 st' sgPhase' plog' y ∧ plog' = plog
+  | [], _, _, _, _, _, _, _, hR, h, _ => by cases h; exact ⟨_, Star.refl _, hR, rfl⟩
+  | g :: gs, st, _, ph0, _, pl0, _, _, hR, h, hno => by
     simp only [fireSgsP] at h
     cases h1 : fireSgP next st g ph0 pl0 with
-    | error e => rw [h1] at h; cases h
+    | error _ => rw [h1] at h; cases h
     | ok r =>
-      obtain ⟨s1, ph1, pl1⟩ := r
-      rw [h1] at h
-      dsimp only at h
-      have hf2 := fireSgsP_fst next gs s1 ph1 pl1
-      rw [h] at hf2
-      have he := fireSgs_ext next hf2.symm
-      obtain ⟨y, hxy, hR1, rfl, hnt, _⟩ := fireSgP_sim next get hR h1 (Nat.le_trans he.2.2.1 hno)
+      obtain ⟨s1, ph1, pl1⟩ := r; rw [h1] at h; dsimp only at h
+      have hf2 := fireSgsP_fst next gs s1 ph1 pl1; rw [h] at hf2
+      obtain ⟨_, hxy, hR1, rfl, hnt, _⟩ := fireSgP_sim next get hR h1 (Nat.le_trans (fireSgs_ext next hf2.symm).2.2.1 hno)
       obtain ⟨z, hyz, hR2, rfl⟩ := fireSgsP_sim hR1 h (hnt ▸ hno)
       exact ⟨z, hxy.trans hyz, hR2, rfl⟩
 
@@ -523,20 +425,15 @@ private theorem fireBarrierP_sim {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc →
     (hno : st'.notes.size ≤ st.notes.size) :
     ∃ t, (∀ j ∈ (kernel next n).ids, ∃ nx, (kernel next n).step (x.S j) = .bar t nx) ∧
       PhaseRel next get n (barFire (kernel next n) x.S) x.m st' sgPhase' plog'
-        (XCfg.start (barFire (kernel next n) x.S) x.m) ∧
-      plog' = plog := by
+        (XCfg.start (barFire (kernel next n) x.S) x.m) ∧ plog' = plog := by
   unfold fireBarrierP at h
   cases hb : fireBarrier next st with
-  | error e => rw [hb] at h; cases h
-  | ok s1 =>
-    rw [hb] at h
-    simp only [Except.map, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl, rfl⟩ := h
-    have hRel0 : Rel next get n x.S x.m st (XCfg.start x.S x.m) :=
-      ⟨hR.size, hR.hS, hR.hm, Star.refl _, footInv_start _ _ _ _⟩
-    obtain ⟨t, hbar, hRel1, -, -, -, -⟩ := fireBarrier_sim next get hRel0 hb hno
-    exact ⟨t, hbar, ⟨hRel1.size, hRel1.hS, hRel1.hm, hRel1.star,
-      phaseFootInv_start _ _ _ _, fun _ _ _ => rfl⟩, rfl⟩
+  | error _ => rw [hb] at h; cases h
+  | ok _ =>
+    rw [hb] at h; simp only [Except.map, Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl, rfl⟩ := h
+    obtain ⟨t, hbar, hRel1, -⟩ := fireBarrier_sim next get
+      (⟨hR.size, hR.hS, hR.hm, Star.refl _, footInv_start _ _ _ _⟩ : Rel next get n x.S x.m st (XCfg.start x.S x.m)) hb hno
+    exact ⟨t, hbar, ⟨hRel1.size, hRel1.hS, hRel1.hm, hRel1.star, phaseFootInv_start _ _ _ _, fun _ _ _ => rfl⟩, rfl⟩
 
 private theorem moveP_cases {st st' : St σ M} {sch sch' : List Choice}
     {ph0 ph' : Nat → Nat} {pl0 pl' : Array PhaseRow}
@@ -544,40 +441,27 @@ private theorem moveP_cases {st st' : St σ M} {sch sch' : List Choice}
     (∃ c j, actP next mem { st with cur := c } j ph0 pl0 = .ok (st', ph', pl')) ∨
     (∃ g, fireSgP next st g ph0 pl0 = .ok (st', ph', pl')) ∨
     fireRoundP next st ph0 pl0 = .ok (st', ph', pl') ∨
-    fireBarrierP next st pl0 = .ok (st', ph', pl') ∨
-    st.syncs < st'.syncs := by
-  unfold moveP at h; simp only [pickP] at h
-  repeat' split at h
+    fireBarrierP next st pl0 = .ok (st', ph', pl') ∨ st.syncs < st'.syncs := by
+  unfold moveP at h; simp only [pickP] at h; repeat' split at h
   all_goals first
     | (simp at h; done)
-    | (simp only [Except.ok.injEq, MoveP.step.injEq] at h
-       obtain ⟨rfl, -, -, -⟩ := h
-       rename_i hw
-       exact Or.inr (Or.inr (Or.inr (Or.inr (wake_syncs next mem hw).2))))
-    | (obtain ⟨⟨a, b, c⟩, ha, he⟩ := map_ok h
-       simp only [MoveP.step.injEq] at he
+    | (simp only [Except.ok.injEq, MoveP.step.injEq] at h; obtain ⟨rfl, -, -, -⟩ := h
+       rename_i hw; exact .inr (.inr (.inr (.inr (wake_syncs next mem hw).2))))
+    | (obtain ⟨⟨_, _, _⟩, ha, he⟩ := map_ok h; simp only [MoveP.step.injEq] at he
        obtain ⟨rfl, -, rfl, rfl⟩ := he
-       first
-         | exact Or.inl ⟨_, _, ha⟩
-         | exact Or.inl ⟨st.cur, _, ha⟩
-         | exact Or.inr (Or.inl ⟨_, ha⟩)
-         | exact Or.inr (Or.inr (Or.inl ha))
-         | exact Or.inr (Or.inr (Or.inr (Or.inl ha))))
+       first | exact .inl ⟨_, _, ha⟩ | exact .inl ⟨st.cur, _, ha⟩
+             | exact .inr (.inl ⟨_, ha⟩) | exact .inr (.inr (.inl ha))
+             | exact .inr (.inr (.inr (Or.inl ha))))
 
 private theorem map_ne_stopP {ε α : Type} {x : Except ε α} {f : α → MoveP σ M}
-    (hf : ∀ a, ∃ st sch ph pl, f a = .step st sch ph pl) {s : St σ M} {b : Bool}
-    {pl : Array PhaseRow} :
+    (hf : ∀ a, ∃ st sch ph pl, f a = .step st sch ph pl) {s : St σ M} {b : Bool} {pl : Array PhaseRow} :
     x.map f ≠ .ok (.stop s b pl) := by
-  cases x with
-  | error _ => simp [Except.map]
-  | ok a => obtain ⟨_, _, _, _, h⟩ := hf a; simp [Except.map, h]
+  cases x with | error _ => simp [Except.map] | ok a => obtain ⟨_, _, _, _, h⟩ := hf a; simp [Except.map, h]
 
 private theorem moveP_stop_plog {st st1 : St σ M} {sch : List Choice} {ph0 : Nat → Nat}
     {pl0 pl1 : Array PhaseRow} {b : Bool}
     (h : moveP next mem st sch ph0 pl0 = .ok (.stop st1 b pl1)) : pl1 = pl0 := by
-  unfold moveP at h
-  simp only [pickP] at h
-  repeat' split at h
+  unfold moveP at h; simp only [pickP] at h; repeat' split at h
   all_goals first
     | exact absurd h (map_ne_stopP fun _ => ⟨_, _, _, _, rfl⟩)
     | (simp at h; done)
@@ -591,133 +475,90 @@ private theorem loopP_spec {n : Nat} (hL : Lawful mem get) :
       st_f.syncs = st.syncs → st_f.notes.size ≤ st.notes.size →
       PhaseRel next get n S0 m0 st ph0 pl0 x →
       pl0.toList <+: pl_f.toList ∧
-      (TablePhaseExcl pl_f.toList →
-        RunP (kernel next n) S0 m0 (toS st_f.ths, get st_f.mem))
+      (TablePhaseExcl pl_f.toList → RunP (kernel next n) S0 m0 (toS st_f.ths, get st_f.mem))
   | 0, _, _, _, _, _, _, _, _, _, h, _, _, _ => by simp [loopP] at h
   | fuel + 1, st, st_f, sch, ph0, pl0, pl_f, S0, m0, x, h, hsy, hno, hR => by
-    simp only [loopP] at h
-    have hmf := moveP_forget next mem st sch ph0 pl0
+    simp only [loopP] at h; have hmf := moveP_forget next mem st sch ph0 pl0
     cases hmp : moveP next mem st sch ph0 pl0 with
-    | error e => rw [hmp] at h; cases h
+    | error _ => rw [hmp] at h; cases h
     | ok mp =>
-      rw [hmp] at h hmf
-      cases mp with
-      | stop st1 b1 pl1 =>
-        simp only [Except.ok.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl, rfl⟩ := h
-        have hm : move next mem st sch = .ok (.stop st1 true) := hmf.symm
-        obtain ⟨hst, hd⟩ := move_done next mem hm
-        subst hst
-        have hd := hd rfl
+      rw [hmp] at h hmf; cases mp with
+      | stop st1 _ pl1 =>
+        simp only [Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl, rfl⟩ := h
+        obtain ⟨hst, hd⟩ := move_done next mem hmf.symm; subst hst; have hd := hd rfl
         have hfin : (x.S, x.m) = (toS st1.ths, get st1.mem) := by rw [hR.hS, hR.hm]
         have hall : ∀ j ∈ (kernel next n).ids, (kernel next n).step (toS st1.ths j) = .halt :=
           fun j hj => halt_of_done next (hd j (hR.size ▸ List.mem_range.mp hj)) _ _
-        have hpl_eq : pl1 = pl0 := moveP_stop_plog next mem hmp
-        subst hpl_eq
-        refine ⟨List.prefix_refl _, fun hT => ?_⟩
-        rw [← hfin]
-        exact RunP.last x hR.star (hR.hS ▸ hall)
-          (phaseRaceFree_of_phaseTable hR.pfoot (fun _ hr => hr) hT)
+        have hpl_eq : pl1 = pl0 := moveP_stop_plog next mem hmp; subst hpl_eq
+        exact ⟨List.prefix_refl _, fun hT => hfin ▸ RunP.last x hR.star (hR.hS ▸ hall)
+          (phaseRaceFree_of_phaseTable hR.pfoot (fun _ hr => hr) hT)⟩
       | step st' sch' ph' pl' =>
         dsimp only at h
-        have hm : move next mem st sch = .ok (.step st' sch') := hmf.symm
-        have hlp := loopP_eq_loop next mem fuel st' sch' ph' pl'
-        rw [h] at hlp
-        dsimp only [Except.map] at hlp
-        have e1 := move_ext next mem hm
-        have e2 := loop_ext next mem hlp.symm
+        have hlp := loopP_eq_loop next mem fuel st' sch' ph' pl'; rw [h] at hlp; dsimp only [Except.map] at hlp
+        have e1 := move_ext next mem hmf.symm; have e2 := loop_ext next mem hlp.symm
         have hsy1 : st'.syncs = st.syncs := by have := e1.2.1; have := e2.2.1; omega
         have hno1 : st'.notes.size ≤ st.notes.size := by have := e2.2.2.1; omega
-        rcases moveP_cases next mem hmp with ⟨c, j, ha⟩ | ⟨g, hg⟩ | hr | hb | hw
-        · obtain ⟨y, _, hR', hpre⟩ := actP_sim next mem get hL
+        rcases moveP_cases next mem hmp with ⟨c, j, ha⟩ | ⟨g, hg⟩ | hr | hb | _
+        · obtain ⟨_, _, hR', hpre⟩ := actP_sim next mem get hL
             (⟨hR.size, hR.hS, hR.hm, hR.star, hR.pfoot, hR.gph⟩ :
               PhaseRel next get n S0 m0 { st with cur := c } ph0 pl0 x) ha hsy1
-          obtain ⟨hpre2, hrun⟩ := loopP_spec hL fuel h (hsy.trans hsy1.symm)
-            (Nat.le_trans hno e1.2.2.1) hR'
+          obtain ⟨hpre2, hrun⟩ := loopP_spec hL fuel h (hsy.trans hsy1.symm) (Nat.le_trans hno e1.2.2.1) hR'
           exact ⟨hpre.trans hpre2, hrun⟩
-        · obtain ⟨y, _, hR', rfl, -, -⟩ := fireSgP_sim next get hR hg hno1
+        · obtain ⟨_, _, hR', rfl, -, -⟩ := fireSgP_sim next get hR hg hno1
           exact loopP_spec hL fuel h (hsy.trans hsy1.symm) (Nat.le_trans hno e1.2.2.1) hR'
-        · obtain ⟨y, _, hR', rfl⟩ := fireSgsP_sim next get hR hr hno1
+        · obtain ⟨_, _, hR', rfl⟩ := fireSgsP_sim next get hR hr hno1
           exact loopP_spec hL fuel h (hsy.trans hsy1.symm) (Nat.le_trans hno e1.2.2.1) hR'
         · obtain ⟨t, hbar, hR', rfl⟩ := fireBarrierP_sim next get hR hb hno1
-          obtain ⟨hpre2, hrun⟩ := loopP_spec hL fuel h (hsy.trans hsy1.symm)
-            (Nat.le_trans hno e1.2.2.1) hR'
-          refine ⟨hpre2, fun hT => ?_⟩
-          exact RunP.next x t hR.star hbar
-            (phaseRaceFree_of_phaseTable hR.pfoot (fun _ hr => hpre2.subset hr) hT) (hrun hT)
+          obtain ⟨hpre2, hrun⟩ := loopP_spec hL fuel h (hsy.trans hsy1.symm) (Nat.le_trans hno e1.2.2.1) hR'
+          exact ⟨hpre2, fun hT => RunP.next x t hR.star hbar
+            (phaseRaceFree_of_phaseTable hR.pfoot (fun _ hr => hpre2.subset hr) hT) (hrun hT)⟩
         · have := e2.2.1; omega
 
-/-- **Scheduler → `Model/SimdPhases.RunP`.** A clean phase-tracked run whose phase-tagged access
-table passes `TablePhaseExcl` (allowing intra-SIMD-group communication across collectives) is a
-checked `SimdPhases.RunP` of `kernel next n`. -/
 theorem loopP_runP {n : Nat} (hL : Lawful mem get) {init : Nat → σ} {tg : Nat} {m : M}
     {log : Array Row} {notes : Array Note} {syncs fuel : Nat} {sch : List Choice}
     {st : St σ M} {plog : Array PhaseRow}
-    (h : loopP next mem fuel (start next init n tg m log notes syncs) sch (fun _ => 0) #[] =
-      .ok (st, true, plog))
-    (hsy : st.syncs = syncs) (hno : st.notes.size = notes.size)
-    (hT : TablePhaseExcl plog.toList) :
-    RunP (kernel next n) (toS (start next init n tg m log notes syncs).ths) (get m)
-      (toS st.ths, get st.mem) :=
+    (h : loopP next mem fuel (start next init n tg m log notes syncs) sch (fun _ => 0) #[] = .ok (st, true, plog))
+    (hsy : st.syncs = syncs) (hno : st.notes.size = notes.size) (hT : TablePhaseExcl plog.toList) :
+    RunP (kernel next n) (toS (start next init n tg m log notes syncs).ths) (get m) (toS st.ths, get st.mem) :=
   (loopP_spec next mem get hL fuel h hsy (Nat.le_of_eq hno)
     ⟨by simp [start], rfl, rfl, Star.refl _, phaseFootInv_start _ _ _ _, fun _ _ _ => rfl⟩).2 hT
 
-/-- **Uniqueness under intra-SIMD-group phase ordering.** After one clean `loopP` run passing
-`TablePhaseExcl`, every complete `PStep` execution of `kernel next n` ends in the same thread
-states and memory (`SimdPhases.phased_det_sg`). -/
 theorem loopP_unique_sg {n : Nat} (hn : 0 < n) (hL : Lawful mem get) {init : Nat → σ} {tg : Nat}
     {m : M} {log : Array Row} {notes : Array Note} {syncs fuel : Nat} {sch : List Choice}
     {st : St σ M} {plog : Array PhaseRow}
-    (h : loopP next mem fuel (start next init n tg m log notes syncs) sch (fun _ => 0) #[] =
-      .ok (st, true, plog))
-    (hsy : st.syncs = syncs) (hno : st.notes.size = notes.size)
-    (hT : TablePhaseExcl plog.toList) :
-    ∀ d, Star (PStep (kernel next n))
-        (toS (start next init n tg m log notes syncs).ths, get m) d →
+    (h : loopP next mem fuel (start next init n tg m log notes syncs) sch (fun _ => 0) #[] = .ok (st, true, plog))
+    (hsy : st.syncs = syncs) (hno : st.notes.size = notes.size) (hT : TablePhaseExcl plog.toList) :
+    ∀ d, Star (PStep (kernel next n)) (toS (start next init n tg m log notes syncs).ths, get m) d →
       (∀ j ∈ (kernel next n).ids, (kernel next n).step (d.1 j) = .halt) →
       d = (toS st.ths, get st.mem) :=
-  phased_det_sg (kernel next n) (by simp [kernel]; omega)
-    (loopP_runP next mem get hL h hsy hno hT)
+  phased_det_sg (kernel next n) (by simp [kernel]; omega) (loopP_runP next mem get hL h hsy hno hT)
 
-/-- **Schedule independence across `Group.loop` under intra-SIMD-group phase ordering.** If one
-clean phase-tracked run passes `TablePhaseExcl`, then any clean `Group.loop` run under ANY
-schedule `sch'` ends in the exact same thread states and memory. -/
 theorem loopP_sched_indep_sg {n : Nat} (hn : 0 < n) (hL : Lawful mem get) {init : Nat → σ}
     {tg : Nat} {m : M} {log : Array Row} {notes : Array Note} {syncs fuel fuel' : Nat}
     {sch sch' : List Choice} {st st' : St σ M} {plog : Array PhaseRow}
-    (h : loopP next mem fuel (start next init n tg m log notes syncs) sch (fun _ => 0) #[] =
-      .ok (st, true, plog))
-    (hsy : st.syncs = syncs) (hno : st.notes.size = notes.size)
-    (hT : TablePhaseExcl plog.toList)
+    (h : loopP next mem fuel (start next init n tg m log notes syncs) sch (fun _ => 0) #[] = .ok (st, true, plog))
+    (hsy : st.syncs = syncs) (hno : st.notes.size = notes.size) (hT : TablePhaseExcl plog.toList)
     (h' : loop next mem fuel' (start next init n tg m log notes syncs) sch' = .ok (st', true))
     (hsy' : st'.syncs = syncs) (hno' : st'.notes.size = notes.size) :
-    toS st'.ths = toS st.ths ∧ get st'.mem = get st.mem := by
-  obtain ⟨hs, hh⟩ := loop_star next mem get hL h' hsy' hno'
-  have heq := loopP_unique_sg next mem get hn hL h hsy hno hT _ hs hh
-  exact Prod.mk.inj heq
+    toS st'.ths = toS st.ths ∧ get st'.mem = get st.mem :=
+  let ⟨hs, hh⟩ := loop_star next mem get hL h' hsy' hno'
+  Prod.mk.inj (loopP_unique_sg next mem get hn hL h hsy hno hT _ hs hh)
 
 end PhaseLoop
 
 /-! ## Section 2: Scheduler ↔ `Model/Grid.lean` -/
 
-/-- Locations in threadgroup memory (`isTg l = true`). -/
 abbrev TgLoc (isTg : Loc → Bool) := { l : Loc // isTg l = true }
-
-/-- Locations in shared device/constant memory (`isTg l = false`). -/
 abbrev DevLoc (isTg : Loc → Bool) := { l : Loc // isTg l = false }
 
-/-- Split a flat `Loc` into threadgroup (`inl`) or device (`inr`) address. -/
 def splitLoc (isTg : Loc → Bool) (l : Loc) : TgLoc isTg ⊕ DevLoc isTg :=
   if h : isTg l = true then .inl ⟨l, h⟩ else .inr ⟨l, Bool.eq_false_iff.2 h⟩
 
-/-- Recombine a split address back to `Loc`. -/
 def unsplitLoc (isTg : Loc → Bool) : TgLoc isTg ⊕ DevLoc isTg → Loc
-  | .inl x => x.1
-  | .inr x => x.1
+  | .inl x => x.1 | .inr x => x.1
 
 theorem unsplitLoc_splitLoc (isTg : Loc → Bool) (l : Loc) :
-    unsplitLoc isTg (splitLoc isTg l) = l := by
-  unfold splitLoc; split <;> rfl
+    unsplitLoc isTg (splitLoc isTg l) = l := by unfold splitLoc; split <;> rfl
 
 theorem splitLoc_unsplitLoc (isTg : Loc → Bool) (x : TgLoc isTg ⊕ DevLoc isTg) :
     splitLoc isTg (unsplitLoc isTg x) = x := by
@@ -725,39 +566,26 @@ theorem splitLoc_unsplitLoc (isTg : Loc → Bool) (x : TgLoc isTg ⊕ DevLoc isT
   | inl a => simp [unsplitLoc, splitLoc, a.2]
   | inr a => simp [unsplitLoc, splitLoc, a.2]
 
-/-- Threadgroup-local view of flat byte memory. -/
 def tgView (isTg : Loc → Bool) (m : Loc → UInt8) : TgLoc isTg → UInt8 := fun x => m x.1
-
-/-- Shared device-memory view of flat byte memory. -/
 def devView (isTg : Loc → Bool) (m : Loc → UInt8) : DevLoc isTg → UInt8 := fun x => m x.1
-
-/-- Flat memory viewed on split `TgLoc ⊕ DevLoc` addresses. -/
 def liftMem {V : Type} (isTg : Loc → Bool) (m : Loc → V) : TgLoc isTg ⊕ DevLoc isTg → V :=
   fun x => m (unsplitLoc isTg x)
 
 theorem merge_views (isTg : Loc → Bool) (m : Loc → UInt8) :
-    merge (tgView isTg m) (devView isTg m) = liftMem isTg m := by
-  funext x; cases x <;> rfl
+    merge (tgView isTg m) (devView isTg m) = liftMem isTg m := by funext x; cases x <;> rfl
 
 theorem liftMem_upd {V : Type} (isTg : Loc → Bool) (m : Loc → V) (a : Loc) (v : V) :
     liftMem isTg (upd m a v) = upd (liftMem isTg m) (splitLoc isTg a) v := by
-  funext x
-  simp only [liftMem, upd]
+  funext x; simp only [liftMem, upd]
   by_cases h : x = splitLoc isTg a
   · subst h; simp [unsplitLoc_splitLoc]
-  · have hne : unsplitLoc isTg x ≠ a := fun e => h (by rw [← e, splitLoc_unsplitLoc])
-    simp [h, hne]
+  · simp [h, show unsplitLoc isTg x ≠ a from fun e => h (by rw [← e, splitLoc_unsplitLoc])]
 
-/-- Lift one `PAct` from flat `Loc` to split `TgLoc isTg ⊕ DevLoc isTg`. -/
 def liftAct {T V T' C R : Type} (isTg : Loc → Bool) :
     PAct T Loc V T' C R → PAct T (TgLoc isTg ⊕ DevLoc isTg) V T' C R
-  | .rd a k => .rd (splitLoc isTg a) k
-  | .wr a v nx => .wr (splitLoc isTg a) v nx
-  | .coll t c k => .coll t c k
-  | .bar t nx => .bar t nx
-  | .halt => .halt
+  | .rd a k => .rd (splitLoc isTg a) k | .wr a v nx => .wr (splitLoc isTg a) v nx
+  | .coll t c k => .coll t c k | .bar t nx => .bar t nx | .halt => .halt
 
-/-- Lift a `Phases.Kernel` from flat `Loc` to split `TgLoc isTg ⊕ DevLoc isTg`. -/
 def liftKernel {T V ι T' C R G : Type} (isTg : Loc → Bool) (K : Kernel T Loc V ι T' C R G) :
     Kernel T (TgLoc isTg ⊕ DevLoc isTg) V ι T' C R G :=
   { K with step := fun s => liftAct isTg (K.step s) }
@@ -767,20 +595,7 @@ private theorem liftKernel_rstep {T V ι T' C R G : Type} [DecidableEq ι] [Deci
     (ev : Ev V T' C ι) :
     rstep (liftKernel isTg K) i (s, liftMem isTg m) ev =
       (rstep K i (s, m) ev).map fun p => (p.1, liftMem isTg p.2) := by
-  simp only [rstep, liftKernel]
-  cases hst : K.step s with
-  | rd a k =>
-    cases ev <;> rfl
-  | wr a v nx =>
-    cases ev with
-    | wr => simp [liftAct, liftMem_upd]
-    | _ => rfl
-  | coll t c k =>
-    cases ev with
-    | coll x => simp [liftAct, contribs]
-    | _ => rfl
-  | bar _ _ => rfl
-  | halt => rfl
+  simp only [rstep, liftKernel]; cases K.step s <;> cases ev <;> simp [liftAct, liftMem_upd, contribs]
 
 private theorem liftKernel_replay {T V ι T' C R G : Type} [DecidableEq ι] [DecidableEq G]
     (isTg : Loc → Bool) (K : Kernel T Loc V ι T' C R G) (i : ι) (s : T) (m : Loc → V) :
@@ -791,46 +606,34 @@ private theorem liftKernel_replay {T V ι T' C R G : Type} [DecidableEq ι] [Dec
   | ev :: h => by
     simp only [replay_cons, liftKernel_replay isTg K i s m h]
     cases replay K i (s, m) h with
-    | none => rfl
-    | some p =>
-      simp only [Option.map_some, Option.bind_some]
-      exact liftKernel_rstep isTg K i p.1 p.2 ev
+    | none => rfl | some p => simp only [Option.map_some, Option.bind_some]; exact liftKernel_rstep isTg K i p.1 p.2 ev
 
 private theorem liftKernel_part {T V ι T' C R G : Type} [DecidableEq ι] [DecidableEq G]
     (isTg : Loc → Bool) (K : Kernel T Loc V ι T' C R G) (S : ι → T) (g : G) :
     part (liftKernel isTg K) S g = part K S g := by
-  funext j
-  simp only [part, liftKernel]
+  funext j; simp only [part, liftKernel]
   by_cases h : j ∈ K.ids ∧ K.gid j = g
-  · simp only [h, and_self, ↓reduceIte]
-    cases K.step (S j) <;> rfl
+  · simp only [h, and_self, ↓reduceIte]; cases K.step (S j) <;> rfl
   · simp [h]
 
 private theorem liftKernel_fire {T V ι T' C R G : Type} [DecidableEq ι] [DecidableEq G]
     (isTg : Loc → Bool) (K : Kernel T Loc V ι T' C R G) (S : ι → T) (g : G) (t : T') :
     fire (liftKernel isTg K) S g t = fire K S g t := by
-  funext j
-  simp only [fire, liftKernel_part]
-  have hcont : contribs (liftKernel isTg K) (part K S g) = contribs K (part K S g) := rfl
-  rw [hcont]
-  simp only [liftKernel]
-  cases K.step (S j) <;> simp [liftAct, PAct.collK]
+  funext j; simp only [fire, liftKernel_part]
+  rw [show contribs (liftKernel isTg K) (part K S g) = contribs K (part K S g) from rfl]
+  simp only [liftKernel]; cases K.step (S j) <;> simp [liftAct, PAct.collK]
 
 private theorem liftKernel_fireH {T V ι T' C R G : Type} [DecidableEq ι] [DecidableEq G]
     (isTg : Loc → Bool) (K : Kernel T Loc V ι T' C R G) (S : ι → T) (H : ι → List (Ev V T' C ι))
-    (g : G) (t : T') :
-    fireH (liftKernel isTg K) S H g t = fireH K S H g t := by
-  funext j
-  simp only [fireH, liftKernel_part]
+    (g : G) (t : T') : fireH (liftKernel isTg K) S H g t = fireH K S H g t := by
+  funext j; simp only [fireH, liftKernel_part]
 
 private theorem liftKernel_barFire {T V ι T' C R G : Type} [DecidableEq ι] [DecidableEq G]
     (isTg : Loc → Bool) (K : Kernel T Loc V ι T' C R G) (S : ι → T) :
     barFire (liftKernel isTg K) S = barFire K S := by
-  funext j
-  simp only [barFire, liftKernel]
+  funext j; simp only [barFire, liftKernel]
   by_cases h : j ∈ K.ids
-  · simp only [h, ↓reduceIte]
-    cases K.step (S j) <;> rfl
+  · simp only [h, ↓reduceIte]; cases K.step (S j) <;> rfl
   · simp [h]
 
 private theorem liftKernel_xstar {T V ι T' C R G : Type} [DecidableEq ι] [DecidableEq G]
@@ -839,57 +642,33 @@ private theorem liftKernel_xstar {T V ι T' C R G : Type} [DecidableEq ι] [Deci
     XStar (liftKernel isTg K) (XCfg.start S0 (liftMem isTg m0)) ⟨c.S, liftMem isTg c.m, c.H⟩ := by
   induction hc with
   | refl => exact Star.refl _
-  | @tail y z _ hs ih =>
-    refine Star.tail ih ?_
-    cases hs with
+  | tail _ hs ih =>
+    refine Star.tail ih ?_; cases hs with
     | @rd S m H i a k hi hst =>
-      have hst' : (liftKernel isTg K).step (S i) = .rd (splitLoc isTg a) k := by
-        simp [liftKernel, hst, liftAct]
-      have hval : liftMem isTg m (splitLoc isTg a) = m a := by
-        simp [liftMem, unsplitLoc_splitLoc]
-      simpa [hval] using (XStep.rd (K := liftKernel isTg K) (H := H) (m := liftMem isTg m) hi hst')
+      simpa [liftMem, unsplitLoc_splitLoc] using XStep.rd (K := liftKernel isTg K) (H := H) (m := liftMem isTg m) hi
+        (show (liftKernel isTg K).step (S i) = .rd (splitLoc isTg a) k by simp [liftKernel, hst, liftAct])
     | @wr S m H i a v nx hi hst =>
-      have hst' : (liftKernel isTg K).step (S i) = .wr (splitLoc isTg a) v nx := by
-        simp [liftKernel, hst, liftAct]
-      simpa [liftMem_upd] using
-        (XStep.wr (K := liftKernel isTg K) (H := H) (m := liftMem isTg m) hi hst')
+      simpa [liftMem_upd] using XStep.wr (K := liftKernel isTg K) (H := H) (m := liftMem isTg m) hi
+        (show (liftKernel isTg K).step (S i) = .wr (splitLoc isTg a) v nx by simp [liftKernel, hst, liftAct])
     | @coll S m H g t hex hall =>
-      have hex' : ∃ j ∈ (liftKernel isTg K).ids, (liftKernel isTg K).gid j = g ∧
-          ∃ c k, (liftKernel isTg K).step (S j) = .coll t c k := by
-        obtain ⟨j, hj, hg, c, k, hst⟩ := hex
-        exact ⟨j, hj, hg, c, k, by simp [liftKernel, hst, liftAct]⟩
-      have hall' : ∀ j ∈ (liftKernel isTg K).ids, (liftKernel isTg K).gid j = g →
-          (liftKernel isTg K).step (S j) = .halt ∨
-          ∃ c k, (liftKernel isTg K).step (S j) = .coll t c k := by
-        intro j hj hg
-        rcases hall j hj hg with h | ⟨c, k, h⟩
-        · exact .inl (by simp [liftKernel, h, liftAct])
-        · exact .inr ⟨c, k, by simp [liftKernel, h, liftAct]⟩
-      have hs' := XStep.coll (K := liftKernel isTg K) (H := H) (m := liftMem isTg m) hex' hall'
-      simpa [liftKernel_fire, liftKernel_fireH] using hs'
+      obtain ⟨j, hj, hg, c, k, hst⟩ := hex
+      simpa [liftKernel_fire, liftKernel_fireH] using XStep.coll (K := liftKernel isTg K) (H := H) (m := liftMem isTg m)
+        ⟨j, hj, hg, c, k, by simp [liftKernel, hst, liftAct]⟩
+        fun j hj hg => (hall j hj hg).imp (fun h => by simp [liftKernel, h, liftAct])
+          fun ⟨c, k, h⟩ => ⟨c, k, by simp [liftKernel, h, liftAct]⟩
 
 private theorem liftKernel_step_wr_inv {T V ι T' C R G : Type} (isTg : Loc → Bool)
     (K : Kernel T Loc V ι T' C R G) {s : T} {a : TgLoc isTg ⊕ DevLoc isTg} {v : V} {nx : T}
-    (h : (liftKernel isTg K).step s = .wr a v nx) :
-    K.step s = .wr (unsplitLoc isTg a) v nx := by
-  simp only [liftKernel] at h
-  cases hst : K.step s with
-  | wr b v' nx' =>
-    rw [hst] at h; simp only [liftAct, PAct.wr.injEq] at h
-    obtain ⟨rfl, rfl, rfl⟩ := h
-    rw [unsplitLoc_splitLoc]
+    (h : (liftKernel isTg K).step s = .wr a v nx) : K.step s = .wr (unsplitLoc isTg a) v nx := by
+  simp only [liftKernel] at h; cases hst : K.step s with
+  | wr _ _ _ => rw [hst] at h; simp only [liftAct, PAct.wr.injEq] at h; obtain ⟨rfl, rfl, rfl⟩ := h; rw [unsplitLoc_splitLoc]
   | _ => rw [hst] at h; cases h
 
 private theorem liftKernel_step_rd_inv {T V ι T' C R G : Type} (isTg : Loc → Bool)
     (K : Kernel T Loc V ι T' C R G) {s : T} {a : TgLoc isTg ⊕ DevLoc isTg} {k : V → T}
-    (h : (liftKernel isTg K).step s = .rd a k) :
-    K.step s = .rd (unsplitLoc isTg a) k := by
-  simp only [liftKernel] at h
-  cases hst : K.step s with
-  | rd b k' =>
-    rw [hst] at h; simp only [liftAct, PAct.rd.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h
-    rw [unsplitLoc_splitLoc]
+    (h : (liftKernel isTg K).step s = .rd a k) : K.step s = .rd (unsplitLoc isTg a) k := by
+  simp only [liftKernel] at h; cases hst : K.step s with
+  | rd _ _ => rw [hst] at h; simp only [liftAct, PAct.rd.injEq] at h; obtain ⟨rfl, rfl⟩ := h; rw [unsplitLoc_splitLoc]
   | _ => rw [hst] at h; cases h
 
 private theorem liftKernel_replay_inv {T V ι T' C R G : Type} [DecidableEq ι] [DecidableEq G]
@@ -897,8 +676,7 @@ private theorem liftKernel_replay_inv {T V ι T' C R G : Type} [DecidableEq ι] 
     {mi : TgLoc isTg ⊕ DevLoc isTg → V} {p : List (Ev V T' C ι)}
     (hrep : replay (liftKernel isTg K) i (s0, liftMem isTg m0) p = some (s, mi)) :
     ∃ m0', replay K i (s0, m0) p = some (s, m0') := by
-  rw [liftKernel_replay] at hrep
-  obtain ⟨⟨_, m0'⟩, hrep0, heq⟩ := Option.map_eq_some_iff.1 hrep
+  rw [liftKernel_replay] at hrep; obtain ⟨⟨_, m0'⟩, hrep0, heq⟩ := Option.map_eq_some_iff.1 hrep
   cases heq; exact ⟨m0', hrep0⟩
 
 private theorem liftKernel_raceFree {T V ι T' C R G : Type} [DecidableEq ι] [DecidableEq G]
@@ -910,11 +688,11 @@ private theorem liftKernel_raceFree {T V ι T' C R G : Type} [DecidableEq ι] [D
   obtain ⟨hnr, hnw⟩ := hrf i hi j hj hij (unsplitLoc isTg a)
     ⟨q, ev, p, s, m0', v, nx, hh, hrep0, liftKernel_step_wr_inv isTg K hst⟩
   exact ⟨fun ⟨q', ev', p', s', mi', k', hh', hrep', hst'⟩ =>
-      let ⟨m1', hrep1⟩ := liftKernel_replay_inv isTg K hrep'
-      hnr ⟨q', ev', p', s', m1', k', hh', hrep1, liftKernel_step_rd_inv isTg K hst'⟩,
+      let ⟨m1', h1⟩ := liftKernel_replay_inv isTg K hrep'
+      hnr ⟨q', ev', p', s', m1', k', hh', h1, liftKernel_step_rd_inv isTg K hst'⟩,
     fun ⟨q', ev', p', s', mi', v', nx', hh', hrep', hst'⟩ =>
-      let ⟨m1', hrep1⟩ := liftKernel_replay_inv isTg K hrep'
-      hnw ⟨q', ev', p', s', m1', v', nx', hh', hrep1, liftKernel_step_wr_inv isTg K hst'⟩⟩
+      let ⟨m1', h1⟩ := liftKernel_replay_inv isTg K hrep'
+      hnw ⟨q', ev', p', s', m1', v', nx', hh', h1, liftKernel_step_wr_inv isTg K hst'⟩⟩
 
 private theorem liftKernel_phaseRaceFree {T V ι T' C R G : Type} [DecidableEq ι] [DecidableEq G]
     (isTg : Loc → Bool) (K : Kernel T Loc V ι T' C R G) {S0 : ι → T} {m0 : Loc → V}
@@ -924,12 +702,12 @@ private theorem liftKernel_phaseRaceFree {T V ι T' C R G : Type} [DecidableEq �
   obtain ⟨m0', hrep0⟩ := liftKernel_replay_inv isTg K hrep
   refine hrf i hi j hj hij (unsplitLoc isTg a) n1 n2
     ⟨q, ev, p, s, m0', v, nx, hh, hrep0, liftKernel_step_wr_inv isTg K hst, hph⟩ ?_
-  rcases hj' with ⟨q', ev', p', s', mi', k', hh', hrep', hst', hph'⟩ |
-                  ⟨q', ev', p', s', mi', v', nx', hh', hrep', hst', hph'⟩
-  · obtain ⟨m1', hrep1⟩ := liftKernel_replay_inv isTg K hrep'
-    exact .inl ⟨q', ev', p', s', m1', k', hh', hrep1, liftKernel_step_rd_inv isTg K hst', hph'⟩
-  · obtain ⟨m1', hrep1⟩ := liftKernel_replay_inv isTg K hrep'
-    exact .inr ⟨q', ev', p', s', m1', v', nx', hh', hrep1, liftKernel_step_wr_inv isTg K hst', hph'⟩
+  rcases hj' with ⟨q', ev', p', s', _, k', hh', hrep', hst', hph'⟩ |
+                  ⟨q', ev', p', s', _, v', nx', hh', hrep', hst', hph'⟩
+  · obtain ⟨m1', h1⟩ := liftKernel_replay_inv isTg K hrep'
+    exact .inl ⟨q', ev', p', s', m1', k', hh', h1, liftKernel_step_rd_inv isTg K hst', hph'⟩
+  · obtain ⟨m1', h1⟩ := liftKernel_replay_inv isTg K hrep'
+    exact .inr ⟨q', ev', p', s', m1', v', nx', hh', h1, liftKernel_step_wr_inv isTg K hst', hph'⟩
 
 private theorem liftKernel_bar {T V ι T' C R G : Type}
     (isTg : Loc → Bool) (K : Kernel T Loc V ι T' C R G) {S : ι → T} {t : T'}
@@ -937,7 +715,6 @@ private theorem liftKernel_bar {T V ι T' C R G : Type}
     ∀ i ∈ (liftKernel isTg K).ids, ∃ n, (liftKernel isTg K).step (S i) = .bar t n :=
   fun i hi => let ⟨nx, hnx⟩ := hcb i hi; ⟨nx, by simp [liftKernel, hnx, liftAct]⟩
 
-/-- Lifting `Phases.Run` from flat `Loc` to split `TgLoc isTg ⊕ DevLoc isTg`. -/
 theorem liftKernel_run {T V ι T' C R G : Type} [DecidableEq ι] [DecidableEq G]
     (isTg : Loc → Bool) (K : Kernel T Loc V ι T' C R G)
     {S0 Sf : ι → T} {m0 mf : Loc → V} (hr : Run K S0 m0 (Sf, mf)) :
@@ -953,7 +730,6 @@ theorem liftKernel_run {T V ι T' C R G : Type} [DecidableEq ι] [DecidableEq G]
     exact Run.next ⟨c.S, liftMem isTg c.m, c.H⟩ t (liftKernel_xstar isTg K hc)
       (liftKernel_bar isTg K hcb) (liftKernel_raceFree isTg K hrf) hih
 
-/-- Lifting `SimdPhases.RunP` from flat `Loc` to split `TgLoc isTg ⊕ DevLoc isTg`. -/
 theorem liftKernel_runP {T V ι T' C R G : Type} [DecidableEq ι] [DecidableEq G]
     (isTg : Loc → Bool) (K : Kernel T Loc V ι T' C R G)
     {S0 Sf : ι → T} {m0 mf : Loc → V} (hr : RunP K S0 m0 (Sf, mf)) :
@@ -969,29 +745,20 @@ theorem liftKernel_runP {T V ι T' C R G : Type} [DecidableEq ι] [DecidableEq G
     exact RunP.next ⟨c.S, liftMem isTg c.m, c.H⟩ t (liftKernel_xstar isTg K hc)
       (liftKernel_bar isTg K hcb) (liftKernel_phaseRaceFree isTg K hrf) hih
 
-/-- **`Grid.tg_det` with `SimdPhases.RunP`.** A threadgroup passing the weaker intra-SIMD-group
-phase race check (`SimdPhases.RunP`) is deterministic as a `Grid.single` machine. -/
 theorem tg_det_sg {σ β δ V ι T C R G : Type}
     [DecidableEq β] [DecidableEq δ] [DecidableEq ι] [DecidableEq G]
     (K : Kernel σ (β ⊕ δ) V ι T C R G) (hne : K.ids ≠ [])
     {S0 : ι → σ} {tm0 : β → V} {D0 : δ → V} {fin : Config σ (β ⊕ δ) V ι}
-    (hr : RunP K S0 (merge tm0 D0) fin)
-    {c c' : ((ι → σ) × (β → V)) × (δ → V)}
+    (hr : RunP K S0 (merge tm0 D0) fin) {c c' : ((ι → σ) × (β → V)) × (δ → V)}
     (hc : Star (Solo (single K) PUnit.unit) ((S0, tm0), D0) c) (hcd : TGDone K c.1)
     (hc' : Star (Solo (single K) PUnit.unit) ((S0, tm0), D0) c') (hcd' : TGDone K c'.1) :
     c = c' := by
   have e1 := phased_det_sg K hne hr _ (solo_pstep K hc) hcd
-  have e2 := phased_det_sg K hne hr _ (solo_pstep K hc') hcd'
-  rw [← e2] at e1
-  obtain ⟨⟨S, tm⟩, D⟩ := c
-  obtain ⟨⟨S', tm'⟩, D'⟩ := c'
-  have h1 : S = S' := congrArg Prod.fst e1
+  rw [← phased_det_sg K hne hr _ (solo_pstep K hc') hcd'] at e1
+  obtain ⟨⟨S, tm⟩, D⟩ := c; obtain ⟨⟨S', tm'⟩, D'⟩ := c'
   obtain ⟨rfl, rfl⟩ := merge_inj (congrArg Prod.snd e1)
-  subst h1; rfl
+  cases (congrArg Prod.fst e1 : S = S'); rfl
 
-/-- **`Grid.grid_phased_det` with `SimdPhases.RunP`.** If every threadgroup passes
-`SimdPhases.RunP` and threadgroups' device footprints are independent (`Grid.Indep`), every
-complete concurrent grid execution ends in the same threadgroup states and device memory. -/
 theorem grid_phased_det_sg {κ σ β δ V ι T C R G : Type}
     [DecidableEq κ] [DecidableEq β] [DecidableEq δ] [DecidableEq ι] [DecidableEq G]
     (K : κ → Kernel σ (β ⊕ δ) V ι T C R G) (tgs : List κ)
@@ -1006,45 +773,36 @@ theorem grid_phased_det_sg {κ σ β δ V ι T C R G : Type}
     (hdd : ∀ k ∈ tgs, TGDone (K k) (d.1 k)) :
     (∀ k ∈ tgs, c.1 k = d.1 k) ∧ c.2 = d.2 :=
   grid_final_unique (dispatch K tgs) _ D0 hind
-    (fun k hk _ _ h1 hd1 h2 hd2 =>
-      tg_det_sg (K k) (hne k hk) (hrun k hk) (solo_dispatch K tgs k h1) hd1
-        (solo_dispatch K tgs k h2) hd2)
-    hc hcd hd hdd
+    (fun k hk _ _ h1 hd1 h2 hd2 => tg_det_sg (K k) (hne k hk) (hrun k hk)
+      (solo_dispatch K tgs k h1) hd1 (solo_dispatch K tgs k h2) hd2) hc hcd hd hdd
 
-private theorem tgView_upd_tg (isTg : Loc → Bool) (m : Loc → UInt8) {a : Loc} (ha : isTg a = true)
-    (v : UInt8) : tgView isTg (upd m a v) = upd (tgView isTg m) ⟨a, ha⟩ v :=
-  funext fun x => by
-    have h := congrFun (liftMem_upd isTg m a v) (.inl x)
-    simp only [liftMem, unsplitLoc, splitLoc, ha, ↓reduceDIte, upd, Sum.inl.injEq] at h; exact h
+private theorem tgView_upd_tg (isTg : Loc → Bool) (m : Loc → UInt8) {a : Loc} (ha : isTg a = true) (v : UInt8) :
+    tgView isTg (upd m a v) = upd (tgView isTg m) ⟨a, ha⟩ v := funext fun x => by
+  have h := congrFun (liftMem_upd isTg m a v) (.inl x)
+  simp only [liftMem, unsplitLoc, splitLoc, ha, ↓reduceDIte, upd, Sum.inl.injEq] at h; exact h
 
-private theorem devView_upd_tg (isTg : Loc → Bool) (m : Loc → UInt8) {a : Loc} (ha : isTg a = true)
-    (v : UInt8) : devView isTg (upd m a v) = devView isTg m :=
-  funext fun x => by
-    have h := congrFun (liftMem_upd isTg m a v) (.inr x)
-    simp only [liftMem, unsplitLoc, splitLoc, ha, ↓reduceDIte, upd, reduceCtorEq, ↓reduceIte] at h; exact h
+private theorem devView_upd_tg (isTg : Loc → Bool) (m : Loc → UInt8) {a : Loc} (ha : isTg a = true) (v : UInt8) :
+    devView isTg (upd m a v) = devView isTg m := funext fun x => by
+  have h := congrFun (liftMem_upd isTg m a v) (.inr x)
+  simp only [liftMem, unsplitLoc, splitLoc, ha, ↓reduceDIte, upd, reduceCtorEq, ↓reduceIte] at h; exact h
 
-private theorem tgView_upd_dev (isTg : Loc → Bool) (m : Loc → UInt8) {a : Loc} (ha : isTg a = false)
-    (v : UInt8) : tgView isTg (upd m a v) = tgView isTg m :=
-  funext fun x => by
-    have h := congrFun (liftMem_upd isTg m a v) (.inl x)
-    simp only [liftMem, unsplitLoc, splitLoc, ha, Bool.false_eq_true, ↓reduceDIte, upd, reduceCtorEq, ↓reduceIte] at h; exact h
+private theorem tgView_upd_dev (isTg : Loc → Bool) (m : Loc → UInt8) {a : Loc} (ha : isTg a = false) (v : UInt8) :
+    tgView isTg (upd m a v) = tgView isTg m := funext fun x => by
+  have h := congrFun (liftMem_upd isTg m a v) (.inl x)
+  simp only [liftMem, unsplitLoc, splitLoc, ha, Bool.false_eq_true, ↓reduceDIte, upd, reduceCtorEq, ↓reduceIte] at h; exact h
 
-private theorem devView_upd_dev (isTg : Loc → Bool) (m : Loc → UInt8) {a : Loc} (ha : isTg a = false)
-    (v : UInt8) : devView isTg (upd m a v) = upd (devView isTg m) ⟨a, ha⟩ v :=
-  funext fun x => by
-    have h := congrFun (liftMem_upd isTg m a v) (.inr x)
-    simp only [liftMem, unsplitLoc, splitLoc, ha, Bool.false_eq_true, ↓reduceDIte, upd, Sum.inr.injEq] at h; exact h
+private theorem devView_upd_dev (isTg : Loc → Bool) (m : Loc → UInt8) {a : Loc} (ha : isTg a = false) (v : UInt8) :
+    devView isTg (upd m a v) = upd (devView isTg m) ⟨a, ha⟩ v := funext fun x => by
+  have h := congrFun (liftMem_upd isTg m a v) (.inr x)
+  simp only [liftMem, unsplitLoc, splitLoc, ha, Bool.false_eq_true, ↓reduceDIte, upd, Sum.inr.injEq] at h; exact h
 
-/-- Every flat `PStep K` execution lifts directly to a `Grid.Solo` execution on the split
-threadgroup/device grid `Grid.dispatch`. -/
 theorem pstep_to_solo_dispatch {κ T ι T' C R G : Type} [DecidableEq κ] [DecidableEq ι] [DecidableEq G]
     (isTg : Loc → Bool) (K : Kernel T Loc UInt8 ι T' C R G)
     (Ks : κ → Kernel T (TgLoc isTg ⊕ DevLoc isTg) UInt8 ι T' C R G)
     (tgs : List κ) (k : κ) (hk : Ks k = liftKernel isTg K)
     {x y : Config T Loc UInt8 ι} (h : Star (PStep K) x y) :
     Star (Solo (dispatch Ks tgs) k)
-      ((x.1, tgView isTg x.2), devView isTg x.2)
-      ((y.1, tgView isTg y.2), devView isTg y.2) := by
+      ((x.1, tgView isTg x.2), devView isTg x.2) ((y.1, tgView isTg y.2), devView isTg y.2) := by
   induction h with
   | refl => exact Star.refl _
   | @tail u v _ hs ih =>
@@ -1052,28 +810,28 @@ theorem pstep_to_solo_dispatch {κ T ι T' C R G : Type} [DecidableEq κ] [Decid
     have hmk : ∀ e, TGMove (liftKernel isTg K) (u.1, tgView isTg u.2) e →
         e.apply (devView isTg u.2) = ((v.1, tgView isTg v.2), devView isTg v.2) →
         Solo (dispatch Ks tgs) k ((u.1, tgView isTg u.2), devView isTg u.2)
-          ((v.1, tgView isTg v.2), devView isTg v.2) := fun e hm he => by
-      rw [← he]; exact Solo.mk (show TGMove (Ks k) (u.1, tgView isTg u.2) e from hk ▸ hm)
+          ((v.1, tgView isTg v.2), devView isTg v.2) := fun e hm he =>
+      he ▸ Solo.mk (show TGMove (Ks k) (u.1, tgView isTg u.2) e from hk ▸ hm)
     cases hs with
-    | within hw =>
-      cases hw with
+    | within hw => cases hw with
       | @rd S m i a cont hi hst =>
         by_cases ha : isTg a = true
         · exact hmk _ (TGMove.rdTg (K := liftKernel isTg K) hi
-            (show (liftKernel isTg K).step (S i) = .rd (.inl ⟨a, ha⟩) cont by simp [liftKernel, hst, liftAct, splitLoc, ha]))
-            (by simp [GAct.apply, tgView])
-        · have haf := Bool.eq_false_iff.2 ha
-          exact hmk _ (TGMove.rdDev (K := liftKernel isTg K) hi
-            (show (liftKernel isTg K).step (S i) = .rd (.inr ⟨a, haf⟩) cont by simp [liftKernel, hst, liftAct, splitLoc, ha]))
-            (by simp [GAct.apply, devView])
+            (show (liftKernel isTg K).step (S i) = .rd (.inl ⟨a, ha⟩) cont
+              by simp [liftKernel, hst, liftAct, splitLoc, ha])) (by simp [GAct.apply, tgView])
+        · exact hmk _ (TGMove.rdDev (K := liftKernel isTg K) hi
+            (show (liftKernel isTg K).step (S i) = .rd (.inr ⟨a, Bool.eq_false_iff.2 ha⟩) cont
+              by simp [liftKernel, hst, liftAct, splitLoc, ha])) (by simp [GAct.apply, devView])
       | @wr S m i a val nx hi hst =>
         by_cases ha : isTg a = true
         · exact hmk _ (TGMove.wrTg (K := liftKernel isTg K) hi
-            (show (liftKernel isTg K).step (S i) = .wr (.inl ⟨a, ha⟩) val nx by simp [liftKernel, hst, liftAct, splitLoc, ha]))
+            (show (liftKernel isTg K).step (S i) = .wr (.inl ⟨a, ha⟩) val nx
+              by simp [liftKernel, hst, liftAct, splitLoc, ha]))
             (by simp [GAct.apply, tgView_upd_tg, devView_upd_tg, ha])
         · have haf := Bool.eq_false_iff.2 ha
           exact hmk _ (TGMove.wrDev (K := liftKernel isTg K) hi
-            (show (liftKernel isTg K).step (S i) = .wr (.inr ⟨a, haf⟩) val nx by simp [liftKernel, hst, liftAct, splitLoc, ha]))
+            (show (liftKernel isTg K).step (S i) = .wr (.inr ⟨a, haf⟩) val nx
+              by simp [liftKernel, hst, liftAct, splitLoc, ha]))
             (by simp [GAct.apply, tgView_upd_dev, devView_upd_dev, haf])
       | @coll S m g t hex hall =>
         obtain ⟨j, hj, hg, c, cont, hst⟩ := hex
@@ -1082,19 +840,16 @@ theorem pstep_to_solo_dispatch {κ T ι T' C R G : Type} [DecidableEq κ] [Decid
             fun j hj hg => (hall j hj hg).imp (fun h => by simp [liftKernel, h, liftAct])
               fun ⟨c, cont, h⟩ => ⟨c, cont, by simp [liftKernel, h, liftAct]⟩)
           (by simp [GAct.apply, liftKernel_fire])
-    | @bar S m t hbar =>
+    | bar hbar =>
       exact hmk _ (TGMove.bar (K := liftKernel isTg K) (liftKernel_bar isTg K hbar))
         (by simp [GAct.apply, liftKernel_barFire])
 
-/-- Initial model thread states for a threadgroup of `n` threads starting in `init`. -/
 def initS {σ M : Type} [Inhabited σ] (next : σ → Yield σ M) (init : Nat → σ) (n : Nat) :
-    Nat → MTh σ M :=
-  toS ((Array.range n).map (fun j => next (init j)))
+    Nat → MTh σ M := toS ((Array.range n).map (fun j => next (init j)))
 
 private theorem sched_tg_det_of_runP {σ M : Type} [Inhabited σ]
-    (next : σ → Yield σ M) (get : M → Loc → UInt8)
-    (isTg : Loc → Bool) {n : Nat} (hn : 0 < n) {init : Nat → σ} {m : M}
-    {fin : Config (MTh σ M) Loc UInt8 Nat}
+    (next : σ → Yield σ M) (get : M → Loc → UInt8) (isTg : Loc → Bool) {n : Nat} (hn : 0 < n)
+    {init : Nat → σ} {m : M} {fin : Config (MTh σ M) Loc UInt8 Nat}
     (hrun0 : RunP (kernel next n) (initS next init n) (get m) fin)
     {c c' : ((Nat → MTh σ M) × (TgLoc isTg → UInt8)) × (DevLoc isTg → UInt8)}
     (hc : Star (Solo (single (liftKernel isTg (kernel next n))) PUnit.unit)
@@ -1102,14 +857,13 @@ private theorem sched_tg_det_of_runP {σ M : Type} [Inhabited σ]
     (hcd : TGDone (liftKernel isTg (kernel next n)) c.1)
     (hc' : Star (Solo (single (liftKernel isTg (kernel next n))) PUnit.unit)
       ((initS next init n, tgView isTg (get m)), devView isTg (get m)) c')
-    (hcd' : TGDone (liftKernel isTg (kernel next n)) c'.1) : c = c' := by
+    (hcd' : TGDone (liftKernel isTg (kernel next n)) c'.1) : c = c' :=
   have hrun := liftKernel_runP isTg (kernel next n) hrun0
-  rw [← merge_views isTg (get m)] at hrun
-  exact tg_det_sg (liftKernel isTg (kernel next n)) (by simp [liftKernel, kernel]; omega) hrun hc hcd hc' hcd'
+  tg_det_sg (liftKernel isTg (kernel next n)) (by simp [liftKernel, kernel]; omega)
+    (by rwa [merge_views]) hc hcd hc' hcd'
 
 private theorem sched_grid_det_of_tg {σ M : Type} [Inhabited σ]
-    (next : σ → Yield σ M) (isTg : Loc → Bool)
-    (init : Nat → Nat → σ) (tgSize : Nat → Nat)
+    (next : σ → Yield σ M) (isTg : Loc → Bool) (init : Nat → Nat → σ) (tgSize : Nat → Nat)
     (tm0 : Nat → TgLoc isTg → UInt8) (D0 : DevLoc isTg → UInt8) (tgs : List Nat)
     (htg : ∀ k ∈ tgs, ∀ a b,
       Star (Solo (single (liftKernel isTg (kernel next (tgSize k)))) PUnit.unit)
@@ -1132,8 +886,6 @@ private theorem sched_grid_det_of_tg {σ M : Type} [Inhabited σ]
     (fun k hk a b ha had hb hbd => htg k hk a b (solo_dispatch _ _ k ha) had (solo_dispatch _ _ k hb) hbd)
     hc hcd hd hdd
 
-/-- **Scheduler → `Grid.single` determinism (`TableExcl`).** A clean `Group.loop` run passing
-`TableExcl` makes the lifted threadgroup deterministic in `Grid.single`. -/
 theorem sched_tg_det {σ M : Type} [Inhabited σ] [Inhabited M]
     (next : σ → Yield σ M) (mem : Group.Mem M) (get : M → Loc → UInt8)
     (isTg : Loc → Bool) {n : Nat} (hn : 0 < n) (hL : Lawful mem get)
@@ -1147,37 +899,25 @@ theorem sched_tg_det {σ M : Type} [Inhabited σ] [Inhabited M]
     (hcd : TGDone (liftKernel isTg (kernel next n)) c.1)
     (hc' : Star (Solo (single (liftKernel isTg (kernel next n))) PUnit.unit)
       ((initS next init n, tgView isTg (get m)), devView isTg (get m)) c')
-    (hcd' : TGDone (liftKernel isTg (kernel next n)) c'.1) :
-    c = c' :=
-  sched_tg_det_of_runP next get isTg hn (runP_of_run _ (loop_run next mem get hL h hsy hno hT))
-    hc hcd hc' hcd'
+    (hcd' : TGDone (liftKernel isTg (kernel next n)) c'.1) : c = c' :=
+  sched_tg_det_of_runP next get isTg hn (runP_of_run _ (loop_run next mem get hL h hsy hno hT)) hc hcd hc' hcd'
 
-/-- **Scheduler → `Grid.single` determinism (`TablePhaseExcl` / `Model/SimdPhases`).** A clean
-phase-tracked `loopP` run passing `TablePhaseExcl` makes the lifted threadgroup deterministic in
-`Grid.single`. -/
 theorem sched_tg_det_sg {σ M : Type} [Inhabited σ] [Inhabited M]
     (next : σ → Yield σ M) (mem : Group.Mem M) (get : M → Loc → UInt8)
     (isTg : Loc → Bool) {n : Nat} (hn : 0 < n) (hL : Lawful mem get)
     {init : Nat → σ} {tg : Nat} {m : M} {log : Array Row} {notes : Array Note}
     {syncs fuel : Nat} {sch : List Choice} {st : St σ M} {plog : Array PhaseRow}
-    (h : loopP next mem fuel (start next init n tg m log notes syncs) sch (fun _ => 0) #[] =
-      .ok (st, true, plog))
-    (hsy : st.syncs = syncs) (hno : st.notes.size = notes.size)
-    (hT : TablePhaseExcl plog.toList)
+    (h : loopP next mem fuel (start next init n tg m log notes syncs) sch (fun _ => 0) #[] = .ok (st, true, plog))
+    (hsy : st.syncs = syncs) (hno : st.notes.size = notes.size) (hT : TablePhaseExcl plog.toList)
     {c c' : ((Nat → MTh σ M) × (TgLoc isTg → UInt8)) × (DevLoc isTg → UInt8)}
     (hc : Star (Solo (single (liftKernel isTg (kernel next n))) PUnit.unit)
       ((initS next init n, tgView isTg (get m)), devView isTg (get m)) c)
     (hcd : TGDone (liftKernel isTg (kernel next n)) c.1)
     (hc' : Star (Solo (single (liftKernel isTg (kernel next n))) PUnit.unit)
       ((initS next init n, tgView isTg (get m)), devView isTg (get m)) c')
-    (hcd' : TGDone (liftKernel isTg (kernel next n)) c'.1) :
-    c = c' :=
+    (hcd' : TGDone (liftKernel isTg (kernel next n)) c'.1) : c = c' :=
   sched_tg_det_of_runP next get isTg hn (loopP_runP next mem get hL h hsy hno hT) hc hcd hc' hcd'
 
-/-- **Scheduler → `Grid.dispatch` determinism (`TableExcl`).** If every threadgroup in `tgs` has
-a clean `Group.loop` run from `(tm0 k, D0)` passing `TableExcl` and the lifted `Grid.dispatch`
-passes `Grid.Indep`, every complete concurrent `Grid.GStep` execution ends in the same
-per-threadgroup states and device memory. -/
 theorem sched_grid_det {σ M : Type} [Inhabited σ] [Inhabited M]
     (next : σ → Yield σ M) (mem : Group.Mem M) (get : M → Loc → UInt8) (isTg : Loc → Bool)
     (hL : Lawful mem get) (init : Nat → Nat → σ) (tgSize : Nat → Nat)
@@ -1197,14 +937,11 @@ theorem sched_grid_det {σ M : Type} [Inhabited σ] [Inhabited M]
       (fun k => (initS next (init k) (tgSize k), tm0 k), D0) d)
     (hdd : ∀ k ∈ tgs, TGDone (liftKernel isTg (kernel next (tgSize k))) (d.1 k)) :
     (∀ k ∈ tgs, c.1 k = d.1 k) ∧ c.2 = d.2 :=
-  sched_grid_det_of_tg next isTg init tgSize tm0 D0 tgs (fun k hk a b ha had hb hbd => by
-    obtain ⟨m, log, notes, syncs, fuel, sch, st, htm, hdev, hlp, hsy, hno, hT⟩ := hclean k hk
+  sched_grid_det_of_tg next isTg init tgSize tm0 D0 tgs (fun k hk _ _ ha had hb hbd => by
+    obtain ⟨_, _, _, _, _, _, _, htm, hdev, hlp, hsy, hno, hT⟩ := hclean k hk
     rw [← htm, ← hdev] at ha hb
-    exact sched_tg_det next mem get isTg (hne k hk) hL hlp hsy hno hT ha had hb hbd)
-    hind hc hcd hd hdd
+    exact sched_tg_det next mem get isTg (hne k hk) hL hlp hsy hno hT ha had hb hbd) hind hc hcd hd hdd
 
-/-- **Scheduler → `Grid.dispatch` determinism (`TablePhaseExcl` / `Model/SimdPhases`).** Same as
-`sched_grid_det`, using the weaker intra-SIMD-group phase race check `TablePhaseExcl`. -/
 theorem sched_grid_det_sg {σ M : Type} [Inhabited σ] [Inhabited M]
     (next : σ → Yield σ M) (mem : Group.Mem M) (get : M → Loc → UInt8) (isTg : Loc → Bool)
     (hL : Lawful mem get) (init : Nat → Nat → σ) (tgSize : Nat → Nat)
@@ -1212,8 +949,7 @@ theorem sched_grid_det_sg {σ M : Type} [Inhabited σ] [Inhabited M]
     (hne : ∀ k ∈ tgs, 0 < tgSize k)
     (hclean : ∀ k ∈ tgs, ∃ m log notes syncs fuel sch st plog,
       tgView isTg (get m) = tm0 k ∧ devView isTg (get m) = D0 ∧
-      loopP next mem fuel (start next (init k) (tgSize k) k m log notes syncs) sch (fun _ => 0) #[] =
-        .ok (st, true, plog) ∧
+      loopP next mem fuel (start next (init k) (tgSize k) k m log notes syncs) sch (fun _ => 0) #[] = .ok (st, true, plog) ∧
       st.syncs = syncs ∧ st.notes.size = notes.size ∧ TablePhaseExcl plog.toList)
     (hind : Indep (dispatch (fun k => liftKernel isTg (kernel next (tgSize k))) tgs)
       (fun k => (initS next (init k) (tgSize k), tm0 k)) D0)
@@ -1225,11 +961,10 @@ theorem sched_grid_det_sg {σ M : Type} [Inhabited σ] [Inhabited M]
       (fun k => (initS next (init k) (tgSize k), tm0 k), D0) d)
     (hdd : ∀ k ∈ tgs, TGDone (liftKernel isTg (kernel next (tgSize k))) (d.1 k)) :
     (∀ k ∈ tgs, c.1 k = d.1 k) ∧ c.2 = d.2 :=
-  sched_grid_det_of_tg next isTg init tgSize tm0 D0 tgs (fun k hk a b ha had hb hbd => by
-    obtain ⟨m, log, notes, syncs, fuel, sch, st, plog, htm, hdev, hlp, hsy, hno, hT⟩ := hclean k hk
+  sched_grid_det_of_tg next isTg init tgSize tm0 D0 tgs (fun k hk _ _ ha had hb hbd => by
+    obtain ⟨_, _, _, _, _, _, _, _, htm, hdev, hlp, hsy, hno, hT⟩ := hclean k hk
     rw [← htm, ← hdev] at ha hb
-    exact sched_tg_det_sg next mem get isTg (hne k hk) hL hlp hsy hno hT ha had hb hbd)
-    hind hc hcd hd hdd
+    exact sched_tg_det_sg next mem get isTg (hne k hk) hL hlp hsy hno hT ha had hb hbd) hind hc hcd hd hdd
 
 /-! ### Sequential `Group.runGrid` ↔ `Grid.SeqRun` and `Grid.grid_seq_det` -/
 
@@ -1238,15 +973,13 @@ private theorem runGrid_go_ok_inv {σ M α : Type} [Inhabited σ] [Inhabited M]
     (sched : Nat → List Choice) (fuel : Nat) (keep : α → Nat → Array (Yield σ M) → α)
     (tg n : Nat) (rest : List (Nat × Nat)) (r : GridRes M α)
     (hstop : (runGrid.go next mem init fresh sched fuel keep ((tg, n) :: rest) r).stop = none) :
-    ∃ st, loop next mem fuel (start next (init tg) n tg (fresh tg r.mem) r.log r.notes r.syncs)
-        (sched tg) = .ok (st, true) ∧
+    ∃ st, loop next mem fuel (start next (init tg) n tg (fresh tg r.mem) r.log r.notes r.syncs) (sched tg) = .ok (st, true) ∧
       runGrid.go next mem init fresh sched fuel keep ((tg, n) :: rest) r =
         runGrid.go next mem init fresh sched fuel keep rest
           { mem := st.mem, log := st.log, notes := st.notes, syncs := st.syncs,
             done := r.done.push tg, stop := none, out := keep r.out tg st.ths } := by
   simp only [runGrid.go] at hstop ⊢
-  cases hlp : loop next mem fuel
-      (start next (init tg) n tg (fresh tg r.mem) r.log r.notes r.syncs) (sched tg) with
+  cases hlp : loop next mem fuel (start next (init tg) n tg (fresh tg r.mem) r.log r.notes r.syncs) (sched tg) with
   | error _ => rw [hlp] at hstop; cases hstop
   | ok res =>
     obtain ⟨st, _ | _⟩ := res
@@ -1262,7 +995,7 @@ private theorem runGrid_go_mono {σ M α : Type} [Inhabited σ] [Inhabited M]
       r.notes.size ≤ (runGrid.go next mem init fresh sched fuel keep tgs r).notes.size
   | [], _, _ => ⟨Nat.le_refl _, Nat.le_refl _⟩
   | (tg, n) :: rest, r, hstop => by
-    obtain ⟨st, hlp, heq⟩ := runGrid_go_ok_inv next mem init fresh sched fuel keep tg n rest r hstop
+    obtain ⟨_, hlp, heq⟩ := runGrid_go_ok_inv next mem init fresh sched fuel keep tg n rest r hstop
     rw [heq] at hstop ⊢
     have he := loop_ext next mem hlp
     have hr := runGrid_go_mono next mem init fresh sched fuel keep rest _ hstop
@@ -1304,15 +1037,15 @@ private theorem runGrid_go_seqRun {σ M α : Type} [Inhabited σ] [Inhabited M]
     have hstart_eq :
         ((toS (start next (init tg) n tg (fresh tg r.mem) r.log r.notes r.syncs).ths,
           tgView isTg (get (fresh tg r.mem))), devView isTg (get (fresh tg r.mem))) =
-        (S tg, devView isTg (get r.mem)) := by rw [hS_tg, hfresh_tg, hfresh_dev]; rfl
+        (S tg, devView isTg (get r.mem)) := by
+      rw [hS_tg, hfresh_tg, hfresh_dev]; rfl
     rw [hstart_eq] at hst_solo
     have hdone : TGDone (liftKernel isTg (kernel next (tgSize tg)))
         (toS st.ths, tgView isTg (get st.mem)) := fun j hj => by
       rw [hsz_tg] at hj ⊢; simp [liftKernel, hhalt j hj, liftAct]
     obtain ⟨hnotmem, hnd_rest⟩ := List.nodup_cons.mp hnd
     obtain ⟨Sf, hseq_rest⟩ := runGrid_go_seqRun next mem get isTg hL init fresh sched fuel keep
-      tgSize tm0 allTgs hfresh_dev hfresh_tg rest _
-      (upd S tg (toS st.ths, tgView isTg (get st.mem)))
+      tgSize tm0 allTgs hfresh_dev hfresh_tg rest _ (upd S tg (toS st.ths, tgView isTg (get st.mem)))
       (fun k m hm => hsz k m (List.mem_cons_of_mem _ hm))
       (fun k m hm => by
         rw [upd_other _ _ fun e => hnotmem (by subst e; exact List.mem_map.mpr ⟨(k, m), hm, rfl⟩)]
@@ -1320,44 +1053,31 @@ private theorem runGrid_go_seqRun {σ M α : Type} [Inhabited σ] [Inhabited M]
       hnd_rest hstop (hsy.trans hsy_st.symm) (hno.trans hno_st.symm)
     exact ⟨Sf, SeqRun.cons hst_solo hdone hseq_rest⟩
 
-/-- **Sequential `Group.runGrid` induces a `Grid.SeqRun`.** When `Group.runGrid` completes
-cleanly (`stop = none`, `syncs = 0`, `notes.size = 0`) over distinct threadgroups with a `fresh`
-that resets threadgroup memory to `tm0` while preserving device memory, it is a valid
-`Grid.SeqRun` of `Grid.dispatch` ending in device memory `devView isTg (get res.mem)`. -/
 theorem sched_runGrid_seqRun {σ M α : Type} [Inhabited σ] [Inhabited M]
     (next : σ → Yield σ M) (mem : Group.Mem M) (get : M → Loc → UInt8) (isTg : Loc → Bool)
     (hL : Lawful mem get) (init : Nat → Nat → σ) (fresh : Nat → M → M)
     (sched : Nat → List Choice) (fuel : Nat) (keep : α → Nat → Array (Yield σ M) → α)
-    (out0 : α) (tgs : List (Nat × Nat)) (m0 : M)
-    (tgSize : Nat → Nat) (tm0 : Nat → TgLoc isTg → UInt8)
-    (hsz : ∀ tg n, (tg, n) ∈ tgs → tgSize tg = n)
-    (hnd : (tgs.map Prod.fst).Nodup)
+    (out0 : α) (tgs : List (Nat × Nat)) (m0 : M) (tgSize : Nat → Nat) (tm0 : Nat → TgLoc isTg → UInt8)
+    (hsz : ∀ tg n, (tg, n) ∈ tgs → tgSize tg = n) (hnd : (tgs.map Prod.fst).Nodup)
     (hfresh_dev : ∀ tg m, devView isTg (get (fresh tg m)) = devView isTg (get m))
     (hfresh_tg : ∀ tg m, tgView isTg (get (fresh tg m)) = tm0 tg)
     (hstop : (runGrid next mem init fresh sched fuel keep out0 tgs m0).stop = none)
     (hsy : (runGrid next mem init fresh sched fuel keep out0 tgs m0).syncs = 0)
     (hno : (runGrid next mem init fresh sched fuel keep out0 tgs m0).notes.size = 0) :
     ∃ Sf, SeqRun (dispatch (fun k => liftKernel isTg (kernel next (tgSize k))) (tgs.map Prod.fst))
-      (tgs.map Prod.fst)
-      (fun k => (initS next (init k) (tgSize k), tm0 k), devView isTg (get m0))
+      (tgs.map Prod.fst) (fun k => (initS next (init k) (tgSize k), tm0 k), devView isTg (get m0))
       (Sf, devView isTg (get (runGrid next mem init fresh sched fuel keep out0 tgs m0).mem)) :=
   runGrid_go_seqRun next mem get isTg hL init fresh sched fuel keep tgSize tm0 (tgs.map Prod.fst)
     hfresh_dev hfresh_tg tgs
     { mem := m0, log := #[], notes := #[], syncs := 0, done := #[], stop := none, out := out0 }
     (fun k => (initS next (init k) (tgSize k), tm0 k)) hsz (fun _ _ _ => rfl) hnd hstop hsy hno
 
-/-- **`Group.runGrid` matches every concurrent `Grid.GStep` execution.** Under `Grid.Indep` and
-per-threadgroup `Det` (established by `sched_tg_det` or `sched_tg_det_sg`), a clean sequential
-`Group.runGrid` run produces the exact final device memory of every complete concurrent
-`Grid.GStep` execution of the dispatch (`Grid.grid_seq_det`). -/
 theorem sched_runGrid_det {σ M α : Type} [Inhabited σ] [Inhabited M]
     (next : σ → Yield σ M) (mem : Group.Mem M) (get : M → Loc → UInt8) (isTg : Loc → Bool)
     (hL : Lawful mem get) (init : Nat → Nat → σ) (fresh : Nat → M → M)
     (sched : Nat → List Choice) (fuel : Nat) (keep : α → Nat → Array (Yield σ M) → α)
-    (out0 : α) (tgs : List (Nat × Nat)) (m0 : M)
-    (tgSize : Nat → Nat) (tm0 : Nat → TgLoc isTg → UInt8)
-    (hsz : ∀ tg n, (tg, n) ∈ tgs → tgSize tg = n)
-    (hnd : (tgs.map Prod.fst).Nodup)
+    (out0 : α) (tgs : List (Nat × Nat)) (m0 : M) (tgSize : Nat → Nat) (tm0 : Nat → TgLoc isTg → UInt8)
+    (hsz : ∀ tg n, (tg, n) ∈ tgs → tgSize tg = n) (hnd : (tgs.map Prod.fst).Nodup)
     (hfresh_dev : ∀ tg m, devView isTg (get (fresh tg m)) = devView isTg (get m))
     (hfresh_tg : ∀ tg m, tgView isTg (get (fresh tg m)) = tm0 tg)
     (hstop : (runGrid next mem init fresh sched fuel keep out0 tgs m0).stop = none)
@@ -1371,10 +1091,10 @@ theorem sched_runGrid_det {σ M α : Type} [Inhabited σ] [Inhabited M]
     (hd : Star (GStep (dispatch (fun k => liftKernel isTg (kernel next (tgSize k))) (tgs.map Prod.fst)))
       (fun k => (initS next (init k) (tgSize k), tm0 k), devView isTg (get m0)) d)
     (hdd : ∀ k ∈ tgs.map Prod.fst, TGDone (liftKernel isTg (kernel next (tgSize k))) (d.1 k)) :
-    d.2 = devView isTg (get (runGrid next mem init fresh sched fuel keep out0 tgs m0).mem) := by
-  obtain ⟨Sf, hseq⟩ := sched_runGrid_seqRun next mem get isTg hL init fresh sched fuel keep out0
+    d.2 = devView isTg (get (runGrid next mem init fresh sched fuel keep out0 tgs m0).mem) :=
+  let ⟨_, hseq⟩ := sched_runGrid_seqRun next mem get isTg hL init fresh sched fuel keep out0
     tgs m0 tgSize tm0 hsz hnd hfresh_dev hfresh_tg hstop hsy hno
-  exact (grid_seq_det
+  (grid_seq_det
     (dispatch (fun k => liftKernel isTg (kernel next (tgSize k))) (tgs.map Prod.fst))
     (fun k => (initS next (init k) (tgSize k), tm0 k)) (devView isTg (get m0))
     hind hdet (fun _ h => h) (fun _ h => h) hnd hseq hd hdd).2

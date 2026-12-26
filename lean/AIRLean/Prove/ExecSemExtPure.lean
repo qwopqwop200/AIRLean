@@ -283,7 +283,7 @@ private theorem vec_call_of_llvm_abs {L : Layout} {ftz : Bool} {ctx : ThreadCtx}
             have hnovi : Int.V.vecLen #[es[i].toVal V] = none := by
               have hni := hnovec i hi; simp only [List.map_cons, List.map_nil, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega : i < es.length), List.getElem?_replicate, hi, ↓reduceIte, Option.getD_some] at hni
               unfold Int.V.vecLen at hni ⊢; rw [Array.findSome?_eq_none_iff] at hni ⊢; exact fun v hv => hni v (by simp at hv ⊢; exact Or.inl hv)
-            simp only [Int.V.llvmIntr, List.map_cons, List.map_nil, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega : i < es.length), List.getElem?_replicate, hi, ↓reduceIte, Option.getD_some,
+            simp only [Int.V.llvmIntr, Int.V.u1Arg, List.map_cons, List.map_nil, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega : i < es.length), List.getElem?_replicate, hi, ↓reduceIte, Option.getD_some,
               Array.getElem?_eq_getElem (by simp : 0 < #[es[i].toVal V, b.toVal V].size), Array.getElem?_eq_getElem (by simp : 1 < #[es[i].toVal V, b.toVal V].size), List.getElem_toArray, List.getElem_cons_succ, List.getElem_cons_zero, hfl, bind, Except.bind, Int.V.pure1, Int.V.lift, hnovi] at hci
             have hget : (es.map (SV.toVal V)).toArray[i]! = es[i].toVal V := by rw [getElem!_pos _ i (by simp [hes]; omega)]; simp
             rw [show (#[(es.map (SV.toVal V)).toArray]).map (·[i]!) = #[es[i].toVal V] from Array.toList_inj.mp (by simp [hget])]
@@ -293,7 +293,7 @@ private theorem vec_call_of_llvm_abs {L : Layout} {ftz : Bool} {ctx : ThreadCtx}
               | some p' => obtain ⟨w', xs'⟩ := p'; simp only [bind, Except.bind, hi0] at hci ⊢; cases ha0 : Int.abs p w' xs'[0]! with | error _ => rw [ha0, hnw] at hci; cases hci | ok _ => rw [ha0] at hci; simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at hci; rw [hci.1]
               | none => simp only [bind, Except.bind, hi0] at hci ⊢; cases hw0 : Int.V.width #[es[i].toVal V] with | error _ => rw [hw0, hnw] at hci; cases hci | ok _ => rw [hw0] at hci; simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at hci; simp only [pure, Except.pure, hci.1]
           simp only [Concrete.ops, hpm, bind, Except.bind]; rw [int_call_of_llvm hsp hb_ok (by rw [hrty]; rfl)]
-          simp only [Int.V.llvmIntr, List.map_cons, List.map_nil, Array.getElem?_eq_getElem (by simp : 0 < #[(SV.vec es).toVal V, b.toVal V].size), Array.getElem?_eq_getElem (by simp : 1 < #[(SV.vec es).toVal V, b.toVal V].size), List.getElem_toArray, List.getElem_cons_succ, List.getElem_cons_zero, hfl, bind, Except.bind, hlift]; rfl
+          simp only [Int.V.llvmIntr, Int.V.u1Arg, List.map_cons, List.map_nil, Array.getElem?_eq_getElem (by simp : 0 < #[(SV.vec es).toVal V, b.toVal V].size), Array.getElem?_eq_getElem (by simp : 1 < #[(SV.vec es).toVal V, b.toVal V].size), List.getElem_toArray, List.getElem_cons_succ, List.getElem_cons_zero, hfl, bind, Except.bind, hlift]; rfl
       · simp [hes] at hcols
     | _ => cases b with | vec _ => exact absurd (by simp) hnotvec1 | _ => simp [svVecLen] at hvl
   | [] | [_] | _ :: _ :: _ :: _ => simp at hsz hsz0; omega

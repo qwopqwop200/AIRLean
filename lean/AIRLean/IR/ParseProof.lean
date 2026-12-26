@@ -19,7 +19,7 @@ private theorem skipWhileAux_bounds (b : ByteArray) (p : UInt8 → Bool) (fuel :
     ∀ i e, i ≤ e → i ≤ skipWhileAux b p fuel i e ∧ skipWhileAux b p fuel i e ≤ e := by
   induction fuel with
   | zero => intro i e hle; exact ⟨Nat.le_refl i, hle⟩
-  | succ fuel ih =>
+  | succ _ ih =>
     intro i e hle; unfold skipWhileAux; split
     · rename_i hc; simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
       obtain ⟨_, _⟩ := ih (i + 1) e hc.1; omega
@@ -41,8 +41,8 @@ private theorem le_of_skipWhile_lt (b : ByteArray) (p : UInt8 → Bool) {i e : N
 private theorem skipWhileAux_all_true (b : ByteArray) (p : UInt8 → Bool) (fuel : Nat) :
     ∀ i e k, i ≤ k → k < skipWhileAux b p fuel i e → p (b.get! k) = true := by
   induction fuel with
-  | zero => intro i e k _ hlt; unfold skipWhileAux at hlt; omega
-  | succ fuel ih =>
+  | zero => intro _ _ _ _ hlt; unfold skipWhileAux at hlt; omega
+  | succ _ ih =>
     intro i e k hik hlt; unfold skipWhileAux at hlt; split at hlt
     · rename_i hc; simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
       if heq : k = i then exact heq ▸ hc.2 else exact ih (i + 1) e k (by omega) hlt
@@ -56,8 +56,8 @@ private theorem skipWhileAux_stop (b : ByteArray) (p : UInt8 → Bool) (fuel : N
     ∀ i e, e - i ≤ fuel → skipWhileAux b p fuel i e < e →
       p (b.get! (skipWhileAux b p fuel i e)) = false := by
   induction fuel with
-  | zero => intro i e _ hlt; unfold skipWhileAux at hlt; omega
-  | succ fuel ih =>
+  | zero => intro _ _ _ hlt; unfold skipWhileAux at hlt; omega
+  | succ _ ih =>
     intro i e hfuel hlt; unfold skipWhileAux at hlt ⊢
     by_cases hc : i < e ∧ p (b.get! i) = true
     · simp only [hc.1, hc.2, decide_true, Bool.true_and, ↓reduceIte] at hlt ⊢
@@ -82,7 +82,7 @@ private theorem findQuoteAux_bounds (b : ByteArray) (fuel : Nat) :
     ∀ i e q, findQuoteAux b fuel i e = some q → i ≤ q ∧ q < e ∧ b.get! q = 34 := by
   induction fuel with
   | zero => intro _ _ _ h; cases h
-  | succ fuel ih =>
+  | succ _ ih =>
     intro i e q h; unfold findQuoteAux at h
     split at h
     · split at h
@@ -97,7 +97,7 @@ private theorem findQuoteAux_first (b : ByteArray) (fuel : Nat) :
     ∀ i e q, findQuoteAux b fuel i e = some q → ∀ k, i ≤ k → k < q → b.get! k ≠ 34 := by
   induction fuel with
   | zero => intro _ _ _ h; cases h
-  | succ fuel ih =>
+  | succ _ ih =>
     intro i e q h k hik hkq; unfold findQuoteAux at h
     split at h
     · split at h
@@ -131,8 +131,8 @@ private theorem skipWhile_byteAt_bounds {b : ByteArray} {p : UInt8 → Bool} {i 
     (hij : i ≤ j) (hp0 : p 0 = false) (h : p (byteAt b j e) = true) :
     i < skipWhile b p j e ∧ skipWhile b p j e ≤ e := by
   have hjlt := lt_of_pred_byteAt hp0 h
-  have hp : p (b.get! j) = true := by unfold byteAt at h; simpa [hjlt] using h
-  exact ⟨Nat.lt_of_le_of_lt hij (skipWhile_gt_of_true hjlt hp), (skipWhile_bounds b p (by omega)).2⟩
+  exact ⟨Nat.lt_of_le_of_lt hij (skipWhile_gt_of_true hjlt (by unfold byteAt at h; simpa [hjlt] using h)),
+    (skipWhile_bounds b p (by omega)).2⟩
 
 theorem tokEnd_bounds (b : ByteArray) {i e : Nat} (hlt : i < e) :
     i < tokEnd b i e ∧ tokEnd b i e ≤ e := by
@@ -140,19 +140,16 @@ theorem tokEnd_bounds (b : ByteArray) {i e : Nat} (hlt : i < e) :
   change inR (tokEnd b i e)
   have hite : ∀ {c : Prop} [Decidable c] {a k : Nat}, (c → inR a) → (¬c → inR k) → inR (if c then a else k) :=
     fun ha hk => by split; exact ha ‹_›; exact hk ‹_›
-  have hfq : ∀ {j k}, i < j → inR k → inR (match findQuote b j e with | some q => q + 1 | _ => k) :=
-    fun {j _} hij hk => by
-      cases h : findQuote b j e with
-      | none => exact hk
-      | some q => obtain ⟨_, _, _⟩ := findQuote_bounds b h; simp only; exact ⟨by omega, by omega⟩
-  have hhex : ∀ {j k}, i < j → inR k → inR (if skipWhile b isHex j e > j then skipWhile b isHex j e else k) :=
-    fun hij hk => hite (fun hgt => by obtain ⟨_, _⟩ := skipWhile_pos_of_gt hgt; exact ⟨by omega, by omega⟩) (fun _ => hk)
   have hstep_fq : ∀ {c : Prop} [Decidable c] {j k}, i < j → inR k →
       inR (if c then match findQuote b j e with | some q => q + 1 | _ => k else k) :=
-    fun hij hk => hite (fun _ => hfq hij hk) (fun _ => hk)
+    fun {_ _ j _} hij hk => hite (fun _ => by
+      cases h : findQuote b j e with
+      | none => exact hk
+      | some q => obtain ⟨_, _⟩ := findQuote_bounds b h; exact ⟨by dsimp; omega, by dsimp; omega⟩) (fun _ => hk)
   have hstep_hex : ∀ {c : Prop} [Decidable c] {j k}, i < j → inR k →
       inR (if c then (if skipWhile b isHex j e > j then skipWhile b isHex j e else k) else k) :=
-    fun hij hk => hite (fun _ => hhex hij hk) (fun _ => hk)
+    fun hij hk => hite (fun _ => hite (fun hgt => by
+      obtain ⟨_, _⟩ := skipWhile_pos_of_gt hgt; exact ⟨by omega, by omega⟩) (fun _ => hk)) (fun _ => hk)
   unfold tokEnd; dsimp only [Id.run, pure, bind]
   have hjp1 : ∀ {k}, inR k → inR (if (b.get! i == 37 || b.get! i == 64) = true then
       (if (byteAt b (i + 1) e == 34) = true then
@@ -182,36 +179,30 @@ theorem tokEnd_bounds (b : ByteArray) {i e : Nat} (hlt : i < e) :
       refine hite (fun _ => hite (fun hmdig => ?_) (fun _ => hk2)) (fun _ => hk2)
       have hmlt := lt_of_pred_byteAt (p := isDigit) (by decide) hmdig
       have hmge : k2 + 1 ≤ (if (byteAt b (k2 + 1) e == 45 || byteAt b (k2 + 1) e == 43) = true then k2 + 2 else k2 + 1) := by split <;> omega
-      obtain ⟨_, _⟩ := skipWhile_bounds b isDigit (by omega : (if (byteAt b (k2 + 1) e == 45 || byteAt b (k2 + 1) e == 43) = true then k2 + 2 else k2 + 1) ≤ e)
+      obtain ⟨_, _⟩ := skipWhile_bounds b isDigit (by omega :
+        (if (byteAt b (k2 + 1) e == 45 || byteAt b (k2 + 1) e == 43) = true then k2 + 2 else k2 + 1) ≤ e)
       exact ⟨by omega, by omega⟩
     · refine hite (fun _ => by obtain ⟨_, _⟩ := skipWhile_bounds b isWord (by omega : i + 1 ≤ e); exact ⟨by omega, by omega⟩) (fun _ => ?_)
-      refine hite (fun hdots => ?_) (fun _ => hite (fun _ => ⟨hlt, Nat.le_refl e⟩) (fun _ => ?_))
-      · simp only [Bool.and_eq_true, beq_iff_eq] at hdots
-        have := lt_of_byteAt_ne_zero (by rw [hdots.2]; decide); exact ⟨by omega, by omega⟩
-      · refine ⟨Nat.lt_min.mpr ⟨hlt, ?_⟩, Nat.min_le_left ..⟩
-        split
-        · omega
-        · split
-          · omega
-          · split <;> omega
+      refine hite (fun hdots => ?_) (fun _ => hite (fun _ => ⟨hlt, Nat.le_refl e⟩) (fun _ =>
+        ⟨Nat.lt_min.mpr ⟨hlt, by split; omega; split; omega; split <;> omega⟩, Nat.min_le_left ..⟩))
+      simp only [Bool.and_eq_true, beq_iff_eq] at hdots
+      have := lt_of_byteAt_ne_zero (by rw [hdots.2]; decide); exact ⟨by omega, by omega⟩
 
 theorem tokenize_fuel_sufficient (b : ByteArray) (e : Nat) :
     ∀ n i acc fuel, e - i ≤ n → e - i + 1 ≤ fuel →
       tokenizeAux b e fuel i acc = tokenizeAux b e (e - i + 1) i acc := by
   intro n; induction n with
   | zero =>
-    intro i acc fuel hni hfuel; cases fuel with
-    | zero => omega
-    | succ _ =>
+    intro i acc fuel _ hfuel; cases fuel with | zero => omega | succ _ =>
       have hge : e ≤ i := by omega
       rw [show e - i + 1 = 1 by omega]; unfold tokenizeAux; simp [skipWhile_ge b isSpace hge, hge]
-  | succ n ih =>
-    intro i acc fuel hni hfuel; cases fuel with
-    | zero => omega
-    | succ fuel' =>
+  | succ _ ih =>
+    intro i acc fuel _ hfuel; cases fuel with | zero => omega | succ fuel' =>
       rw [show tokenizeAux b e (e - i + 1) i acc = _ from rfl]; unfold tokenizeAux; dsimp only
-      split; · rfl
-      split; · rfl
+      split
+      · rfl
+      split
+      · rfl
       rename_i hge _
       have hilt : skipWhile b isSpace i e < e := Nat.lt_of_not_le hge
       obtain ⟨_, _⟩ := le_of_skipWhile_lt b isSpace hilt
@@ -228,19 +219,21 @@ theorem tokenize_whitespace (b : ByteArray) {s e : Nat} (hle : s ≤ e)
 theorem tokenize_comment (b : ByteArray) {s e : Nat} (hlt : s < e)
     (hsemi : b.get! s = 59) : tokenize b s e = #[] := by
   unfold tokenize tokenizeAux
-  have hnotsp : isSpace (b.get! s) = false := by rw [hsemi]; decide
   have hskip : skipWhile b isSpace s e = s := by
-    unfold skipWhile; rw [show e - s = (e - s - 1) + 1 by omega, skipWhileAux]; simp [hlt, hnotsp]
+    unfold skipWhile; rw [show e - s = (e - s - 1) + 1 by omega, skipWhileAux]
+    simp [hlt, show isSpace (b.get! s) = false by rw [hsemi]; decide]
   simp [hskip, hsemi, Nat.not_le_of_gt hlt]
 
 private theorem tokenizeAux_size_le (b : ByteArray) (e : Nat) :
     ∀ fuel i acc, (tokenizeAux b e fuel i acc).size ≤ acc.size + (e - i) := by
   intro fuel; induction fuel with
-  | zero => intro i acc; unfold tokenizeAux; omega
-  | succ fuel ih =>
+  | zero => intro _ acc; unfold tokenizeAux; omega
+  | succ _ ih =>
     intro i acc; unfold tokenizeAux; dsimp only
-    split; · omega
-    split; · omega
+    split
+    · omega
+    split
+    · omega
     rename_i hge _
     have hilt : skipWhile b isSpace i e < e := Nat.lt_of_not_le hge
     obtain ⟨_, _⟩ := le_of_skipWhile_lt b isSpace hilt
@@ -256,7 +249,7 @@ private theorem skipWhileAux_congr (b₁ b₂ : ByteArray) (p : UInt8 → Bool) 
       skipWhileAux b₁ p fuel i e = skipWhileAux b₂ p fuel i e := by
   induction fuel with
   | zero => intro _ _ _; rfl
-  | succ fuel ih =>
+  | succ _ ih =>
     intro i e hagree; unfold skipWhileAux
     by_cases hilt : i < e
     · simp only [hilt, decide_true, Bool.true_and, hagree i (Nat.le_refl i) hilt]
@@ -274,7 +267,7 @@ private theorem findQuoteAux_congr (b₁ b₂ : ByteArray) (fuel : Nat) :
       findQuoteAux b₁ fuel i e = findQuoteAux b₂ fuel i e := by
   induction fuel with
   | zero => intro _ _ _; rfl
-  | succ fuel ih =>
+  | succ _ ih =>
     intro i e hagree; unfold findQuoteAux
     by_cases hilt : i < e
     · simp only [hilt, ↓reduceIte, hagree i (Nat.le_refl i) hilt]
@@ -328,54 +321,43 @@ private theorem runText_of_toks_match {α : Type} {text : String} {toks : Array 
   unfold Parse.runText Parse.runToks; dsimp only; rw [htok]; exact hp
 
 theorem parseTy_runText_fkind (k : FKind) (l : Nat) (types : Std.HashMap String Ty) :
-    Parse.runText (Dump.ty (.float k)) l types Parse.ty = .ok (.float k) := by
-  cases k <;> rfl
+    Parse.runText (Dump.ty (.float k)) l types Parse.ty = .ok (.float k) := by cases k <;> rfl
 
 private theorem next_run_lt (st : Parse.St) (h : st.i < st.toks.size) :
     Parse.next.run st = .ok st.toks[st.i] { st with i := st.i + 1 } := by
   simp only [Parse.next, EStateM.run_bind, EStateM.run_get, EStateM.run_set, EStateM.run_pure, h, ↓reduceDIte]
-
 private theorem peekK_run (st : Parse.St) (k : Nat) :
     (Parse.peekK k).run st = .ok (st.toks.getD (st.i + k) "") st := by
   simp only [Parse.peekK, EStateM.run_bind, EStateM.run_get, EStateM.run_pure]
-
 private theorem peek_run (st : Parse.St) : Parse.peek.run st = .ok (st.toks.getD st.i "") st := by
   simp only [Parse.peek, Parse.peekK, EStateM.run_bind, EStateM.run_get, EStateM.run_pure, Nat.add_zero]
-
 private theorem skip_run (st : Parse.St) (n : Nat) : (Parse.skip n).run st = .ok () { st with i := st.i + n } := by
   simp only [Parse.skip, EStateM.run_modify]
-
 private theorem atEnd_run (st : Parse.St) : Parse.atEnd.run st = .ok (decide (st.i ≥ st.toks.size)) st := by
   simp only [Parse.atEnd, EStateM.run_bind, EStateM.run_get, EStateM.run_pure]
 
-private theorem expect_run (st : Parse.St) (t : String)
-    (hlt : st.i < st.toks.size) (htok : st.toks[st.i] = t) :
+private theorem expect_run (st : Parse.St) (t : String) (hlt : st.i < st.toks.size) (htok : st.toks[st.i] = t) :
     (Parse.expect t).run st = .ok () { st with i := st.i + 1 } := by
   unfold Parse.expect; rw [EStateM.run_bind, peek_run]; dsimp only
-  have hget : st.toks.getD st.i "" = t := by simp [Array.getD, hlt, htok]
-  simp only [hget, beq_self_eq_true, Bool.true_and, EStateM.run_bind, atEnd_run,
-    show decide (st.i ≥ st.toks.size) = false from decide_eq_false (by omega),
+  simp only [show st.toks.getD st.i "" = t by simp [Array.getD, hlt, htok], beq_self_eq_true, Bool.true_and,
+    EStateM.run_bind, atEnd_run, show decide (st.i ≥ st.toks.size) = false from decide_eq_false (by omega),
     Bool.not_false, ↓reduceIte, skip_run]
 
-private theorem accept_run_true (st : Parse.St) (t : String)
-    (hlt : st.i < st.toks.size) (htok : st.toks[st.i] = t) :
+private theorem accept_run_true (st : Parse.St) (t : String) (hlt : st.i < st.toks.size) (htok : st.toks[st.i] = t) :
     (Parse.accept t).run st = .ok true { st with i := st.i + 1 } := by
   unfold Parse.accept; rw [EStateM.run_bind, peek_run]; dsimp only
-  have hget : st.toks.getD st.i "" = t := by simp [Array.getD, hlt, htok]
-  simp only [hget, beq_self_eq_true, EStateM.run_bind, atEnd_run, Bool.true_and,
-    show decide (st.i ≥ st.toks.size) = false from decide_eq_false (by omega),
+  simp only [show st.toks.getD st.i "" = t by simp [Array.getD, hlt, htok], beq_self_eq_true, EStateM.run_bind,
+    atEnd_run, Bool.true_and, show decide (st.i ≥ st.toks.size) = false from decide_eq_false (by omega),
     Bool.not_false, ↓reduceIte, skip_run, EStateM.run_pure]
 
-private theorem accept_run_false (st : Parse.St) (t : String)
-    (hne : st.toks.getD st.i "" ≠ t) : (Parse.accept t).run st = .ok false st := by
+private theorem accept_run_false (st : Parse.St) (t : String) (hne : st.toks.getD st.i "" ≠ t) :
+    (Parse.accept t).run st = .ok false st := by
   unfold Parse.accept; rw [EStateM.run_bind, peek_run]; dsimp only
   simp only [beq_false_of_ne hne, EStateM.run_bind, atEnd_run, Bool.false_and, Bool.false_eq_true, ↓reduceIte, EStateM.run_pure]
 
-private theorem natTok_run (st : Parse.St) (n : Nat)
-    (hlt : st.i < st.toks.size) (hi : Lex.int? st.toks[st.i] = some (n : Int)) :
+private theorem natTok_run (st : Parse.St) (n : Nat) (hlt : st.i < st.toks.size) (hi : Lex.int? st.toks[st.i] = some (n : Int)) :
     Parse.natTok.run st = .ok n { st with i := st.i + 1 } := by
-  unfold Parse.natTok Parse.intTok
-  rw [EStateM.run_bind, EStateM.run_bind, next_run_lt st hlt]; dsimp only
+  unfold Parse.natTok Parse.intTok; rw [EStateM.run_bind, EStateM.run_bind, next_run_lt st hlt]; dsimp only
   rw [hi, EStateM.run_pure]; dsimp only
   simp only [show ¬ ((n : Int) < 0) by omega, ↓reduceIte, EStateM.run_pure, Int.toNat_natCast]
 
@@ -401,30 +383,27 @@ private theorem parseFuel_bind_run {α : Type} (f : Nat → Parse.P α) (st : Pa
 private theorem tyAux_int_step (s d : String) (w : Nat) (hnat : d.toNat! = w)
     (h0 : tb s 0 = 105 := by decide) (hdig : digitsFrom s 1 = true := by decide)
     (hslice : slice s 1 s.utf8ByteSize = d := by decide)
-    (hsz : s.utf8ByteSize - 1 ≤ 8 := by decide) (hw1 : w ≠ 0 := by decide)
-    (hw2 : w ≤ 2 ^ 23 := by decide)
+    (hsz : s.utf8ByteSize - 1 ≤ 8 := by decide) (hw1 : w ≠ 0 := by decide) (hw2 : w ≤ 2 ^ 23 := by decide)
     (f : Nat) (st : Parse.St) (hlt : st.i < st.toks.size) (htok : st.toks[st.i] = s) :
     (Parse.tyAux (f + 1)).run st = (Parse.suffixAux f (.int w)).run { st with i := st.i + 1 } := by
   rw [Parse.tyAux, EStateM.run_bind, next_run_lt _ hlt]; dsimp only
   simp only [htok, h0, hdig, beq_self_eq_true, Bool.true_and, ↓reduceIte, hslice, hnat,
-    decide_eq_false (show ¬ s.utf8ByteSize - 1 > 8 by omega),
-    beq_false_of_ne hw1, decide_eq_false (show ¬ w > 2 ^ 23 by omega),
-    Bool.false_or, Bool.false_eq_true, EStateM.run_bind, EStateM.run_pure]
+    decide_eq_false (show ¬ s.utf8ByteSize - 1 > 8 by omega), beq_false_of_ne hw1,
+    decide_eq_false (show ¬ w > 2 ^ 23 by omega), Bool.false_or, Bool.false_eq_true, EStateM.run_bind, EStateM.run_pure]
 
 private theorem tyAux_fkind_step (k : FKind) (f : Nat) (st : Parse.St)
     (hlt : st.i < st.toks.size) (htok : st.toks[st.i] = Dump.fkind k) :
     (Parse.tyAux (f + 1)).run st = (Parse.suffixAux f (.float k)).run { st with i := st.i + 1 } := by
-  have hnoti : (tb (Dump.fkind k) 0 == 105 && digitsFrom (Dump.fkind k) 1) = false := by cases k <;> decide
-  have hnotp : (tb (Dump.fkind k) 0 == 37) = false := by cases k <;> decide
-  simp only [Parse.tyAux, EStateM.run_bind, next_run_lt _ hlt, htok, hnoti, hnotp,
+  simp only [Parse.tyAux, EStateM.run_bind, next_run_lt _ hlt, htok,
+    show (tb (Dump.fkind k) 0 == 105 && digitsFrom (Dump.fkind k) 1) = false by cases k <;> decide,
+    show (tb (Dump.fkind k) 0 == 37) = false by cases k <;> decide,
     fkind_roundtrip k, Bool.false_eq_true, ↓reduceIte, EStateM.run_pure]
 
 private theorem parseTy_int_tok (s d : String) (w l : Nat) (types : Std.HashMap String Ty)
     (hnat : d.toNat! = w)
     (h0 : tb s 0 = 105 := by decide) (hdig : digitsFrom s 1 = true := by decide)
     (hslice : slice s 1 s.utf8ByteSize = d := by decide)
-    (hsz : s.utf8ByteSize - 1 ≤ 8 := by decide) (hw1 : w ≠ 0 := by decide)
-    (hw2 : w ≤ 2 ^ 23 := by decide) :
+    (hsz : s.utf8ByteSize - 1 ≤ 8 := by decide) (hw1 : w ≠ 0 := by decide) (hw2 : w ≤ 2 ^ 23 := by decide) :
     Parse.ty.run { toks := #[s], i := 0, line := l, types } =
       .ok (.int w) { toks := #[s], i := 1, line := l, types } := by
   unfold Parse.ty
@@ -473,23 +452,19 @@ def tyTokens : Ty → List String
 def tyDepth : Ty → Nat
   | .ptr p _ => tyDepth p + 1 | .vec _ e => tyDepth e + 2 | .arr _ e => tyDepth e + 2 | _ => 2
 
-private theorem getD_at_len (xs ys : List String) :
-    (xs ++ ys).toArray.getD xs.length "" = ys.headD "" := by
+private theorem getD_at_len (xs ys : List String) : (xs ++ ys).toArray.getD xs.length "" = ys.headD "" := by
   cases ys with
   | nil => simp [Array.getD]
-  | cons y rest =>
+  | cons _ rest =>
     simp only [Array.getD, List.size_toArray, List.length_append, List.length_cons]
-    have hlt : xs.length < xs.length + (rest.length + 1) := by omega
-    simp [hlt, List.getElem_append_right (Nat.le_refl xs.length)]
+    simp [show xs.length < xs.length + (rest.length + 1) by omega, List.getElem_append_right (Nat.le_refl xs.length)]
 
 private theorem getElem_append_mid (all xs ys : List String) (k : Nat) (x : String)
     (heq : xs ++ ys = all) (hk : xs.length = k) (hhead : ys.headD "" = x)
     (hlt : k < all.toArray.size) : all.toArray[k] = x := by
-  have h := getD_at_len xs ys; rw [heq, hk, hhead] at h
-  simp only [Array.getD, hlt, ↓reduceDIte] at h; exact h
+  have h := getD_at_len xs ys; rw [heq, hk, hhead] at h; simp only [Array.getD, hlt, ↓reduceDIte] at h; exact h
 
-private def wrapPtr0 : Nat → Ty → Ty
-  | 0, t => t | n + 1, t => wrapPtr0 n (.ptr t 0)
+private def wrapPtr0 : Nat → Ty → Ty | 0, t => t | n + 1, t => wrapPtr0 n (.ptr t 0)
 
 private theorem suffixAux_stars (n : Nat) :
     ∀ (base : Ty) (pre rest : List String) (fuel l : Nat) (types : Std.HashMap String Ty),
@@ -500,15 +475,11 @@ private theorem suffixAux_stars (n : Nat) :
         { toks := (pre ++ List.replicate n "*" ++ rest).toArray, i := pre.length + n, line := l, types } := by
   induction n with
   | zero =>
-    intro base pre rest fuel l types hfuel hns; cases fuel with
-    | zero => omega
-    | succ f =>
+    intro base pre rest fuel l types hfuel hns; cases fuel with | zero => omega | succ f =>
       simp only [List.replicate_zero, List.append_nil, wrapPtr0, Nat.add_zero]
       exact suffixAux_none_run f base _ (by rw [getD_at_len]; exact hns)
   | succ n ih =>
-    intro base pre rest fuel l types hfuel hns; cases fuel with
-    | zero => omega
-    | succ f =>
+    intro base pre rest fuel l types hfuel hns; cases fuel with | zero => omega | succ f =>
       have hreassoc : pre ++ List.replicate (n + 1) "*" ++ rest = (pre ++ ["*"]) ++ List.replicate n "*" ++ rest := by
         simp [List.replicate_succ, List.append_assoc]
       have hget : (pre ++ List.replicate (n + 1) "*" ++ rest).toArray.getD pre.length "" = "*" := by
@@ -516,14 +487,12 @@ private theorem suffixAux_stars (n : Nat) :
       rw [Parse.suffixAux, EStateM.run_bind, peek_run]; dsimp only
       rw [hget, ite_eq_left (by decide : ("*" == "*") = true), EStateM.run_bind, skip_run]; dsimp only
       have hih := ih (.ptr base 0) (pre ++ ["*"]) rest f l types (by omega) hns
-      rw [← hreassoc, show (pre ++ ["*"]).length = pre.length + 1 by simp,
+      rwa [← hreassoc, show (pre ++ ["*"]).length = pre.length + 1 by simp,
         show pre.length + 1 + n = pre.length + (n + 1) by omega] at hih
-      exact hih
 
 private theorem tyDepth_ge_two : ∀ (t : Ty), 2 ≤ tyDepth t
   | .ptr p _ => by have := tyDepth_ge_two p; simp [tyDepth]; omega
-  | .vec _ _ | .arr _ _ => by simp [tyDepth]
-  | .void | .label | .metadata | .float _ | .int _ | .named _ | .struct _ _ | .func _ _ _ => by simp [tyDepth]
+  | .vec _ _ | .arr _ _ | .void | .label | .metadata | .float _ | .int _ | .named _ | .struct _ _ | .func _ _ _ => by simp [tyDepth]
 
 private theorem tyAux_single_tok_stars {tok : String} {t : Ty} (htoks : tyTokens t = [tok])
     {stars fuel l : Nat} {pre rest : List String} {types : Std.HashMap String Ty}
@@ -535,11 +504,8 @@ private theorem tyAux_single_tok_stars {tok : String} {t : Ty} (htoks : tyTokens
     .ok (wrapPtr0 stars t)
       { toks := (pre ++ tyTokens t ++ List.replicate stars "*" ++ rest).toArray, i := pre.length + (tyTokens t).length + stars, line := l, types } := by
   have hdep := tyDepth_ge_two t
-  cases fuel with
-  | zero => omega
-  | succ f =>
-    simp only [htoks]
-    rw [hbody f _ (by simp) (by simp [List.append_assoc])]
+  cases fuel with | zero => omega | succ f =>
+    simp only [htoks]; rw [hbody f _ (by simp) (by simp [List.append_assoc])]
     simpa [List.length_append, List.append_assoc, Nat.add_assoc] using suffixAux_stars stars t (pre ++ [tok]) rest f l types (by omega) hns
 
 private theorem tyAux_delim_stars {e : Ty} {openTok nTok closeTok : String} {mkTy : Ty → Ty}
@@ -558,23 +524,17 @@ private theorem tyAux_delim_stars {e : Ty} {openTok nTok closeTok : String} {mkT
     (hfuel : tyDepth (mkTy e) + stars ≤ fuel) (hns : NonSuffixStart (rest.headD "")) :
     (Parse.tyAux fuel).run { toks := (pre ++ tyTokens (mkTy e) ++ List.replicate stars "*" ++ rest).toArray, i := pre.length, line := l, types } =
     .ok (wrapPtr0 stars (mkTy e)) { toks := (pre ++ tyTokens (mkTy e) ++ List.replicate stars "*" ++ rest).toArray, i := pre.length + (tyTokens (mkTy e)).length + stars, line := l, types } := by
-  cases fuel with
-  | zero => omega
-  | succ f =>
-    have htoks_eq : pre ++ tyTokens (mkTy e) ++ List.replicate stars "*" ++ rest =
-        pre ++ [openTok, nTok, "x"] ++ tyTokens e ++ ([closeTok] ++ List.replicate stars "*" ++ rest) := by simp [htoks, List.append_assoc]
-    rw [htoks_eq]
+  cases fuel with | zero => omega | succ f =>
+    rw [show pre ++ tyTokens (mkTy e) ++ List.replicate stars "*" ++ rest =
+        pre ++ [openTok, nTok, "x"] ++ tyTokens e ++ ([closeTok] ++ List.replicate stars "*" ++ rest) by simp [htoks, List.append_assoc]]
     let all := pre ++ [openTok, nTok, "x"] ++ tyTokens e ++ ([closeTok] ++ List.replicate stars "*" ++ rest)
     have hlen0 : pre.length < all.toArray.size := by simp [all]
     have hlen1 : pre.length + 1 < all.toArray.size := by simp [all]
     have hlen2 : pre.length + 2 < all.toArray.size := by simp [all]
-    have h0 : all.toArray[pre.length] = openTok := by simp [all, List.append_assoc]
-    have h1 := getElem_append_mid all (pre ++ [openTok]) ([nTok, "x"] ++ tyTokens e ++ ([closeTok] ++ List.replicate stars "*" ++ rest))
-      (pre.length + 1) nTok (by simp [all, List.append_assoc]) (by simp) rfl hlen1
-    have h2 := getElem_append_mid all (pre ++ [openTok, nTok]) (["x"] ++ tyTokens e ++ ([closeTok] ++ List.replicate stars "*" ++ rest))
-      (pre.length + 2) "x" (by simp [all, List.append_assoc]) (by simp) rfl hlen2
+    have h1 := getElem_append_mid all (pre ++ [openTok]) ([nTok, "x"] ++ tyTokens e ++ ([closeTok] ++ List.replicate stars "*" ++ rest)) (pre.length + 1) nTok (by simp [all, List.append_assoc]) (by simp) rfl hlen1
+    have h2 := getElem_append_mid all (pre ++ [openTok, nTok]) (["x"] ++ tyTokens e ++ ([closeTok] ++ List.replicate stars "*" ++ rest)) (pre.length + 2) "x" (by simp [all, List.append_assoc]) (by simp) rfl hlen2
     change (Parse.tyAux (f + 1)).run { toks := all.toArray, i := pre.length, line := l, types } = _
-    rw [hopen f _ all pre rfl rfl hlen0 hlen1 hlen2 h0 h1 h2, EStateM.run_bind]
+    rw [hopen f _ all pre rfl rfl hlen0 hlen1 hlen2 (by simp [all, List.append_assoc]) h1 h2, EStateM.run_bind]
     have hih := ih 0 (pre ++ [openTok, nTok, "x"]) ([closeTok] ++ List.replicate stars "*" ++ rest) f l types (by omega) (by simpa using hns_close)
     simp only [List.replicate_zero, List.append_nil, Nat.add_zero, wrapPtr0, List.length_append, List.length_cons, List.length_nil] at hih
     rw [show (pre ++ [openTok, nTok, "x"]) ++ tyTokens e ++ ([closeTok] ++ List.replicate stars "*" ++ rest) = all by simp [all, List.append_assoc]] at hih
@@ -584,10 +544,9 @@ private theorem tyAux_delim_stars {e : Ty} {openTok nTok closeTok : String} {mkT
       (pre.length + 3 + (tyTokens e).length) closeTok (by simp [all, List.append_assoc]) (by simp; omega) rfl hcl_pos
     rw [EStateM.run_bind, expect_run _ closeTok hcl_pos hcl_tok]; dsimp only
     have hs := suffixAux_stars stars (mkTy e) (pre ++ [openTok, nTok, "x"] ++ tyTokens e ++ [closeTok]) rest f l types (by omega) hns
-    rw [show (pre ++ [openTok, nTok, "x"] ++ tyTokens e ++ [closeTok]) ++ List.replicate stars "*" ++ rest = all by simp [all, List.append_assoc],
+    rwa [show (pre ++ [openTok, nTok, "x"] ++ tyTokens e ++ [closeTok]) ++ List.replicate stars "*" ++ rest = all by simp [all, List.append_assoc],
       show (pre ++ [openTok, nTok, "x"] ++ tyTokens e ++ [closeTok]).length = pre.length + 3 + (tyTokens e).length + 1 by simp; omega,
       show pre.length + 3 + (tyTokens e).length + 1 + stars = pre.length + (tyTokens (mkTy e)).length + stars by simp [htoks]; omega] at hs
-    exact hs
 
 private theorem parseTy_tokens_stars {t : Ty} (ht : CanonTy t) :
     ∀ (stars : Nat) (pre rest : List String) (fuel l : Nat) (types : Std.HashMap String Ty),
@@ -596,15 +555,15 @@ private theorem parseTy_tokens_stars {t : Ty} (ht : CanonTy t) :
       .ok (wrapPtr0 stars t) { toks := (pre ++ tyTokens t ++ List.replicate stars "*" ++ rest).toArray, i := pre.length + (tyTokens t).length + stars, line := l, types } := by
   induction ht with
   | void =>
-    intro stars pre rest fuel l types hfuel hns
-    exact tyAux_single_tok_stars rfl hfuel hns fun f st hlt htok => by
+    intro _ _ _ _ _ _ hfuel hns
+    exact tyAux_single_tok_stars rfl hfuel hns fun _ _ hlt htok => by
       simp only [Parse.tyAux, EStateM.run_bind, next_run_lt _ hlt, htok,
         show (tb "void" 0 == 105 && digitsFrom "void" 1) = false by decide,
         show (tb "void" 0 == 37) = false by decide, show fkind? "void" = none from rfl,
         show ("void" == "void") = true by decide, Bool.false_eq_true, ↓reduceIte, EStateM.run_pure]
   | label =>
-    intro stars pre rest fuel l types hfuel hns
-    exact tyAux_single_tok_stars rfl hfuel hns fun f st hlt htok => by
+    intro _ _ _ _ _ _ hfuel hns
+    exact tyAux_single_tok_stars rfl hfuel hns fun _ _ hlt htok => by
       simp only [Parse.tyAux, EStateM.run_bind, next_run_lt _ hlt, htok,
         show (tb "label" 0 == 105 && digitsFrom "label" 1) = false by decide,
         show (tb "label" 0 == 37) = false by decide, show fkind? "label" = none from rfl,
@@ -612,8 +571,8 @@ private theorem parseTy_tokens_stars {t : Ty} (ht : CanonTy t) :
         show ("label" == "<") = false by decide, show ("label" == "[") = false by decide,
         show ("label" == "label") = true by decide, Bool.false_eq_true, ↓reduceIte, EStateM.run_pure]
   | metadata =>
-    intro stars pre rest fuel l types hfuel hns
-    exact tyAux_single_tok_stars rfl hfuel hns fun f st hlt htok => by
+    intro _ _ _ _ _ _ hfuel hns
+    exact tyAux_single_tok_stars rfl hfuel hns fun _ _ hlt htok => by
       simp only [Parse.tyAux, EStateM.run_bind, next_run_lt _ hlt, htok,
         show (tb "metadata" 0 == 105 && digitsFrom "metadata" 1) = false by decide,
         show (tb "metadata" 0 == 37) = false by decide, show fkind? "metadata" = none from rfl,
@@ -621,9 +580,7 @@ private theorem parseTy_tokens_stars {t : Ty} (ht : CanonTy t) :
         show ("metadata" == "<") = false by decide, show ("metadata" == "[") = false by decide,
         show ("metadata" == "label") = false by decide, show ("metadata" == "metadata") = true by decide,
         Bool.false_eq_true, ↓reduceIte, EStateM.run_pure]
-  | float k =>
-    intro stars pre rest fuel l types hfuel hns
-    exact tyAux_single_tok_stars rfl hfuel hns (tyAux_fkind_step k)
+  | float k => intro _ _ _ _ _ _ hfuel hns; exact tyAux_single_tok_stars rfl hfuel hns (tyAux_fkind_step k)
   | int1 => intro _ _ _ _ _ _ hfuel hns; exact tyAux_single_tok_stars (tok := "i1") rfl hfuel hns (tyAux_int_step "i1" "1" 1 toNat!_1)
   | int8 => intro _ _ _ _ _ _ hfuel hns; exact tyAux_single_tok_stars (tok := "i8") rfl hfuel hns (tyAux_int_step "i8" "8" 8 toNat!_8)
   | int16 => intro _ _ _ _ _ _ hfuel hns; exact tyAux_single_tok_stars (tok := "i16") rfl hfuel hns (tyAux_int_step "i16" "16" 16 toNat!_16)
@@ -639,7 +596,7 @@ private theorem parseTy_tokens_stars {t : Ty} (ht : CanonTy t) :
     intro stars pre rest fuel l types hfuel hns
     exact tyAux_delim_stars (openTok := "<") (nTok := "4") (closeTok := ">") (mkTy := Ty.vec 4) (by simp [tyTokens]; rfl) rfl
       ⟨by decide, by decide, by decide⟩
-      (fun f st all pre' hst hi h0 h1 h2 ht0 ht1 ht2 => by
+      (fun _ st all pre' hst hi h0 h1 h2 ht0 ht1 ht2 => by
         cases st; simp only at hst hi; subst hst; subst hi
         rw [Parse.tyAux, EStateM.run_bind, next_run_lt _ h0]; dsimp only
         rw [ht0, ite_eq_right (by decide), ite_eq_right (by decide), show fkind? "<" = none from rfl]; dsimp only
@@ -654,7 +611,7 @@ private theorem parseTy_tokens_stars {t : Ty} (ht : CanonTy t) :
     intro stars pre rest fuel l types hfuel hns
     exact tyAux_delim_stars (openTok := "[") (nTok := "16") (closeTok := "]") (mkTy := Ty.arr 16) (by simp [tyTokens]; rfl) rfl
       ⟨by decide, by decide, by decide⟩
-      (fun f st all pre' hst hi h0 h1 h2 ht0 ht1 ht2 => by
+      (fun _ st all pre' hst hi h0 h1 h2 ht0 ht1 ht2 => by
         cases st; simp only at hst hi; subst hst; subst hi
         rw [Parse.tyAux, EStateM.run_bind, next_run_lt _ h0]; dsimp only
         rw [ht0, ite_eq_right (by decide), ite_eq_right (by decide), show fkind? "[" = none from rfl]; dsimp only
@@ -673,15 +630,12 @@ theorem parseTy_tokens_roundtrip {t : Ty} (ht : CanonTy t)
 theorem parseValue_undef_roundtrip (t : Ty) (l : Nat) (types : Std.HashMap String Ty) :
     Parse.runText (Print.bare (.undef t)) l types (Parse.value t) = .ok (.undef t) := by
   change Parse.runText "undef" _ _ _ = _; exact runText_of_toks_match (toks := #["undef"]) (by decide) rfl
-
 theorem parseValue_poison_roundtrip (t : Ty) (l : Nat) (types : Std.HashMap String Ty) :
     Parse.runText (Print.bare (.poison t)) l types (Parse.value t) = .ok (.poison t) := by
   change Parse.runText "poison" _ _ _ = _; exact runText_of_toks_match (toks := #["poison"]) (by decide) rfl
-
 theorem parseValue_zero_roundtrip (t : Ty) (l : Nat) (types : Std.HashMap String Ty) :
     Parse.runText (Print.bare (.zero t)) l types (Parse.value t) = .ok (.zero t) := by
   change Parse.runText "zeroinitializer" _ _ _ = _; exact runText_of_toks_match (toks := #["zeroinitializer"]) (by decide) rfl
-
 theorem parseValue_null_roundtrip (p : Ty) (a : AddrSpace) (l : Nat) (types : Std.HashMap String Ty) :
     Parse.runText (Print.bare (.null (.ptr p a))) l types (Parse.value (.ptr p a)) = .ok (.null (.ptr p a)) := by
   change Parse.runText "null" _ _ _ = _; exact runText_of_toks_match (toks := #["null"]) (by decide) rfl
@@ -703,14 +657,17 @@ theorem parseValue_int_roundtrip (w l : Nat) (types : Std.HashMap String Ty) :
     Parse.runText (Print.bare (.int (.int w) (-1))) l types (Parse.value (.int w)) = .ok (.int (.int w) (-1)) ∧
     Parse.runText (Print.bare (.int (.int w) 42)) l types (Parse.value (.int w)) = .ok (.int (.int w) 42) := by
   have go (tok : String) (v : Int) (hb : Print.bare (.int (.int w) v) = tok)
-      (htok : tokenize tok.toUTF8 0 tok.toUTF8.size = #[tok] := by decide)
-      (h1 : (tb tok 0 == 37) = false := by decide) (h2 : (tb tok 0 == 64) = false := by decide)
-      (h3 : (isDigit (tb tok 0) || tb tok 0 == 45 || tb tok 0 == 43) = true := by decide)
-      (hint : Lex.int? tok = some v := by lit_str_nat) :
+      (htok : tokenize tok.toUTF8 0 tok.toUTF8.size = #[tok])
+      (h1 : (tb tok 0 == 37) = false) (h2 : (tb tok 0 == 64) = false)
+      (h3 : (isDigit (tb tok 0) || tb tok 0 == 45 || tb tok 0 == 43) = true)
+      (hint : Lex.int? tok = some v) :
       Parse.runText (Print.bare (.int (.int w) v)) l types (Parse.value (.int w)) = .ok (.int (.int w) v) := by
     rw [hb]; apply runText_of_toks (toks := #[tok]) htok
     rw [parseValue_num_run tok (.int w) l types h1 h2 h3, Parse.num]; simp [hint]; rfl
-  exact ⟨go "0" 0 rfl, go "1" 1 rfl, go "-1" (-1) rfl, go "42" 42 rfl⟩
+  exact ⟨go "0" 0 rfl (by decide) (by decide) (by decide) (by decide) (by lit_str_nat),
+    go "1" 1 rfl (by decide) (by decide) (by decide) (by decide) (by lit_str_nat),
+    go "-1" (-1) rfl (by decide) (by decide) (by decide) (by decide) (by lit_str_nat),
+    go "42" 42 rfl (by decide) (by decide) (by decide) (by decide) (by lit_str_nat)⟩
 
 theorem parseValue_float_hex_roundtrip (l : Nat) (types : Std.HashMap String Ty) :
     Parse.runText "0xH3C00" l types (Parse.value (.float .half)) = .ok (.float (.float .half) 0x3C00) ∧
@@ -718,24 +675,24 @@ theorem parseValue_float_hex_roundtrip (l : Nat) (types : Std.HashMap String Ty)
     Parse.runText "0x3FF0000000000000" l types (Parse.value (.float .double)) = .ok (.float (.float .double) 0x3FF0000000000000) := by
   have step_flt (tok : String) (k : FKind) (bits : Nat)
       (hfb : (Parse.floatBits tok k).run { toks := #[tok], i := 1, line := l, types } = .ok bits { toks := #[tok], i := 1, line := l, types })
-      (htok : tokenize tok.toUTF8 0 tok.toUTF8.size = #[tok] := by decide)
-      (h1 : (tb tok 0 == 37) = false := by decide) (h2 : (tb tok 0 == 64) = false := by decide)
-      (h3 : (isDigit (tb tok 0) || tb tok 0 == 45 || tb tok 0 == 43) = true := by decide) :
+      (htok : tokenize tok.toUTF8 0 tok.toUTF8.size = #[tok])
+      (h1 : (tb tok 0 == 37) = false) (h2 : (tb tok 0 == 64) = false)
+      (h3 : (isDigit (tb tok 0) || tb tok 0 == 45 || tb tok 0 == 43) = true) :
       Parse.runText tok l types (Parse.value (.float k)) = .ok (.float (.float k) bits) :=
     runText_of_toks (toks := #[tok]) htok <| by
       rw [parseValue_num_run tok (.float k) l types h1 h2 h3, Parse.num, EStateM.run_bind, hfb]; rfl
   have hex16 (tok sub : String) (k : FKind) (bits : Nat)
-      (h5 : hexNat? sub = some bits := by simp [hexNat?, String.foldl_eq_foldl_toList, hexVal])
-      (h0 : (tb tok 0 == 48 && tb tok 1 == 120) = true := by decide)
-      (h1 : (tb tok 2 == 75 || tb tok 2 == 76 || tb tok 2 == 77) = false := by decide)
-      (h2 : (tb tok 2 == 72 || tb tok 2 == 82) = true := by decide)
-      (h3 : (k != if (tb tok 2 == 72) = true then FKind.half else FKind.bfloat) = false := by decide)
-      (h4 : slice tok 3 tok.utf8ByteSize = sub := by decide) (h6 : ¬ (bits ≥ 2 ^ 16) := by decide) :
+      (h5 : hexNat? sub = some bits)
+      (h0 : (tb tok 0 == 48 && tb tok 1 == 120) = true)
+      (h1 : (tb tok 2 == 75 || tb tok 2 == 76 || tb tok 2 == 77) = false)
+      (h2 : (tb tok 2 == 72 || tb tok 2 == 82) = true)
+      (h3 : (k != if (tb tok 2 == 72) = true then FKind.half else FKind.bfloat) = false)
+      (h4 : slice tok 3 tok.utf8ByteSize = sub) (h6 : ¬ (bits ≥ 2 ^ 16)) :
       (Parse.floatBits tok k).run { toks := #[tok], i := 1, line := l, types } = .ok bits { toks := #[tok], i := 1, line := l, types } := by
     simp only [Parse.floatBits, h0, h1, h2, h4, h5, Option.getD_some, h6, Bool.false_eq_true, ↓reduceIte, h3]; rfl
-  refine ⟨step_flt "0xH3C00" .half 0x3C00 (hex16 "0xH3C00" "3C00" .half 0x3C00),
-    step_flt "0xR3F80" .bfloat 0x3F80 (hex16 "0xR3F80" "3F80" .bfloat 0x3F80),
-    step_flt "0x3FF0000000000000" .double 0x3FF0000000000000 ?_⟩
+  refine ⟨step_flt "0xH3C00" .half 0x3C00 (hex16 "0xH3C00" "3C00" .half 0x3C00 (by simp [hexNat?, String.foldl_eq_foldl_toList, hexVal]) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)) (by decide) (by decide) (by decide) (by decide),
+    step_flt "0xR3F80" .bfloat 0x3F80 (hex16 "0xR3F80" "3F80" .bfloat 0x3F80 (by simp [hexNat?, String.foldl_eq_foldl_toList, hexVal]) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)) (by decide) (by decide) (by decide) (by decide),
+    step_flt "0x3FF0000000000000" .double 0x3FF0000000000000 ?_ (by decide) (by decide) (by decide) (by decide)⟩
   have hhexD : hexNat? "3FF0000000000000" = some 0x3FF0000000000000 := by simp [hexNat?, String.foldl_eq_foldl_toList, hexVal]
   simp only [Parse.floatBits,
     show (tb "0x3FF0000000000000" 0 == 48 && tb "0x3FF0000000000000" 1 == 120) = true by decide,
@@ -818,8 +775,7 @@ theorem parseInstrCore_cast_roundtrip (c : CastOp) (l : Nat) (types : Std.HashMa
     (Parse.instrCore (Dump.castop c)).run { toks := #["float", "%x", "to", "double"], i := 0, line := l, types } =
       .ok (.float .double, .cast c (.local "x" (.float .float)) (.float .double), [])
         { toks := #["float", "%x", "to", "double"], i := 4, line := l, types } := by
-  have hnb : binop? (Dump.castop c) = none := by cases c <;> rfl
-  unfold Parse.instrCore; rw [hnb, castop_roundtrip c]; dsimp only
+  unfold Parse.instrCore; rw [show binop? (Dump.castop c) = none by cases c <;> rfl, castop_roundtrip c]; dsimp only
   rw [EStateM.run_bind, tv_float_local_run _ 0 l types "%x" "x" (by simp) (by simp) rfl rfl (by simp [NonSuffixStart])]
   dsimp only; rw [EStateM.run_bind, expect_run _ "to" (by simp) rfl]; dsimp only
   rw [EStateM.run_bind, ty_fkind_run .double _ 3 l types (by simp) rfl (by simp [NonSuffixStart])]; rfl
@@ -877,8 +833,8 @@ private theorem checkTerminators_loop_sound (first : Nat) :
       ∀ b ∈ xs, b.instrs.isEmpty = false ∧ ∃ last, b.instrs.back? = some last ∧ WF.isTerminator last.op = true := by
   intro xs; induction xs with
   | nil => intro _ _ _ hb; cases hb
-  | cons b rest ih =>
-    intro u h b' hb'; rw [List.forIn_cons] at h
+  | cons b _ ih =>
+    intro _ h _ hb'; rw [List.forIn_cons] at h
     cases hback : b.instrs.back? with
     | none => simp [hback, bind, throw, throwThe, MonadExceptOf.throw, Except.bind] at h
     | some i =>
@@ -889,11 +845,11 @@ private theorem checkTerminators_loop_sound (first : Nat) :
         have hne : b.instrs.isEmpty = false := by
           cases he : b.instrs.isEmpty
           · rfl
-          · simp [Array.back?, show b.instrs.size = 0 by simpa [Array.isEmpty] using he] at hback
+          · exfalso; simp [Array.back?, show b.instrs.size = 0 by simpa [Array.isEmpty] using he] at hback
         simp only [bind, pure, Except.bind] at h
         cases hb' with
         | head => exact ⟨hne, i, hback, hterm⟩
-        | tail _ hmem => exact ih PUnit.unit h b' hmem
+        | tail _ hmem => exact ih PUnit.unit h _ hmem
 
 theorem body_blocks_terminated {L : Parse.Lines} {types : Std.HashMap String Ty}
     {first stop num : Nat} {blocks : Array Block}
@@ -942,7 +898,7 @@ private theorem runOn_fnHeader_blocks_empty {L : Parse.Lines} {i : Nat}
   unfold Parse.runOn Parse.runToks at h; dsimp only at h
   cases hr : Parse.fnHeader.run _ with
   | error _ _ => rw [hr] at h; cases h
-  | ok a _ => rw [hr] at h; simp only [Except.ok.injEq] at h; subst h; exact fnHeader_blocks_empty hr
+  | ok _ _ => rw [hr] at h; simp only [Except.ok.injEq] at h; subst h; exact fnHeader_blocks_empty hr
 
 theorem parseFn_blocks_terminated {L : Parse.Lines} {types : Std.HashMap String Ty}
     {fl : Parse.FnLines} {f : Function} (h : Parse.parseFn L types fl = .ok f) :
@@ -956,12 +912,12 @@ theorem parseFn_blocks_terminated {L : Parse.Lines} {types : Std.HashMap String 
     cases hdef : fl.isDef with
     | false =>
       simp only [hdef, Bool.not_false, ↓reduceIte, Except.pure, Except.ok.injEq] at h; subst h
-      exact ⟨(fun hc => by cases hc), (fun _ => by simp [hf0_empty]), (fun b hb => by simp [hf0_empty] at hb)⟩
+      exact ⟨(fun hc => by cases hc), (fun _ => by simp [hf0_empty]), (fun _ hb => by simp [hf0_empty] at hb)⟩
     | true =>
       simp only [hdef, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
       cases hbod : Parse.body L types fl.start fl.stop num with
       | error _ => rw [hbod] at h; cases h
-      | ok blocks =>
+      | ok _ =>
         rw [hbod] at h; dsimp only at h; split at h; · cases h
         rename_i hemp; simp only [Except.pure, Except.ok.injEq] at h; subst h
         exact ⟨(fun _ => Bool.eq_false_iff.mpr hemp), (fun hc => by cases hc), body_blocks_terminated hbod⟩
@@ -982,19 +938,14 @@ theorem callInstr_op_is_call {res : Option String} {st st' : Parse.St} {ins : In
     ∃ callee fnTy args attrs, ins.op = .call callee fnTy args attrs := by
   unfold Parse.callInstr at h
   repeat' (first | obtain ⟨_, _, _, h⟩ := estatem_bind_ok.mp h | have h := estatem_jp_err_ok h)
+  rcases estatem_ite_ok.mp h with ⟨_, h⟩ | ⟨_, h⟩; · call_peel h
+  rcases estatem_ite_ok.mp h with ⟨_, h⟩ | ⟨_, h⟩; · call_peel h
+  rcases estatem_ite_ok.mp h with ⟨_, h⟩ | ⟨_, h⟩; · call_peel h
   rcases estatem_ite_ok.mp h with ⟨_, h⟩ | ⟨_, h⟩
+  · obtain ⟨_, _, _, h⟩ := estatem_bind_ok.mp h; obtain ⟨_, _, _, h⟩ := estatem_bind_ok.mp h
+    obtain ⟨inner, _, _, h⟩ := estatem_bind_ok.mp h
+    cases inner <;> call_peel h
   · call_peel h
-  · rcases estatem_ite_ok.mp h with ⟨_, h⟩ | ⟨_, h⟩
-    · call_peel h
-    · rcases estatem_ite_ok.mp h with ⟨_, h⟩ | ⟨_, h⟩
-      · call_peel h
-      · rcases estatem_ite_ok.mp h with ⟨_, h⟩ | ⟨_, h⟩
-        · obtain ⟨_, _, _, h⟩ := estatem_bind_ok.mp h; obtain ⟨_, _, _, h⟩ := estatem_bind_ok.mp h
-          obtain ⟨inner, _, _, h⟩ := estatem_bind_ok.mp h
-          cases inner with
-          | global _ _ => call_peel h
-          | _ => call_peel h
-        · call_peel h
 
 theorem parseInstr_void_no_res {res : Option String} {st st' : Parse.St} {ins : Instr}
     (h : (Parse.instr res).run st = .ok ins st')
@@ -1002,13 +953,13 @@ theorem parseInstr_void_no_res {res : Option String} {st st' : Parse.St} {ins : 
       | .store .. | .br .. | .condbr .. | .switch .. | .ret .. | .unreachable | .fence .. => True
       | _ => False) : ins.res = none := by
   unfold Parse.instr at h
-  obtain ⟨_, _, _, h⟩ := estatem_bind_ok.mp h; obtain ⟨op, _, _, h⟩ := estatem_bind_ok.mp h
+  obtain ⟨_, _, _, h⟩ := estatem_bind_ok.mp h; obtain ⟨_, _, _, h⟩ := estatem_bind_ok.mp h
   split at h
   · obtain ⟨_, _, _, h⟩ := estatem_bind_ok.mp h; obtain ⟨_, _, _, _, hcall⟩ := callInstr_op_is_call h; rw [hcall] at hvoid; exact hvoid.elim
   · split at h
     · obtain ⟨_, _, _, _, hcall⟩ := callInstr_op_is_call h; rw [hcall] at hvoid; exact hvoid.elim
-    · obtain ⟨⟨t, o, fl⟩, _, _, h⟩ := estatem_bind_ok.mp h
-      obtain ⟨⟨al, md⟩, _, heq⟩ := estatem_map_ok.mp h
+    · obtain ⟨⟨_, o, _⟩, _, _, h⟩ := estatem_bind_ok.mp h
+      obtain ⟨⟨al, _⟩, _, heq⟩ := estatem_map_ok.mp h
       rw [← heq] at hvoid ⊢; cases o <;> cases al <;> simp at hvoid ⊢
 
 /-! ### `OMap` invariants & `parseModule` well-formedness -/
@@ -1023,7 +974,6 @@ theorem omap_empty_wf {α : Type} : OMapWF ({} : Parse.OMap α) :=
 
 private theorem array_set!_eq_set {α : Type} (a : Array α) (j : Nat) (x : α) (hj : j < a.size) :
     a.set! j x = a.set j x hj := by rw [Array.set!_eq_setIfInBounds]; unfold Array.setIfInBounds; simp [hj]
-
 private theorem array_set!_eq_self {α : Type} (a : Array α) (j : Nat) (x : α) (hge : ¬ j < a.size) :
     a.set! j x = a := by rw [Array.set!_eq_setIfInBounds]; unfold Array.setIfInBounds; simp [hge]
 
@@ -1039,20 +989,19 @@ theorem omap_insert_wf {α : Type} {m : Parse.OMap α} (hwf : OMapWF m) (k : Str
         rw [hset, Array.toList_set, List.map_set, show k = (items.toList.map Prod.fst)[j]'(by simpa using hj) by simpa using hkey.symm, List.set_getElem_self]
       refine ⟨hkeys ▸ hnodup, fun k' j' hj' => ?_, fun j' hj' => ?_⟩
       · obtain ⟨hj'', hk''⟩ := hidx k' j' hj'
-        refine ⟨by rw [hset, Array.size_set]; exact hj'', ?_⟩
-        simp only [hset, Array.getElem_set]; split <;> grind
+        exact ⟨by rw [hset, Array.size_set]; exact hj'', by simp only [hset, Array.getElem_set]; split <;> grind⟩
       · simp only [hset, Array.size_set, Array.getElem_set] at hj' ⊢
         split
         · subst_vars; exact hget
         · exact hrev j' hj'
     | none =>
       have hk_not_mem : k ∉ items.toList.map Prod.fst := fun hmem => by
-        obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hmem
+        obtain ⟨_, hp, rfl⟩ := List.mem_map.mp hmem
         obtain ⟨j, hj, rfl⟩ := Array.mem_iff_getElem.mp (Array.mem_toList_iff.mp hp)
         have := hrev j hj; rw [hget] at this; cases this
       refine ⟨?_, fun k' j' hj' => ?_, fun j' hj' => ?_⟩
       · simp only [Array.toList_push, List.map_append, List.map_cons, List.map_nil]
-        exact List.nodup_append.mpr ⟨hnodup, List.nodup_cons.mpr ⟨by simp, List.nodup_nil⟩, fun a ha b hb => by
+        exact List.nodup_append.mpr ⟨hnodup, List.nodup_cons.mpr ⟨by simp, List.nodup_nil⟩, fun _ ha _ hb => by
           simp only [List.mem_singleton] at hb; subst hb; rintro rfl; exact hk_not_mem ha⟩
       · rw [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert] at hj'
         split at hj'
@@ -1062,8 +1011,9 @@ theorem omap_insert_wf {α : Type} {m : Parse.OMap α} (hwf : OMapWF m) (k : Str
       · rw [Array.size_push] at hj'; rw [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert]
         by_cases hlt : j' < items.size
         · rw [Array.getElem_push_lt hlt]
-          have hne : k ≠ items[j'].1 := fun heq => by have := hrev j' hlt; rw [← heq, hget] at this; cases this
-          simp only [beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte, ← Std.HashMap.get?_eq_getElem?]
+          simp only [beq_false_of_ne (show k ≠ items[j'].1 from fun heq => by
+              have := hrev j' hlt; rw [← heq, hget] at this; cases this),
+            Bool.false_eq_true, ↓reduceIte, ← Std.HashMap.get?_eq_getElem?]
           exact hrev j' hlt
         · have heq : j' = items.size := by omega
           subst heq; rw [Array.getElem_push_eq]; simp
@@ -1073,7 +1023,7 @@ theorem omap_insert_all {α : Type} {m : Parse.OMap α} {P : String → α → P
     ∀ p ∈ (m.insert k v).items.toList, P p.1 p.2 := by
   cases m with | mk items index =>
     unfold Parse.OMap.insert; dsimp only at hall ⊢
-    cases hget : index.get? k with
+    cases index.get? k with
     | none =>
       intro p hp; simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hp
       rcases hp with h1 | rfl; exact hall p h1; exact hv
@@ -1088,8 +1038,7 @@ theorem parseModule_valid_utf8 {b : ByteArray} {mod : Module}
     (h : Parse.parseModule b = .ok mod) : (String.fromUTF8? b).isSome = true := by
   unfold Parse.parseModule Parse.scan at h; dsimp only [bind, pure, Except.bind] at h
   cases hutf : String.fromUTF8? b with
-  | none => simp [hutf, throw, throwThe, MonadExceptOf.throw] at h
-  | some _ => rfl
+  | none => simp [hutf, throw, throwThe, MonadExceptOf.throw] at h | some _ => rfl
 
 private theorem range_forIn_inv {ε σ : Type} (r : Std.Legacy.Range) (P : σ → Prop)
     (f : Nat → σ → Except ε (ForInStep σ))
@@ -1099,14 +1048,17 @@ private theorem range_forIn_inv {ε σ : Type} (r : Std.Legacy.Range) (P : σ �
   suffices ∀ (xs : List Nat) (s0 : σ), P s0 → forIn (m := Except ε) xs s0 f = Except.ok s' → P s' from
     this (List.range' r.start r.size r.step) s hs hfor
   intro xs; induction xs with
-  | nil => intro s0 hs0 hl; simp [List.forIn_nil, pure, Except.pure] at hl; exact hl ▸ hs0
-  | cons a rest ih =>
+  | nil => intro _ hs0 hl; simp [List.forIn_nil, pure, Except.pure] at hl; exact hl ▸ hs0
+  | cons a _ ih =>
     intro s0 hs0 hl; rw [List.forIn_cons] at hl
     cases hfa : f a s0 with
     | error _ => simp [hfa, bind, Except.bind] at hl
     | ok step =>
       simp only [hfa, bind, Except.bind] at hl; have hp := hstep a s0 step hs0 hfa
       cases step with | done _ => simp [pure, Except.pure] at hl; exact hl ▸ hp | yield s1 => exact ih s1 hp hl
+
+local macro "scan_noop" h:ident : tactic =>
+  `(tactic| (simp [Except.pure] at $h:ident; subst $h:ident; exact ⟨by assumption, by assumption, by assumption, by assumption⟩))
 
 theorem scan_invariants {b : ByteArray} {lazy : Bool}
     {t : Parse.Top} {fns : Parse.OMap Function} {lines : Parse.OMap Parse.FnLines}
@@ -1119,69 +1071,64 @@ theorem scan_invariants {b : ByteArray} {lazy : Bool}
   | false =>
     simp only [hutf, Bool.false_eq_true, ↓reduceIte] at h
     obtain ⟨tys, hp1, h⟩ := except_bind_ok.mp h
-    have htys_wf : OMapWF tys := by
-      refine range_forIn_inv _ OMapWF _ (fun k s r hs hstep => ?_) {} tys omap_empty_wf hp1
-      split at hstep
-      · obtain ⟨p, _, hstep⟩ := except_bind_ok.mp hstep; simp [Except.pure] at hstep; subst hstep; exact omap_insert_wf hs p.1 p.2
-      · simp [Except.pure] at hstep; subst hstep; exact hs
+    have htys_wf : OMapWF tys :=
+      range_forIn_inv _ OMapWF _ (fun _ _ _ hs hstep => by
+        split at hstep
+        · obtain ⟨p, _, hstep⟩ := except_bind_ok.mp hstep; simp [Except.pure] at hstep; subst hstep; exact omap_insert_wf hs p.1 p.2
+        · simp [Except.pure] at hstep; subst hstep; exact hs) {} tys omap_empty_wf hp1
     let Inv : (Parse.OMap GlobalVar × Parse.OMap Function × Parse.OMap Parse.FnLines ×
                Parse.OMap String × Parse.OMap String × Std.HashMap Nat (String × Nat) ×
                Std.HashMap String (Array Nat) × String × String × Nat) → Prop := fun st =>
       OMapWF st.1 ∧ (∀ p ∈ st.1.items.toList, p.1 = p.2.name) ∧
       OMapWF st.2.1 ∧ (∀ p ∈ st.2.1.items.toList, p.1 = p.2.name ∧ BlocksTerminated p.2.blocks)
     obtain ⟨st, hp2, h⟩ := except_bind_ok.mp h
-    have hinv : Inv st := by
-      refine range_forIn_inv _ Inv _ (fun _ s r ⟨hgwf, hgnm, hfwf, hfnm⟩ hstep => ?_) _ st
-        ⟨omap_empty_wf, (fun _ hp => by cases hp), omap_empty_wf, (fun _ hp => by cases hp)⟩ hp2
-      rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩; · simp [Except.pure] at hstep; subst hstep; exact ⟨hgwf, hgnm, hfwf, hfnm⟩
-      rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩; · simp [Except.pure] at hstep; subst hstep; exact ⟨hgwf, hgnm, hfwf, hfnm⟩
-      rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩; · simp [Except.pure] at hstep; subst hstep; exact ⟨hgwf, hgnm, hfwf, hfnm⟩
-      rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
-      · obtain ⟨g, _, hstep⟩ := except_bind_ok.mp hstep; simp [Except.pure] at hstep; subst hstep
-        exact ⟨omap_insert_wf hgwf g.name g, omap_insert_all (P := fun k (x : GlobalVar) => k = x.name) hgnm rfl, hfwf, hfnm⟩
-      rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
-      · cases hfn : Parse.fnName (Parse.Lines.of b) s.2.2.2.2.2.2.2.2.2 with
-        | none => simp [hfn] at hstep
-        | some nm =>
-          simp only [hfn] at hstep
-          rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
-          · obtain ⟨_, _, hstep⟩ := except_bind_ok.mp hstep; simp [Except.pure] at hstep; subst hstep; exact ⟨hgwf, hgnm, hfwf, hfnm⟩
-          · simp [Except.pure] at hstep; subst hstep; exact ⟨hgwf, hgnm, hfwf, hfnm⟩
-      rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
-      · obtain ⟨⟨f0, num⟩, hhdr, hstep⟩ := except_bind_ok.mp hstep
-        have hf0_empty := runOn_fnHeader_blocks_empty hhdr
+    have hinv : Inv st :=
+      range_forIn_inv _ Inv _ (fun _ s _ ⟨hgwf, hgnm, hfwf, hfnm⟩ hstep => by
+        rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩; · scan_noop hstep
+        rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩; · scan_noop hstep
+        rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩; · scan_noop hstep
         rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
-        · obtain ⟨_, _, hstep⟩ := except_bind_ok.mp hstep; obtain ⟨blocks, hbod, hstep⟩ := except_bind_ok.mp hstep
-          rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩; · cases hstep
-          simp [Except.pure] at hstep; subst hstep
-          exact ⟨hgwf, hgnm, omap_insert_wf hfwf f0.name { f0 with blocks },
-            omap_insert_all (P := fun k (x : Function) => k = x.name ∧ BlocksTerminated x.blocks) hfnm ⟨rfl, body_blocks_terminated hbod⟩⟩
-        · simp [Except.pure] at hstep; subst hstep
-          exact ⟨hgwf, hgnm, omap_insert_wf hfwf f0.name f0,
-            omap_insert_all (P := fun k (x : Function) => k = x.name ∧ BlocksTerminated x.blocks) hfnm ⟨rfl, fun _ hb => by simp [hf0_empty] at hb⟩⟩
-      rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
-      · cases hml : Parse.mdLine (Parse.Lines.of b) s.2.2.2.2.2.2.2.2.2 with
-        | none => simp [hml] at hstep
-        | some kr =>
-          simp only [hml] at hstep; rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
-          · simp [Except.pure] at hstep; subst hstep; exact ⟨hgwf, hgnm, hfwf, hfnm⟩
-          · obtain ⟨_, _, hstep⟩ := except_bind_ok.mp hstep; simp [Except.pure] at hstep; subst hstep; exact ⟨hgwf, hgnm, hfwf, hfnm⟩
-      rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
-      · cases hal : Parse.attrLine (Parse.Lines.of b) s.2.2.2.2.2.2.2.2.2 with
-        | none => simp [hal] at hstep | some _ => simp [hal, Except.pure] at hstep; subst hstep; exact ⟨hgwf, hgnm, hfwf, hfnm⟩
-      rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
-      · cases hq : Parse.quoted (Parse.Lines.of b) s.2.2.2.2.2.2.2.2.2 with
-        | none => simp [hq] at hstep
-        | some _ =>
-          simp only [hq] at hstep
-          rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩ <;>
-            (simp [Except.pure] at hstep; subst hstep; exact ⟨hgwf, hgnm, hfwf, hfnm⟩)
-      rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
-      · simp [Except.pure] at hstep; subst hstep; exact ⟨hgwf, hgnm, hfwf, hfnm⟩
-      · rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩ <;> cases hstep
+        · obtain ⟨g, _, hstep⟩ := except_bind_ok.mp hstep; simp [Except.pure] at hstep; subst hstep
+          exact ⟨omap_insert_wf hgwf g.name g, omap_insert_all (P := fun k (x : GlobalVar) => k = x.name) hgnm rfl, hfwf, hfnm⟩
+        rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
+        · cases hfn : Parse.fnName (Parse.Lines.of b) s.2.2.2.2.2.2.2.2.2 with
+          | none => simp [hfn] at hstep
+          | some _ =>
+            simp only [hfn] at hstep; rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
+            · obtain ⟨_, _, hstep⟩ := except_bind_ok.mp hstep; scan_noop hstep
+            · scan_noop hstep
+        rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
+        · obtain ⟨⟨f0, _⟩, hhdr, hstep⟩ := except_bind_ok.mp hstep
+          have hf0_empty := runOn_fnHeader_blocks_empty hhdr
+          rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
+          · obtain ⟨_, _, hstep⟩ := except_bind_ok.mp hstep; obtain ⟨_, hbod, hstep⟩ := except_bind_ok.mp hstep
+            rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩; · cases hstep
+            simp [Except.pure] at hstep; subst hstep
+            exact ⟨hgwf, hgnm, omap_insert_wf hfwf f0.name { f0 with blocks := _ },
+              omap_insert_all (P := fun k (x : Function) => k = x.name ∧ BlocksTerminated x.blocks) hfnm ⟨rfl, body_blocks_terminated hbod⟩⟩
+          · simp [Except.pure] at hstep; subst hstep
+            exact ⟨hgwf, hgnm, omap_insert_wf hfwf f0.name f0,
+              omap_insert_all (P := fun k (x : Function) => k = x.name ∧ BlocksTerminated x.blocks) hfnm ⟨rfl, fun _ hb => by simp [hf0_empty] at hb⟩⟩
+        rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
+        · cases hml : Parse.mdLine (Parse.Lines.of b) s.2.2.2.2.2.2.2.2.2 with
+          | none => simp [hml] at hstep
+          | some _ =>
+            simp only [hml] at hstep; rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
+            · scan_noop hstep
+            · obtain ⟨_, _, hstep⟩ := except_bind_ok.mp hstep; scan_noop hstep
+        rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
+        · cases hal : Parse.attrLine (Parse.Lines.of b) s.2.2.2.2.2.2.2.2.2 with
+          | none => simp [hal] at hstep | some _ => simp [hal, Except.pure] at hstep; subst hstep; exact ⟨hgwf, hgnm, hfwf, hfnm⟩
+        rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
+        · cases hq : Parse.quoted (Parse.Lines.of b) s.2.2.2.2.2.2.2.2.2 with
+          | none => simp [hq] at hstep
+          | some _ => simp only [hq] at hstep; rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩ <;> scan_noop hstep
+        rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩
+        · scan_noop hstep
+        · rcases except_ite_ok.mp hstep with ⟨_, hstep⟩ | ⟨_, hstep⟩ <;> cases hstep)
+        _ st ⟨omap_empty_wf, (fun _ hp => by cases hp), omap_empty_wf, (fun _ hp => by cases hp)⟩ hp2
     simp only [Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-    rcases h with ⟨rfl, rfl, rfl⟩
-    exact ⟨htys_wf, hinv.1, hinv.2.1, hinv.2.2.1, hinv.2.2.2⟩
+    rcases h with ⟨rfl, rfl, rfl⟩; exact ⟨htys_wf, hinv.1, hinv.2.1, hinv.2.2.1, hinv.2.2.2⟩
 
 private theorem assemble_fields {t : Parse.Top} {fns : Parse.OMap Function} {krefs : Array Nat} {mod : Module}
     (h : Parse.assemble t fns krefs = .ok mod) :
@@ -1223,26 +1170,26 @@ private theorem omap_values_name_nodup {α : Type} {m : Parse.OMap α} {name : �
 
 theorem parseModule_blocks_terminated {b : ByteArray} {mod : Module} (h : Parse.parseModule b = .ok mod) :
     ∀ f ∈ mod.functions, BlocksTerminated f.blocks := by
-  obtain ⟨_, fns, _, _, _, _, hfnm, hfns, _⟩ := parseModule_fields_inv h
-  rw [hfns]; intro f hf; obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hf; exact (hfnm p hp).2
+  obtain ⟨_, _, _, _, _, _, hfnm, hfns, _⟩ := parseModule_fields_inv h
+  rw [hfns]; intro _ hf; obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hf; exact (hfnm p hp).2
 
 theorem parseModule_fn_names_nodup {b : ByteArray} {mod : Module} (h : Parse.parseModule b = .ok mod) :
     (mod.functions.map (·.name)).Nodup := by
-  obtain ⟨_, fns, _, _, _, hfwf, hfnm, hfns, _⟩ := parseModule_fields_inv h
+  obtain ⟨_, _, _, _, _, hfwf, hfnm, hfns, _⟩ := parseModule_fields_inv h
   rw [hfns]; exact omap_values_name_nodup hfwf (fun p hp => (hfnm p hp).1)
 
 theorem parseModule_globals_nodup {b : ByteArray} {mod : Module} (h : Parse.parseModule b = .ok mod) :
     (mod.globals.map (·.name)).Nodup := by
-  obtain ⟨t, _, _, hgwf, hgnm, _, _, _, hglobs, _⟩ := parseModule_fields_inv h
+  obtain ⟨_, _, _, hgwf, hgnm, _, _, _, hglobs, _⟩ := parseModule_fields_inv h
   rw [hglobs]; exact omap_values_name_nodup hgwf hgnm
 
 theorem parseModule_types_disjoint_opaque {b : ByteArray} {mod : Module} (h : Parse.parseModule b = .ok mod) :
     ∀ nm ∈ mod.opaqueTypes, nm ∉ mod.types.map Prod.fst := by
-  obtain ⟨t, _, htys_wf, _, _, _, _, _, _, htys, hopaq⟩ := parseModule_fields_inv h
-  rw [htys, hopaq]; intro nm h1 h2
-  obtain ⟨⟨pk, pv⟩, hp, hpv⟩ := List.mem_filterMap.mp h1
-  obtain ⟨q', hq', rfl⟩ := List.mem_map.mp h2
-  obtain ⟨⟨qk, qv⟩, hq, hqv⟩ := List.mem_filterMap.mp hq'
+  obtain ⟨_, _, htys_wf, _, _, _, _, _, _, htys, hopaq⟩ := parseModule_fields_inv h
+  rw [htys, hopaq]; intro _ h1 h2
+  obtain ⟨⟨_, pv⟩, hp, hpv⟩ := List.mem_filterMap.mp h1
+  obtain ⟨_, hq', rfl⟩ := List.mem_map.mp h2
+  obtain ⟨⟨_, qv⟩, hq, hqv⟩ := List.mem_filterMap.mp hq'
   cases pv <;> simp at hpv; cases qv <;> simp at hqv; subst hqv; simp only at hpv; subst hpv
   cases nodup_map_fst_inj htys_wf.1 hp hq
 

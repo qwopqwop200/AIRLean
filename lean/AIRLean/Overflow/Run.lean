@@ -1,38 +1,22 @@
 import AIRLean.Overflow.Model
 
 /-!
-# Running one thread of the overflow model
-
-`run` executes the model deterministically: each `havoc` takes the value `pick` gives its
-register, each terminator the first edge whose condition holds. At every access where the
-64-bit offset the IR uses differs from the exact offset it records a finding. `run_sound`: every
-finding is a reachable state of the model at that access with those two offsets.
-
-`run` also keeps a taint bit per register (values that depend on loaded data or on a poison
-result) and stops at a branch or an `assume` on tainted data (`Overflow/RunNIProofs.lean`: `run_ni`).
+# Running one thread of the overflow model (`Overflow/Run`)
 -/
 
 namespace AIRLean.Overflow
 
 structure Finding where
   id : Nat
-  /-- The 64-bit offset the IR uses. -/
   ir : Int
-  /-- The exact offset. -/
   ex : Int
   tainted : Bool
   deriving Repr, Inhabited
 
-def Opnd.taint (t : Array Bool) : Opnd → Bool
-  | .r i => t.getD i false
-  | .k _ => false
-
+def Opnd.taint (t : Array Bool) : Opnd → Bool | .r i => t.getD i false | .k _ => false
 def Cond.taint (t : Array Bool) : Cond → Bool
-  | .cmp _ _ a b => a.taint t || b.taint t
-  | .and c d | .or c d => c.taint t || d.taint t
-  | .not c => c.taint t
-  | .lit _ => false
-  | .rng a _ _ => a.taint t
+  | .cmp _ _ a b => a.taint t || b.taint t | .and c d | .or c d => c.taint t || d.taint t
+  | .not c => c.taint t | .lit _ => false | .rng a _ _ => a.taint t
 
 def AOp.poison (op : AOp) (w : Nat) (x y : Int) : Bool :=
   match op with
@@ -41,7 +25,6 @@ def AOp.poison (op : AOp) (w : Nat) (x y : Int) : Bool :=
   | .lshr | .ashr | .shl => decide (w ≤ canonU w y)
   | _ => false
 
-/-- Taint after instruction `i` (`data d`: register `d`'s havoc is loaded data). -/
 def taintIns (data : Nat → Bool) (s : Regs) (t : Array Bool) : Ins → Array Bool
   | .ring _ d a b => t.setIfInBounds d (a.taint t || b.taint t)
   | .sext d _ a | .zext d _ a | .copy d a => t.setIfInBounds d (a.taint t)
@@ -58,17 +41,8 @@ def firstEdge (s : Regs) : List (Cond × Edge) → Nat → Option Nat
   | [], _ => none
   | (c, _) :: es, k => if c.eval s then some k else firstEdge s es (k + 1)
 
-def havocOf (pick : Nat → Int) : Ins → Int
-  | .havoc d _ _ => pick d
-  | _ => 0
-
-/-- An `assume` on tainted data. -/
-def taintedAssume (t : Array Bool) : Ins → Bool
-  | .assume c => c.taint t
-  | _ => false
-
-/-- Why a run ended: `ret`, `fuel`, `stuck` (a havoc outside its range or a false assume),
-`tainted branch`, `tainted assume`. -/
+def havocOf (pick : Nat → Int) : Ins → Int | .havoc d _ _ => pick d | _ => 0
+def taintedAssume (t : Array Bool) : Ins → Bool | .assume c => c.taint t | _ => false
 def run (p : Prog) (pick : Nat → Int) (data : Nat → Bool) :
     Nat → St → Array Bool → Array Finding → Array Finding × String
   | 0, _, _, found => (found, "fuel")
@@ -97,7 +71,6 @@ def run (p : Prog) (pick : Nat → Int) (data : Nat → Bool) :
             | some s' => run p pick data fuel s' (taintMoves t ((b.term[k]?.map (·.2.moves)).getD [])) found
             | none => (found, "stuck")
 
-/-- A finding is a reachable state at an access whose IR offset is not the exact one. -/
 def Found (p : Prog) (f : Finding) : Prop :=
   ∃ s a, Reach p s ∧ (p.insOf s.blk)[s.pc]? = some (.acc f.id a) ∧
     f.ir = canonS 64 (a.ir s.regs) ∧ f.ex = a.ex s.regs ∧ f.ir ≠ f.ex
@@ -107,12 +80,10 @@ theorem run_sound (p : Prog) (pick : Nat → Int) (data : Nat → Bool) :
       (∀ f ∈ found, Found p f) → ∀ f ∈ (run p pick data fuel s t found).1, Found p f
   | 0, _, _, _, _, hf => by simpa [run] using hf
   | fuel + 1, s, t, found, hr, hf => by
-    simp only [run]
-    cases hb : p.blocks[s.blk]? with
+    simp only [run]; cases hb : p.blocks[s.blk]? with
     | none => simpa using hf
     | some b =>
-      simp only
-      cases hi : b.ins[s.pc]? with
+      simp only; cases hi : b.ins[s.pc]? with
       | some i =>
         simp only; split; · exact hf
         have hf' : ∀ f ∈ (match i with
@@ -130,9 +101,12 @@ theorem run_sound (p : Prog) (pick : Nat → Int) (data : Nat → Bool) :
         split; · next s' hs => exact run_sound p pick data fuel s' _ _ (Reach.step hr hs) hf'
         · exact hf'
       | none =>
-        simp only; split; · exact hf
-        split; · exact hf
-        split; · next s' hs => exact run_sound p pick data fuel s' _ _ (Reach.step hr hs) hf
+        simp only; split
         · exact hf
+        · split
+          · exact hf
+          · split
+            · next s' hs => exact run_sound p pick data fuel s' _ _ (Reach.step hr hs) hf
+            · exact hf
 
 end AIRLean.Overflow
