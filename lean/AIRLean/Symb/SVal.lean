@@ -3,22 +3,17 @@ import AIRLean.IR.Syntax
 import AIRLean.IR.LowerDefs
 
 /-!
-# Values of stage C's symbolic executor (the port of `tests/symb_ref/values.py`, formerly airlean/symb/)
+# Stage C symbolic executor values (`Symb.Search`)
 
-A port of the Python engine's value layer for the search in Lean (`Symb.Engine`): a concrete
-integer is a `Nat` without width (the instruction's type gives it), a symbolic one a term of
-`Symb.Term` with an unsigned interval `[lo, hi]` over-approximating its values and `dd`
-(depends on unknown data); a float is its bit pattern in its format or unknown (`fs`); a
-pointer an allocation id and a 64-bit offset (concrete or symbolic); vectors and aggregates are
-arrays. The operations fold constants and intervals exactly as `values.py`, so the search
-builds the same terms in the same order (the enumeration's models, and so the witnesses,
-depend on them). Integer poison is kept beside a value (`Poi`), as `engine.py` does.
+Concrete integers (`Nat`), symbolic integers (`Tm` + unsigned interval `[lo, hi]` + `dd`),
+floats (exact bit pattern or unknown `fs`), pointers (`uid`, 64-bit offset), vectors/aggregates,
+and integer poison (`Poi`).
 -/
 
 namespace AIRLean.Symb.Search
 open AIRLean.Symb
 
-/-- A symbolic integer: a term of width `w`, an interval of its values and `dd`. -/
+/-- Symbolic integer: term of width `w`, unsigned interval `[lo, hi]`, and data-dependence flag. -/
 structure S where
   e : Tm
   w : Nat
@@ -28,38 +23,22 @@ structure S where
   deriving Inhabited
 
 inductive SV where
-  | i (v : Nat)
-  | s (x : S)
-  | f (k : IR.FKind) (b : UInt64)
-  | fs (dd : Bool)
-  | p (uid : Nat) (off : SV)
-  | pu (why : String)
-  | t (es : Array SV)
-  | none
+  | i (v : Nat) | s (x : S) | f (k : IR.FKind) (b : UInt64) | fs (dd : Bool)
+  | p (uid : Nat) (off : SV) | pu (why : String) | t (es : Array SV) | none
   deriving Inhabited
 
-/-- A poison condition: always (`t`) or when a Boolean holds. -/
-inductive PC where
-  | t
-  | c (e : Tm)
-  deriving Inhabited, BEq
+/-- Poison condition: always (`t`) or when a Boolean term holds. -/
+inductive PC where | t | c (e : Tm) deriving Inhabited, BEq
 
-/-- Poison entries `(line, condition, message)` in insertion order (Python's dict). -/
+/-- Poison entries `(line, condition, message)` in insertion order. -/
 abbrev Poi := Array (Nat × PC × String)
 
-def SV.isS : SV → Bool
-  | .s _ => true
-  | _ => false
+def SV.isS : SV → Bool | .s _ => true | _ => false
+def SV.isInt : SV → Bool | .i _ => true | _ => false
+def SV.iv : SV → Nat | .i v => v | _ => 0
+def SV.dd : SV → Bool | .s x => x.dd | _ => false
 
-def SV.isInt : SV → Bool
-  | .i _ => true
-  | _ => false
-
-def SV.iv : SV → Nat
-  | .i v => v
-  | _ => 0
-
-/-- `mk`: a constant term is its value; a one-value interval too. -/
+/-- Collapse constant terms and singleton intervals to concrete `.i`. -/
 def mkS (e : Tm) (w lo hi : Nat) (dd : Bool) : SV :=
   match e.cv? with
   | some v => .i v
@@ -68,43 +47,20 @@ def mkS (e : Tm) (w lo hi : Nat) (dd : Bool) : SV :=
     let (lo, hi) := if hi > m || lo > hi then (0, m) else (lo, hi)
     if lo == hi then .i lo else .s ⟨e, w, lo, hi, dd⟩
 
-/-- The term of an integer value of width `w`. -/
-def z (v : SV) (w : Nat) : Tm :=
-  match v with
-  | .s x => x.e
-  | .i n => Tm.c n w
-  | _ => Tm.c 0 w
-
-def rng (v : SV) : Nat × Nat :=
-  match v with
-  | .s x => (x.lo, x.hi)
-  | .i n => (n, n)
-  | _ => (0, 0)
-
-def SV.dd : SV → Bool
-  | .s x => x.dd
-  | _ => false
+def z (v : SV) (w : Nat) : Tm := match v with | .s x => x.e | .i n => Tm.c n w | _ => Tm.c 0 w
+def rng (v : SV) : Nat × Nat := match v with | .s x => (x.lo, x.hi) | .i n => (n, n) | _ => (0, 0)
 
 abbrev sextInt := sx
-
 abbrev toU := toW
 
-private def ddOfAux (fuel : Nat) (vs : Array SV) : Bool :=
-  match fuel with
-  | 0 => true
-  | fuel + 1 =>
-    vs.any fun
-      | .s x => x.dd
-      | .fs d => d
-      | .t es => ddOfAux fuel es
-      | .p _ (.s x) => x.dd
-      | _ => false
+private def ddOfAux : Nat → Array SV → Bool
+  | 0, _ => true
+  | fuel + 1, vs => vs.any fun
+    | .s x => x.dd | .fs d => d | .t es => ddOfAux fuel es | .p _ (.s x) => x.dd | _ => false
 
 def ddOf (vs : Array SV) : Bool := ddOfAux 10000 vs
-
 def np2m1 (x : Nat) : Nat := if x == 0 then 0 else 2 ^ (Nat.log2 x + 1) - 1
 
-/-- Map an integer `IR.BinOp` to its `Symb.Op`. -/
 def binOp? : IR.BinOp → Option Op
   | .add => some .add | .sub => some .sub | .mul => some .mul
   | .and => some .and | .or => some .or | .xor => some .xor
@@ -112,22 +68,13 @@ def binOp? : IR.BinOp → Option Op
   | .udiv => some .udiv | .urem => some .urem | .sdiv => some .sdiv | .srem => some .srem
   | _ => none
 
-/-- `values._sym`. -/
-def sym (op : IR.BinOp) (a b : Tm) : TM Tm :=
-  match binOp? op with
-  | some o => bin o a b
-  | none => pure a
+def sym (op : IR.BinOp) (a b : Tm) : TM Tm := match binOp? op with | some o => bin o a b | none => pure a
 
-/-- `values._conc`: a wrapping operation on concrete values (division by 0 gives 0). -/
+/-- Concrete wrapping integer operation (division by 0 gives 0). -/
 def conc (op : IR.BinOp) (x y w : Nat) : Nat :=
-  let m := mask w
   match op with
-  | .add => (x + y) % 2 ^ w
-  | .sub => toU ((x : Int) - y) w
-  | .mul => (x * y) % 2 ^ w
-  | .and => x &&& y
-  | .or => x ||| y
-  | .xor => x ^^^ y
+  | .add => (x + y) % 2 ^ w | .sub => toU ((x : Int) - y) w | .mul => (x * y) % 2 ^ w
+  | .and => x &&& y | .or => x ||| y | .xor => x ^^^ y
   | .shl => if y < w then (x <<< y) % 2 ^ w else 0
   | .lshr => if y < w then x >>> y else 0
   | .ashr => if y < w then toU (sextInt x w >>> y) w else 0
@@ -135,21 +82,18 @@ def conc (op : IR.BinOp) (x y w : Nat) : Nat :=
   | .urem => if y != 0 then x % y else 0
   | .sdiv | .srem =>
     if y == 0 then 0 else
-    let a := sextInt x w
-    let b := sextInt y w
+    let (a, b) := (sextInt x w, sextInt y w)
     if a == -(2 ^ (w - 1) : Int) && b == -1 then (if op == .sdiv then x else 0) else
     let q0 : Int := (a.natAbs / b.natAbs : Nat)
     let q := if (a < 0) != (b < 0) then -q0 else q0
     if op == .sdiv then toU q w else toU (a - q * b) w
-  | _ => let _ := m; 0
+  | _ => 0
 
-/-- `values.binop`: an integer operation without poison (wrapping). -/
+/-- Integer binary operation without poison (wrapping). -/
 def binop (op : IR.BinOp) (a b : SV) (w : Nat) : TM SV := do
-  let m := mask w
-  let (ca, cb) := (!a.isS, !b.isS)
+  let (m, ca, cb) := (mask w, !a.isS, !b.isS)
   if ca && cb then return .i (conc op a.iv b.iv w)
-  let dd := a.dd || b.dd
-  let (ea, eb) := (z a w, z b w)
+  let (dd, ea, eb) := (a.dd || b.dd, z a w, z b w)
   if w == 1 then
     match op with
     | .and | .mul =>
@@ -165,8 +109,7 @@ def binop (op : IR.BinOp) (a b : SV) (w : Nat) : TM SV := do
       if cb && b.iv % 2 == 0 then return a
       return .s ⟨← xorT ea eb, 1, 0, 1, dd⟩
     | _ => return .s ⟨← eqT (← sym op ea eb) (Tm.c 1 1), 1, 0, 1, dd⟩
-  let ((alo, ahi), (blo, bhi)) := (rng a, rng b)
-  let half := 2 ^ (w - 1)
+  let ((alo, ahi), (blo, bhi), half) := (rng a, rng b, 2 ^ (w - 1))
   let (lo, hi) ← match op with
     | .add =>
       if cb && b.iv == 0 then return a
@@ -210,49 +153,27 @@ def binop (op : IR.BinOp) (a b : SV) (w : Nat) : TM SV := do
     | _ => pure (0, m)
   return mkS (← sym op ea eb) w lo hi dd
 
-/-- `values._conc_poison`. -/
 def concPoison (op : IR.BinOp) (nsw nuw exact : Bool) (x y w : Nat) : Bool :=
-  let m := mask w
-  let w1 := w - 1
+  let (m, w1) := (mask w, w - 1)
   match op with
-  | .add =>
-    let r := (x + y) % 2 ^ w
-    (nuw && x + y > m) || (nsw && ((x ^^^ r) &&& (y ^^^ r)) >>> w1 % 2 == 1)
-  | .sub =>
-    let r := toU ((x : Int) - y) w
-    (nuw && x < y) || (nsw && ((x ^^^ y) &&& (x ^^^ r)) >>> w1 % 2 == 1)
-  | .mul =>
-    let p := sextInt x w * sextInt y w
-    (nuw && x * y > m) || (nsw && (p < -(2 ^ w1 : Int) || p ≥ (2 ^ w1 : Int)))
-  | .shl =>
-    if y ≥ w then true else
-    let r := (x <<< y) % 2 ^ w
-    (nuw && (x <<< y) >>> w != 0) || (nsw && (sextInt r w >>> y) != sextInt x w)
+  | .add => let r := (x + y) % 2 ^ w; (nuw && x + y > m) || (nsw && ((x ^^^ r) &&& (y ^^^ r)) >>> w1 % 2 == 1)
+  | .sub => let r := toU ((x : Int) - y) w; (nuw && x < y) || (nsw && ((x ^^^ y) &&& (x ^^^ r)) >>> w1 % 2 == 1)
+  | .mul => let p := sextInt x w * sextInt y w; (nuw && x * y > m) || (nsw && (p < -(2 ^ w1 : Int) || p ≥ (2 ^ w1 : Int)))
+  | .shl => if y ≥ w then true else let r := (x <<< y) % 2 ^ w; (nuw && (x <<< y) >>> w != 0) || (nsw && (sextInt r w >>> y) != sextInt x w)
   | .lshr | .ashr => if y ≥ w then true else exact && x &&& (2 ^ y - 1) != 0
   | .udiv => exact && y != 0 && x % y != 0
   | .sdiv =>
     if !(exact && y != 0) then false else
-    let a := sextInt x w
-    let b := sextInt y w
+    let (a, b) := (sextInt x w, sextInt y w)
     !(a == -(2 ^ w1 : Int) && b == -1) && a.natAbs % b.natAbs != 0
   | _ => false
 
-/-- `values.overflow_cond`: the poison condition of an integer operation (nsw/nuw/exact, a shift
-by the width or more), `none` if it cannot make poison. -/
+/-- Poison condition of an integer op (`nsw`/`nuw`/`exact`/overshift), `none` if impossible. -/
 def overflowCond (op : IR.BinOp) (flags : List String) (a b : SV) (w : Nat) : TM (Option PC) := do
-  let nsw := flags.contains "nsw"
-  let nuw := flags.contains "nuw"
-  let exact := flags.contains "exact"
-  let shift := op == .shl || op == .lshr || op == .ashr
-  if !(nsw || nuw || exact || shift) then return none
-  if !a.isS && !b.isS then
-    return if concPoison op nsw nuw exact a.iv b.iv w then some .t else none
-  let ea := z a w
-  let eb := z b w
-  let (alo, ahi) := rng a
-  let (_, bhi) := rng b
-  let m := mask w
-  let half := 2 ^ (w - 1)
+  let (nsw, nuw, exact) := (flags.contains "nsw", flags.contains "nuw", flags.contains "exact")
+  if !(nsw || nuw || exact || op == .shl || op == .lshr || op == .ashr) then return none
+  if !a.isS && !b.isS then return if concPoison op nsw nuw exact a.iv b.iv w then some .t else none
+  let (ea, eb, (alo, ahi), (_, bhi), m, half) := (z a w, z b w, rng a, rng b, mask w, 2 ^ (w - 1))
   let mut cs : Array Tm := #[]
   match op with
   | .add =>
@@ -270,8 +191,7 @@ def overflowCond (op : IR.BinOp) (flags : List String) (a b : SV) (w : Nat) : TM
       if nuw then cs := cs.push (← neT (← bin .lshr (← bin .shl ea eb) eb) ea)
       if nsw then cs := cs.push (← neT (← bin .ashr (← bin .shl ea eb) eb) ea)
     else if exact then
-      let r ← bin (if op == .lshr then .lshr else .ashr) ea eb
-      cs := cs.push (← neT (← bin .shl r eb) ea)
+      cs := cs.push (← neT (← bin .shl (← bin (if op == .lshr then .lshr else .ashr) ea eb) eb) ea)
   | .udiv | .sdiv =>
     if exact then
       let r ← bin (if op == .udiv then .urem else .srem) ea eb
@@ -281,73 +201,54 @@ def overflowCond (op : IR.BinOp) (flags : List String) (a b : SV) (w : Nat) : TM
   if cs.size == 1 then return some (.c cs[0]!)
   return some (.c (← orT cs.toList))
 
-/-! ## Casts -/
+/-! ## Casts & Comparisons -/
 
-def zextV (a : SV) (w0 w1 : Nat) : TM SV := do
-  match a with
-  | .s x => return .s ⟨← zextT (w1 - w0) x.e, w1, x.lo, x.hi, x.dd⟩
-  | _ => return a
+def zextV (a : SV) (w0 w1 : Nat) : TM SV := match a with
+  | .s x => do pure (.s ⟨← zextT (w1 - w0) x.e, w1, x.lo, x.hi, x.dd⟩) | _ => pure a
 
 def sextV (a : SV) (w0 w1 : Nat) : TM SV := do
   match a with
   | .s x =>
-    if w0 == 1 then
-      return .s ⟨← iteT x.e (Tm.c (mask w1) w1) (Tm.c 0 w1), w1, 0, mask w1, x.dd⟩
-    let e ← sextT (w1 - w0) x.e
-    let half := 2 ^ (w0 - 1)
+    if w0 == 1 then return .s ⟨← iteT x.e (Tm.c (mask w1) w1) (Tm.c 0 w1), w1, 0, mask w1, x.dd⟩
+    let (e, half) := (← sextT (w1 - w0) x.e, 2 ^ (w0 - 1))
     if x.hi < half then return .s ⟨e, w1, x.lo, x.hi, x.dd⟩
-    if x.lo ≥ half then
-      let d := mask w1 - mask w0
-      return .s ⟨e, w1, x.lo + d, x.hi + d, x.dd⟩
+    if x.lo ≥ half then let d := mask w1 - mask w0; return .s ⟨e, w1, x.lo + d, x.hi + d, x.dd⟩
     return .s ⟨e, w1, 0, mask w1, x.dd⟩
   | .i v => return .i (toU (sextInt v w0) w1)
   | _ => return a
 
-def truncV (a : SV) (w0 w1 : Nat) : TM SV := do
-  let _ := w0
+def truncV (a : SV) (_w0 w1 : Nat) : TM SV := do
   match a with
   | .s x =>
     if w1 == 1 then
-      if x.hi > 0 then return mkS (← extractT 0 0 x.e) 1 0 1 x.dd
-      return .i 0
+      return ← if x.hi > 0 then (mkS · 1 0 1 x.dd) <$> extractT 0 0 x.e else pure (.i 0)
     let e ← extractT (w1 - 1) 0 x.e
-    if x.hi ≤ mask w1 then return mkS e w1 x.lo x.hi x.dd
-    return .s ⟨e, w1, 0, mask w1, x.dd⟩
+    return if x.hi ≤ mask w1 then mkS e w1 x.lo x.hi x.dd else .s ⟨e, w1, 0, mask w1, x.dd⟩
   | .i v => return .i (v % 2 ^ w1)
   | _ => return a
 
 def resize (a : SV) (w0 w1 : Nat) (signed : Bool := false) : TM SV :=
-  if w0 == w1 then pure a
-  else if w1 < w0 then truncV a w0 w1
+  if w0 == w1 then pure a else if w1 < w0 then truncV a w0 w1
   else if signed then sextV a w0 w1 else zextV a w0 w1
-
-/-! ## Comparisons -/
 
 def icmpC (pred : IR.ICmp) (x y w : Nat) : Nat :=
   let (p, x, y) := IR.Lower.canonICmpPair pred x y
   let r := match p with
-    | .eq => x == y | .ne => x != y
-    | .ult => x < y | .ule => x ≤ y
-    | .slt => sx x w < sx y w | .sle => sx x w ≤ sx y w
-    | _ => false
+    | .eq => x == y | .ne => x != y | .ult => x < y | .ule => x ≤ y
+    | .slt => sx x w < sx y w | .sle => sx x w ≤ sx y w | _ => false
   if r then 1 else 0
 
 def icmp (pred : IR.ICmp) (a b : SV) (w : Nat) : TM SV := do
   let (pred, a, b) := IR.Lower.canonICmpPair pred a b
   if !a.isS && !b.isS then return .i (icmpC pred a.iv b.iv w)
-  let dd := a.dd || b.dd
-  let ea := z a w
-  let eb := z b w
+  let (dd, ea, eb) := (a.dd || b.dd, z a w, z b w)
   if w == 1 then
     if pred == .eq then return .s ⟨← eqT ea eb, 1, 0, 1, dd⟩
     if pred == .ne then return .s ⟨← xorT ea eb, 1, 0, 1, dd⟩
-  let (alo, ahi) := rng a
-  let (blo, bhi) := rng b
-  let half := 2 ^ (w - 1)
+  let ((alo, ahi), (blo, bhi), half) := (rng a, rng b, 2 ^ (w - 1))
   let p : IR.ICmp :=
     if (ahi < half && bhi < half) || (alo ≥ half && blo ≥ half) then
-      match pred with
-      | .slt => .ult | .sle => .ule | q => q
+      match pred with | .slt => .ult | .sle => .ule | q => q
     else pred
   let r : Option Nat := match p with
     | .eq => if ahi < blo || bhi < alo then some 0 else none
@@ -357,23 +258,16 @@ def icmp (pred : IR.ICmp) (a b : SV) (w : Nat) : TM SV := do
     | _ => none
   if let some v := r then return .i v
   let e ← match pred with
-    | .eq => eqT ea eb
-    | .ne => neT ea eb
-    | .ult => ultT ea eb
-    | .ule => uleT ea eb
-    | .slt => sltT ea eb
-    | _ => sleT ea eb
+    | .eq => eqT ea eb | .ne => neT ea eb | .ult => ultT ea eb
+    | .ule => uleT ea eb | .slt => sltT ea eb | _ => sleT ea eb
   return .s ⟨e, 1, 0, 1, dd⟩
 
-/-- `select` on integers (`c` an i1 value). -/
 def ite (c a b : SV) (w : Nat) : TM SV := do
   match c with
   | .s cx =>
     if !a.isS && !b.isS && a.iv == b.iv then return a
-    let (alo, ahi) := rng a
-    let (blo, bhi) := rng b
-    let dd := cx.dd || a.dd || b.dd
-    return mkS (← iteT cx.e (z a w) (z b w)) w (min alo blo) (max ahi bhi) dd
+    let ((alo, ahi), (blo, bhi)) := (rng a, rng b)
+    return mkS (← iteT cx.e (z a w) (z b w)) w (min alo blo) (max ahi bhi) (cx.dd || a.dd || b.dd)
   | _ => return if c.iv % 2 == 1 then a else b
 
 def umin (a b : SV) (w : Nat) : TM SV := do ite (← icmp .ule a b w) a b w

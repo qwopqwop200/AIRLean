@@ -2234,3 +2234,16 @@ end AxiomAudit
   AIRLean.IR.EvalDomain.evalIntConvert_rel
   AIRLean.IR.EvalDomain.applyMoves_rel
   AIRLean.IR.EvalDomain.evalSwitchChainM_rel
+  -- PR-5 Shared Symbolic BV Execution Core (IR.CoreExec)
+  AIRLean.IR.CoreExec.noOvfCond_add_sound
+  AIRLean.IR.CoreExec.noOvfCond_sub_sound
+  AIRLean.IR.CoreExec.noOvfCond_mul_sound
+  AIRLean.IR.CoreExec.shlOvfCond_sound
+  AIRLean.IR.CoreExec.shrExactCond_sound
+  AIRLean.IR.CoreExec.divZeroCond_sound
+  AIRLean.IR.CoreExec.sdivOvfCond_sound
+  AIRLean.IR.CoreExec.divExactCond_sound
+  AIRLean.IR.CoreExec.oob66Cond_sound
+  AIRLean.IR.CoreExec.icmpCore_sound
+  AIRLean.IR.CoreExec.icastCore_sound
+  AIRLean.IR.CoreExec.intBinCore_sound

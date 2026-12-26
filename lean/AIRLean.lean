@@ -547,3 +547,7 @@ import AIRLean.IR.EvalDomainDefs
 import AIRLean.IR.Lower
 import AIRLean.IR.LowerDefs
 import AIRLean.Sem.SparseProofs
+
+-- Added in PR-5 (shared symbolic BV execution core)
+import AIRLean.IR.CoreExecDefs
+import AIRLean.IR.CoreExec

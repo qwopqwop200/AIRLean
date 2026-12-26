@@ -5,21 +5,8 @@ import AIRLean.Symb.ProofUtil
 /-!
 # Facts about quotients of products, added before bit-blasting
 
-A quotient `x * y / m` with `x < m` is below `y`, or `y` is 0: the source index of
-nearest-neighbour resampling, `gid * n / m` with `gid < m`, stays below `n`. A product that
-wraps is smaller, so this holds for every product computed at a width no wider than the
-quotient. CaDiCaL does not find it through the multiplier and divider circuits of 64-bit values
-(tests/symb/test_symb.py's `resample_u64` query is `unknown` after 100,000 conflicts); with the fact
-as one more constraint it answers in under a second.
-
-`Prog.withDivFacts p` appends, for each `udiv` node `q` whose dividend is a `mul` node, or the
-zero extension of one, no wider than `q`, the nodes of `(x < m ∧ y ≤ q ∧ 0 < y) ∨ g` for the
-factors `(x, y)` in both orders, `m` the divisor and `g` the previous goal, and makes that the
-goal. The left side is false for every environment, so a `valid` answer for the new program is
-one for the old (`Prog.holds_of_withDivFacts`, `Prog.holds_of_check_divFacts`). The node shapes
-are checked when the facts are built, not trusted. The operands are read at their own width and
-zero-extended by new nodes: `bv_decide`'s bit-blaster gives a node read at another width other
-bits.
+Proves soundness of `Prog.withDivFacts`, `Prog.addFact`, `Prog.addCeilFact`, and
+`Prog.addCeilMulFact` (`Prog.holds_of_withDivFacts`, `Prog.holds_of_check_divFacts`).
 -/
 
 namespace AIRLean.Symb
@@ -36,90 +23,77 @@ theorem Prog.mulOf_ok (p : Prog) (hwf : p.wf = true) (env : Nat → Nat) {i w : 
     (getA (p.vals env) i).bv.toNat ≤
       (a.val (getA (p.vals env)) w).toNat * (b.val (getA (p.vals env)) w).toNat := by
   unfold Prog.mulOf at h
-  split at h
-  · rename_i n hn
+  cases hn : p.nodes[i]? with
+  | none => simp [hn] at h
+  | some n =>
+    simp only [hn] at h
     split at h
-    · rename_i hc
-      obtain ⟨hop, hw⟩ := hc; cases h
+    · rename_i hc; obtain ⟨hop, hw⟩ := hc; cases h
       obtain ⟨hi, rfl⟩ := Array.getElem?_eq_some_iff.mp hn
       rw [p.vals_eq hwf env i hi]
       simp only [Node.sem, hop, BitVec.toNat_mul, Arg.toNat_val]
       exact Nat.le_trans (Nat.mod_le _ _) (Nat.mul_le_mul (mod_two_pow_le hw) (mod_two_pow_le hw))
     · cases h
-  · cases h
 
 private theorem Prog.mulFactorsOf_ok (p : Prog) (hwf : p.wf = true) (env : Nat → Nat)
-    {i w : Nat} {a b : Arg}
-    (h : (match p.nodes[i]? with
-          | some n =>
-            if n.op = .zext then match n.a with | .node j => p.mulOf j w | .imm _ => none
-            else p.mulOf i w
-          | none => none) = some (a, b)) :
-    ((Arg.node i).val (getA (p.vals env)) w).toNat ≤
+    {d : Arg} {w : Nat} {a b : Arg} (h : p.mulFactorsOf d w = some (a, b)) :
+    (d.val (getA (p.vals env)) w).toNat ≤
       (a.val (getA (p.vals env)) w).toNat * (b.val (getA (p.vals env)) w).toNat := by
-  cases hn : p.nodes[i]? with
-  | none => simp [hn] at h
-  | some n =>
-    simp only [hn] at h
-    obtain ⟨hi, rfl⟩ := Array.getElem?_eq_some_iff.mp hn
-    rw [Arg.toNat_val]; simp only [Arg.nat]
-    refine Nat.le_trans (Nat.mod_le _ _) ?_
-    split at h
-    · rename_i hz
-      cases hna : p.nodes[i].a with
-      | imm _ => rw [hna] at h; cases h
-      | node j =>
-        rw [hna] at h; rw [p.vals_eq hwf env i hi]
-        simp only [Node.sem, hz, hna, BitVec.toNat_setWidth, Arg.val]
-        exact Nat.le_trans (Nat.mod_le _ _) (Nat.le_trans (Nat.mod_le _ _) (p.mulOf_ok hwf env h))
-    · exact p.mulOf_ok hwf env h
+  unfold Prog.mulFactorsOf at h
+  cases d with
+  | imm _ => cases h
+  | node i =>
+    cases hn : p.nodes[i]? with
+    | none => simp [hn] at h
+    | some n =>
+      simp only [hn] at h; obtain ⟨hi, rfl⟩ := Array.getElem?_eq_some_iff.mp hn
+      rw [Arg.toNat_val]; simp only [Arg.nat]
+      refine Nat.le_trans (Nat.mod_le _ _) ?_
+      split at h
+      · rename_i hz
+        cases hna : p.nodes[i].a with
+        | imm _ => rw [hna] at h; cases h
+        | node j =>
+          rw [hna] at h; rw [p.vals_eq hwf env i hi]
+          simp only [Node.sem, hz, hna, BitVec.toNat_setWidth, Arg.val]
+          exact Nat.le_trans (Nat.mod_le _ _) (Nat.le_trans (Nat.mod_le _ _) (p.mulOf_ok hwf env h))
+      · exact p.mulOf_ok hwf env h
 
 theorem Prog.factors_ok (p : Prog) (hwf : p.wf = true) (env : Nat → Nat) {k : Nat}
     {a b : Arg} (h : p.factors k = some (a, b)) :
     ∃ hk : k < p.nodes.size, p.nodes[k].op = .udiv ∧
       (p.nodes[k].a.val (getA (p.vals env)) p.nodes[k].w).toNat ≤
-        (a.val (getA (p.vals env)) p.nodes[k].w).toNat *
-          (b.val (getA (p.vals env)) p.nodes[k].w).toNat := by
+        (a.val (getA (p.vals env)) p.nodes[k].w).toNat * (b.val (getA (p.vals env)) p.nodes[k].w).toNat := by
   unfold Prog.factors at h
-  split at h
-  · rename_i d hd
-    obtain ⟨hk, rfl⟩ := Array.getElem?_eq_some_iff.mp hd
-    split at h
-    · rename_i hop
-      split at h
-      · rename_i i hdi
-        exact ⟨hk, hop, by rw [hdi]; exact p.mulFactorsOf_ok hwf env h⟩
-      · cases h
-    · cases h
-  · cases h
+  cases hd : p.nodes[k]? with
+  | none => simp [hd] at h
+  | some d =>
+    simp only [hd] at h; obtain ⟨hk, rfl⟩ := Array.getElem?_eq_some_iff.mp hd
+    split at h <;> try cases h
+    exact ⟨hk, ‹_›, p.mulFactorsOf_ok hwf env h⟩
 
 /-! ## Soundness -/
 
 theorem run_append (env : Nat → Nat) (ns ms : List Node) (acc : Array PBV) :
-    run env (ns ++ ms) acc = run env ms (run env ns acc) :=
-  ProofUtil.run_append env ns ms acc
+    run env (ns ++ ms) acc = run env ms (run env ns acc) := ProofUtil.run_append env ns ms acc
 
 theorem Prog.wf_append (p : Prog) (ns : Array Node) (g : Arg) (hwf : p.wf = true)
     (hns : ∀ t (ht : t < ns.size), ns[t].a.before (p.nodes.size + t) = true ∧
       ns[t].b.before (p.nodes.size + t) = true ∧ ns[t].c.before (p.nodes.size + t) = true ∧
       ns[t].shapeOK = true)
     (hg : g.before (p.nodes.size + ns.size) = true) :
-    ({ nodes := p.nodes ++ ns, goal := g } : Prog).wf = true :=
-  ProofUtil.prog_wf_append hwf ns g hns hg
+    ({ nodes := p.nodes ++ ns, goal := g } : Prog).wf = true := ProofUtil.prog_wf_append hwf ns g hns hg
 
 theorem Prog.vals_append (p : Prog) (ns : Array Node) (g : Arg) (env : Nat → Nat) (i : Nat)
     (hi : i < p.nodes.size) :
     getA (({ nodes := p.nodes ++ ns, goal := g } : Prog).vals env) i = getA (p.vals env) i :=
   ProofUtil.prog_vals_append p ns g env hi
 
-/-- The facts `Prog.addFact` needs about node `k`: a quotient whose dividend is at most `x * y`,
-both read at the quotient's width. -/
 def Prog.DivOf (p : Prog) (k : Nat) (x y : Arg) : Prop :=
   ∀ env, ∃ hk : k < p.nodes.size, p.nodes[k].op = .udiv ∧
     (p.nodes[k].a.val (getA (p.vals env)) p.nodes[k].w).toNat ≤
       (x.val (getA (p.vals env)) p.nodes[k].w).toNat * (y.val (getA (p.vals env)) p.nodes[k].w).toNat
 
-/-- `x < m` and `0 < y` give `x * y / m < y`. -/
 theorem div_lt_of_lt {x y m : Nat} (hx : x < m) (hy : 0 < y) : x * y / m < y := by
   rw [Nat.div_lt_iff_lt_mul (by omega), Nat.mul_comm y m]; exact Nat.mul_lt_mul_of_pos_right hx hy
 
@@ -135,13 +109,11 @@ theorem Arg.before_node (i k : Nat) : (Arg.node i).before k = decide (i < k) := 
 theorem Arg.val_node (get : Nat → PBV) (i w : Nat) :
     (Arg.node i).val get w = (get i).bv.setWidth w := rfl
 
-/-- An operand read at its width (`Prog.widthOf`) and zero-extended to `w` is the operand read at
-`w`. -/
 theorem Prog.nat_mod_widthOf (p : Prog) (hwf : p.wf = true) (env : Nat → Nat) (w : Nat)
     (a : Arg) : a.nat (getA (p.vals env)) % 2 ^ p.widthOf w a % 2 ^ w =
       a.nat (getA (p.vals env)) % 2 ^ w := by
   cases a with
-  | imm v => simp [Prog.widthOf, Arg.nat]
+  | imm _ => simp [Prog.widthOf, Arg.nat]
   | node i =>
     simp only [Prog.widthOf, Arg.nat]
     by_cases hi : i < p.nodes.size
@@ -160,18 +132,6 @@ theorem Prog.factProg_node (p : Prog) (k : Nat) (hk : k < p.nodes.size) (x y : A
   getElem_append_add _ _ _ h1 _
 
 /-! ### Shared 3-conjunct guard fact combinator -/
-
-private def guard3Nodes (N : Nat) (pre : Array Node) (c0 c1 c2 : Node) (g : Arg) : Array Node :=
-  let P := pre.size
-  pre ++ #[
-    c0, c1, c2,
-    { op := .and, w := 1, a := .node (N + P + 1), b := .node (N + P + 2) },
-    { op := .and, w := 1, a := .node (N + P), b := .node (N + P + 3) },
-    { op := .or, w := 1, a := .node (N + P + 4), b := g }]
-
-private def Prog.guard3Prog (p : Prog) (pre : Array Node) (c0 c1 c2 : Node) : Prog :=
-  { nodes := p.nodes ++ guard3Nodes p.nodes.size pre c0 c1 c2 p.goal,
-    goal := .node (p.nodes.size + (pre.size + 5)) }
 
 private theorem Prog.zext_append_toNat (p : Prog) (ns : Array Node) (g : Arg) (hwf : p.wf = true)
     (hqwf : ({ nodes := p.nodes ++ ns, goal := g } : Prog).wf = true) (env : Nat → Nat)
@@ -219,10 +179,8 @@ private theorem Prog.guard3Prog_sound (p : Prog) (hwf : p.wf = true)
         getQ (p.nodes.size + t) = ⟨pre[t].sem (p.nodes.size + t) env getQ⟩) →
       ((c0.sem (p.nodes.size + pre.size) env getQ).setWidth 1).getLsbD 0 = true →
       ((c1.sem (p.nodes.size + (pre.size + 1)) env getQ).setWidth 1).getLsbD 0 = true →
-      ((c2.sem (p.nodes.size + (pre.size + 2)) env getQ).setWidth 1).getLsbD 0 = true →
-      False) :
-    (p.guard3Prog pre c0 c1 c2).wf = true ∧
-      ∀ env, (p.guard3Prog pre c0 c1 c2).holds env → p.holds env := by
+      ((c2.sem (p.nodes.size + (pre.size + 2)) env getQ).setWidth 1).getLsbD 0 = true → False) :
+    (p.guard3Prog pre c0 c1 c2).wf = true ∧ ∀ env, (p.guard3Prog pre c0 c1 c2).holds env → p.holds env := by
   let q := p.guard3Prog pre c0 c1 c2
   let ns := guard3Nodes p.nodes.size pre c0 c1 c2 p.goal
   have hns_sz : ns.size = pre.size + 6 := by simp [ns, guard3Nodes]
@@ -230,41 +188,35 @@ private theorem Prog.guard3Prog_sound (p : Prog) (hwf : p.wf = true)
     apply Prog.wf_append p ns _ hwf
     · intro t ht
       by_cases htp : t < pre.size
-      · have heq : ns[t] = pre[t] := by simp [ns, guard3Nodes, Array.getElem_append_left htp]
-        rw [heq]; exact hpre t htp
+      · rw [show ns[t] = pre[t] by simp [ns, guard3Nodes, Array.getElem_append_left htp]]; exact hpre t htp
       · have hidx : t - pre.size < 6 := by omega
-        have heq : ns[t] = (#[c0, c1, c2,
+        rw [show ns[t] = (#[c0, c1, c2,
             { op := .and, w := 1, a := .node (p.nodes.size + pre.size + 1), b := .node (p.nodes.size + pre.size + 2) },
             { op := .and, w := 1, a := .node (p.nodes.size + pre.size), b := .node (p.nodes.size + pre.size + 3) },
-            { op := .or, w := 1, a := .node (p.nodes.size + pre.size + 4), b := p.goal }])[t - pre.size] := by
-          simp [ns, guard3Nodes, Array.getElem_append_right (by omega : pre.size ≤ t)]
-        rw [heq]
+            { op := .or, w := 1, a := .node (p.nodes.size + pre.size + 4), b := p.goal }])[t - pre.size] by
+          simp [ns, guard3Nodes, Array.getElem_append_right (by omega : pre.size ≤ t)]]
         match hsub : t - pre.size, hidx with
         | 0, _ => rw [show t = pre.size by omega]; exact hc0
         | 1, _ => rw [show t = pre.size + 1 by omega]; exact hc1
         | 2, _ => rw [show t = pre.size + 2 by omega]; exact hc2
-        | 3, _ => exact ⟨by simp [Arg.before_node]; omega, by simp [Arg.before_node]; omega, rfl, rfl⟩
-        | 4, _ => exact ⟨by simp [Arg.before_node]; omega, by simp [Arg.before_node]; omega, rfl, rfl⟩
+        | 3, _ | 4, _ => exact ⟨by simp [Arg.before_node]; omega, by simp [Arg.before_node]; omega, rfl, rfl⟩
         | 5, _ => exact ⟨by simp [Arg.before_node]; omega, Arg.before_mono hg (by omega), rfl, rfl⟩
     · simp [Arg.before_node, hns_sz]
   refine ⟨hqwf, fun env hq => ?_⟩
   have hbit : ∀ t (ht : t < ns.size),
       ((getA (q.vals env) (p.nodes.size + t)).bv.setWidth 1).getLsbD 0 =
         ((ns[t].sem (p.nodes.size + t) env (getA (q.vals env))).setWidth 1).getLsbD 0 := fun t ht => by
-    have hqn : q.nodes[p.nodes.size + t]'(by simp only [q, Prog.guard3Prog, Array.size_append]; exact Nat.add_lt_add_left ht _) = ns[t] :=
-      getElem_append_add p.nodes ns t (by simp only [Array.size_append]; exact Nat.add_lt_add_left ht _) ht
-    rw [q.vals_eq hqwf env (p.nodes.size + t) (by simp only [q, Prog.guard3Prog, Array.size_append]; exact Nat.add_lt_add_left ht _), hqn]
+    have hlt : p.nodes.size + t < q.nodes.size := by simp only [q, Prog.guard3Prog, Array.size_append]; exact Nat.add_lt_add_left ht _
+    have hqn : q.nodes[p.nodes.size + t]'hlt = ns[t] := getElem_append_add p.nodes ns t hlt ht
+    rw [q.vals_eq hqwf env (p.nodes.size + t) hlt, hqn]
   have htail : ∀ u (hu : u < 6), ns[pre.size + u]'(by omega) = (#[c0, c1, c2,
       { op := .and, w := 1, a := .node (p.nodes.size + pre.size + 1), b := .node (p.nodes.size + pre.size + 2) },
       { op := .and, w := 1, a := .node (p.nodes.size + pre.size), b := .node (p.nodes.size + pre.size + 3) },
-      { op := .or, w := 1, a := .node (p.nodes.size + pre.size + 4), b := p.goal }])[u] := fun u hu => by
+      { op := .or, w := 1, a := .node (p.nodes.size + pre.size + 4), b := p.goal }])[u] := fun u _ => by
     simp [ns, guard3Nodes, Array.getElem_append_right (Nat.le_add_right pre.size u)]
-  have b0 := hbit (pre.size + 0) (by omega); rw [htail 0 (by omega)] at b0
-  have b1 := hbit (pre.size + 1) (by omega); rw [htail 1 (by omega)] at b1
-  have b2 := hbit (pre.size + 2) (by omega); rw [htail 2 (by omega)] at b2
-  have b3 := hbit (pre.size + 3) (by omega); rw [htail 3 (by omega)] at b3
-  have b4 := hbit (pre.size + 4) (by omega); rw [htail 4 (by omega)] at b4
-  have b5 := hbit (pre.size + 5) (by omega); rw [htail 5 (by omega)] at b5
+  have hb := fun u (hu : u < 6) => by have := hbit (pre.size + u) (by omega); rwa [htail u hu] at this
+  have b0 := hb 0 (by omega); have b1 := hb 1 (by omega); have b2 := hb 2 (by omega)
+  have b3 := hb 3 (by omega); have b4 := hb 4 (by omega); have b5 := hb 5 (by omega)
   simp only [List.getElem_toArray, List.getElem_cons_succ, List.getElem_cons_zero] at b0 b1 b2 b3 b4 b5
   simp only [Node.sem, Arg.val_node, BitVec.getLsbD_setWidth, BitVec.getLsbD_and, BitVec.getLsbD_or,
     Nat.zero_lt_one, decide_true, Bool.true_and] at b3 b4 b5
@@ -275,74 +227,92 @@ private theorem Prog.guard3Prog_sound (p : Prog) (hwf : p.wf = true)
   rw [b5, Nat.add_assoc, b4, Nat.add_assoc, b3, Nat.add_assoc, Nat.add_assoc, hgoalEq] at hq'
   show (p.goal.val (getA (p.vals env)) 1).getLsbD 0 = true
   cases hG : (p.goal.val (getA (p.vals env)) 1).getLsbD 0
-  · exfalso
-    rw [hG, Bool.or_false] at hq'
-    simp only [Bool.and_eq_true] at hq'
+  · exfalso; rw [hG, Bool.or_false] at hq'; simp only [Bool.and_eq_true] at hq'
     obtain ⟨h0, h1, h2⟩ := hq'
     simp only [BitVec.getLsbD_setWidth, Nat.zero_lt_one, decide_true, Bool.true_and, Nat.add_zero] at b0 b1 b2
-    have hvals : ∀ i < p.nodes.size, getA (q.vals env) i = getA (p.vals env) i :=
-      fun i hi => p.vals_append ns _ env i hi
-    have hz : ∀ t (ht : t < pre.size) w z, z.before p.nodes.size = true →
-        pre[t] = { op := .zext, w, aw := p.widthOf w z, a := z } →
-        ((getA (q.vals env) (p.nodes.size + t)).bv.setWidth w).toNat = z.nat (getA (p.vals env)) % 2 ^ w :=
-      fun t ht w z hzb hn => p.zext_append_toNat ns _ hwf hqwf env (by omega) hzb
-        (by simp [ns, guard3Nodes, Array.getElem_append_left ht, hn])
-    have hpre_val : ∀ t (ht : t < pre.size),
-        getA (q.vals env) (p.nodes.size + t) = ⟨pre[t].sem (p.nodes.size + t) env (getA (q.vals env))⟩ :=
-      fun t ht => by
+    exact hcontra env (getA (q.vals env)) (fun i hi => p.vals_append ns _ env i hi)
+      (fun t ht w z hzb hn => p.zext_append_toNat ns _ hwf hqwf env (by omega) hzb
+        (by simp [ns, guard3Nodes, Array.getElem_append_left ht, hn]))
+      (fun t ht => by
         have hlt : t < ns.size := by omega
-        have hqn : q.nodes[p.nodes.size + t]'(by simp only [q, Prog.guard3Prog, Array.size_append]; exact Nat.add_lt_add_left hlt _) = pre[t] :=
-          (getElem_append_add p.nodes ns t (by simp only [Array.size_append]; exact Nat.add_lt_add_left hlt _) hlt).trans
-            (by simp [ns, guard3Nodes, Array.getElem_append_left ht])
-        rw [q.vals_eq hqwf env (p.nodes.size + t) (by simp only [q, Prog.guard3Prog, Array.size_append]; exact Nat.add_lt_add_left hlt _), hqn]
-    exact hcontra env (getA (q.vals env)) hvals hz hpre_val
+        have hlt' : p.nodes.size + t < q.nodes.size := by simp only [q, Prog.guard3Prog, Array.size_append]; exact Nat.add_lt_add_left hlt _
+        have hqn : q.nodes[p.nodes.size + t]'hlt' = pre[t] :=
+          (getElem_append_add p.nodes ns t hlt' hlt).trans (by simp [ns, guard3Nodes, Array.getElem_append_left ht])
+        rw [q.vals_eq hqwf env (p.nodes.size + t) hlt', hqn])
       (by simp only [BitVec.getLsbD_setWidth, Nat.zero_lt_one, decide_true, Bool.true_and]; rw [← b0]; exact h0)
       (by simp only [BitVec.getLsbD_setWidth, Nat.zero_lt_one, decide_true, Bool.true_and]; rw [← b1]; exact h1)
       (by simp only [BitVec.getLsbD_setWidth, Nat.zero_lt_one, decide_true, Bool.true_and]; rw [← b2]; exact h2)
   · rfl
 
-theorem Prog.addFact_sound (p : Prog) (k : Nat) (x y : Arg) (hwf : p.wf = true)
-    (hd : p.DivOf k x y) :
-    (p.addFact k x y).wf = true ∧ ∀ env, (p.addFact k x y).holds env → p.holds env := by
-  unfold Prog.addFact
+private theorem Prog.addFact3_sound (p : Prog) (k : Nat) (x y : Arg) (hwf : p.wf = true)
+    (c0 c1 c2 : Nat → Nat → Nat → Node)
+    (hc0 : ∀ N w, k < N → (c0 N k w).a.before (N + 3) = true ∧ (c0 N k w).b.before (N + 3) = true ∧
+      (c0 N k w).c.before (N + 3) = true ∧ (c0 N k w).shapeOK = true)
+    (hc1 : ∀ N w, k < N → (c1 N k w).a.before (N + 4) = true ∧ (c1 N k w).b.before (N + 4) = true ∧
+      (c1 N k w).c.before (N + 4) = true ∧ (c1 N k w).shapeOK = true)
+    (hc2 : ∀ N w, k < N → (c2 N k w).a.before (N + 5) = true ∧ (c2 N k w).b.before (N + 5) = true ∧
+      (c2 N k w).c.before (N + 5) = true ∧ (c2 N k w).shapeOK = true)
+    (hcontra : ∀ (hk : k < p.nodes.size) (env : Nat → Nat) (getQ : Nat → PBV),
+      let w := p.nodes[k].w; let m := p.nodes[k].b; let N := p.nodes.size
+      ((getQ N).bv.setWidth w).toNat = x.nat (getA (p.vals env)) % 2 ^ w →
+      ((getQ (N + 1)).bv.setWidth w).toNat = y.nat (getA (p.vals env)) % 2 ^ w →
+      ((getQ (N + 2)).bv.setWidth w).toNat = m.nat (getA (p.vals env)) % 2 ^ w →
+      getQ k = getA (p.vals env) k →
+      (((c0 N k w).sem (N + 3) env getQ).setWidth 1).getLsbD 0 = true →
+      (((c1 N k w).sem (N + 4) env getQ).setWidth 1).getLsbD 0 = true →
+      (((c2 N k w).sem (N + 5) env getQ).setWidth 1).getLsbD 0 = true → False) :
+    let q := if h : k < p.nodes.size then
+      if p.factArgsOK k h x y then
+        let w := p.nodes[k].w; let m := p.nodes[k].b; let N := p.nodes.size
+        p.guard3Prog (zext3 w (p.widthOf w x) (p.widthOf w y) (p.widthOf w m) x y m)
+          (c0 N k w) (c1 N k w) (c2 N k w)
+      else p else p
+    q.wf = true ∧ ∀ env, q.holds env → p.holds env := by
+  dsimp only
   split
   · rename_i hk
     split
-    · rename_i hb
+    · rename_i hb; unfold Prog.factArgsOK at hb
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hb
       obtain ⟨⟨⟨⟨⟨⟨hx, hy⟩, hm⟩, hg⟩, hwx⟩, hwy⟩, hwm⟩ := hb
-      let w := p.nodes[k].w; let m := p.nodes[k].b; let N := p.nodes.size
-      let pre : Array Node := #[
-        { op := .zext, w, aw := p.widthOf w x, a := x },
-        { op := .zext, w, aw := p.widthOf w y, a := y },
-        { op := .zext, w, aw := p.widthOf w m, a := m }]
-      change (p.guard3Prog pre _ _ _).wf = true ∧ ∀ env, (p.guard3Prog pre _ _ _).holds env → p.holds env
+      let w := p.nodes[k].w; let m := p.nodes[k].b
+      let pre := zext3 w (p.widthOf w x) (p.widthOf w y) (p.widthOf w m) x y m
       refine p.guard3Prog_sound hwf hg pre _ _ _ (fun t ht => by
-          simp only [pre, List.size_toArray, List.length_cons, List.length_nil] at ht
+          simp only [pre, zext3, List.size_toArray, List.length_cons, List.length_nil] at ht
           match t, ht with
-          | 0, _ => exact ⟨Arg.before_mono hx (by omega), rfl, rfl, by simp [pre, Node.shapeOK, w, hwx]⟩
-          | 1, _ => exact ⟨Arg.before_mono hy (by omega), rfl, rfl, by simp [pre, Node.shapeOK, w, hwy]⟩
-          | 2, _ => exact ⟨Arg.before_mono hm (by omega), rfl, rfl, by simp [pre, Node.shapeOK, w, m, hwm]⟩)
-        ⟨by simp [pre, Arg.before_node], by simp [pre, Arg.before_node], rfl, rfl⟩
-        ⟨by simp [pre, Arg.before_node], by simp [pre, Arg.before_node]; omega, rfl, rfl⟩
-        ⟨rfl, by simp [pre, Arg.before_node], rfl, rfl⟩ (fun env getQ hvals hz _ h0 h1 h2 => ?_)
-      obtain ⟨_, hop, hdiv⟩ := hd env
-      have zx := hz 0 (by simp [pre]) p.nodes[k].w x hx rfl; simp only [Nat.add_zero] at zx
-      have zy := hz 1 (by simp [pre]) p.nodes[k].w y hy rfl
-      have zm := hz 2 (by simp [pre]) p.nodes[k].w p.nodes[k].b hm rfl
-      have hk' := hvals k hk
-      simp only [Node.sem, BitVec.getLsbD_setWidth, BitVec.getLsbD_ofBool, Nat.zero_lt_one,
-        decide_true, Bool.true_and, BitVec.ult, BitVec.ule, decide_eq_true_eq] at h0 h1 h2
-      simp only [Arg.val_node, Arg.val_imm, BitVec.toNat_ofNat, Nat.zero_mod] at h0 h1 h2
-      rw [zx, zm] at h0; rw [zy, hk', p.udiv_node_toNat hwf env hk hop (by omega)] at h1; rw [zy] at h2
-      simp only [Arg.toNat_val] at hdiv
-      have := div_lt_of_lt h0 h2
-      have := Nat.div_le_div_right (c := p.nodes[k].b.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w) hdiv
-      have := Nat.mod_le (p.nodes[k].a.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w /
-        (p.nodes[k].b.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w)) (2 ^ p.nodes[k].w)
-      omega
+          | 0, _ => exact ⟨Arg.before_mono hx (by omega), rfl, rfl, by simp [pre, zext3, Node.shapeOK, w, hwx]⟩
+          | 1, _ => exact ⟨Arg.before_mono hy (by omega), rfl, rfl, by simp [pre, zext3, Node.shapeOK, w, hwy]⟩
+          | 2, _ => exact ⟨Arg.before_mono hm (by omega), rfl, rfl, by simp [pre, zext3, Node.shapeOK, w, m, hwm]⟩)
+        (hc0 p.nodes.size w hk) (hc1 p.nodes.size w hk) (hc2 p.nodes.size w hk)
+        (fun env getQ hvals hz _ h0 h1 h2 => ?_)
+      have zx := hz 0 (by simp [pre, zext3]) w x hx rfl; simp only [Nat.add_zero] at zx
+      exact hcontra hk env getQ zx (hz 1 (by simp [pre, zext3]) w y hy rfl) (hz 2 (by simp [pre, zext3]) w m hm rfl)
+        (hvals k hk) h0 h1 h2
     · exact ⟨hwf, fun _ h => h⟩
   · exact ⟨hwf, fun _ h => h⟩
+
+theorem Prog.addFact_sound (p : Prog) (k : Nat) (x y : Arg) (hwf : p.wf = true)
+    (hd : p.DivOf k x y) :
+    (p.addFact k x y).wf = true ∧ ∀ env, (p.addFact k x y).holds env → p.holds env := by
+  refine p.addFact3_sound k x y hwf
+    (fun N _ w => { op := .ult, w := 1, aw := w, a := .node N, b := .node (N + 2) })
+    (fun N k w => { op := .ule, w := 1, aw := w, a := .node (N + 1), b := .node k })
+    (fun N _ w => { op := .ult, w := 1, aw := w, a := .imm 0, b := .node (N + 1) })
+    (fun _ _ _ => ⟨by simp [Arg.before_node], by simp [Arg.before_node], rfl, rfl⟩)
+    (fun _ _ _ => ⟨by simp [Arg.before_node], by simp [Arg.before_node]; omega, rfl, rfl⟩)
+    (fun _ _ _ => ⟨rfl, by simp [Arg.before_node], rfl, rfl⟩)
+    (fun hk env getQ zx zy zm hk' h0 h1 h2 => ?_)
+  obtain ⟨_, hop, hdiv⟩ := hd env
+  simp only [Node.sem, BitVec.getLsbD_setWidth, BitVec.getLsbD_ofBool, Nat.zero_lt_one, decide_true,
+    Bool.true_and, BitVec.ult, BitVec.ule, decide_eq_true_eq] at h0 h1 h2
+  simp only [Arg.val_node, Arg.val_imm, BitVec.toNat_ofNat, Nat.zero_mod] at h0 h1 h2
+  rw [zx, zm] at h0; rw [zy, hk', p.udiv_node_toNat hwf env hk hop (by omega)] at h1; rw [zy] at h2
+  simp only [Arg.toNat_val] at hdiv
+  have := div_lt_of_lt h0 h2
+  have := Nat.div_le_div_right (c := p.nodes[k].b.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w) hdiv
+  have := Nat.mod_le (p.nodes[k].a.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w /
+    (p.nodes[k].b.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w)) (2 ^ p.nodes[k].w)
+  omega
 
 private theorem Prog.addSwapFact_sound {R : Prog → Nat → Arg → Arg → Prop}
     {find : Prog → Nat → Option (Arg × Arg)} {addF : Prog → Nat → Arg → Arg → Prog}
@@ -357,8 +327,7 @@ private theorem Prog.addSwapFact_sound {R : Prog → Nat → Arg → Arg → Pro
   cases hf : find p k with
   | none => exact ⟨hwf, fun _ h => h⟩
   | some ab =>
-    obtain ⟨a, b⟩ := ab
-    have hr := hfind p k a b hwf hf
+    obtain ⟨a, b⟩ := ab; have hr := hfind p k a b hwf hf
     cases swap
     · exact hadd p k a b hwf hr
     · exact hadd p k b a hwf (hsym p k a b hr)
@@ -372,16 +341,12 @@ theorem Prog.addDivFact_sound (p : Prog) (k : Nat) (swap : Bool) (hwf : p.wf = t
 
 /-! ## Ceil-division soundness -/
 
-/-- `x ≤ m` and `0 < m` give `(x * y + (m - 1)) / m ≤ y`. -/
-theorem ceilDiv_le_of_le {x y m : Nat} (hx : x ≤ m) (hm : 0 < m) :
-    (x * y + (m - 1)) / m ≤ y := by
-  have hxy : x * y ≤ m * y := Nat.mul_le_mul_right y hx
+theorem ceilDiv_le_of_le {x y m : Nat} (hx : x ≤ m) (hm : 0 < m) : (x * y + (m - 1)) / m ≤ y := by
+  have := Nat.mul_le_mul_right y hx
   have h1 : x * y + (m - 1) < (y + 1) * m := by rw [Nat.succ_mul, Nat.mul_comm y m]; omega
   have := (Nat.div_lt_iff_lt_mul hm).mpr h1; omega
 
-/-- `0 < m` and `tg < (a + (m - 1)) / m` give `tg * m < a`. -/
-theorem mul_lt_of_lt_ceilDiv {tg a m : Nat} (hm : 0 < m) (h : tg < (a + (m - 1)) / m) :
-    tg * m < a := by
+theorem mul_lt_of_lt_ceilDiv {tg a m : Nat} (hm : 0 < m) (h : tg < (a + (m - 1)) / m) : tg * m < a := by
   have h1 : (tg + 1) * m ≤ (a + (m - 1)) / m * m := Nat.mul_le_mul_right m (by omega)
   have h2 : (a + (m - 1)) / m * m ≤ a + (m - 1) := Nat.div_mul_le_self _ _
   rw [Nat.succ_mul] at h1; omega
@@ -394,40 +359,26 @@ theorem Prog.isSubOneOf_ok (p : Prog) (hwf : p.wf = true) (env : Nat → Nat) {w
   cases e with
   | imm v =>
     cases m with
-    | imm mv =>
-      simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
-      simpa only [Arg.toNat_val, Arg.nat] using h.2
+    | imm mv => simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h; simpa only [Arg.toNat_val, Arg.nat] using h.2
     | node _ => cases h
   | node i =>
-    dsimp only at h
     cases hn : p.nodes[i]? with
-    | none => rw [hn] at h; cases h
+    | none => simp [hn] at h
     | some n =>
-      rw [hn] at h; dsimp only at h
+      simp only [hn, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
       obtain ⟨hi, rfl⟩ := Array.getElem?_eq_some_iff.mp hn
-      split at h
-      · rename_i hnw
-        have hw : p.nodes[i].w = w := beq_iff_eq.mp hnw
-        rw [Arg.val_node, p.vals_eq hwf env i hi]
-        have hlt := (m.val (getA (p.vals env)) w).isLt
-        have hmodSub : ∀ s, s = ((m.val (getA (p.vals env)) w).toNat - 1) + 2 ^ w →
-            s % 2 ^ w = (m.val (getA (p.vals env)) w).toNat - 1 := fun s hs => by
-          rw [hs, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
-        simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
-        rcases h with (⟨⟨hop, ha⟩, hb⟩ | ⟨⟨hop, ha⟩, hb⟩) | ⟨⟨hop, hb⟩, ha⟩
-        · simp only [Node.sem, hop, ha, hb]; rw [hw]
-          simp only [BitVec.setWidth_eq, BitVec.toNat_sub, Arg.val_imm, BitVec.toNat_ofNat,
-            Nat.mod_eq_of_lt (show 1 < 2 ^ w by omega)]
-          exact hmodSub _ (by omega)
-        · simp only [Node.sem, hop, ha, hb]; rw [hw]
-          simp only [BitVec.setWidth_eq, BitVec.toNat_add, Arg.val_imm, BitVec.toNat_ofNat,
-            Nat.mod_eq_of_lt (show 2 ^ w - 1 < 2 ^ w by omega)]
-          exact hmodSub _ (by omega)
-        · simp only [Node.sem, hop, ha, hb]; rw [hw]
-          simp only [BitVec.setWidth_eq, BitVec.toNat_add, Arg.val_imm, BitVec.toNat_ofNat,
-            Nat.mod_eq_of_lt (show 2 ^ w - 1 < 2 ^ w by omega)]
-          exact hmodSub _ (by omega)
-      · cases h
+      obtain ⟨hw, hcase⟩ := h
+      rw [Arg.val_node, p.vals_eq hwf env i hi]
+      have hlt := (m.val (getA (p.vals env)) w).isLt
+      have hmodSub : ∀ s, s = ((m.val (getA (p.vals env)) w).toNat - 1) + 2 ^ w →
+          s % 2 ^ w = (m.val (getA (p.vals env)) w).toNat - 1 := fun s hs => by
+        rw [hs, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+      rcases hcase with (⟨⟨hop, ha⟩, hb⟩ | ⟨⟨hop, ha⟩, hb⟩) | ⟨⟨hop, hb⟩, ha⟩ <;>
+        (simp only [Node.sem, hop, ha, hb]; rw [hw]
+         simp only [BitVec.setWidth_eq, BitVec.toNat_sub, BitVec.toNat_add, Arg.val_imm, BitVec.toNat_ofNat]
+         try rw [Nat.mod_eq_of_lt (show 1 < 2 ^ w by omega)]
+         try rw [Nat.mod_eq_of_lt (show 2 ^ w - 1 < 2 ^ w by omega)]
+         exact hmodSub _ (by omega))
 
 theorem Prog.ceilDividend_ok (p : Prog) (hwf : p.wf = true) (env : Nat → Nat) {k : Nat}
     {a : Arg} (h : p.ceilDividend k = some a) :
@@ -436,34 +387,31 @@ theorem Prog.ceilDividend_ok (p : Prog) (hwf : p.wf = true) (env : Nat → Nat) 
         (p.nodes[k].a.val (getA (p.vals env)) p.nodes[k].w).toNat ≤
           (a.val (getA (p.vals env)) p.nodes[k].w).toNat +
             ((p.nodes[k].b.val (getA (p.vals env)) p.nodes[k].w).toNat - 1)) := by
-  unfold Prog.ceilDividend at h
+  unfold Prog.ceilDividend at h; simp only [bind, Option.bind] at h
   cases hd : p.nodes[k]? with
   | none => simp [hd] at h
   | some d =>
     simp only [hd] at h; obtain ⟨hk, rfl⟩ := Array.getElem?_eq_some_iff.mp hd
-    split at h
-    · rename_i hop
-      cases hda : p.nodes[k].a with
-      | imm _ => simp [hda] at h
-      | node i =>
-        simp only [hda] at h
-        cases hn : p.nodes[i]? with
-        | none => simp [hn] at h
-        | some n =>
-          simp only [hn] at h; obtain ⟨hi, rfl⟩ := Array.getElem?_eq_some_iff.mp hn
-          split at h
-          · rename_i hand
-            simp only [Bool.and_eq_true, beq_iff_eq] at hand; obtain ⟨hnop, hnw⟩ := hand
-            refine ⟨hk, hop, fun hm => ?_⟩
-            rw [hda, Arg.val_node, p.vals_eq hwf env i hi]
-            simp only [Node.sem, hnop]; rw [hnw]; simp only [BitVec.setWidth_eq, BitVec.toNat_add]
-            split at h
-            · rename_i hsub; cases h; rw [p.isSubOneOf_ok hwf env hsub hm]; exact Nat.mod_le _ _
-            · split at h
-              · rename_i hsub; cases h; rw [p.isSubOneOf_ok hwf env hsub hm, Nat.add_comm]; exact Nat.mod_le _ _
-              · cases h
+    split at h <;> try cases h
+    rename_i hop
+    cases hda : p.nodes[k].a with
+    | imm _ => simp [hda] at h
+    | node i =>
+      simp only [hda] at h
+      cases hn : p.nodes[i]? with
+      | none => simp [hn] at h
+      | some n =>
+        simp only [hn] at h; obtain ⟨hi, rfl⟩ := Array.getElem?_eq_some_iff.mp hn
+        split at h <;> try cases h
+        rename_i hand; simp only [Bool.and_eq_true, beq_iff_eq] at hand; obtain ⟨hnop, hnw⟩ := hand
+        refine ⟨hk, hop, fun hm => ?_⟩
+        rw [hda, Arg.val_node, p.vals_eq hwf env i hi]
+        simp only [Node.sem, hnop]; rw [hnw]; simp only [BitVec.setWidth_eq, BitVec.toNat_add]
+        split at h
+        · rename_i hsub; cases h; rw [p.isSubOneOf_ok hwf env hsub hm]; exact Nat.mod_le _ _
+        · split at h
+          · rename_i hsub; cases h; rw [p.isSubOneOf_ok hwf env hsub hm, Nat.add_comm]; exact Nat.mod_le _ _
           · cases h
-    · cases h
 
 theorem Prog.ceilFactors_ok (p : Prog) (hwf : p.wf = true) (env : Nat → Nat) {k : Nat}
     {x y : Arg} (h : p.ceilFactors k = some (x, y)) :
@@ -473,31 +421,23 @@ theorem Prog.ceilFactors_ok (p : Prog) (hwf : p.wf = true) (env : Nat → Nat) {
           (x.val (getA (p.vals env)) p.nodes[k].w).toNat *
             (y.val (getA (p.vals env)) p.nodes[k].w).toNat +
             ((p.nodes[k].b.val (getA (p.vals env)) p.nodes[k].w).toNat - 1)) := by
-  unfold Prog.ceilFactors at h
+  unfold Prog.ceilFactors at h; simp only [bind, Option.bind] at h
   cases hd : p.nodes[k]? with
-  | none => simp [hd, bind, Option.bind] at h
+  | none => simp [hd] at h
   | some d =>
     cases hcd : p.ceilDividend k with
-    | none => simp [hd, hcd, bind, Option.bind] at h
+    | none => simp [hd, hcd] at h
     | some a =>
-      simp only [hd, hcd, bind, Option.bind] at h
+      simp only [hd, hcd] at h
       obtain ⟨hk, hop, hdiv⟩ := p.ceilDividend_ok hwf env hcd
       rw [Array.getElem?_eq_getElem hk] at hd; cases hd
-      cases a with
-      | imm _ => cases h
-      | node i =>
-        have h' : (match p.nodes[i]? with
-          | some n => if n.op = .zext then match n.a with | .node j => p.mulOf j p.nodes[k].w | .imm _ => none
-                      else p.mulOf i p.nodes[k].w
-          | none => none) = some (x, y) := by cases hn : p.nodes[i]? <;> simp [hn] at h ⊢; exact h
-        exact ⟨hk, hop, fun hm => Nat.le_trans (hdiv hm) (Nat.add_le_add_right (p.mulFactorsOf_ok hwf env h') _)⟩
+      exact ⟨hk, hop, fun hm => Nat.le_trans (hdiv hm) (Nat.add_le_add_right (p.mulFactorsOf_ok hwf env h) _)⟩
 
 def Prog.CeilDivOf (p : Prog) (k : Nat) (x y : Arg) : Prop :=
   ∀ env, ∃ hk : k < p.nodes.size, p.nodes[k].op = .udiv ∧
     (0 < (p.nodes[k].b.val (getA (p.vals env)) p.nodes[k].w).toNat →
       (p.nodes[k].a.val (getA (p.vals env)) p.nodes[k].w).toNat ≤
-        (x.val (getA (p.vals env)) p.nodes[k].w).toNat *
-          (y.val (getA (p.vals env)) p.nodes[k].w).toNat +
+        (x.val (getA (p.vals env)) p.nodes[k].w).toNat * (y.val (getA (p.vals env)) p.nodes[k].w).toNat +
           ((p.nodes[k].b.val (getA (p.vals env)) p.nodes[k].w).toNat - 1))
 
 theorem ceilFactNodes_size (N k w ax ay am : Nat) (x y m g : Arg) :
@@ -514,46 +454,25 @@ theorem Prog.ceilFactProg_node (p : Prog) (k : Nat) (hk : k < p.nodes.size) (x y
 theorem Prog.addCeilFact_sound (p : Prog) (k : Nat) (x y : Arg) (hwf : p.wf = true)
     (hd : p.CeilDivOf k x y) :
     (p.addCeilFact k x y).wf = true ∧ ∀ env, (p.addCeilFact k x y).holds env → p.holds env := by
-  unfold Prog.addCeilFact
-  split
-  · rename_i hk
-    split
-    · rename_i hb
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at hb
-      obtain ⟨⟨⟨⟨⟨⟨hx, hy⟩, hm⟩, hg⟩, hwx⟩, hwy⟩, hwm⟩ := hb
-      let w := p.nodes[k].w; let m := p.nodes[k].b; let N := p.nodes.size
-      let pre : Array Node := #[
-        { op := .zext, w, aw := p.widthOf w x, a := x },
-        { op := .zext, w, aw := p.widthOf w y, a := y },
-        { op := .zext, w, aw := p.widthOf w m, a := m }]
-      change (p.guard3Prog pre _ _ _).wf = true ∧ ∀ env, (p.guard3Prog pre _ _ _).holds env → p.holds env
-      refine p.guard3Prog_sound hwf hg pre _ _ _ (fun t ht => by
-          simp only [pre, List.size_toArray, List.length_cons, List.length_nil] at ht
-          match t, ht with
-          | 0, _ => exact ⟨Arg.before_mono hx (by omega), rfl, rfl, by simp [pre, Node.shapeOK, w, hwx]⟩
-          | 1, _ => exact ⟨Arg.before_mono hy (by omega), rfl, rfl, by simp [pre, Node.shapeOK, w, hwy]⟩
-          | 2, _ => exact ⟨Arg.before_mono hm (by omega), rfl, rfl, by simp [pre, Node.shapeOK, w, m, hwm]⟩)
-        ⟨by simp [pre, Arg.before_node], by simp [pre, Arg.before_node], rfl, rfl⟩
-        ⟨by simp [pre, Arg.before_node], by simp [pre, Arg.before_node]; omega, rfl, rfl⟩
-        ⟨rfl, by simp [pre, Arg.before_node], rfl, rfl⟩ (fun env getQ hvals hz _ h0 h1 h2 => ?_)
-      obtain ⟨_, hop, hdiv⟩ := hd env
-      have zx := hz 0 (by simp [pre]) p.nodes[k].w x hx rfl; simp only [Nat.add_zero] at zx
-      have zy := hz 1 (by simp [pre]) p.nodes[k].w y hy rfl
-      have zm := hz 2 (by simp [pre]) p.nodes[k].w p.nodes[k].b hm rfl
-      have hk' := hvals k hk
-      simp only [Node.sem, BitVec.getLsbD_setWidth, BitVec.getLsbD_ofBool, Nat.zero_lt_one,
-        decide_true, Bool.true_and, BitVec.ult, BitVec.ule, decide_eq_true_eq] at h0 h1 h2
-      simp only [Arg.val_node, Arg.val_imm, BitVec.toNat_ofNat, Nat.zero_mod] at h0 h1 h2
-      rw [zx, zm] at h0; rw [zm] at h2; rw [zy, hk', p.udiv_node_toNat hwf env hk hop h2] at h1
-      have hdiv' := hdiv (by rw [Arg.toNat_val]; exact h2)
-      simp only [Arg.toNat_val] at hdiv'
-      have := ceilDiv_le_of_le (y := y.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w) h0 h2
-      have := Nat.div_le_div_right (c := p.nodes[k].b.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w) hdiv'
-      have := Nat.mod_le (p.nodes[k].a.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w /
-        (p.nodes[k].b.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w)) (2 ^ p.nodes[k].w)
-      omega
-    · exact ⟨hwf, fun _ h => h⟩
-  · exact ⟨hwf, fun _ h => h⟩
+  refine p.addFact3_sound k x y hwf
+    (fun N _ w => { op := .ule, w := 1, aw := w, a := .node N, b := .node (N + 2) })
+    (fun N k w => { op := .ult, w := 1, aw := w, a := .node (N + 1), b := .node k })
+    (fun N _ w => { op := .ult, w := 1, aw := w, a := .imm 0, b := .node (N + 2) })
+    (fun _ _ _ => ⟨by simp [Arg.before_node], by simp [Arg.before_node], rfl, rfl⟩)
+    (fun _ _ _ => ⟨by simp [Arg.before_node], by simp [Arg.before_node]; omega, rfl, rfl⟩)
+    (fun _ _ _ => ⟨rfl, by simp [Arg.before_node], rfl, rfl⟩)
+    (fun hk env getQ zx zy zm hk' h0 h1 h2 => ?_)
+  obtain ⟨_, hop, hdiv⟩ := hd env
+  simp only [Node.sem, BitVec.getLsbD_setWidth, BitVec.getLsbD_ofBool, Nat.zero_lt_one, decide_true,
+    Bool.true_and, BitVec.ult, BitVec.ule, decide_eq_true_eq] at h0 h1 h2
+  simp only [Arg.val_node, Arg.val_imm, BitVec.toNat_ofNat, Nat.zero_mod] at h0 h1 h2
+  rw [zx, zm] at h0; rw [zm] at h2; rw [zy, hk', p.udiv_node_toNat hwf env hk hop h2] at h1
+  have hdiv' := hdiv (by rw [Arg.toNat_val]; exact h2); simp only [Arg.toNat_val] at hdiv'
+  have := ceilDiv_le_of_le (y := y.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w) h0 h2
+  have := Nat.div_le_div_right (c := p.nodes[k].b.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w) hdiv'
+  have := Nat.mod_le (p.nodes[k].a.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w /
+    (p.nodes[k].b.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w)) (2 ^ p.nodes[k].w)
+  omega
 
 theorem Prog.addCeilDivFact_sound (p : Prog) (k : Nat) (swap : Bool) (hwf : p.wf = true) :
     (p.addCeilDivFact k swap).wf = true ∧ ∀ env, (p.addCeilDivFact k swap).holds env → p.holds env :=
@@ -583,17 +502,15 @@ theorem Prog.mulByFactor_ok (p : Prog) (hwf : p.wf = true) (env : Nat → Nat) {
   | none => simp [hn] at h
   | some n =>
     simp only [hn] at h; obtain ⟨hj, rfl⟩ := Array.getElem?_eq_some_iff.mp hn
+    split at h <;> try cases h
+    rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq] at hc; obtain ⟨hop, hw⟩ := hc
+    refine ⟨hj, hw, ?_⟩
+    rw [p.vals_eq hwf env j hj]; simp only [Node.sem, hop, BitVec.toNat_mul]; rw [hw]
     split at h
-    · rename_i hc
-      simp only [Bool.and_eq_true, beq_iff_eq] at hc; obtain ⟨hop, hw⟩ := hc
-      refine ⟨hj, hw, ?_⟩
-      rw [p.vals_eq hwf env j hj]; simp only [Node.sem, hop, BitVec.toNat_mul]; rw [hw]
-      split at h
-      · rename_i hb; cases h; rw [beq_iff_eq.mp hb]; exact Nat.mod_le _ _
-      · split at h
-        · rename_i ha; cases h; rw [beq_iff_eq.mp ha, Nat.mul_comm]; exact Nat.mod_le _ _
-        · cases h
-    · cases h
+    · rename_i hb; cases h; rw [beq_iff_eq.mp hb]; exact Nat.mod_le _ _
+    · split at h
+      · rename_i ha; cases h; rw [beq_iff_eq.mp ha, Nat.mul_comm]; exact Nat.mod_le _ _
+      · cases h
 
 theorem Prog.addCeilMulFact_sound (p : Prog) (k j : Nat) (tg a : Arg) (hwf : p.wf = true)
     (hcd : p.ceilDividend k = some a)
@@ -607,70 +524,63 @@ theorem Prog.addCeilMulFact_sound (p : Prog) (k j : Nat) (tg a : Arg) (hwf : p.w
   split
   · rename_i hk
     split
-    · rename_i hb
+    · rename_i hb; unfold Prog.factArgsOK at hb
       simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hb
-      obtain ⟨⟨⟨⟨⟨⟨⟨⟨hj, hjw⟩, htg⟩, ha⟩, hm⟩, hg⟩, hwtg⟩, hwa⟩, hwm⟩ := hb
-      let w := p.nodes[k].w; let m := p.nodes[k].b; let N := p.nodes.size
-      let pre : Array Node := #[
-        { op := .zext, w, aw := p.widthOf w tg, a := tg },
-        { op := .zext, w, aw := p.widthOf w a, a := a },
-        { op := .zext, w, aw := p.widthOf w m, a := m },
-        { op := .zext, w, aw := w, a := .node j }]
-      change (p.guard3Prog pre _ _ _).wf = true ∧ ∀ env, (p.guard3Prog pre _ _ _).holds env → p.holds env
+      obtain ⟨⟨hj, _⟩, ⟨⟨⟨⟨⟨⟨htg, ha⟩, hm⟩, hg⟩, hwtg⟩, hwa⟩, hwm⟩⟩ := hb
+      let w := p.nodes[k].w; let m := p.nodes[k].b
+      let pre := (zext3 w (p.widthOf w tg) (p.widthOf w a) (p.widthOf w m) tg a m).push
+        { op := .zext, w, aw := w, a := .node j }
+      unfold Prog.ceilMulFactProg
       refine p.guard3Prog_sound hwf hg pre _ _ _ (fun t ht => by
-          simp only [pre, List.size_toArray, List.length_cons, List.length_nil] at ht
+          have hpsz : pre.size = 4 := rfl
+          rw [hpsz] at ht
           match t, ht with
-          | 0, _ => exact ⟨Arg.before_mono htg (by omega), rfl, rfl, by simp [pre, Node.shapeOK, w, hwtg]⟩
-          | 1, _ => exact ⟨Arg.before_mono ha (by omega), rfl, rfl, by simp [pre, Node.shapeOK, w, hwa]⟩
-          | 2, _ => exact ⟨Arg.before_mono hm (by omega), rfl, rfl, by simp [pre, Node.shapeOK, w, m, hwm]⟩
-          | 3, _ => exact ⟨by simp [pre, Arg.before_node]; omega, rfl, rfl, by simp [pre, Node.shapeOK]⟩)
-        ⟨by simp [pre, Arg.before_node], by simp [pre, Arg.before_node]; omega, rfl, rfl⟩
-        ⟨by simp [pre, Arg.before_node], by simp [pre, Arg.before_node], rfl, rfl⟩
-        ⟨rfl, by simp [pre, Arg.before_node], rfl, rfl⟩ (fun env getQ hvals hz hpre_val h0 h1 h2 => ?_)
+          | 0, _ => exact ⟨Arg.before_mono htg (by omega), rfl, rfl, by simp [pre, zext3, Node.shapeOK, w, hwtg]⟩
+          | 1, _ => exact ⟨Arg.before_mono ha (by omega), rfl, rfl, by simp [pre, zext3, Node.shapeOK, w, hwa]⟩
+          | 2, _ => exact ⟨Arg.before_mono hm (by omega), rfl, rfl, by simp [pre, zext3, Node.shapeOK, w, m, hwm]⟩
+          | 3, _ => exact ⟨by simp [pre, zext3, Arg.before_node]; omega, rfl, rfl, by simp [pre, zext3, Node.shapeOK]⟩)
+        ⟨by simp [pre, zext3, Arg.before_node], by simp [pre, zext3, Arg.before_node]; omega, rfl, rfl⟩
+        ⟨by simp [pre, zext3, Arg.before_node], by simp [pre, zext3, Arg.before_node], rfl, rfl⟩
+        ⟨rfl, by simp [pre, zext3, Arg.before_node], rfl, rfl⟩ (fun env getQ hvals hz hpre_val h0 h1 h2 => ?_)
       obtain ⟨_, hop, hdiv⟩ := p.ceilDividend_ok hwf env hcd
       obtain ⟨_, _, hjmul⟩ := hmul env
       rw [Array.getElem?_eq_getElem hk] at hjmul; simp only [Option.elim_some] at hjmul
-      have ztg := hz 0 (by simp [pre]) p.nodes[k].w tg htg rfl; simp only [Nat.add_zero] at ztg
-      have za := hz 1 (by simp [pre]) p.nodes[k].w a ha rfl
-      have zm := hz 2 (by simp [pre]) p.nodes[k].w p.nodes[k].b hm rfl
-      have zj : ((getQ (p.nodes.size + 3)).bv.setWidth p.nodes[k].w).toNat =
-          (getA (p.vals env) j).bv.toNat % 2 ^ p.nodes[k].w := by
-        rw [hpre_val 3 (by simp [pre])]
-        simp only [pre, w, List.getElem_toArray, List.getElem_cons_succ, List.getElem_cons_zero,
-          Node.sem, Arg.val_node, BitVec.toNat_setWidth, Nat.mod_mod]
+      have ztg := hz 0 (by simp [pre, zext3]) p.nodes[k].w tg htg rfl; simp only [Nat.add_zero] at ztg
+      have za := hz 1 (by simp [pre, zext3]) p.nodes[k].w a ha rfl
+      have zm := hz 2 (by simp [pre, zext3]) p.nodes[k].w p.nodes[k].b hm rfl
+      have zj : ((getQ (p.nodes.size + 3)).bv.setWidth p.nodes[k].w).toNat = (getA (p.vals env) j).bv.toNat % 2 ^ p.nodes[k].w := by
+        rw [hpre_val 3 (by simp [pre, zext3])]
+        have hp3 : pre[3]'(by simp [pre, zext3]) = { op := .zext, w := p.nodes[k].w, aw := p.nodes[k].w, a := .node j } := by
+          simp [pre, zext3, w]
+        rw [hp3]
+        simp only [Node.sem, Arg.val_node, BitVec.toNat_setWidth, Nat.mod_mod]
         rw [hvals j hj]
       have hk' := hvals k hk
-      simp only [Node.sem, BitVec.getLsbD_setWidth, BitVec.getLsbD_ofBool, Nat.zero_lt_one,
-        decide_true, Bool.true_and, BitVec.ult, BitVec.ule, decide_eq_true_eq] at h0 h1 h2
+      simp only [Node.sem, BitVec.getLsbD_setWidth, BitVec.getLsbD_ofBool, Nat.zero_lt_one, decide_true,
+        Bool.true_and, BitVec.ult, BitVec.ule, decide_eq_true_eq] at h0 h1 h2
       simp only [Arg.val_node, Arg.val_imm, BitVec.toNat_ofNat, Nat.zero_mod] at h0 h1 h2
       rw [zm] at h2; rw [ztg, hk', p.udiv_node_toNat hwf env hk hop h2] at h0; rw [za, zj] at h1
-      have hdiv' := hdiv (by rw [Arg.toNat_val]; exact h2)
-      simp only [Arg.toNat_val] at hdiv' hjmul
+      have hdiv' := hdiv (by rw [Arg.toNat_val]; exact h2); simp only [Arg.toNat_val] at hdiv' hjmul
       have := Nat.div_le_div_right (c := p.nodes[k].b.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w) hdiv'
-      have := Nat.mod_le (p.nodes[k].a.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w /
-        (p.nodes[k].b.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w)) (2 ^ p.nodes[k].w)
-      have h3 : tg.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w <
-          (a.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w +
-            (p.nodes[k].b.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w - 1)) /
-            (p.nodes[k].b.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w) := by omega
-      have := mul_lt_of_lt_ceilDiv h2 h3
+      have := Nat.mod_le (p.nodes[k].a.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w / (p.nodes[k].b.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w)) (2 ^ p.nodes[k].w)
+      have := mul_lt_of_lt_ceilDiv h2 (show tg.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w <
+        (a.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w + (p.nodes[k].b.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w - 1)) /
+          (p.nodes[k].b.nat (getA (p.vals env)) % 2 ^ p.nodes[k].w) by omega)
       have := Nat.mod_le (getA (p.vals env) j).bv.toNat (2 ^ p.nodes[k].w)
       omega
     · exact ⟨hwf, fun _ h => h⟩
   · exact ⟨hwf, fun _ h => h⟩
 
 private theorem Prog.isSubOneOf_congr {q q' : Prog} (hpres : ∀ i < q.nodes.size, q'.nodes[i]? = q.nodes[i]?)
-    {w : Nat} {m e : Arg} (he : e.before q.nodes.size = true) :
-    q'.isSubOneOf w m e = q.isSubOneOf w m e := by
-  unfold Prog.isSubOneOf
-  cases e with
+    {w : Nat} {m e : Arg} (he : e.before q.nodes.size = true) : q'.isSubOneOf w m e = q.isSubOneOf w m e := by
+  unfold Prog.isSubOneOf; cases e with
   | imm _ => rfl
   | node r => dsimp only; rw [hpres r (ProofUtil.arg_before_node_iff.mp he)]
 
 private theorem Prog.ceilDividend_congr {q q' : Prog} (hq : q.wf = true)
     (hpres : ∀ i < q.nodes.size, q'.nodes[i]? = q.nodes[i]?) {k : Nat} {a : Arg}
     (hcd : q.ceilDividend k = some a) : q'.ceilDividend k = some a := by
-  unfold Prog.ceilDividend at hcd ⊢
+  unfold Prog.ceilDividend at hcd ⊢; simp only [bind, Option.bind] at hcd ⊢
   cases hd : q.nodes[k]? with
   | none => simp [hd] at hcd
   | some d =>
@@ -695,8 +605,7 @@ private theorem Prog.ceilDividend_congr {q q' : Prog} (hq : q.wf = true)
         exact hcd
 
 theorem Prog.addCeilMulFactsFor_sound (p : Prog) (k lim : Nat) (hwf : p.wf = true) :
-    (p.addCeilMulFactsFor k lim).wf = true ∧
-      ∀ env, (p.addCeilMulFactsFor k lim).holds env → p.holds env := by
+    (p.addCeilMulFactsFor k lim).wf = true ∧ ∀ env, (p.addCeilMulFactsFor k lim).holds env → p.holds env := by
   unfold Prog.addCeilMulFactsFor
   cases hcd : p.ceilDividend k with
   | none => exact ⟨hwf, fun _ h => h⟩
@@ -713,23 +622,17 @@ theorem Prog.addCeilMulFactsFor_sound (p : Prog) (k lim : Nat) (hwf : p.wf = tru
         intro l; induction l with
         | nil => intro q hq _ _; exact ⟨hq, fun _ h => h⟩
         | cons j l ih =>
-          intro q hq hcdq hdq
-          simp only [List.foldl_cons, step]
+          intro q hq hcdq hdq; simp only [List.foldl_cons, step]
           cases hm : q.mulByFactor j d.w d.b with
           | none => exact ih q hq hcdq hdq
           | some tg =>
-            have hmul : ∀ env, ∃ hj : j < q.nodes.size, q.nodes[j].w = q.nodes[k]?.elim 0 (·.w) ∧
-                (getA (q.vals env) j).bv.toNat ≤
-                  (tg.val (getA (q.vals env)) (q.nodes[k]?.elim 0 (·.w))).toNat *
-                    (q.nodes[k]?.elim (.imm 0) (·.b) |>.val (getA (q.vals env))
-                      (q.nodes[k]?.elim 0 (·.w))).toNat := fun env => by
-              rw [hdq]; simp only [Option.elim_some]; exact q.mulByFactor_ok hq env hm
-            obtain ⟨hw1, hh1⟩ := q.addCeilMulFact_sound k j tg a hq hcdq hmul
+            obtain ⟨hw1, hh1⟩ := q.addCeilMulFact_sound k j tg a hq hcdq (fun env => by
+              rw [hdq]; simp only [Option.elim_some]; exact q.mulByFactor_ok hq env hm)
             have hpres : ∀ i < q.nodes.size, (q.addCeilMulFact k j tg a).nodes[i]? = q.nodes[i]? := fun i hi => by
               unfold Prog.addCeilMulFact
               split
               · split
-                · simp [Prog.ceilMulFactProg, Array.getElem?_append_left hi]
+                · simp [Prog.ceilMulFactProg, Prog.guard3Prog, Array.getElem?_append_left hi]
                 · rfl
               · rfl
             obtain ⟨hk, _⟩ := Array.getElem?_eq_some_iff.mp hdq
@@ -739,14 +642,11 @@ theorem Prog.addCeilMulFactsFor_sound (p : Prog) (k lim : Nat) (hwf : p.wf = tru
 
 theorem Prog.foldl_divFacts_sound (l : List Nat) (lim : Nat) (p : Prog) (hwf : p.wf = true) :
     (l.foldl (fun q k =>
-      let q := (q.addDivFact k false).addDivFact k true
-      let q := (q.addCeilDivFact k false).addCeilDivFact k true
-      q.addCeilMulFactsFor k lim) p).wf = true ∧
+      (((q.addDivFact k false).addDivFact k true).addCeilDivFact k false).addCeilDivFact k true
+        |>.addCeilMulFactsFor k lim) p).wf = true ∧
       ∀ env, (l.foldl (fun q k =>
-        let q := (q.addDivFact k false).addDivFact k true
-        let q := (q.addCeilDivFact k false).addCeilDivFact k true
-        q.addCeilMulFactsFor k lim) p).holds env →
-        p.holds env := by
+        (((q.addDivFact k false).addDivFact k true).addCeilDivFact k false).addCeilDivFact k true
+          |>.addCeilMulFactsFor k lim) p).holds env → p.holds env := by
   induction l generalizing p with
   | nil => exact ⟨hwf, fun _ h => h⟩
   | cons k l ih =>
@@ -758,18 +658,14 @@ theorem Prog.foldl_divFacts_sound (l : List Nat) (lim : Nat) (p : Prog) (hwf : p
     obtain ⟨w6, h6⟩ := ih _ w5
     exact ⟨w6, fun env h => h1 env (h2 env (h3 env (h4 env (h5 env (h6 env h)))))⟩
 
-/-- `symbcheck`'s `valid` for `p.withDivFacts` is one for `p`: the program with the facts is well
-formed, and its goal holding for every environment gives `p`'s. -/
 theorem Prog.holds_of_withDivFacts (p : Prog) (hwf : p.wf = true) :
     p.withDivFacts.wf = true ∧ ∀ env, p.withDivFacts.holds env → p.holds env :=
   Prog.foldl_divFacts_sound _ p.nodes.size p hwf
 
-/-- `symbcheck`'s `valid`: Lean's LRAT checker accepted a proof for the CNF of the simplified
-encoding of `p` with the facts, so the goal of `p` holds for every environment. -/
 theorem Prog.holds_of_check_divFacts (p : Prog) (hwf : p.wf = true)
     (proof : Array Std.Tactic.BVDecide.LRAT.IntAction)
-    (h : Std.Tactic.BVDecide.LRAT.check proof p.withDivFacts.cnfS = true) : ∀ env, p.holds env := by
-  obtain ⟨hw, hh⟩ := p.holds_of_withDivFacts hwf
-  exact fun env => hh env (holds_of_check_simp _ hw proof h env)
+    (h : Std.Tactic.BVDecide.LRAT.check proof p.withDivFacts.cnfS = true) : ∀ env, p.holds env :=
+  let ⟨hw, hh⟩ := p.holds_of_withDivFacts hwf
+  fun env => hh env (holds_of_check_simp _ hw proof h env)
 
 end AIRLean.Symb

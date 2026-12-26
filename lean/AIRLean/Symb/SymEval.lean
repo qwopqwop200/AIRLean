@@ -2,6 +2,7 @@ import AIRLean.Symb.Formula
 import AIRLean.Sem.Concrete
 import AIRLean.Sem.MonitorCore
 import AIRLean.IR.LowerDefs
+import AIRLean.IR.CoreExecDefs
 
 /-!
 # Symbolic evaluation of one thread
@@ -503,8 +504,32 @@ def swriteAll (regs : Array SV) (vs : List (Nat × SV)) : Array SV :=
 def sApplyMoves (regs : Array SV) (ms : List (Nat × Opnd)) : Array SV :=
   swriteAll regs (ms.map fun ds => (ds.1, sfetch regs ds.2))
 
-def intMinArg (w : Nat) : Arg := .imm (2 ^ (w - 1))
-def onesArg (w : Nat) : Arg := .imm (2 ^ w - 1)
+/-- Emit one formula node in `StateM B`. -/
+def bNode (n : Node) : StateM B Arg := fun b =>
+  let (b', a) := b.node n; (a, b')
+
+/-- `CoreExec.BvOps` instance backed directly by `B.node`. -/
+def bBvOps : CoreExec.BvOps (StateM B) where
+  bin op w a b      := bNode { op, w, a, b }
+  cmp op aw a b     := bNode { op, w := 1, aw, a, b }
+  not1 a            := bNode { op := .not, w := 1, a }
+  and1 a b          := bNode { op := .and, w := 1, a, b }
+  or1 a b           := bNode { op := .or, w := 1, a, b }
+  eqN w a b         := bNode { op := .eq, w := 1, aw := w, a, b }
+  zext aw w a       := bNode { op := .zext, w, aw, a }
+  sext aw w a       := bNode { op := .sext, w, aw, a }
+  extract aw lo w a := bNode { op := .extract lo, w, aw, a }
+  ite w c a b       := bNode { op := .ite, w, a, b, c }
+
+/-- 66-bit bounds check via `CoreExec.oob66Cond bBvOps`. -/
+def B.oob66 (b : B) (baseOff : Int) (off : Arg) (n sz : Nat) : Option (B × Arg) :=
+  (CoreExec.oob66Cond bBvOps baseOff off n sz).map fun mk => let (oob, b') := mk.run b; (b', oob)
+
+/-- Pin a 64-bit symbolic offset `off` to its guide value and assume equality. -/
+def B.pinOff (b : B) (off : Arg) : B × Int :=
+  let g := b.val 64 off
+  let (b, eq) := b.node { op := .eq, w := 1, aw := 64, a := off, b := .imm g.toNat }
+  (b.assume eq, g.toInt)
 
 section
 variable {σ : Type} (ops : Ops σ) (p : Eval.Prog) (E : Env) (tgt : Target)
@@ -568,80 +593,6 @@ where
 def sanswer (L : Layout) (ty : Ty) (b : B) : Option (B × SV) :=
   sanswerF L answerFuel ty b
 
-/-! ## Overflow and bounds predicates on `B` -/
-
-/-- `x + y` overflows `w`-bit unsigned arithmetic (`(x + y) <u x`). -/
-def B.uaddOvf (b : B) (w : Nat) (xa ya : Arg) : B × Arg :=
-  let (b, s) := b.node { op := .add, w, a := xa, b := ya }
-  b.node { op := .ult, w := 1, aw := w, a := s, b := xa }
-
-/-- `x - y` underflows `w`-bit unsigned arithmetic (`x <u y`). -/
-def B.usubOvf (b : B) (w : Nat) (xa ya : Arg) : B × Arg :=
-  b.node { op := .ult, w := 1, aw := w, a := xa, b := ya }
-
-/-- `x + y` overflows `w`-bit signed arithmetic (`sext(w+1, x) + sext(w+1, y) ≠ sext(w+1, x + y)`). -/
-def B.saddOvf (b : B) (w : Nat) (xa ya : Arg) : B × Arg :=
-  let (b, sx) := b.node { op := .sext, w := w + 1, aw := w, a := xa }
-  let (b, sy) := b.node { op := .sext, w := w + 1, aw := w, a := ya }
-  let (b, s1) := b.node { op := .add, w := w + 1, a := sx, b := sy }
-  let (b, s0) := b.node { op := .add, w, a := xa, b := ya }
-  let (b, se) := b.node { op := .sext, w := w + 1, aw := w, a := s0 }
-  let (b, eq) := b.node { op := .eq, w := 1, aw := w + 1, a := s1, b := se }
-  b.node { op := .not, w := 1, a := eq }
-
-/-- `x - y` overflows `w`-bit signed arithmetic (`sext(w+1, x) - sext(w+1, y) ≠ sext(w+1, x - y)`). -/
-def B.ssubOvf (b : B) (w : Nat) (xa ya : Arg) : B × Arg :=
-  let (b, sx) := b.node { op := .sext, w := w + 1, aw := w, a := xa }
-  let (b, sy) := b.node { op := .sext, w := w + 1, aw := w, a := ya }
-  let (b, d1) := b.node { op := .sub, w := w + 1, a := sx, b := sy }
-  let (b, d0) := b.node { op := .sub, w, a := xa, b := ya }
-  let (b, se) := b.node { op := .sext, w := w + 1, aw := w, a := d0 }
-  let (b, eq) := b.node { op := .eq, w := 1, aw := w + 1, a := d1, b := se }
-  b.node { op := .not, w := 1, a := eq }
-
-/-- `x * y` overflows `w`-bit unsigned arithmetic (high `w` bits of `2w`-bit product non-zero). -/
-def B.umulOvf (b : B) (w : Nat) (xa ya : Arg) : B × Arg :=
-  let (b, zx) := b.node { op := .zext, w := 2 * w, aw := w, a := xa }
-  let (b, zy) := b.node { op := .zext, w := 2 * w, aw := w, a := ya }
-  let (b, p) := b.node { op := .mul, w := 2 * w, a := zx, b := zy }
-  let (b, hi) := b.node { op := .extract w, w, aw := 2 * w, a := p }
-  let (b, z) := b.node { op := .eq, w := 1, aw := w, a := hi, b := .imm 0 }
-  b.node { op := .not, w := 1, a := z }
-
-/-- `x * y` overflows `w`-bit signed arithmetic (`sext(2w, x) * sext(2w, y) ≠ sext(2w, x * y)`). -/
-def B.smulOvf (b : B) (w : Nat) (xa ya : Arg) : B × Arg :=
-  let (b, sx) := b.node { op := .sext, w := 2 * w, aw := w, a := xa }
-  let (b, sy) := b.node { op := .sext, w := 2 * w, aw := w, a := ya }
-  let (b, p) := b.node { op := .mul, w := 2 * w, a := sx, b := sy }
-  let (b, p0) := b.node { op := .mul, w, a := xa, b := ya }
-  let (b, se) := b.node { op := .sext, w := 2 * w, aw := w, a := p0 }
-  let (b, eq) := b.node { op := .eq, w := 1, aw := 2 * w, a := p, b := se }
-  b.node { op := .not, w := 1, a := eq }
-
-/-- Combine optional signed/unsigned overflow checks for `nsw`/`nuw`. -/
-def B.flagOvf (b : B) (nsw nuw : Bool) (mkS mkU : B → B × Arg) : Option (B × Arg) :=
-  match nsw, nuw with
-  | false, false => none
-  | true, false => some (mkS b)
-  | false, true => some (mkU b)
-  | true, true =>
-    let (b, s) := mkS b
-    let (b, u) := mkU b
-    some (b.node { op := .or, w := 1, a := s, b := u })
-
-/-- Exact 66-bit signed out-of-bounds predicate for `baseOff + off.toInt` with access size `sz`
-against allocation size `n`. -/
-def B.oob66 (b : B) (baseOff : Int) (off : Arg) (n sz : Nat) : Option (B × Arg) :=
-  if -(2 ^ 62 : Int) ≤ baseOff ∧ baseOff ≤ 2 ^ 62 ∧ n < 2 ^ 62 ∧ sz < 2 ^ 62 then
-    let (b, off66) := b.node { op := .sext, w := 66, aw := 64, a := off }
-    let baseImm : Nat := (BitVec.ofInt 66 baseOff).toNat
-    let (b, pos) := b.node { op := .add, w := 66, a := .imm baseImm, b := off66 }
-    let (b, posEnd) := b.node { op := .add, w := 66, a := pos, b := .imm sz }
-    let (b, neg) := b.node { op := .slt, w := 1, aw := 66, a := pos, b := .imm 0 }
-    let (b, hi) := b.node { op := .slt, w := 1, aw := 66, a := .imm n, b := posEnd }
-    some (b.node { op := .or, w := 1, a := neg, b := hi })
-  else none
-
 /-! ## Lane-level symbolic evaluation (shared by scalar and vector instructions) -/
 
 inductive LaneOut where
@@ -650,149 +601,111 @@ inductive LaneOut where
   | hit (b : B) (c : Arg)
   | stop (why : String)
 
+/-- State-free lane outcome used inside `StateM B` with `CoreExec.intBinCore`. -/
+inductive LaneRes where
+  | ok (v : SV)
+  | fault (f : Fault)
+  | hit (c : Arg)
+  | stop (why : String)
+
+def runLane (b : B) (m : StateM B LaneRes) : LaneOut :=
+  match m.run b with
+  | (.ok v, b')    => .ok b' v
+  | (.fault f, b') => .fault b' f
+  | (.hit c, b')   => .hit b' c
+  | (.stop w, _)   => .stop w
+
 def finishLane (ins : PI) (s : SThread) (m : σ) : LaneOut → SOut σ
   | .ok b v => sput ins s m b v 0
   | .fault b f => sfault E tgt ins b f
   | .hit b c => .hit b c
   | .stop why => .stop why
 
-/-- Apply a binary lane operation element-wise to two vectors of equal length. -/
-def sVecBin (f : B → SV → SV → LaneOut) (b : B) (xs ys : Array SV) : LaneOut :=
-  if xs.size != ys.size then .stop "vector operands of different lengths"
-  else go 0 b #[]
-where
-  go (i : Nat) (b : B) (acc : Array SV) : LaneOut :=
-    if h : i < xs.size then
-      if h2 : i < ys.size then
-        match f b xs[i] ys[i] with
-        | .ok b' v => go (i + 1) b' (acc.push v)
-        | .fault b' flt => .fault b' flt
-        | .hit b' c => .hit b' c
-        | .stop why => .stop why
-      else .stop "vector operands of different lengths"
-    else .ok b (.vec acc)
-  termination_by xs.size - i
-
-/-- Apply a unary lane operation element-wise to a vector. -/
-def sVecUn (f : B → SV → LaneOut) (b : B) (xs : Array SV) : LaneOut :=
+/-- Apply an indexed lane operation over `0 .. n - 1`, threading `B` and short-circuiting on
+fault/hit/stop. -/
+def sVecLoop (n : Nat) (f : (i : Nat) → i < n → B → LaneOut) (b : B) : LaneOut :=
   go 0 b #[]
 where
   go (i : Nat) (b : B) (acc : Array SV) : LaneOut :=
-    if h : i < xs.size then
-      match f b xs[i] with
+    if h : i < n then
+      match f i h b with
       | .ok b' v => go (i + 1) b' (acc.push v)
       | .fault b' flt => .fault b' flt
       | .hit b' c => .hit b' c
       | .stop why => .stop why
     else .ok b (.vec acc)
-  termination_by xs.size - i
+  termination_by n - i
+
+/-- Apply a binary lane operation element-wise to two vectors of equal length. -/
+def sVecBin (f : B → SV → SV → LaneOut) (b : B) (xs ys : Array SV) : LaneOut :=
+  if h : xs.size = ys.size then
+    sVecLoop xs.size (fun i hi b => f b xs[i] (ys[i]'(h ▸ hi))) b
+  else .stop "vector operands of different lengths"
+
+/-- Apply a unary lane operation element-wise to a vector. -/
+def sVecUn (f : B → SV → LaneOut) (b : B) (xs : Array SV) : LaneOut :=
+  sVecLoop xs.size (fun i _ b => f b xs[i]) b
+
+/-- Shared unset/undef/vector-lifting wrapper for unary pure instructions. -/
+def sPureUn (ins : PI) (s : SThread) (m : σ) (b : B) (f : B → SV → LaneOut) (x : SV) : SOut σ :=
+  if x.unset then sfault E tgt ins b (.unsupported "use of a local before its definition")
+  else if x.hasUndef then .stop "undef operand"
+  else match x.asVec with
+  | some xs => finishLane E tgt ins s m (sVecUn f b xs)
+  | none => finishLane E tgt ins s m (f b x)
+
+/-- Shared unset/undef/vector-lifting wrapper for binary pure instructions. -/
+def sPureBin (ins : PI) (s : SThread) (m : σ) (b : B) (f : B → SV → SV → LaneOut)
+    (x y : SV) (msg : String := "vector and scalar operands") : SOut σ :=
+  if x.unset || y.unset then sfault E tgt ins b (.unsupported "use of a local before its definition")
+  else if x.hasUndef || y.hasUndef then .stop "undef operand"
+  else match x.asVec, y.asVec with
+  | some xs, some ys => finishLane E tgt ins s m (sVecBin f b xs ys)
+  | none, none => finishLane E tgt ins s m (f b x y)
+  | _, _ => .stop msg
+
+/-- Guide-driven poison guard for `SymEval`: assumes `c` and continues if the guide satisfies `c`,
+otherwise assumes `!c` and produces `w`-bit poison. -/
+def symGuardSafe (w : Nat) (c : Arg) (k : StateM B LaneRes) : StateM B LaneRes := do
+  if (← get).bit c then
+    modify (·.assume c)
+    k
+  else
+    let nc ← bBvOps.not1 c
+    modify (·.assume nc)
+    pure (.ok (.conc (.poison (.int w))))
+
+/-- `CoreExec.IntBinPolicy` for `SymEval` (guide-guided assumptions, poison, and division hits). -/
+def symIntBinPolicy (line : Nat) : CoreExec.IntBinPolicy (StateM B) LaneRes where
+  retVal w r := pure (.ok (.int w r))
+  guardSafe w _ c k := symGuardSafe w c k
+  guardSafe2 w _ _ c1 c2 k := do
+    let c ← bBvOps.and1 c1 c2
+    symGuardSafe w c k
+  guardDivFault w x y signed k := do
+    let z ← CoreExec.divZeroCond bBvOps w y
+    let c ← if signed then do
+        let ov ← CoreExec.sdivOvfCond bBvOps w x y
+        bBvOps.or1 z ov
+      else pure z
+    if (← get).bit c then
+      pure (if tgt.kind == .div && tgt.line == line then .hit c else .stop "division fault")
+    else
+      let nc ← bBvOps.not1 c
+      modify (·.assume nc)
+      k
+  unsup msg := pure (.stop msg)
 
 /-- An integer instruction on `w`-bit formula operands (handling `nsw`, `nuw`, `exact`). -/
 def sibinWLane (line : Nat) (b : B) (op : BinOp) (fl : Flags) (w : Nat) (xa ya : Arg) : LaneOut :=
-  let f := Concrete.intFlags fl
-  let simple (o : Symb.Op) (b : B) : LaneOut :=
-    let (b, r) := b.node { op := o, w, a := xa, b := ya }
-    .ok b (.int w r)
-  let checked (o : Symb.Op) (mkS mkU : B → B × Arg) : LaneOut :=
-    match b.flagOvf f.nsw f.nuw mkS mkU with
-    | none => simple o b
-    | some (b, ov) =>
-      if b.bit ov then .ok (b.assume ov) (.conc (.poison (.int w)))
-      else
-        let (b, nov) := b.node { op := .not, w := 1, a := ov }
-        simple o (b.assume nov)
-  match op with
-  | .add => checked .add (fun b => b.saddOvf w xa ya) (fun b => b.uaddOvf w xa ya)
-  | .sub => checked .sub (fun b => b.ssubOvf w xa ya) (fun b => b.usubOvf w xa ya)
-  | .mul => checked .mul (fun b => b.smulOvf w xa ya) (fun b => b.umulOvf w xa ya)
-  | .and => simple .and b
-  | .or => simple .or b
-  | .xor => simple .xor b
-  | .shl | .lshr | .ashr =>
-    let (b, c) := b.node { op := .ult, w := 1, aw := w, a := ya, b := .imm w }
-    if !b.bit c then
-      let (b, nc) := b.node { op := .not, w := 1, a := c }
-      .ok (b.assume nc) (.conc (.poison (.int w)))
-    else
-    let b := b.assume c
-    let (b, r) := b.node
-      { op := match op with | .shl => .shl | .lshr => .lshr | _ => .ashr, w, a := xa, b := ya }
-    let ov? : Option (B × Arg) := match op with
-      | .shl =>
-        b.flagOvf f.nsw f.nuw
-          (fun b =>
-            let (b, bk) := b.node { op := .ashr, w, a := r, b := ya }
-            let (b, eq) := b.node { op := .eq, w := 1, aw := w, a := bk, b := xa }
-            b.node { op := .not, w := 1, a := eq })
-          (fun b =>
-            let (b, bk) := b.node { op := .lshr, w, a := r, b := ya }
-            let (b, eq) := b.node { op := .eq, w := 1, aw := w, a := bk, b := xa }
-            b.node { op := .not, w := 1, a := eq })
-      | .lshr | .ashr =>
-        if f.exact then
-          let (b, ls) := b.node { op := .lshr, w, a := xa, b := ya }
-          let (b, bk) := b.node { op := .shl, w, a := ls, b := ya }
-          let (b, eq) := b.node { op := .eq, w := 1, aw := w, a := bk, b := xa }
-          some (b.node { op := .not, w := 1, a := eq })
-        else none
-      | _ => none
-    match ov? with
-    | none => .ok b (.int w r)
-    | some (b, ov) =>
-      if b.bit ov then .ok (b.assume ov) (.conc (.poison (.int w)))
-      else
-        let (b, nov) := b.node { op := .not, w := 1, a := ov }
-        .ok (b.assume nov) (.int w r)
-  | .udiv | .urem | .sdiv | .srem =>
-    let (b, z) := b.node { op := .eq, w := 1, aw := w, a := ya, b := .imm 0 }
-    let (b, c) := match op with
-      | .sdiv | .srem =>
-        let (b, x1) := b.node { op := .eq, w := 1, aw := w, a := xa, b := intMinArg w }
-        let (b, y1) := b.node { op := .eq, w := 1, aw := w, a := ya, b := onesArg w }
-        let (b, ov) := b.node { op := .and, w := 1, a := x1, b := y1 }
-        b.node { op := .or, w := 1, a := z, b := ov }
-      | _ => (b, z)
-    if b.bit c then
-      if tgt.kind == .div && tgt.line == line then .hit b c else .stop "division fault"
-    else
-    let (b, nc) := b.node { op := .not, w := 1, a := c }
-    let b := b.assume nc
-    let ex? : Option (B × Arg) := match op with
-      | .udiv => if f.exact then
-          let (b, rem) := b.node { op := .urem, w, a := xa, b := ya }
-          let (b, rz) := b.node { op := .eq, w := 1, aw := w, a := rem, b := .imm 0 }
-          some (b.node { op := .not, w := 1, a := rz })
-        else none
-      | .sdiv => if f.exact then
-          let (b, rem) := b.node { op := .srem, w, a := xa, b := ya }
-          let (b, rz) := b.node { op := .eq, w := 1, aw := w, a := rem, b := .imm 0 }
-          some (b.node { op := .not, w := 1, a := rz })
-        else none
-      | _ => none
-    match ex? with
-    | some (b, ov) =>
-      if b.bit ov then .ok (b.assume ov) (.conc (.poison (.int w)))
-      else
-        let (b, nov) := b.node { op := .not, w := 1, a := ov }
-        let (b, r) := (b.assume nov).node
-          { op := match op with | .udiv => .udiv | .urem => .urem | .sdiv => .sdiv | _ => .srem,
-            w, a := xa, b := ya }
-        .ok b (.int w r)
-    | none =>
-      let (b, r) := b.node
-        { op := match op with | .udiv => .udiv | .urem => .urem | .sdiv => .sdiv | _ => .srem,
-          w, a := xa, b := ya }
-      .ok b (.int w r)
-  | _ => .stop "float operation on integers"
+  runLane b (CoreExec.intBinCore bBvOps (symIntBinPolicy tgt line) op fl w xa ya)
 
 /-- The width of an instruction on `x` and `y` with an unknown operand. -/
 def SV.width2 (x y : SV) : Option Nat := x.width.orElse fun _ => y.width
 
 /-- Scalar lane of an integer binary instruction (handles concrete, symbolic and poison). -/
 def sibinLane (line : Nat) (b : B) (op : BinOp) (fl : Flags) (lane : Ty) (x y : SV) : LaneOut :=
-  if x.unset || y.unset then .fault b (.unsupported "use of a local before its definition")
-  else if x.hasUndef || y.hasUndef then .stop "undef operand"
-  else match x, y with
+  match x, y with
   | _, .conc (.poison _) =>
     if Eval.isDiv op then .fault b (.poisonUse "divisor") else .ok b (.conc (.poison lane))
   | .conc (.poison _), .conc (.int _ 0) | .conc (.poison _), .conc (.wide _ 0 0) =>
@@ -809,34 +722,14 @@ def sibinLane (line : Nat) (b : B) (op : BinOp) (fl : Flags) (lane : Ty) (x y : 
       | some xa, some ya => sibinWLane tgt line b op fl w xa ya
       | _, _ => .stop "operands"
 
-/-- An integer instruction with an unknown or vector operand. -/
-def sibin (ins : PI) (s : SThread) (m : σ) (b : B) (op : BinOp) (fl : Flags) (lane : Ty)
-    (x y : SV) : SOut σ :=
-  if x.unset || y.unset then sfault E tgt ins b (.unsupported "use of a local before its definition")
-  else if x.hasUndef || y.hasUndef then .stop "undef operand"
-  else match x.asVec, y.asVec with
-  | some xs, some ys => finishLane E tgt ins s m (sVecBin (sibinLane tgt ins.line · op fl lane) b xs ys)
-  | none, none => finishLane E tgt ins s m (sibinLane tgt ins.line b op fl lane x y)
-  | _, _ => .stop "vector and scalar operands"
-
 /-- A comparison on `w`-bit formula operands. -/
 def sicmpWLane (b : B) (pr : ICmp) (w : Nat) (xa ya : Arg) : LaneOut :=
-  let cmp (o : Symb.Op) (u v : Arg) : B × Arg := b.node { op := o, w := 1, aw := w, a := u, b := v }
-  let (pr', u, v) := AIRLean.IR.Lower.canonICmpPair pr xa ya
-  let br := match pr' with
-    | .eq => cmp .eq u v
-    | .ne => let r := cmp .eq u v; r.1.node { op := .not, w := 1, a := r.2 }
-    | .ult => cmp .ult u v
-    | .ule => cmp .ule u v
-    | .slt => cmp .slt u v
-    | _ => cmp .sle u v
-  .ok br.1 (.int 1 br.2)
+  let (r, b') := (CoreExec.icmpCore bBvOps pr w xa ya).run b
+  .ok b' (.int 1 r)
 
 /-- Scalar lane of an integer comparison (handles concrete, symbolic and poison). -/
 def sicmpLane (b : B) (pr : ICmp) (x y : SV) : LaneOut :=
-  if x.unset || y.unset then .fault b (.unsupported "use of a local before its definition")
-  else if x.hasUndef || y.hasUndef then .stop "undef operand"
-  else match x, y with
+  match x, y with
   | .conc (.poison _), _ | _, .conc (.poison _) => .ok b (.conc (.poison (.int 1)))
   | _, _ =>
     match SV.width2 x y with
@@ -847,44 +740,19 @@ def sicmpLane (b : B) (pr : ICmp) (x y : SV) : LaneOut :=
       | some xa, some ya => sicmpWLane b pr w xa ya
       | _, _ => .stop "operands"
 
-/-- A comparison with an unknown or vector operand. -/
-def sicmp (ins : PI) (s : SThread) (m : σ) (b : B) (pr : ICmp) (x y : SV) : SOut σ :=
-  if x.unset || y.unset then sfault E tgt ins b (.unsupported "use of a local before its definition")
-  else if x.hasUndef || y.hasUndef then .stop "undef operand"
-  else match x.asVec, y.asVec with
-  | some xs, some ys => finishLane E tgt ins s m (sVecBin (sicmpLane · pr) b xs ys)
-  | none, none => finishLane E tgt ins s m (sicmpLane b pr x y)
-  | _, _ => .stop "vector and scalar operands"
-
 /-- Scalar lane of a cast (integer casts, float casts, pointer casts, poison). -/
 def scastLane (b : B) (op : CastOp) (s d : Ty) (x : SV) : LaneOut :=
-  if x.unset then .fault b (.unsupported "use of a local before its definition")
-  else if x.hasUndef then .stop "undef operand"
-  else match x with
+  match x with
   | .conc (.poison _) => .ok b (.conc (.poison d))
   | _ =>
     match op, s, d, x with
-    | .zext, .int w, .int v, _ =>
-      if !(0 < w ∧ w < v ∧ v ≤ 64) then .stop "zext widths" else
+    | .zext, .int w, .int v, _ | .sext, .int w, .int v, _ | .trunc, .int w, .int v, _ =>
       match intArg w x with
       | some xa =>
-        let (b, r) := b.node { op := .zext, w := v, aw := w, a := xa }
-        .ok b (.int v r)
-      | none => .stop "zext operand"
-    | .sext, .int w, .int v, _ =>
-      if !(0 < w ∧ w < v ∧ v ≤ 64) then .stop "sext widths" else
-      match intArg w x with
-      | some xa =>
-        let (b, r) := b.node { op := .sext, w := v, aw := w, a := xa }
-        .ok b (.int v r)
-      | none => .stop "sext operand"
-    | .trunc, .int w, .int v, _ =>
-      if !(0 < v ∧ v < w ∧ w ≤ 64) then .stop "trunc widths" else
-      match intArg w x with
-      | some xa =>
-        let (b, r) := b.node { op := .extract 0, w := v, aw := w, a := xa }
-        .ok b (.int v r)
-      | none => .stop "trunc operand"
+        match CoreExec.icastCore bBvOps op w v xa with
+        | some m => let (r, b') := m.run b; .ok b' (.int v r)
+        | none => .stop "int cast widths"
+      | none => .stop "int cast operand"
     | .fpext, .float k, .float ko, _ | .fptrunc, .float k, .float ko, _ =>
       if x.isFlt k then .ok b (.flt ko) else .stop "float cast operand"
     | .sitofp, .int w, .float ko, _ | .uitofp, .int w, .float ko, _ =>
@@ -898,20 +766,15 @@ def scastLane (b : B) (op : CastOp) (s d : Ty) (x : SV) : LaneOut :=
 /-- A cast of an unknown or vector operand. -/
 def scast (ins : PI) (s : SThread) (m : σ) (b : B) (op : CastOp) (src dst : Ty) (pz : Val) (x : SV) :
     SOut σ :=
-  if x.unset then sfault E tgt ins b (.unsupported "use of a local before its definition")
-  else if x.hasUndef then .stop "undef operand"
-  else match op with
+  match op with
   | .bitcast =>
-    if isPtrTy src && isPtrTy dst then sput ins s m b x 0
+    if x.unset then sfault E tgt ins b (.unsupported "use of a local before its definition")
+    else if x.hasUndef then .stop "undef operand"
+    else if isPtrTy src && isPtrTy dst then sput ins s m b x 0
     else match x with
       | .conc (.poison _) => sput ins s m b (.conc pz) 0
       | _ => .stop "bitcast of an unknown value"
-  | _ =>
-    let sl := laneOf src
-    let dl := laneOf dst
-    match x.asVec with
-    | some xs => finishLane E tgt ins s m (sVecUn (scastLane · op sl dl) b xs)
-    | none => finishLane E tgt ins s m (scastLane b op sl dl x)
+  | _ => sPureUn E tgt ins s m b (scastLane · op (laneOf src) (laneOf dst)) x
 
 /-- Scalar `select` lane. -/
 def sselectLane (b : B) (c x y : SV) (pz : Val) : LaneOut :=
@@ -941,22 +804,10 @@ def sselect (ins : PI) (s : SThread) (m : σ) (b : B) (c x y : SV) (pz : Val) : 
   | some cs =>
     match x.asVec, y.asVec, pz with
     | some xs, some ys, .vec pzs =>
-      if cs.size == xs.size && xs.size == ys.size && ys.size == pzs.size then
-        let rec go (i : Nat) (b : B) (acc : Array SV) : LaneOut :=
-          if h1 : i < cs.size then
-            if h2 : i < xs.size then
-              if h3 : i < ys.size then
-                if h4 : i < pzs.size then
-                  match sselectLane b cs[i] xs[i] ys[i] pzs[i] with
-                  | .ok b' v => go (i + 1) b' (acc.push v)
-                  | .fault b' flt => .fault b' flt
-                  | .hit b' c => .hit b' c
-                  | .stop why => .stop why
-                else .stop "vector select"
-              else .stop "vector select"
-            else .stop "vector select"
-          else .ok b (.vec acc)
-        finishLane E tgt ins s m (go 0 b #[])
+      if h : cs.size = xs.size ∧ xs.size = ys.size ∧ ys.size = pzs.size then
+        finishLane E tgt ins s m (sVecLoop cs.size (fun i hi b =>
+          sselectLane b cs[i] (xs[i]'(h.1 ▸ hi)) (ys[i]'(h.2.1 ▸ h.1 ▸ hi))
+            (pzs[i]'(h.2.2 ▸ h.2.1 ▸ h.1 ▸ hi))) b)
       else .stop "vector select length"
     | _, _, _ => .stop "vector select of non-vectors"
   | none => finishLane E tgt ins s m (sselectLane b c x y pz)
@@ -1049,12 +900,12 @@ def sgep (ins : PI) (s : SThread) (m : σ) (b : B) (srcTy : Ty) (base : SV) (idx
       match base with
       | .conc (.ptr as p) => sput ins s m b (.ptr as p.alloc p.off d) 0
       | .ptr as alloc baseOff off1 =>
-        let (b, ov) := b.saddOvf 64 off1 d
-        if b.bit ov then .stop "chained GEP offset overflow"
-        else
-          let (b, nov) := b.node { op := .not, w := 1, a := ov }
-          let (b, off') := (b.assume nov).node { op := .add, w := 64, a := off1, b := d }
-          sput ins s m b (.ptr as alloc baseOff off') 0
+        let ((off', ok), b) := (do
+          let off' ← bBvOps.bin .add 64 off1 d
+          let ok ← CoreExec.noOvfCond bBvOps true .add 64 65 off1 d off'
+          pure (off', ok)).run b
+        if b.bit ok then sput ins s m (b.assume ok) (.ptr as alloc baseOff off') 0
+        else .stop "chained GEP offset overflow"
       | _ => .stop "gep base"
 
 def sShuffleFill (as bs : Array SV) (mask : Array (Option Nat)) (ud : SV) (keep : Nat) (i : Nat)
@@ -1110,12 +961,29 @@ def sInsertVal : SV → List Nat → SV → R SV
         else throw (.unsupported "insertvalue index out of range")
     | none => throw (.unsupported "insertvalue of a non-aggregate")
 
+/-- Shared symbolic vector-index helper (`extractelement`, `insertelement`). -/
+def svecIdx (ins : PI) (s : SThread) (m : σ) (b : B) (v i : SV) (pz : Val) (err : String)
+    (onIdx : Array SV → Nat → SV) : SOut σ :=
+  match v.asVec, i with
+  | some _, .conc (.poison _) => sput ins s m b (.conc pz) 0
+  | some es, .conc iv =>
+    if Eval.hasUndef iv then .stop "undef operand" else
+    match indexOf iv with
+    | some k => sput ins s m b (onIdx es k) 0
+    | none => sfault E tgt ins b (.unsupported err)
+  | some es, .int w ia =>
+    if !(0 < w ∧ w ≤ 64) then .stop s!"{err} width" else
+    let k := (b.val w ia).toNat
+    let (b, eq) := b.node { op := .eq, w := 1, aw := w, a := ia, b := .imm k }
+    sput ins s m (b.assume eq) (onIdx es k) 0
+  | _, _ => .stop err
+
 /-- A value instruction with an unknown, vector, aggregate or symbolic-pointer operand. -/
 def ssym (ins : PI) (s : SThread) (m : σ) (b : B) : SOut σ :=
   let f := sfetch s.regs
   match ins.op with
-  | .ibin op fl lane a c => sibin E tgt ins s m b op fl lane (f a) (f c)
-  | .icmp pr _ a c => sicmp E tgt ins s m b pr (f a) (f c)
+  | .ibin op fl lane a c => sPureBin E tgt ins s m b (sibinLane tgt ins.line · op fl lane) (f a) (f c)
+  | .icmp pr _ a c => sPureBin E tgt ins s m b (sicmpLane · pr) (f a) (f c)
   | .cast op _ src dst a pz => scast E tgt ins s m b op src dst pz (f a)
   | .select c a d pz => sselect E tgt ins s m b (f c) (f a) (f d) pz
   | .gep srcTy _ base idx pz => sgep E tgt ins s m b srcTy (f base) (idx.map f) pz
@@ -1125,51 +993,15 @@ def ssym (ins : PI) (s : SThread) (m : σ) (b : B) : SOut σ :=
     else if x.hasUndef || x.poisoned then .stop "freeze"
     else sput ins s m b x 0
   | .fbin op _ k a c =>
-    let x := f a
-    let y := f c
-    if x.unset || y.unset then sfault E tgt ins b (.unsupported "use of a local before its definition")
-    else if x.hasUndef || y.hasUndef then .stop "undef operand"
-    else match x.asVec, y.asVec with
-    | some xs, some ys => finishLane E tgt ins s m (sVecBin (sfbinLane · op k) b xs ys)
-    | none, none => finishLane E tgt ins s m (sfbinLane b op k x y)
-    | _, _ => .stop "float operation on unknown values"
-  | .fneg _ k a =>
-    let x := f a
-    if x.unset then sfault E tgt ins b (.unsupported "use of a local before its definition")
-    else if x.hasUndef then .stop "undef operand"
-    else match x.asVec with
-    | some xs => finishLane E tgt ins s m (sVecUn (sfnegLane · k) b xs)
-    | none => finishLane E tgt ins s m (sfnegLane b k x)
+    sPureBin E tgt ins s m b (sfbinLane · op k) (f a) (f c) "float operation on unknown values"
+  | .fneg _ k a => sPureUn E tgt ins s m b (sfnegLane · k) (f a)
   | .extractelement v i pz =>
-    match (f v).asVec, f i with
-    | some _, .conc (.poison _) => sput ins s m b (.conc pz) 0
-    | some es, .conc iv =>
-      if Eval.hasUndef iv then .stop "undef operand" else
-      match indexOf iv with
-      | some k => sput ins s m b (es.getD k (.conc pz)) 0
-      | none => sfault E tgt ins b (.unsupported "extractelement index")
-    | some es, .int w ia =>
-      if !(0 < w ∧ w ≤ 64) then .stop "extractelement index width" else
-      let k := (b.val w ia).toNat
-      let (b, eq) := b.node { op := .eq, w := 1, aw := w, a := ia, b := .imm k }
-      sput ins s m (b.assume eq) (es.getD k (.conc pz)) 0
-    | _, _ => .stop "extractelement"
+    svecIdx E tgt ins s m b (f v) (f i) pz "extractelement index" fun es k => es.getD k (.conc pz)
   | .insertelement v e i pz =>
     if (f v).unset || (f e).unset || (f i).unset then
       sfault E tgt ins b (.unsupported "use of a local before its definition")
-    else match (f v).asVec, f i with
-    | some _, .conc (.poison _) => sput ins s m b (.conc pz) 0
-    | some es, .conc iv =>
-      if Eval.hasUndef iv then .stop "undef operand" else
-      match indexOf iv with
-      | some k => sput ins s m b (if k < es.size then .vec (es.set! k (f e)) else .conc pz) 0
-      | none => sfault E tgt ins b (.unsupported "insertelement index")
-    | some es, .int w ia =>
-      if !(0 < w ∧ w ≤ 64) then .stop "insertelement index width" else
-      let k := (b.val w ia).toNat
-      let (b, eq) := b.node { op := .eq, w := 1, aw := w, a := ia, b := .imm k }
-      sput ins s m (b.assume eq) (if k < es.size then .vec (es.set! k (f e)) else .conc pz) 0
-    | _, _ => .stop "insertelement"
+    else svecIdx E tgt ins s m b (f v) (f i) pz "insertelement index" fun es k =>
+      if k < es.size then .vec (es.set! k (f e)) else .conc pz
   | .shufflevector a c sh ud =>
     match (f a).asVec, (f c).asVec with
     | some as, some bs =>
@@ -1303,10 +1135,18 @@ def sload (ins : PI) (s : SThread) (m : σ) (b : B) (ty : Ty) (a : Opnd) (al : O
               | some (b, x) => sresume s m b ins (some x)
               | none => .stop "load of an unknown value of this type"
     else
-      let g := b.val 64 off
-      let (b, eq) := b.node { op := .eq, w := 1, aw := 64, a := off, b := .imm g.toNat }
-      sloadPriv ops E tgt ins s m (b.assume eq) ty as ⟨alloc, baseOff + g.toInt⟩ al
+      let (b, offVal) := b.pinOff off
+      sloadPriv ops E tgt ins s m b ty as ⟨alloc, baseOff + offVal⟩ al
   | _ => .stop "unknown address"
+
+/-- Store a symbolic scalar into private memory via a zero placeholder and overlay slot. -/
+def sstoreSymSlot (ins : PI) (s : SThread) (m : σ) (b : B) (ty : Ty) (zero : Val) (sz : Nat)
+    (sv : SV) (as : AddrSpace) (q : Ptr) (al : Option Nat) : SOut σ :=
+  match ops.store m ty zero (.ptr as q) al with
+  | .ok m' =>
+    let sm' := ⟨q.alloc, q.off, sz, ty, some sv⟩ :: updateSlots q.alloc q.off sz s.sm
+    snext ins { s with pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0, sm := sm' } m' b
+  | .error f => sfault E tgt ins b f
 
 /-- Private-memory store at a concrete pointer `.ptr as q` with symbolic overlay `s.sm`. -/
 def sstorePriv (ins : PI) (s : SThread) (m : σ) (b : B) (ty : Ty) (x : SV) (as : AddrSpace)
@@ -1333,27 +1173,13 @@ def sstorePriv (ins : PI) (s : SThread) (m : σ) (b : B) (ty : Ty) (x : SV) (as 
     match ty with
     | .int w' =>
       if !(w' = w ∧ 0 < w ∧ w ≤ 64) then .stop "private int store width" else
-      match ops.store m (.int w) (.int w 0) ptr al with
-      | .ok m' =>
-        let sz := (w + 7) / 8
-        let sm' := ⟨q.alloc, q.off, sz, .int w, some (.int w a)⟩ ::
-          updateSlots q.alloc q.off sz s.sm
-        snext ins { s with
-          pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0, sm := sm' } m' b
-      | .error f => sfault E tgt ins b f
+      sstoreSymSlot ops E tgt ins s m b (.int w) (.int w 0) ((w + 7) / 8) (.int w a) as q al
     | _ => .stop "private int store type mismatch"
   | .flt k =>
     match ty with
     | .float k' =>
       if k' != k then .stop "private float store kind mismatch" else
-      match ops.store m (.float k) (.flt k 0) ptr al with
-      | .ok m' =>
-        let sz := k.bits / 8
-        let sm' := ⟨q.alloc, q.off, sz, .float k, some (.flt k)⟩ ::
-          updateSlots q.alloc q.off sz s.sm
-        snext ins { s with
-          pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0, sm := sm' } m' b
-      | .error f => sfault E tgt ins b f
+      sstoreSymSlot ops E tgt ins s m b (.float k) (.flt k 0) (k.bits / 8) (.flt k) as q al
     | _ => .stop "private float store type mismatch"
   | _ => .stop "unknown value stored to private memory"
 
@@ -1392,9 +1218,8 @@ def sstore (ins : PI) (s : SThread) (m : σ) (b : B) (ty : Ty) (v a : Opnd) (al 
               sresume s m (b.assume inb) ins none
             else .stop "store to known memory or poisoned value"
     else
-      let g := b.val 64 off
-      let (b, eq) := b.node { op := .eq, w := 1, aw := 64, a := off, b := .imm g.toNat }
-      sstorePriv ops E tgt ins s m (b.assume eq) ty x as ⟨alloc, baseOff + g.toInt⟩ al
+      let (b, offVal) := b.pinOff off
+      sstorePriv ops E tgt ins s m b ty x as ⟨alloc, baseOff + offVal⟩ al
   | _ => .stop "unknown address"
 
 /-- `Eval.step`'s count of an `alloca` with count operand `x`. -/
@@ -1461,6 +1286,15 @@ def sret (ins : PI) (s : SThread) (m : σ) (b : B) (v : Option Opnd) : SOut σ :
         fn := cf, pc := cpc, regs := cregs, allocs := calloc, dst := cdst,
         stack := rest, depth := s.depth - 1, steps := s.steps + 1 } m' b
 
+/-- Run a void external call (used by `llvm.lifetime.{start,end}` with live symbolic slots). -/
+def scallVoid (ins : PI) (s : SThread) (m : σ) (b : B) (name : String) (rty : Ty)
+    (vs : Array Val) (msg : String) : SOut σ :=
+  match ops.call s.ctx name rty vs m with
+  | .ok (none, m') =>
+    snext ins { s with pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 } m' b
+  | .error e => sfault E tgt ins b e
+  | _ => .stop msg
+
 /-- Execute the instruction at `s`'s pc. -/
 def sstep (s : SThread) (m : σ) (b : B) : SOut σ :=
   let ins := insAt p s.fn s.pc
@@ -1509,18 +1343,10 @@ def sstep (s : SThread) (m : σ) (b : B) : SOut σ :=
         | .error e => sfault E tgt ins b e
       else match lifetimeDir name, (vs[1]? : Option Val) with
       | some false, some (.ptr _ _) =>
-        match ops.call s.ctx name rty vs m with
-        | .ok (none, m') => snext ins { s with
-            pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 } m' b
-        | .error e => sfault E tgt ins b e
-        | _ => .stop "lifetime.end returned value"
+        scallVoid ops E tgt ins s m b name rty vs "lifetime.end returned value"
       | some true, some (.ptr 0 q) =>
         if s.sm.all (·.alloc != q.alloc) then
-          match ops.call s.ctx name rty vs m with
-          | .ok (none, m') => snext ins { s with
-              pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 } m' b
-          | .error e => sfault E tgt ins b e
-          | _ => .stop "lifetime.start returned value"
+          scallVoid ops E tgt ins s m b name rty vs "lifetime.start returned value"
         else .stop "lifetime.start on allocation with symbolic slots"
       | _, _ => .stop "call while symbolic private memory is live"
     | .sync k rty args _ => ssync E tgt ins s m b k rty (args.map f)
