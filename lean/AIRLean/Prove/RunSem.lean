@@ -2,20 +2,11 @@ import AIRLean.Prove.RunSemCore
 import AIRLean.Prove.RunSemMem
 import AIRLean.Prove.RunSemMerge
 
-/-!
-# One thread's barrier interval in prove mode
-
-Top-level symbolic exploration and thread simulation (`ex_diamond`, `exploreUntil_sim`,
-`explore_sim`, `exploreUntil_noJoin`, `thread_sim`). Core definitions and control-flow/load/store/
-gather lemmas live in `Prove/RunSemCore.lean`, scatter/private/bulk/`simdgroup_matrix` lemmas in
-`Prove/RunSemMem.lean`, and path-merge/join lemmas in `Prove/RunSemMerge.lean`.
--/
+/-! # One thread's barrier interval in prove mode (`exploreUntil_sim`, `explore_sim`, `thread_sim`) -/
 
 namespace AIRLean.Prove
 open AIRLean.Symb AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval
 open AIRLean.Sem.Group (Loc MTh kstep writeN)
-
-/-! ## Diamond IPDOM merge (`ex_join_stop`, `ex_diamond`) and `exploreUntil_sim` -/
 
 section Diamond
 variable {M : Type} [Inhabited M] {c : Code} {p : Eval.Prog} {L : Launch}
@@ -30,71 +21,54 @@ local macro "step_fault" h:ident : tactic =>
 local macro "priv_alloc" h:ident th1:ident al:ident hlo:ident hhi:ident ha_eq:ident : tactic =>
   `(tactic| (
     dm_throw $h:ident
-    obtain ⟨$hlo:ident, $hhi:ident⟩ : ($th1:ident).priv.base ≤ $al:ident ∧
-        $al:ident < ($th1:ident).priv.base + ($th1:ident).priv.allocs.size := by
+    obtain ⟨$hlo:ident, $hhi:ident⟩ : ($th1:ident).priv.base ≤ $al:ident ∧ $al:ident < ($th1:ident).priv.base + ($th1:ident).priv.allocs.size := by
       simpa only [Bool.and_eq_true, decide_eq_true_eq] using
         ‹(decide (($th1:ident).priv.base ≤ $al:ident) && decide ($al:ident < ($th1:ident).priv.base + ($th1:ident).priv.allocs.size)) = true›
     have $ha_eq:ident : ($th1:ident).priv.allocs[$al:ident - ($th1:ident).priv.base]! =
         ($th1:ident).priv.allocs[$al:ident - ($th1:ident).priv.base]'(by omega) :=
       getElem!_pos ($th1:ident).priv.allocs ($al:ident - ($th1:ident).priv.base) (by omega)))
 
-/-- Stopping at the target join point `(sfn, spc, sdp)` of `exploreUntil`. -/
 theorem ex_join_stop {sfn spc sdp : Nat} {pa : Path} {d : Dag} :
     ExOK M c p L shared tg m0 (some (sfn, spc, sdp)) pa d d #[(pa, .join sfn spc sdp)] := by
-  refine ⟨Dag.Sub.refl _, fun q hq => ?_, fun V mf _ => ⟨fun h => ⟨_, Array.mem_singleton.mpr rfl, h⟩,
-    by simp, fun q hq l => by rw [Array.mem_singleton.mp hq]; exact ⟨id, id⟩,
-    fun q hq _ _ _ th Mm hth hmem _ hcont => ?_⟩⟩
-  · rw [Array.mem_singleton.mp hq]
-    exact ⟨Ext.refl pa, ⟨by simp, by simp⟩⟩
-  · rw [Array.mem_singleton.mp hq] at hcont ⊢
-    exact ⟨hcont sfn spc sdp th rfl hth, 0, _, Mm, fun _ => False, fun _ => False,
-      GroupLink.Steps.refl _ _ _ _, fun _ h => h.elim, fun _ h => h.elim,
-      fun _ h => by simp at h, hmem, fun _ _ => rfl, ⟨th, rfl, hth⟩⟩
+  refine ⟨Dag.Sub.refl _, fun q hq => by rw [Array.mem_singleton.mp hq]; exact ⟨Ext.refl pa, ⟨by simp, by simp⟩⟩,
+    fun V mf _ => ⟨fun h => ⟨_, Array.mem_singleton.mpr rfl, h⟩, by simp,
+      fun q hq l => by rw [Array.mem_singleton.mp hq]; exact ⟨id, id⟩,
+      fun q hq _ _ _ th Mm hth hmem _ hcont => ?_⟩⟩
+  rw [Array.mem_singleton.mp hq] at hcont ⊢
+  exact ⟨hcont sfn spc sdp th rfl hth, 0, _, Mm, fun _ => False, fun _ => False,
+    GroupLink.Steps.refl _ _ _ _, fun _ h => h.elim, fun _ h => h.elim, fun _ h => by simp at h, hmem, fun _ _ => rfl, ⟨th, rfl, hth⟩⟩
 
-/-- Merging an acyclic diamond `(pT, pF)` at join point `(pa.th.fn, jpc, pa.th.stack.length)` and
-continuing symbolically from the merged path `pm`. -/
 theorem ex_diamond (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : InitOK init tg m0)
     {stop : Option (Nat × Nat × Nat)} {pa pm : Path} {d d' d2 d3 d4 dM d1 : Dag}
     {a b ps : Array (Path × PEnd)} {x nx : Arg} {t f : STh} {jpc : Nat}
     {obls' : Array (Arg × String)} {visits' : Std.HashMap (Nat × Nat) Nat}
-    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
-      .ok (.branch x t f, { dag := d', obls := obls' }))
-    (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (hnx : d'.not1 x = (d2, nx))
+    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } = .ok (.branch x t f, { dag := d', obls := obls' }))
+    (hsteps : ¬ 2 * pa.th.steps > L.cap) (hnx : d'.not1 x = (d2, nx))
     (IHa : ExOK M c p L shared tg m0 (some (pa.th.fn, jpc, pa.th.stack.length))
       { pa with th := t, conds := pa.conds.push x, obls := #[], regions := #[], visits := visits' } d2 d3 a)
     (IHb : ExOK M c p L shared tg m0 (some (pa.th.fn, jpc, pa.th.stack.length))
       { pa with th := f, conds := pa.conds.push nx, obls := #[], regions := #[], visits := visits' } d3 d4 b)
-    (hmj : (tryMergeJoin shared init { pa with obls := obls', visits := visits' } (a ++ b) pa.th.fn jpc pa.th.stack.length).run d4 =
-      .ok (.merged pm, dM))
+    (hmj : (tryMergeJoin shared init { pa with obls := obls', visits := visits' } (a ++ b) pa.th.fn jpc pa.th.stack.length).run d4 = .ok (.merged pm, dM))
     (IHm : ExOK M c p L shared tg m0 stop pm dM d1 ps) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
-  obtain ⟨hsub, hobl⟩ := step_ext hstep
-  obtain ⟨sn, vn⟩ := not1_val hnx
-  obtain ⟨sa, hexta, halla⟩ := IHa
-  obtain ⟨sb, hextb, hallb⟩ := IHb
-  obtain ⟨sm2, hext2, hall2⟩ := IHm
+  obtain ⟨hsub, hobl⟩ := step_ext hstep; obtain ⟨sn, vn⟩ := not1_val hnx
+  obtain ⟨sa, hexta, halla⟩ := IHa; obtain ⟨sb, hextb, hallb⟩ := IHb; obtain ⟨sm2, hext2, hall2⟩ := IHm
   let p0 : Path := { pa with obls := obls', visits := visits' }
   let want := PEnd.join pa.th.fn jpc pa.th.stack.length
   obtain ⟨hallWant, acc, d4a, hlive_pos, hfold, hbuild⟩ := tryMergeJoin_ok (m0 := m0) hmj
   obtain ⟨sfold, hO0, hR0, hRd1, hG0, hG1, hOb, ⟨ys, hsubY, hmapY, hinY⟩, hlvY⟩ :=
-    mergeJoin_fold (m0 := m0) (acc0 := { obls := p0.obls, reads := p0.reads, regions := p0.regions, live := #[] })
-      rfl hfold
+    mergeJoin_fold (m0 := m0) (acc0 := { obls := p0.obls, reads := p0.reads, regions := p0.regions, live := #[] }) rfl hfold
   unfold mergeJoinBuild at hbuild
-  obtain ⟨thM, d4b, hthM, hbuild⟩ := DM.bind_ok hbuild
-  obtain ⟨writes, d4c, hwrs, hbuild⟩ := DM.bind_ok hbuild
-  obtain ⟨wcond, d4d, hwcs, hbuild⟩ := DM.bind_ok hbuild
-  obtain ⟨rcond, d4e, hrcs, hpure⟩ := DM.bind_ok hbuild
+  obtain ⟨thM, d4b, hthM, hbuild⟩ := DM.bind_ok hbuild; obtain ⟨writes, d4c, hwrs, hbuild⟩ := DM.bind_ok hbuild
+  obtain ⟨wcond, d4d, hwcs, hbuild⟩ := DM.bind_ok hbuild; obtain ⟨rcond, d4e, hrcs, hpure⟩ := DM.bind_ok hbuild
   obtain ⟨rfl, rfl⟩ := DM.pure_ok hpure
-  obtain ⟨s4b, vthM⟩ := mergeTh_ok (m0 := m0) hthM
-  obtain ⟨s4c, hwl, vw⟩ := mergeWrites_ok (m0 := m0) hinit hwrs
+  obtain ⟨s4b, vthM⟩ := mergeTh_ok (m0 := m0) hthM; obtain ⟨s4c, hwl, vw⟩ := mergeWrites_ok (m0 := m0) hinit hwrs
   obtain ⟨s4d, vwc⟩ := cond_fold_ok (m0 := m0) (·.wcond) _ p0.wcond _ _ _ hwcs
   obtain ⟨s4e, vrc⟩ := cond_fold_ok (m0 := m0) (·.rcond) _ p0.rcond _ _ _ hrcs
   have sm : d4.Sub dM := sfold.trans (s4b.trans (s4c.trans (s4d.trans s4e)))
   have hlenY : acc.live.size = ys.length := by have := congrArg List.length hmapY; simpa using this
-  have hli : ∀ i (h1 : i < acc.live.size) (h2 : i < ys.length), acc.live[i].1 = ys[i].1 := by
-    intro i h1 h2; have := congrArg (fun l => l[i]?) hmapY
-    simp only [List.getElem?_map, Array.getElem?_toList] at this
+  have hli : ∀ i (h1 : i < acc.live.size) (h2 : i < ys.length), acc.live[i].1 = ys[i].1 := fun i h1 h2 => by
+    have := congrArg (fun l => l[i]?) hmapY; simp only [List.getElem?_map, Array.getElem?_toList] at this
     rw [Array.getElem?_eq_getElem h1, List.getElem?_eq_getElem h2] at this; simpa using this
   have hlive_mem : ∀ i (hi : i < acc.live.size), ∃ q ∈ a ++ b, q.1 = acc.live[i].1 := fun i hi =>
     ⟨ys[i]'(by omega), Array.mem_toList_iff.mp (hsubY.subset (List.getElem_mem _)), (hli i hi (by omega)).symm⟩
@@ -103,14 +77,11 @@ theorem ex_diamond (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : InitOK init tg 
     · obtain ⟨cs, hcs⟩ := (hexta q hqa).1.conds; exact ⟨#[x] ++ cs, by rw [hcs]; simp⟩
     · obtain ⟨cs, hcs⟩ := (hextb q hqb).1.conds; exact ⟨#[nx] ++ cs, by rw [hcs]; simp⟩
   have hlive_worder : ∀ q ∈ a ++ b, ∀ l ∈ pa.worder, l ∈ q.1.worder := fun q hq l hl => by
-    rcases Array.mem_append.mp hq with hqa | hqb
-    · exact (hexta q hqa).1.worder l hl
-    · exact (hextb q hqb).1.worder l hl
+    rcases Array.mem_append.mp hq with hqa | hqb; exact (hexta q hqa).1.worder l hl; exact (hextb q hqb).1.worder l hl
   let worder := writeOrder acc.live
   let wmap := writes.foldl (fun (m : Std.HashMap Loc Arg) (l, v) => m.insert l v) {}
   have hwmap_inv : ∀ l, l ∈ worder ↔ wmap.contains l := fun l => by
-    rw [wmap_fold_contains]
-    constructor
+    rw [wmap_fold_contains]; constructor
     · intro hl; obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem (Array.mem_toList_iff.mpr hl)
       have hj' : j < writes.length := by rw [hwl]; exact hj
       exact ⟨writes[j], List.getElem_mem hj', (vw j hj' hj).1⟩
@@ -118,33 +89,25 @@ theorem ex_diamond (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : InitOK init tg 
       have hj' : j < worder.toList.length := by rw [← hwl]; exact hj
       rw [(vw j hj hj').1]; exact Array.mem_toList_iff.mp (List.getElem_mem hj')
   let pmVal : Path := Path.mk thM p0.conds acc.obls wmap worder wcond acc.reads rcond acc.regions
-    (acc.live.foldl (fun (acc : Std.HashMap (Nat × Nat) Nat) (q, _) =>
-      q.visits.fold (fun m k v => m.insert k (max (m.getD k 0) v)) acc) p0.visits) 3
+    (acc.live.foldl (fun (acc : Std.HashMap (Nat × Nat) Nat) (q, _) => q.visits.fold (fun m k v => m.insert k (max (m.getD k 0) v)) acc) p0.visits) 3
   have hpm_ext : Ext pa pmVal := by
-    refine ⟨⟨#[], by simp [pmVal, p0]⟩, fun o ho => hO0 o (hobl o ho), fun l hl => ?_,
-      fun l hl => hR0 l hl, fun r hr => hG0 r hr, fun _ => hwmap_inv⟩
+    refine ⟨⟨#[], by simp [pmVal, p0]⟩, fun o ho => hO0 o (hobl o ho), fun l hl => ?_, fun l hl => hR0 l hl, fun r hr => hG0 r hr, fun _ => hwmap_inv⟩
     obtain ⟨q0, hq0, hq0eq⟩ := hlive_mem 0 hlive_pos
-    exact writeOrder_mem (live := acc.live) (pe := acc.live[0]) (Array.getElem_mem hlive_pos)
-      (by rw [← hq0eq]; exact hlive_worder q0 hq0 l hl)
+    exact writeOrder_mem (live := acc.live) (pe := acc.live[0]) (Array.getElem_mem hlive_pos) (by rw [← hq0eq]; exact hlive_worder q0 hq0 l hl)
   refine ⟨hsub.trans (sn.trans (sa.trans (sb.trans (sm.trans sm2)))),
     fun q hq => ⟨hpm_ext.trans (hext2 q hq).1, (hext2 q hq).2⟩, fun V mf hV => ?_⟩
   have hVd4e := hV.mono sm2; have hVd4d := hVd4e.mono s4e; have hVd4c := hVd4d.mono s4d
   have hVd4b := hVd4c.mono s4c; have hVd4a := hVd4b.mono s4b; have hVd4 := hVd4a.mono sfold
-  have hVd3 := hVd4.mono sb; have hVd2 := hVd3.mono sa
-  have hnot := vn V m0 mf hVd2
-  obtain ⟨cova, pwa, hwma, fola⟩ := halla V mf hVd3
-  obtain ⟨covb, pwb, hwmb, folb⟩ := hallb V mf hVd4
+  have hVd3 := hVd4.mono sb; have hVd2 := hVd3.mono sa; have hnot := vn V m0 mf hVd2
+  obtain ⟨cova, pwa, hwma, fola⟩ := halla V mf hVd3; obtain ⟨covb, pwb, hwmb, folb⟩ := hallb V mf hVd4
   obtain ⟨cov2, pw2, hwm2, fol2⟩ := hall2 V mf hV
   have hcond_pm : ∀ (f : Path → Std.HashMap Loc Arg) (ls : List Loc) (m : Std.HashMap Loc Arg),
       (∀ i0, Pick V (acc.live.map (·.2)) acc.live.size i0 →
-        (∀ l ∈ ls, holds V (m.getD l (.imm 0)) ↔ holds V ((f acc.live[i0]!.1).getD l (.imm 0))) ∧
-        (∀ l ∉ ls, m.get? l = (f p0).get? l)) →
+        (∀ l ∈ ls, holds V (m.getD l (.imm 0)) ↔ holds V ((f acc.live[i0]!.1).getD l (.imm 0))) ∧ (∀ l ∉ ls, m.get? l = (f p0).get? l)) →
       (∀ q ∈ a ++ b, ∀ l, holds V ((f pa).getD l (.imm 0)) → holds V ((f q.1).getD l (.imm 0))) →
-      f p0 = f pa →
-      ∀ l, holds V ((f pa).getD l (.imm 0)) → holds V (m.getD l (.imm 0)) := by
+      f p0 = f pa → ∀ l, holds V ((f pa).getD l (.imm 0)) → holds V (m.getD l (.imm 0)) := by
     intro f ls m hvm hmono hp0 l hl
-    obtain ⟨i0, hpick⟩ := exists_pick V (acc.live.map (·.2)) hlive_pos
-    obtain ⟨hinM, houtM⟩ := hvm i0 hpick
+    obtain ⟨i0, hpick⟩ := exists_pick V (acc.live.map (·.2)) hlive_pos; obtain ⟨hinM, houtM⟩ := hvm i0 hpick
     by_cases hmem : l ∈ ls
     · rw [hinM l hmem]; obtain ⟨q0, hq0, hq0eq⟩ := hlive_mem i0 hpick.1
       rw [getElem!_pos acc.live i0 hpick.1, ← hq0eq]; exact hmono q0 hq0 l hl
@@ -157,37 +120,23 @@ theorem ex_diamond (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : InitOK init tg 
   refine ⟨cov2, pw2, fun q hq l => ⟨fun hl => (hwm2 q hq l).1 (hwc_pm l hl), fun hl => (hwm2 q hq l).2 (hrc_pm l hl)⟩,
     fun q2 hq2 hpc2 hob2 hnf2 th Mm hth hmem hw hcont2 => ?_⟩
   have hpc_pa : PC V pa := PC.of_ext (hpm_ext.trans (hext2 q2 hq2).1) hpc2
-  have hob_acc : ∀ o ∈ acc.obls, holds V o.1 := fun o ho => hob2 o ((hext2 q2 hq2).1.obls o ho)
-  obtain ⟨hob_p0, hob_arms⟩ := hOb V mf hVd4a hob_acc
-  obtain ⟨⟨t', he, hok⟩, hlt⟩ := step_follow hc hcap hstep hsteps
-    (sn.trans (sa.trans (sb.trans (sm.trans sm2)))) hV hob_p0 hth
+  obtain ⟨hob_p0, hob_arms⟩ := hOb V mf hVd4a (fun o ho => hob2 o ((hext2 q2 hq2).1.obls o ho))
+  obtain ⟨⟨t', he, hok⟩, hlt⟩ := step_follow hc hcap hstep hsteps (sn.trans (sa.trans (sb.trans (sm.trans sm2)))) hV hob_p0 hth
   have pct : ∀ q ∈ a, PC V q.1 → holds V x := fun q hq h => PC.of_ext (hexta q hq).1 h x (by simp)
   have pcf : ∀ q ∈ b, PC V q.1 → ¬ holds V x := fun q hq h => hnot.mp (PC.of_ext (hextb q hq).1 h nx (by simp))
   have hpw_ab : (a ++ b).toList.Pairwise (fun q q' => ¬ (PC V q.1 ∧ PC V q'.1)) := by
     rw [Array.toList_append, List.pairwise_append]
-    exact ⟨pwa, pwb, fun q hq q' hq' ⟨h1, h2⟩ =>
-      pcf q' (Array.mem_toList_iff.mp hq') h2 (pct q (Array.mem_toList_iff.mp hq) h1)⟩
-  have hq1_ex : ∃ q1 ∈ a ++ b, PC V q1.1 ∧
-      ((q1 ∈ a ∧ (x.val V 1).getLsbD 0 = true) ∨ (q1 ∈ b ∧ (x.val V 1).getLsbD 0 = false)) := by
+    exact ⟨pwa, pwb, fun q hq q' hq' ⟨h1, h2⟩ => pcf q' (Array.mem_toList_iff.mp hq') h2 (pct q (Array.mem_toList_iff.mp hq) h1)⟩
+  have hq1_ex : ∃ q1 ∈ a ++ b, PC V q1.1 ∧ ((q1 ∈ a ∧ (x.val V 1).getLsbD 0 = true) ∨ (q1 ∈ b ∧ (x.val V 1).getLsbD 0 = false)) := by
     by_cases hxV : holds V x
-    · obtain ⟨q1, hq1, hpc1⟩ := cova fun y hy => by
-        simp only [Array.mem_push] at hy
-        rcases hy with hy | rfl
-        · exact hpc_pa y hy
-        · exact hxV
+    · obtain ⟨q1, hq1, hpc1⟩ := cova fun y hy => by simp only [Array.mem_push] at hy; rcases hy with hy | rfl; exact hpc_pa y hy; exact hxV
       exact ⟨q1, Array.mem_append_left _ hq1, hpc1, .inl ⟨hq1, hxV⟩⟩
-    · obtain ⟨q1, hq1, hpc1⟩ := covb fun y hy => by
-        simp only [Array.mem_push] at hy
-        rcases hy with hy | rfl
-        · exact hpc_pa y hy
-        · exact hnot.mpr hxV
+    · obtain ⟨q1, hq1, hpc1⟩ := covb fun y hy => by simp only [Array.mem_push] at hy; rcases hy with hy | rfl; exact hpc_pa y hy; exact hnot.mpr hxV
       exact ⟨q1, Array.mem_append_right _ hq1, hpc1, .inr ⟨hq1, by simpa [holds] using hxV⟩⟩
   obtain ⟨q1, hq1_ab, hpc1, hq1_side⟩ := hq1_ex
-  have hrel1 : RelPC V pa.conds.size q1.1 := (relPC_iff_pc (hlive_ext_cond q1 hq1_ab) hpc_pa).mpr hpc1
-  obtain ⟨hq1_obls, hq1_nf⟩ := hob_arms q1 (Array.mem_toList_iff.mpr hq1_ab) hrel1
+  obtain ⟨hq1_obls, hq1_nf⟩ := hob_arms q1 (Array.mem_toList_iff.mpr hq1_ab) ((relPC_iff_pc (hlive_ext_cond q1 hq1_ab) hpc_pa).mpr hpc1)
   have hq1_end : q1.2 = want := by
-    rw [Array.all_eq_true] at hallWant
-    obtain ⟨idx, hidx, hidxEq⟩ := List.getElem_of_mem (Array.mem_toList_iff.mpr hq1_ab)
+    rw [Array.all_eq_true] at hallWant; obtain ⟨idx, hidx, hidxEq⟩ := List.getElem_of_mem (Array.mem_toList_iff.mpr hq1_ab)
     have hokW := hallWant idx (by simpa using hidx)
     rw [← Array.getElem_toList (h := by simpa using hidx), hidxEq, Bool.or_eq_true, PEnd.beq_join_iff] at hokW
     rcases hokW with hEq | hFlt
@@ -196,75 +145,56 @@ theorem ex_diamond (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : InitOK init tg 
   obtain ⟨i0, hi0, hi0l, hl0, _, hpick⟩ := live_pick_spec (Pred := PC V) hmapY
     (fun i hi => by
       obtain ⟨qi, hqi, hqieq⟩ := hlive_mem i hi
-      rw [getElem!_pos acc.live i hi, hlvY i hi V mf hVd4a, ← hqieq]
-      exact relPC_iff_pc (hlive_ext_cond qi hqi) hpc_pa)
+      rw [getElem!_pos acc.live i hi, hlvY i hi V mf hVd4a, ← hqieq]; exact relPC_iff_pc (hlive_ext_cond qi hqi) hpc_pa)
     (hpw_ab.sublist hsubY) (hinY q1 (Array.mem_toList_iff.mpr hq1_ab) hq1_nf) hpc1
-  -- Continuation for `fola`/`folb`: `q1` ends at `.join`, and `fol2` runs from `pmVal`.
   have hcont1 : ∀ fn pc dp th_end, q1.2 = .join fn pc dp → GThOK V q1.1.th th_end →
       ∀ f, L.cap - th_end.t.steps < f →
-        GroupEval.next.go (M := M) (Concrete.ops c.L c.ftz) (Concrete.codec c.L c.ftz)
-          L.cap (yprog p) f th_end = nxOf M c p L.cap th_end := fun _ _ _ th_end _ hth_end => by
-    have hth_pm : GThOK V pmVal.th th_end :=
-      vthM (by simp) (fun _ h => by simp at h) V mf hVd4b i0 hpick th_end (by rwa [hl0])
-    let M_canon : Loc → UInt8 := fun l =>
-      match PView pmVal shared l with | some a => UInt8.ofNat (a.val V 8).toNat | none => m0 l
+        GroupEval.next.go (M := M) (Concrete.ops c.L c.ftz) (Concrete.codec c.L c.ftz) L.cap (yprog p) f th_end = nxOf M c p L.cap th_end := fun _ _ _ th_end _ hth_end => by
+    have hth_pm : GThOK V pmVal.th th_end := vthM (by simp) (fun _ h => by simp at h) V mf hVd4b i0 hpick th_end (by rwa [hl0])
+    let M_canon : Loc → UInt8 := fun l => match PView pmVal shared l with | some a => UInt8.ofNat (a.val V 8).toNat | none => m0 l
     have hmem_canon : MemOK V m0 tg (PView pmVal shared) M_canon := fun l => by
       cases hv : PView pmVal shared l with
       | none => simp [M_canon, hv]
       | some a => simp only [M_canon, hv, UInt8.ofNat]; have := BitVec.isLt (a.val V 8); simp
     exact (fol2 q2 hq2 hpc2 hob2 hnf2 th_end M_canon hth_pm hmem_canon hwmap_inv hcont2).1
   have hfol1 : (∀ f, L.cap - ({ th with t := t' } : CTh).t.steps < f →
-        GroupEval.next.go (M := M) (Concrete.ops c.L c.ftz) (Concrete.codec c.L c.ftz)
-          L.cap (yprog p) f { th with t := t' } = nxOf M c p L.cap { th with t := t' }) ∧
-      ∃ k1 x1 M1 W1 R1,
-        GroupLink.Steps (Phases.proj (kstep (nxOf M c p L.cap)))
-          (⟨nxOf M c p L.cap { th with t := t' }, 0, #[]⟩, Mm) k1 (x1, M1) W1 R1 ∧
+        GroupEval.next.go (M := M) (Concrete.ops c.L c.ftz) (Concrete.codec c.L c.ftz) L.cap (yprog p) f { th with t := t' } = nxOf M c p L.cap { th with t := t' }) ∧
+      ∃ k1 x1 M1 W1 R1, GroupLink.Steps (Phases.proj (kstep (nxOf M c p L.cap))) (⟨nxOf M c p L.cap { th with t := t' }, 0, #[]⟩, Mm) k1 (x1, M1) W1 R1 ∧
         (∀ a, W1 a → a ∈ q1.1.worder ∧ holds V (q1.1.wcond.getD a (.imm 0))) ∧
         (∀ a, R1 a → (a ∈ q1.1.reads ∧ holds V (q1.1.rcond.getD a (.imm 0))) ∨ (a.space, a.alloc) ∈ q1.1.regions) ∧
         (∀ a, W1 a ∨ R1 a → InB L a) ∧ MemOK V m0 tg (PView q1.1 shared) M1 ∧
         (∀ a, a ∉ q1.1.worder → M1 a = Mm a) ∧ EndOK (nxOf M c p L.cap) V q1.1 q1.2 x1 := by
     rcases hq1_side with ⟨hqa, hxt⟩ | ⟨hqb, hxf⟩
     · simp only [hxt, Bool.cond_true] at hok
-      exact fola q1 hqa hpc1 hq1_obls hq1_nf { th with t := t' } Mm
-        ⟨hok, hth.stage, hth.spin, hth.cap, lane_of_next hth he (step_lane hstep).1⟩ hmem hw hcont1
+      exact fola q1 hqa hpc1 hq1_obls hq1_nf { th with t := t' } Mm ⟨hok, hth.stage, hth.spin, hth.cap, lane_of_next hth he (step_lane hstep).1⟩ hmem hw hcont1
     · simp only [hxf, Bool.cond_false] at hok
-      exact folb q1 hqb hpc1 hq1_obls hq1_nf { th with t := t' } Mm
-        ⟨hok, hth.stage, hth.spin, hth.cap, lane_of_next hth he (step_lane hstep).2⟩ hmem hw hcont1
+      exact folb q1 hqb hpc1 hq1_obls hq1_nf { th with t := t' } Mm ⟨hok, hth.stage, hth.spin, hth.cap, lane_of_next hth he (step_lane hstep).2⟩ hmem hw hcont1
   obtain ⟨hgo1, k1, x1, M1, W1, R1, hstp1, hW1, hR1, hB1, hM1, hun1, hend1⟩ := hfol1
   obtain ⟨hgo_pa, hn⟩ := go_of_next hth.stage hth.spin hth.cap hlt he hgo1
-  rw [hq1_end] at hend1
-  obtain ⟨th_mid, rfl, hth_mid_q1⟩ := hend1
-  have hth_mid : GThOK V pmVal.th th_mid :=
-    vthM (by simp) (fun _ h => by simp at h) V mf hVd4b i0 hpick th_mid (by rwa [hl0])
-  have hwq1 : WInv q1.1 := by
-    rcases hq1_side with ⟨hqa, _⟩ | ⟨hqb, _⟩
-    · exact (hexta q1 hqa).1.winv hw
-    · exact (hextb q1 hqb).1.winv hw
+  rw [hq1_end] at hend1; obtain ⟨th_mid, rfl, hth_mid_q1⟩ := hend1
+  have hth_mid : GThOK V pmVal.th th_mid := vthM (by simp) (fun _ h => by simp at h) V mf hVd4b i0 hpick th_mid (by rwa [hl0])
+  have hwq1 : WInv q1.1 := by rcases hq1_side with ⟨hqa, _⟩ | ⟨hqb, _⟩; exact (hexta q1 hqa).1.winv hw; exact (hextb q1 hqb).1.winv hw
   have hq1_wo_sub : ∀ l, l ∈ q1.1.worder → l ∈ worder := fun l hl =>
-    writeOrder_mem (live := acc.live) (pe := acc.live[i0]'hi0l)
-      (Array.getElem_mem hi0l) (by rw [← getElem!_pos acc.live i0 hi0l, hl0]; exact hl)
+    writeOrder_mem (live := acc.live) (pe := acc.live[i0]'hi0l) (Array.getElem_mem hi0l) (by rw [← getElem!_pos acc.live i0 hi0l, hl0]; exact hl)
   have hmem_pm : MemOK V m0 tg (PView pmVal shared) M1 := fun l => by
     have hQ : ∀ e ∈ writes, e.1 = l → (M1 l).toNat = (e.2.val V 8).toNat := by
       intro e he hel; obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem he
-      obtain ⟨h1, h2, h3⟩ := vw j hj (by rw [← hwl]; exact hj)
-      rw [h3 V mf hVd4c i0 hpick, hl0, ← hel, h1]
-      exact memOK_cb hM1 fun hnone => by
-        have := h2 i0 hi0l; rw [← getElem!_pos acc.live i0 hi0l, hl0] at this; exact this hnone
+      obtain ⟨h1, h2, h3⟩ := vw j hj (by rw [← hwl]; exact hj); rw [h3 V mf hVd4c i0 hpick, hl0, ← hel, h1]
+      exact memOK_cb hM1 fun hnone => by have := h2 i0 hi0l; rw [← getElem!_pos acc.live i0 hi0l, hl0] at this; exact this hnone
     obtain ⟨hg1, hg2⟩ := wmap_fold_spec writes {} l (fun b => (M1 l).toNat = (b.val V 8).toNat) hQ
     by_cases hlW : l ∈ worder
     · obtain ⟨b, hb, hqb⟩ := hg1 ((wmap_fold_contains writes l).mp ((hwmap_inv l).mp hlW))
       have hview : PView pmVal shared l = some b := by simp only [PView, pmVal, wmap, hb]; rfl
       rw [hview]; exact hqb
-    · have hneW : ∀ e ∈ writes, e.1 ≠ l := fun e he hel =>
-        hlW ((hwmap_inv l).mpr ((wmap_fold_contains writes l).mpr ⟨e, he, hel⟩))
-      have hnone : wmap.get? l = none := by
-        simp only [wmap, hg2 hneW, Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_empty]
+    · have hneW : ∀ e ∈ writes, e.1 ≠ l := fun e he hel => hlW ((hwmap_inv l).mpr ((wmap_fold_contains writes l).mpr ⟨e, he, hel⟩))
+      have hnone : wmap.get? l = none := by simp only [wmap, hg2 hneW, Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_empty]
       have hview : PView pmVal shared l = shared.get? l := by simp only [PView, pmVal, hnone]; rfl
       rw [hview]; have hv := hM1 l; rw [view_notin hwq1 (fun h => hlW (hq1_wo_sub l h))] at hv; exact hv
   obtain ⟨_, k2, x2, M2, W2, R2, hstp2, hW2, hR2, hB2, hM2, hun2, hend2⟩ :=
     fol2 q2 hq2 hpc2 hob2 hnf2 th_mid M1 hth_mid hmem_pm hwmap_inv hcont2
   refine ⟨hgo_pa, k1 + k2, x2, M2, fun a => W1 a ∨ W2 a, fun a => R1 a ∨ R2 a,
-    by rw [hn]; exact GroupLink.Steps.trans _ hstp1 hstp2, ?_, ?_, ?_, hM2, ?_, hend2⟩
+    by rw [hn]; exact GroupLink.Steps.trans _ hstp1 hstp2, ?_, ?_, ?_, hM2,
+    fun l hl => by rw [hun2 l hl, hun1 l (fun h => hl ((hext2 q2 hq2).1.worder l (hq1_wo_sub l h)))], hend2⟩
   · rintro l (h1 | h2)
     · obtain ⟨hl_wo, hl_wc⟩ := hW1 l h1; have hl_pm := hq1_wo_sub l hl_wo
       refine ⟨(hext2 q2 hq2).1.worder l hl_pm, (hwm2 q2 hq2 l).1 ?_⟩
@@ -282,41 +212,29 @@ theorem ex_diamond (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : InitOK init tg 
     · exact hB2 l (.inl h2)
     · exact hB1 l (.inr h1)
     · exact hB2 l (.inr h2)
-  · intro l hl
-    rw [hun2 l hl, hun1 l (fun h => hl ((hext2 q2 hq2).1.worder l (hq1_wo_sub l h)))]
-
 
 private theorem ex_branch_arm (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : InitOK init tg m0)
     {fuel : Nat} {stop : Option (Nat × Nat × Nat)} {pa : Path} {d d' d1 : Dag}
     {ps : Array (Path × PEnd)} {x : Arg} {t f : STh} {obls' : Array (Arg × String)}
-    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
-      .ok (.branch x t f, { dag := d', obls := obls' }))
+    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } = .ok (.branch x t f, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (IHany : ∀ stop' pb d_i d_o ps_i,
-      (exploreUntil c L shared init stop' fuel pb).run d_i = .ok (ps_i, d_o) →
-      ExOK M c p L shared tg m0 stop' pb d_i d_o ps_i)
+    (IHany : ∀ stop' pb d_i d_o ps_i, (exploreUntil c L shared init stop' fuel pb).run d_i = .ok (ps_i, d_o) → ExOK M c p L shared tg m0 stop' pb d_i d_o ps_i)
     (hx : (let pa' : Path := { pa with obls := obls' }
       (do
         let nx ← dm (·.not1 x)
-        if pa'.conds.contains x then
-          exploreUntil c L shared init stop fuel { pa' with th := t }
-        else if pa'.conds.contains nx then
-          exploreUntil c L shared init stop fuel { pa' with th := f }
+        if pa'.conds.contains x then exploreUntil c L shared init stop fuel { pa' with th := t }
+        else if pa'.conds.contains nx then exploreUntil c L shared init stop fuel { pa' with th := f }
         else
-          let k := (pa'.th.fn, pa'.th.pc)
-          let cnt := pa'.visits.getD k 0
-          if cnt ≥ L.maxVisits then
-            pure #[pathFault pa' "symbolic loop unroll bound exceeded"]
+          let k := (pa'.th.fn, pa'.th.pc); let cnt := pa'.visits.getD k 0
+          if cnt ≥ L.maxVisits then pure #[pathFault pa' "symbolic loop unroll bound exceeded"]
           else
             let visits' := pa'.visits.insert k (cnt + 1)
-            let maxPc : Option Nat := stop.bind fun (sfn, spc, sdp) =>
-              if pa'.th.fn == sfn && pa'.th.stack.length == sdp then some spc else none
+            let maxPc : Option Nat := stop.bind fun (sfn, spc, sdp) => if pa'.th.fn == sfn && pa'.th.stack.length == sdp then some spc else none
             let code := (c.fns.getD pa'.th.fn default).code
             let merged? ← (show DM JoinMerge from do
               match diamondJoin code pa'.th.pc t.pc f.pc maxPc with
               | some jpc =>
-                if t.fn == pa'.th.fn && f.fn == pa'.th.fn &&
-                   t.stack.length == pa'.th.stack.length && f.stack.length == pa'.th.stack.length then
+                if t.fn == pa'.th.fn && f.fn == pa'.th.fn && t.stack.length == pa'.th.stack.length && f.stack.length == pa'.th.stack.length then
                   let stopJ := some (pa'.th.fn, jpc, pa'.th.stack.length)
                   let pT : Path := { pa' with th := t, conds := pa'.conds.push x, obls := #[], regions := #[], visits := visits' }
                   let pF : Path := { pa' with th := f, conds := pa'.conds.push nx, obls := #[], regions := #[], visits := visits' }
@@ -335,149 +253,89 @@ private theorem ex_branch_arm (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : Init
               if a.size + b.size > L.maxPaths then throw "too many paths"
               pure (a ++ b))).run d' = .ok (ps, d1)) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
-  have IH := IHany stop
-  dsimp only at hx
-  obtain ⟨nx, d2, hn, hx⟩ := DM.bind_ok hx
+  have IH := IHany stop; dsimp only at hx; obtain ⟨nx, d2, hn, hx⟩ := DM.bind_ok hx
   by_cases hcx : pa.conds.contains x = true
-  · simp only [hcx, ↓reduceIte] at hx
-    exact ex_branch_pruned hc hcap true hstep hsteps (DM.dm_ok hn)
-      (Array.contains_iff_mem.mp hcx) (IH _ _ _ _ hx)
-  have hcxF : pa.conds.contains x = false := Bool.eq_false_iff.mpr hcx
-  simp only [hcxF, Bool.false_eq_true, ↓reduceIte] at hx
+  · simp only [hcx, ↓reduceIte] at hx; exact ex_branch_pruned hc hcap true hstep hsteps (DM.dm_ok hn) (Array.contains_iff_mem.mp hcx) (IH _ _ _ _ hx)
+  have hcxF : pa.conds.contains x = false := Bool.eq_false_iff.mpr hcx; simp only [hcxF, Bool.false_eq_true, ↓reduceIte] at hx
   by_cases hcnx : pa.conds.contains nx = true
-  · simp only [hcnx, ↓reduceIte] at hx
-    exact ex_branch_pruned hc hcap false hstep hsteps (DM.dm_ok hn)
-      (Array.contains_iff_mem.mp hcnx) (IH _ _ _ _ hx)
-  have hcnxF : pa.conds.contains nx = false := Bool.eq_false_iff.mpr hcnx
-  simp only [hcnxF, Bool.false_eq_true, ↓reduceIte] at hx
+  · simp only [hcnx, ↓reduceIte] at hx; exact ex_branch_pruned hc hcap false hstep hsteps (DM.dm_ok hn) (Array.contains_iff_mem.mp hcnx) (IH _ _ _ _ hx)
+  have hcnxF : pa.conds.contains nx = false := Bool.eq_false_iff.mpr hcnx; simp only [hcnxF, Bool.false_eq_true, ↓reduceIte] at hx
   by_cases hcnt : pa.visits.getD (pa.th.fn, pa.th.pc) 0 ≥ L.maxVisits
-  · simp only [hcnt, ↓reduceIte] at hx
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
-    obtain ⟨hsub, hobl⟩ := step_ext hstep
-    obtain ⟨sn, _⟩ := not1_val (DM.dm_ok hn)
-    exact ex_fault (hsub.trans sn) (Ext.of_obls hobl) rfl rfl (fun _ _ h => h)
+  · simp only [hcnt, ↓reduceIte] at hx; obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; obtain ⟨hsub, hobl⟩ := step_ext hstep
+    obtain ⟨sn, _⟩ := not1_val (DM.dm_ok hn); exact ex_fault (hsub.trans sn) (Ext.of_obls hobl) rfl rfl (fun _ _ h => h)
   simp only [hcnt, ↓reduceIte] at hx
   let visits' := pa.visits.insert (pa.th.fn, pa.th.pc) (pa.visits.getD (pa.th.fn, pa.th.pc) 0 + 1)
   have hfallback : ∀ (dM : Dag), d2.Sub dM →
       (do
-        let a ← exploreUntil c L shared init stop fuel
-          { pa with th := t, conds := pa.conds.push x, obls := obls', visits := visits' }
-        let b ← exploreUntil c L shared init stop fuel
-          { pa with th := f, conds := pa.conds.push nx, obls := obls', visits := visits' }
-        if a.size + b.size > L.maxPaths then (do throw "too many paths"; pure (a ++ b))
-        else pure (a ++ b)).run dM = .ok (ps, d1) →
-      ExOK M c p L shared tg m0 stop pa d d1 ps := by
-    intro dM hsM hfb
-    obtain ⟨a, d3, ha, hfb⟩ := DM.bind_ok hfb
-    obtain ⟨b, d4, hb, hfb⟩ := DM.bind_ok hfb
-    split at hfb
-    · exact (DM.throw_ok (DM.bind_ok hfb).choose_spec.choose_spec.1).elim
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok hfb
-    exact ex_branch hc hcap hstep hsteps (DM.dm_ok hn) hsM (IH _ _ _ _ ha) (IH _ _ _ _ hb)
+        let a ← exploreUntil c L shared init stop fuel { pa with th := t, conds := pa.conds.push x, obls := obls', visits := visits' }
+        let b ← exploreUntil c L shared init stop fuel { pa with th := f, conds := pa.conds.push nx, obls := obls', visits := visits' }
+        if a.size + b.size > L.maxPaths then (do throw "too many paths"; pure (a ++ b)) else pure (a ++ b)).run dM = .ok (ps, d1) →
+      ExOK M c p L shared tg m0 stop pa d d1 ps := fun dM hsM hfb => by
+    obtain ⟨a, d3, ha, hfb⟩ := DM.bind_ok hfb; obtain ⟨b, d4, hb, hfb⟩ := DM.bind_ok hfb
+    split at hfb; · exact (DM.throw_ok (DM.bind_ok hfb).choose_spec.choose_spec.1).elim
+    obtain ⟨rfl, rfl⟩ := DM.pure_ok hfb; exact ex_branch hc hcap hstep hsteps (DM.dm_ok hn) hsM (IH _ _ _ _ ha) (IH _ _ _ _ hb)
   obtain ⟨merged?, dM, hdj, hx1⟩ := DM.bind_ok hx
   cases hdj_opt : diamondJoin (c.fns.getD pa.th.fn default).code pa.th.pc t.pc f.pc
       (stop.bind fun (sfn, spc, sdp) => if pa.th.fn == sfn && pa.th.stack.length == sdp then some spc else none) with
-  | none =>
-    rw [hdj_opt] at hdj
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok hdj
-    exact hfallback dM (Dag.Sub.refl _) hx1
+  | none => rw [hdj_opt] at hdj; obtain ⟨rfl, rfl⟩ := DM.pure_ok hdj; exact hfallback dM (Dag.Sub.refl _) hx1
   | some jpc =>
     rw [hdj_opt] at hdj
-    by_cases hsame : (t.fn == pa.th.fn && f.fn == pa.th.fn &&
-        t.stack.length == pa.th.stack.length && f.stack.length == pa.th.stack.length) = true
+    by_cases hsame : (t.fn == pa.th.fn && f.fn == pa.th.fn && t.stack.length == pa.th.stack.length && f.stack.length == pa.th.stack.length) = true
     · simp only [hsame, ↓reduceIte] at hdj
-      obtain ⟨a, d3, ha, hdj⟩ := DM.bind_ok hdj
-      obtain ⟨b, d4, hb, hdj⟩ := DM.bind_ok hdj
-      split at hdj
-      · exact (DM.throw_ok (DM.bind_ok hdj).choose_spec.choose_spec.1).elim
-      have hIa := IHany _ _ _ _ _ ha
-      have hIb := IHany _ _ _ _ _ hb
+      obtain ⟨a, d3, ha, hdj⟩ := DM.bind_ok hdj; obtain ⟨b, d4, hb, hdj⟩ := DM.bind_ok hdj
+      split at hdj; · exact (DM.throw_ok (DM.bind_ok hdj).choose_spec.choose_spec.1).elim
+      have hIa := IHany _ _ _ _ _ ha; have hIb := IHany _ _ _ _ _ hb
       cases merged? with
-      | merged pm =>
-        exact ex_diamond hc hcap hinit hstep hsteps (DM.dm_ok hn) hIa hIb hdj (IH _ _ _ _ hx1)
+      | merged pm => exact ex_diamond hc hcap hinit hstep hsteps (DM.dm_ok hn) hIa hIb hdj (IH _ _ _ _ hx1)
       | allFault pm =>
-        obtain ⟨rfl, rfl⟩ := DM.pure_ok hx1
-        obtain ⟨acc, sfold, ⟨hO0, hR0, _, hG0, _⟩, rfl⟩ := tryMergeJoin_ok (m0 := m0) hdj
+        obtain ⟨rfl, rfl⟩ := DM.pure_ok hx1; obtain ⟨acc, sfold, ⟨hO0, hR0, _, hG0, _⟩, rfl⟩ := tryMergeJoin_ok (m0 := m0) hdj
         obtain ⟨hsub, hobl⟩ := step_ext hstep; obtain ⟨sn, _⟩ := not1_val (DM.dm_ok hn)
         exact ex_fault (hsub.trans (sn.trans (hIa.1.trans (hIb.1.trans sfold))))
           ⟨⟨#[], by simp⟩, fun o ho => hO0 o (hobl o ho), fun _ h => h, hR0, hG0, id⟩ rfl rfl (fun _ _ h => h)
-      | fallback =>
-        exact hfallback dM (hIa.1.trans (hIb.1.trans (tryMergeJoin_ok (m0 := m0) hdj))) hx1
-    · have hsameF : (t.fn == pa.th.fn && f.fn == pa.th.fn &&
-          t.stack.length == pa.th.stack.length && f.stack.length == pa.th.stack.length) = false :=
-        Bool.eq_false_iff.mpr hsame
-      simp only [hsameF, Bool.false_eq_true, ↓reduceIte] at hdj
-      obtain ⟨rfl, rfl⟩ := DM.pure_ok hdj
-      exact hfallback dM (Dag.Sub.refl _) hx1
+      | fallback => exact hfallback dM (hIa.1.trans (hIb.1.trans (tryMergeJoin_ok (m0 := m0) hdj))) hx1
+    · have hsameF : (t.fn == pa.th.fn && f.fn == pa.th.fn && t.stack.length == pa.th.stack.length && f.stack.length == pa.th.stack.length) = false := Bool.eq_false_iff.mpr hsame
+      simp only [hsameF, Bool.false_eq_true, ↓reduceIte] at hdj; obtain ⟨rfl, rfl⟩ := DM.pure_ok hdj; exact hfallback dM (Dag.Sub.refl _) hx1
 
 private theorem ex_coll_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
     {stop : Option (Nat × Nat × Nat)} {pa : Path} {d d' d1 : Dag}
     {ps : Array (Path × PEnd)} {site prio : Nat} {coll : Group.Coll} {args : Array SV}
     {dst : Option Nat} {th1 : STh} {obls' : Array (Arg × String)}
-    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
-      .ok (.coll site prio coll args dst th1, { dag := d', obls := obls' }))
+    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } = .ok (.coll site prio coll args dst th1, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (hx : (pure #[({ pa with obls := obls', th := th1 }, PEnd.coll site prio coll args dst th1.pc)] :
-      DM (Array (Path × PEnd))).run d' = .ok (ps, d1)) :
+    (hx : (pure #[({ pa with obls := obls', th := th1 }, PEnd.coll site prio coll args dst th1.pc)] : DM (Array (Path × PEnd))).run d' = .ok (ps, d1)) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
   obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
-  refine ex_end hc hcap hstep hsteps (by simp)
-    fun V mf hV hob hnf th hth hlt hs => ?_
+  refine ex_end hc hcap hstep hsteps (by simp) fun V mf hV hob hnf th hth hlt hs => ?_
   obtain ⟨t', cargs, hcase, hok⟩ := hs
   rcases hcase with ⟨rfl, rfl, rfl, bargs, he⟩ | ⟨name, rty, consts, he, hco, hargs, hvoid, hnvoid⟩
-  · have hnx := GroupLink.next_coll_barrier (M := M) (Concrete.ops c.L c.ftz) p
-      (Concrete.codec c.L c.ftz) L.cap hth.stage hth.spin hth.cap hlt he
-    refine ⟨fun f hf => ?_, { th with t := t', pm := th.pm }, #[], _,
-      by unfold nxOf; rw [hnx], trivial, ⟨hok, hth.stage, hth.spin, hth.cap, lane_of_stop hth he (step_lane hstep)⟩,
-      fun s hs' _ => gth_resumed_none hs' hs'.t hs'.lane⟩
-    cases f with
-    | zero => omega
-    | succ f' =>
-      dsimp only [yprog]
-      exact GroupLink.go_coll_barrier (M := M) (Concrete.ops c.L c.ftz) p
-        (Concrete.codec c.L c.ftz) L.cap hth.stage hth.spin hth.cap hlt he f'
-  · have hnx := GroupLink.next_coll_simd (M := M) (Concrete.ops c.L c.ftz) p
-      (Concrete.codec c.L c.ftz) L.cap hth.stage hth.spin hth.cap hlt he hco
-    refine ⟨fun f hf => ?_, { th with t := t', pm := th.pm }, cargs, _,
-      by unfold nxOf; rw [hnx], hargs, ⟨hok, hth.stage, hth.spin, hth.cap, lane_of_stop hth he (step_lane hstep)⟩, fun s hs' o => ?_⟩
-    · cases f with
-      | zero => omega
-      | succ f' =>
-        dsimp only [yprog]
-        exact GroupLink.go_coll_simd (M := M) (Concrete.ops c.L c.ftz) p
-          (Concrete.codec c.L c.ftz) L.cap hth.stage hth.spin hth.cap hlt he hco f'
-    · cases hv : (rty == .void) with
-      | true =>
-        have hdst : dst = none := hvoid hv
-        subst hdst
-        simp only [↓reduceIte]
-        have hg := gth_resumed_none hs' hs'.t hs'.lane
-        exact ⟨hg.t, hg.stage, hg.spin, hg.cap, hg.lane⟩
-      | false =>
-        have hdst : dst = some t'.pending := hnvoid hv
-        subst hdst
-        intro sv' hsv'
-        simp only [Bool.false_eq_true, ↓reduceIte]
-        have hg := gth_resumed_some hs' hs'.t rfl hsv' hs'.lane
-        exact ⟨hg.t, hg.stage, hg.spin, hg.cap, hg.lane⟩
+  · have hnx := GroupLink.next_coll_barrier (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz) L.cap hth.stage hth.spin hth.cap hlt he
+    refine ⟨fun f hf => by cases f with | zero => omega | succ f' => dsimp only [yprog]; exact GroupLink.go_coll_barrier (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz) L.cap hth.stage hth.spin hth.cap hlt he f',
+      { th with t := t', pm := th.pm }, #[], _, by unfold nxOf; rw [hnx], trivial,
+      ⟨hok, hth.stage, hth.spin, hth.cap, lane_of_stop hth he (step_lane hstep)⟩, fun s hs' _ => gth_resumed_none hs' hs'.t hs'.lane⟩
+  · have hnx := GroupLink.next_coll_simd (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz) L.cap hth.stage hth.spin hth.cap hlt he hco
+    refine ⟨fun f hf => by cases f with | zero => omega | succ f' => dsimp only [yprog]; exact GroupLink.go_coll_simd (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz) L.cap hth.stage hth.spin hth.cap hlt he hco f',
+      { th with t := t', pm := th.pm }, cargs, _, by unfold nxOf; rw [hnx], hargs,
+      ⟨hok, hth.stage, hth.spin, hth.cap, lane_of_stop hth he (step_lane hstep)⟩, fun s hs' o => ?_⟩
+    cases hv : (rty == .void) with
+    | true =>
+      have hdst : dst = none := hvoid hv; subst hdst; simp only [↓reduceIte]
+      have hg := gth_resumed_none hs' hs'.t hs'.lane; exact ⟨hg.t, hg.stage, hg.spin, hg.cap, hg.lane⟩
+    | false =>
+      have hdst : dst = some t'.pending := hnvoid hv; subst hdst; intro sv' hsv'; simp only [Bool.false_eq_true, ↓reduceIte]
+      have hg := gth_resumed_some hs' hs'.t rfl hsv' hs'.lane; exact ⟨hg.t, hg.stage, hg.spin, hg.cap, hg.lane⟩
 
 private theorem ex_matLoad_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hinit : InitOK init tg m0) (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63)
     {fuel : Nat} {stop : Option (Nat × Nat × Nat)} {pa : Path} {d d' d1 : Dag}
-    {ps : Array (Path × PEnd)} {ety : Ty} {vn : Nat} {p0 p1 : SV} {dst : Nat} {th1 : STh}
-    {obls' : Array (Arg × String)}
-    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
-      .ok (.matLoad ety vn p0 p1 dst th1, { dag := d', obls := obls' }))
+    {ps : Array (Path × PEnd)} {ety : Ty} {vn : Nat} {p0 p1 : SV} {dst : Nat} {th1 : STh} {obls' : Array (Arg × String)}
+    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } = .ok (.matLoad ety vn p0 p1 dst th1, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (IH : ∀ pb d_i d_o ps_i,
-      (exploreUntil c L shared init stop fuel pb).run d_i = .ok (ps_i, d_o) →
-      ExOK M c p L shared tg m0 stop pb d_i d_o ps_i)
+    (IH : ∀ pb d_i d_o ps_i, (exploreUntil c L shared init stop fuel pb).run d_i = .ok (ps_i, d_o) → ExOK M c p L shared tg m0 stop pb d_i d_o ps_i)
     (hx : (let pa' : Path := { pa with obls := obls' }
       (do
         let .ptr as al off0 := p0 | throw "simdgroup_matrix load address"
         let .ptr as1 al1 off1 := p1 | throw "simdgroup_matrix load address"
-        unless as == as1 && al == al1 && 0 < as && as ≤ 3 && 2 ≤ vn do
-          throw "simdgroup_matrix load address"
+        unless as == as1 && al == al1 && 0 < as && as ≤ 3 && 2 ≤ vn do throw "simdgroup_matrix load address"
         let some S := L.sizes.get? (as, al) | throw "simdgroup_matrix load from an unknown allocation"
         let some (n, mk) := scalarOf ety | throw "simdgroup_matrix load element type"
         match ← matLoadElem shared init as al S n mk off0 pa' with
@@ -487,54 +345,37 @@ private theorem ex_matLoad_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
           | .error why => pure #[pathFault p' why]
           | .ok (v1, p'') =>
             let rv := SV.vec (v0 :: v1 :: List.replicate (vn - 2) .unset)
-            exploreUntil c L shared init stop fuel
-              { p'' with th := { th1 with regs := th1.regs.setIfInBounds dst rv } })).run d' = .ok (ps, d1)) :
+            exploreUntil c L shared init stop fuel { p'' with th := { th1 with regs := th1.regs.setIfInBounds dst rv } })).run d' = .ok (ps, d1)) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
-  dsimp only at hx
-  dm_throw hx; rename_i as al off0
-  dm_throw hx; rename_i as1 al1 off1
-  dm_throw hx; rename_i hchk
-  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hchk
-  obtain ⟨⟨⟨⟨rfl, rfl⟩, has⟩, has3⟩, hvn⟩ := hchk
-  dm_throw hx; rename_i S hSz
-  dm_throw hx; rename_i n mk hsc
-  obtain ⟨r0, dM1, hr0, hx⟩ := DM.bind_ok hx
+  dsimp only at hx; dm_throw hx; rename_i as al off0; dm_throw hx; rename_i as1 al1 off1; dm_throw hx; rename_i hchk
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hchk; obtain ⟨⟨⟨⟨rfl, rfl⟩, has⟩, has3⟩, hvn⟩ := hchk
+  dm_throw hx; rename_i S hSz; dm_throw hx; rename_i n mk hsc; obtain ⟨r0, dM1, hr0, hx⟩ := DM.bind_ok hx
   cases r0 with
   | error why =>
     obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have hdEq := matLoadElem_err hr0; subst hdEq
     obtain ⟨hsub, hobl0⟩ := step_ext hstep
     exact ex_fault_gen hsub (Ext.of_obls hobl0) rfl (fun _ _ _ _ h => h) (fun _ _ _ _ h => h)
   | ok res0 =>
-    rcases res0 with ⟨v0, p'⟩
-    obtain ⟨r1, dM2, hr1, hx⟩ := DM.bind_ok hx
+    rcases res0 with ⟨v0, p'⟩; obtain ⟨r1, dM2, hr1, hx⟩ := DM.bind_ok hx
     cases r1 with
     | error why =>
-      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have hdEq := matLoadElem_err hr1; subst hdEq
-      obtain ⟨hsub, hobl0⟩ := step_ext hstep
+      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have hdEq := matLoadElem_err hr1; subst hdEq; obtain ⟨hsub, hobl0⟩ := step_ext hstep
       obtain ⟨s0, e1, _, hcond1, _, _, hwc1, hrc1, _⟩ := matLoadElem_ok (c := c) hinit (hS _ _ hSz) hsc hr0
-      exact ex_fault_gen (hsub.trans s0) ((Ext.of_obls hobl0).trans e1) hcond1
-        (fun _ _ _ l h => hwc1.symm ▸ h) (fun V mf hV l h => hrc1 V mf hV l h)
-    | ok res1 =>
-      rcases res1 with ⟨v1, p''⟩
-      exact ex_matLoad hc hcap hinit hS hstep hsteps has has3 hvn hSz hsc hr0 hr1 (IH _ _ _ _ hx)
+      exact ex_fault_gen (hsub.trans s0) ((Ext.of_obls hobl0).trans e1) hcond1 (fun _ _ _ l h => hwc1.symm ▸ h) (fun V mf hV l h => hrc1 V mf hV l h)
+    | ok res1 => rcases res1 with ⟨v1, p''⟩; exact ex_matLoad hc hcap hinit hS hstep hsteps has has3 hvn hSz hsc hr0 hr1 (IH _ _ _ _ hx)
 
 private theorem ex_matStore_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hinit : InitOK init tg m0) (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63)
     {fuel : Nat} {stop : Option (Nat × Nat × Nat)} {pa : Path} {d d' d1 : Dag}
-    {ps : Array (Path × PEnd)} {ety : Ty} {v0 v1 p0 p1 : SV} {th1 : STh}
-    {obls' : Array (Arg × String)}
-    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
-      .ok (.matStore ety v0 v1 p0 p1 th1, { dag := d', obls := obls' }))
+    {ps : Array (Path × PEnd)} {ety : Ty} {v0 v1 p0 p1 : SV} {th1 : STh} {obls' : Array (Arg × String)}
+    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } = .ok (.matStore ety v0 v1 p0 p1 th1, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (IH : ∀ pb d_i d_o ps_i,
-      (exploreUntil c L shared init stop fuel pb).run d_i = .ok (ps_i, d_o) →
-      ExOK M c p L shared tg m0 stop pb d_i d_o ps_i)
+    (IH : ∀ pb d_i d_o ps_i, (exploreUntil c L shared init stop fuel pb).run d_i = .ok (ps_i, d_o) → ExOK M c p L shared tg m0 stop pb d_i d_o ps_i)
     (hx : (let pa' : Path := { pa with obls := obls' }
       (do
         let .ptr as al off0 := p0 | throw "simdgroup_matrix store address"
         let .ptr as1 al1 off1 := p1 | throw "simdgroup_matrix store address"
-        unless as == as1 && al == al1 && 0 < as && as ≤ 3 do
-          throw "simdgroup_matrix store address"
+        unless as == as1 && al == al1 && 0 < as && as ≤ 3 do throw "simdgroup_matrix store address"
         if as == 2 then return #[pathFault pa' "write to read-only constant memory"]
         let some S := L.sizes.get? (as, al) | throw "simdgroup_matrix store to an unknown allocation"
         let some (n, _) := scalarOf ety | throw "simdgroup_matrix store element type"
@@ -545,16 +386,9 @@ private theorem ex_matStore_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
           | .error why => pure #[pathFault p' why]
           | .ok p'' => exploreUntil c L shared init stop fuel { p'' with th := th1 })).run d' = .ok (ps, d1)) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
-  dsimp only at hx
-  dm_throw hx; rename_i as al off0
-  dm_throw hx; rename_i as1 al1 off1
-  dm_throw hx; rename_i hchk
-  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hchk
-  obtain ⟨⟨⟨rfl, rfl⟩, has⟩, has3⟩ := hchk
-  step_fault hx
-  dm_throw hx; rename_i S hSz
-  dm_throw hx; rename_i n mk hsc
-  obtain ⟨r0, dM1, hr0, hx⟩ := DM.bind_ok hx
+  dsimp only at hx; dm_throw hx; rename_i as al off0; dm_throw hx; rename_i as1 al1 off1; dm_throw hx; rename_i hchk
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hchk; obtain ⟨⟨⟨rfl, rfl⟩, has⟩, has3⟩ := hchk
+  step_fault hx; dm_throw hx; rename_i S hSz; dm_throw hx; rename_i n mk hsc; obtain ⟨r0, dM1, hr0, hx⟩ := DM.bind_ok hx
   cases r0 with
   | error why =>
     obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have hdEq := matStoreElem_err hr0; subst hdEq
@@ -564,23 +398,17 @@ private theorem ex_matStore_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
     obtain ⟨r1, dM2, hr1, hx⟩ := DM.bind_ok hx
     cases r1 with
     | error why =>
-      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have hdEq := matStoreElem_err hr1; subst hdEq
-      obtain ⟨hsub, hobl0⟩ := step_ext hstep
+      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have hdEq := matStoreElem_err hr1; subst hdEq; obtain ⟨hsub, hobl0⟩ := step_ext hstep
       obtain ⟨s0, e1, _, hcond1, _, hrc1, _, hwc1, _⟩ := matStoreElem_ok (c := c) hinit (hS _ _ hSz) hsc hr0
-      exact ex_fault_gen (hsub.trans s0) ((Ext.of_obls hobl0).trans e1) hcond1
-        (fun V mf hV l h => hwc1 V mf hV l h) (fun _ _ _ l h => hrc1.symm ▸ h)
-    | ok p'' =>
-      exact ex_matStore hc hcap hinit hS hstep hsteps has has3 hSz hsc hr0 hr1 (IH _ _ _ _ hx)
+      exact ex_fault_gen (hsub.trans s0) ((Ext.of_obls hobl0).trans e1) hcond1 (fun V mf hV l h => hwc1 V mf hV l h) (fun _ _ _ l h => hrc1.symm ▸ h)
+    | ok p'' => exact ex_matStore hc hcap hinit hS hstep hsteps has has3 hSz hsc hr0 hr1 (IH _ _ _ _ hx)
 
-private theorem scalarOf_pos {ty : Ty} {n : Nat} {mk : Arg → DM SV}
-    (hsc : scalarOf ty = some (n, mk)) : 0 < n := by
+private theorem scalarOf_pos {ty : Ty} {n : Nat} {mk : Arg → DM SV} (hsc : scalarOf ty = some (n, mk)) : 0 < n := by
   unfold scalarOf at hsc; split at hsc
   · split at hsc; rotate_left; · cases hsc
-    rename_i hokw; simp only [okW, Bool.and_eq_true, decide_eq_true_eq] at hokw
-    simp only [Option.some.injEq, Prod.mk.injEq] at hsc; omega
+    rename_i hokw; simp only [okW, Bool.and_eq_true, decide_eq_true_eq] at hokw; simp only [Option.some.injEq, Prod.mk.injEq] at hsc; omega
   · split at hsc; · cases hsc
-    rename_i k hkd; simp only [Option.some.injEq, Prod.mk.injEq] at hsc
-    obtain ⟨rfl, _⟩ := hsc; cases k <;> simp_all [FKind.bits]
+    rename_i k hkd; simp only [Option.some.injEq, Prod.mk.injEq] at hsc; obtain ⟨rfl, _⟩ := hsc; cases k <;> simp_all [FKind.bits]
   · cases hsc
 
 private theorem writeMemConst_ok {L : Launch} {tag : String} {as al o n : Nat}
@@ -588,11 +416,9 @@ private theorem writeMemConst_ok {L : Launch} {tag : String} {as al o n : Nat}
     (h : (writeMemConst L tag as al o n byteAt th pa).run d = .ok (.ok (th', p'), d')) :
     d' = d ∧
     ((as = 0 ∧ ∃ (hlo : th.priv.base ≤ al) (hhi : al < th.priv.base + th.priv.allocs.size),
-        (th.priv.allocs[al - th.priv.base]'(by omega)).live = true ∧
-        o + n ≤ (th.priv.allocs[al - th.priv.base]'(by omega)).size ∧
+        (th.priv.allocs[al - th.priv.base]'(by omega)).live = true ∧ o + n ≤ (th.priv.allocs[al - th.priv.base]'(by omega)).size ∧
         th' = { th with priv := writePrivConst th.priv al o n byteAt } ∧ p' = pa) ∨
-     (0 < as ∧ as ≤ 3 ∧ ∃ S, L.sizes.get? (as, al) = some S ∧ o + n ≤ S ∧
-        th' = th ∧ p' = writeConstShared as al o n byteAt pa)) := by
+     (0 < as ∧ as ≤ 3 ∧ ∃ S, L.sizes.get? (as, al) = some S ∧ o + n ≤ S ∧ th' = th ∧ p' = writeConstShared as al o n byteAt pa)) := by
   unfold writeMemConst at h; dsimp only at h
   by_cases has0 : as = 0
   · subst has0; simp only [beq_self_eq_true, ↓reduceIte] at h
@@ -601,8 +427,7 @@ private theorem writeMemConst_ok {L : Launch} {tag : String} {as al o n : Nat}
     split at h; · cases (DM.pure_ok h).1
     rename_i hnlv; have hlv : (th.priv.allocs[al - th.priv.base]'(by omega)).live = true := by rw [ha_eq] at hnlv; simpa using hnlv
     split at h; · cases (DM.pure_ok h).1
-    rename_i hon; rw [ha_eq] at hon
-    obtain ⟨hpair, rfl⟩ := DM.pure_ok h
+    rename_i hon; rw [ha_eq] at hon; obtain ⟨hpair, rfl⟩ := DM.pure_ok h
     simp only [Except.ok.injEq, Prod.mk.injEq] at hpair; obtain ⟨rfl, rfl⟩ := hpair
     exact ⟨rfl, .inl ⟨rfl, hlo, hhi, hlv, by omega, rfl, rfl⟩⟩
   · simp only [beq_false_of_ne has0, Bool.false_eq_true, ↓reduceIte] at h
@@ -610,27 +435,21 @@ private theorem writeMemConst_ok {L : Launch} {tag : String} {as al o n : Nat}
     split at h; · cases (DM.pure_ok h).1
     dm_throw h; rename_i S hSz
     split at h; · cases (DM.pure_ok h).1
-    rename_i hon
-    obtain ⟨hpair, rfl⟩ := DM.pure_ok h
+    rename_i hon; obtain ⟨hpair, rfl⟩ := DM.pure_ok h
     simp only [Except.ok.injEq, Prod.mk.injEq] at hpair; obtain ⟨rfl, rfl⟩ := hpair
     exact ⟨rfl, .inr ⟨has'.1, has'.2, S, hSz, by omega, rfl, rfl⟩⟩
 
 private theorem ex_pload_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
     {fuel : Nat} {stop : Option (Nat × Nat × Nat)} {pa : Path} {d d' d1 : Dag}
-    {ps : Array (Path × PEnd)} {ty : Ty} {ptr : SV} {dst : Nat} {th1 : STh}
-    {obls' : Array (Arg × String)}
-    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
-      .ok (.pload ty ptr dst th1, { dag := d', obls := obls' }))
+    {ps : Array (Path × PEnd)} {ty : Ty} {ptr : SV} {dst : Nat} {th1 : STh} {obls' : Array (Arg × String)}
+    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } = .ok (.pload ty ptr dst th1, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (IH : ∀ pb d_i d_o ps_i,
-      (exploreUntil c L shared init stop fuel pb).run d_i = .ok (ps_i, d_o) →
-      ExOK M c p L shared tg m0 stop pb d_i d_o ps_i)
+    (IH : ∀ pb d_i d_o ps_i, (exploreUntil c L shared init stop fuel pb).run d_i = .ok (ps_i, d_o) → ExOK M c p L shared tg m0 stop pb d_i d_o ps_i)
     (hx : (let pa' : Path := { pa with obls := obls' }
       (do
         let .ptr 0 al off := ptr | throw "private load address"
         if al == 0 then return #[pathFault pa' "load through null"]
-        unless th1.priv.base ≤ al && al < th1.priv.base + th1.priv.allocs.size do
-          throw "private load from an unknown allocation"
+        unless th1.priv.base ≤ al && al < th1.priv.base + th1.priv.allocs.size do throw "private load from an unknown allocation"
         let a := th1.priv.allocs[al - th1.priv.base]!
         if !a.live then return #[pathFault pa' "load of a dead allocation"]
         let res ← match scalarOf ty with
@@ -645,53 +464,38 @@ private theorem ex_pload_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
           | none =>
             let some n := codecSize c.L ty | throw "load of an unsupported type"
             privLoadElem a n (decodeBytes c.L ty)
-              (fun hitOf cnt => do
-                let bs ← gatherBytes (fun off => pure (a.bytes.getD off (.imm 0))) n cnt hitOf
-                decodeBytes c.L ty bs) off pa'
+              (fun hitOf cnt => do let bs ← gatherBytes (fun off => pure (a.bytes.getD off (.imm 0))) n cnt hitOf; decodeBytes c.L ty bs) off pa'
         match res with
         | .error why => pure #[pathFault pa' why]
-        | .ok (v, p') =>
-          exploreUntil c L shared init stop fuel { p' with th := { th1 with regs := th1.regs.setIfInBounds dst v } })).run d' = .ok (ps, d1)) :
+        | .ok (v, p') => exploreUntil c L shared init stop fuel { p' with th := { th1 with regs := th1.regs.setIfInBounds dst v } })).run d' = .ok (ps, d1)) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
-  dsimp only at hx
-  dm_throw hx; rename_i al off
+  dsimp only at hx; dm_throw hx; rename_i al off
   by_cases hal : (al == 0) = true
   · simp only [hal, ↓reduceIte] at hx; rcases DM.pure_ok hx with ⟨rfl, rfl⟩; exact ex_step_fault hc hcap hstep hsteps
-  simp only [hal, Bool.false_eq_true, ↓reduceIte] at hx
-  priv_alloc hx th1 al hlo hhi ha_eq
-  step_fault hx; rename_i hnlv
+  simp only [hal, Bool.false_eq_true, ↓reduceIte] at hx; priv_alloc hx th1 al hlo hhi ha_eq; step_fault hx; rename_i hnlv
   have hlv : (th1.priv.allocs[al - th1.priv.base]'(by omega)).live = true := by rw [ha_eq] at hnlv; simpa using hnlv
   split at hx
-  · rename_i n mk hsc
-    obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+  · rename_i n mk hsc; obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
     cases res with
-    | error why =>
-      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← privLoadElem_err hres]; exact ex_step_fault hc hcap hstep hsteps
+    | error why => obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← privLoadElem_err hres]; exact ex_step_fault hc hcap hstep hsteps
     | ok vp =>
-      rcases vp with ⟨sv, pl⟩
-      have hn0 := scalarOf_pos hsc
+      rcases vp with ⟨sv, pl⟩; have hn0 := scalarOf_pos hsc
       obtain ⟨sL, hobl, _, hcond, hwr, hwo, hwc, hrc, hrd, hrg, hld⟩ :=
         privLoadElem_ok (c := c) (m0 := m0) hlo hhi hlv hn0
           (fun bs d0 sv0 d1' hbsz hdec => by
-            obtain ⟨acc, d2', hcat, hmk⟩ := DM.bind_ok hdec
-            obtain ⟨scat, vcat⟩ := concatBytes_val (hbsz ▸ hn0) hcat
+            obtain ⟨acc, d2', hcat, hmk⟩ := DM.bind_ok hdec; obtain ⟨scat, vcat⟩ := concatBytes_val (hbsz ▸ hn0) hcat
             obtain ⟨_, smk, vmk⟩ := priv_load_scalar c.L c.ftz hsc hmk
-            refine ⟨scat.trans smk, fun V m0' mf hV pm hpriv o hb hinit hbs =>
-              vmk V m0' mf hV hpriv hlo hhi hlv hb hinit ?_⟩
+            refine ⟨scat.trans smk, fun V m0' mf hV pm hpriv o hb hinit hbs => vmk V m0' mf hV hpriv hlo hhi hlv hb hinit ?_⟩
             have hv := vcat V m0' mf (hV.mono smk); rw [hbsz] at hv; rw [hv]; congr 1
-            apply List.ext_getElem (by simp [vals8, hbsz])
-            intro i h1 h2; simp only [vals8, List.getElem_map, List.getElem_range]
+            apply List.ext_getElem (by simp [vals8, hbsz]); intro i h1 h2; simp only [vals8, List.getElem_map, List.getElem_range]
             have hi : i < n := by simp [vals8, hbsz] at h1; exact h1
             simpa [getElem!_pos bs i (by omega)] using hbs i hi)
           (fun hitOf Hit d0 sv0 d1' hh hdec => by
-            obtain ⟨acc, d2', hacc, hmk⟩ := DM.bind_ok hdec
-            obtain ⟨_, smk, vmk⟩ := priv_load_scalar c.L c.ftz hsc hmk
-            let a := th1.priv.allocs[al - th1.priv.base]'(by omega)
-            rw [ha_eq] at hacc
+            obtain ⟨acc, d2', hacc, hmk⟩ := DM.bind_ok hdec; obtain ⟨_, smk, vmk⟩ := priv_load_scalar c.L c.ftz hsc hmk
+            let a := th1.priv.allocs[al - th1.priv.base]'(by omega); rw [ha_eq] at hacc
             obtain ⟨sg2, _, hgv⟩ := gather_val (w := 8 * n) (m0 := m0)
               (word := fun j => concatBytes ((Array.range n).map fun i => a.bytes.getD (j * n + i) (.imm 0))) Hit
-              (fun V j => BitVec.ofNat (8 * n) (leL ((List.range n).map fun i =>
-                ((a.bytes.getD (j * n + i) (.imm 0)).val V 8).toNat)))
+              (fun V j => BitVec.ofNat (8 * n) (leL ((List.range n).map fun i => ((a.bytes.getD (j * n + i) (.imm 0)).val V 8).toNat)))
               (fun _ => True) (fun j d a' d' e => let r := hh j d a' d' e; ⟨r.1, fun V mf hc => r.2 V m0 mf hc⟩)
               (fun j d a' d' _ e => by
                 obtain ⟨sc, vc⟩ := concatBytes_val (by simp; exact hn0) e
@@ -701,56 +505,44 @@ private theorem ex_pload_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
                 · congr 1; simp [vals8]
                 · simpa using leL_lt ((List.range n).map fun i => ((a.bytes.getD (j * n + i) (.imm 0)).val V 8).toNat)
                     (by simp only [List.mem_map]; rintro _ ⟨i, -, rfl⟩; exact BitVec.isLt _)) hacc
-            refine ⟨sg2.trans smk, fun V mf hV pm hpriv j0 hj0 hhit0 hlt0 hinit0 =>
-              vmk V m0 mf hV hpriv hlo hhi hlv (div_mul_succ_le hj0) hinit0 ?_⟩
+            refine ⟨sg2.trans smk, fun V mf hV pm hpriv j0 hj0 hhit0 hlt0 hinit0 => vmk V m0 mf hV hpriv hlo hhi hlv (div_mul_succ_le hj0) hinit0 ?_⟩
             rw [hgv V mf (hV.mono smk) j0 hj0 hhit0 hlt0, BitVec.toNat_ofNat, Nat.mod_eq_of_lt]
             simpa using leL_lt ((List.range n).map fun i => ((a.bytes.getD (j0 * n + i) (.imm 0)).val V 8).toNat)
               (by simp only [List.mem_map]; rintro _ ⟨i, -, rfl⟩; exact BitVec.isLt _)) hres
       exact ex_pload_of_res hc hcap hstep hsteps sL hobl hcond hwr hwo hwc hrc hrd hrg hld (IH _ _ _ _ hx)
-  · dm_throw hx; rename_i n hcsz
-    obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+  · dm_throw hx; rename_i n hcsz; obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
     cases res with
-    | error why =>
-      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← privLoadElem_err hres]; exact ex_step_fault hc hcap hstep hsteps
+    | error why => obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← privLoadElem_err hres]; exact ex_step_fault hc hcap hstep hsteps
     | ok vp =>
-      rcases vp with ⟨sv, pl⟩
-      have hn0 := (codecSize_ok c.L c.ftz hcsz).1
+      rcases vp with ⟨sv, pl⟩; have hn0 := (codecSize_ok c.L c.ftz hcsz).1
       obtain ⟨sL, hobl, _, hcond, hwr, hwo, hwc, hrc, hrd, hrg, hld⟩ :=
         privLoadElem_ok (c := c) (m0 := m0) hlo hhi hlv hn0
           (fun bs d0 sv0 d1' hbsz hdec => by
             obtain ⟨_, sdec, vdec⟩ := priv_load_comp c.L c.ftz hcsz hbsz hdec
-            exact ⟨sdec, fun V m0' mf hV pm hpriv o hb hinit hbs =>
-              vdec V m0' mf hV hpriv hlo hhi hlv hb hinit fun i hi => (hbs i hi).symm⟩)
+            exact ⟨sdec, fun V m0' mf hV pm hpriv o hb hinit hbs => vdec V m0' mf hV hpriv hlo hhi hlv hb hinit fun i hi => (hbs i hi).symm⟩)
           (fun hitOf Hit d0 sv0 d1' hh hdec => by
-            let a := th1.priv.allocs[al - th1.priv.base]'(by omega)
-            rw [ha_eq] at hdec
+            let a := th1.priv.allocs[al - th1.priv.base]'(by omega); rw [ha_eq] at hdec
             obtain ⟨bs, d2', hgb, hdec⟩ := DM.bind_ok hdec
-            obtain ⟨hbsz, sgb, vgb⟩ := gatherBytes_ok (α := Unit) (m0 := m0) Hit
-              (fun _ _ => True) (fun _ V off => ((a.bytes.getD off (.imm 0)).val V 8).toNat)
+            obtain ⟨hbsz, sgb, vgb⟩ := gatherBytes_ok (α := Unit) (m0 := m0) Hit (fun _ _ => True)
+              (fun _ V off => ((a.bytes.getD off (.imm 0)).val V 8).toNat)
               (fun j d a' d' e => let r := hh j d a' d' e; ⟨r.1, fun V mf hc => r.2 V m0 mf hc⟩)
               (fun off d a' d' e => by obtain ⟨rfl, rfl⟩ := DM.pure_ok e; exact ⟨Dag.Sub.refl _, fun _ _ _ _ _ => rfl⟩) hgb
             obtain ⟨_, sdec, vdec⟩ := priv_load_comp c.L c.ftz hcsz hbsz hdec
             exact ⟨sgb.trans sdec, fun V mf hV pm hpriv j0 hj0 hhit0 hlt0 hinit0 =>
-              vdec V m0 mf hV hpriv hlo hhi hlv (div_mul_succ_le hj0) hinit0 fun i hi =>
-                (vgb V mf (hV.mono sdec) () trivial j0 hj0 hhit0 hlt0 i hi).symm⟩) hres
+              vdec V m0 mf hV hpriv hlo hhi hlv (div_mul_succ_le hj0) hinit0 fun i hi => (vgb V mf (hV.mono sdec) () trivial j0 hj0 hhit0 hlt0 i hi).symm⟩) hres
       exact ex_pload_of_res hc hcap hstep hsteps sL hobl hcond hwr hwo hwc hrc hrd hrg hld (IH _ _ _ _ hx)
 
 private theorem ex_pstore_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
     {fuel : Nat} {stop : Option (Nat × Nat × Nat)} {pa : Path} {d d' d1 : Dag}
-    {ps : Array (Path × PEnd)} {ty : Ty} {v ptr : SV} {th1 : STh}
-    {obls' : Array (Arg × String)}
-    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
-      .ok (.pstore ty v ptr th1, { dag := d', obls := obls' }))
+    {ps : Array (Path × PEnd)} {ty : Ty} {v ptr : SV} {th1 : STh} {obls' : Array (Arg × String)}
+    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } = .ok (.pstore ty v ptr th1, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (IH : ∀ pb d_i d_o ps_i,
-      (exploreUntil c L shared init stop fuel pb).run d_i = .ok (ps_i, d_o) →
-      ExOK M c p L shared tg m0 stop pb d_i d_o ps_i)
+    (IH : ∀ pb d_i d_o ps_i, (exploreUntil c L shared init stop fuel pb).run d_i = .ok (ps_i, d_o) → ExOK M c p L shared tg m0 stop pb d_i d_o ps_i)
     (hx : (let pa' : Path := { pa with obls := obls' }
       (do
         let .ptr 0 al off := ptr | throw "private store address"
         if al == 0 then return #[pathFault pa' "store through null"]
-        unless th1.priv.base ≤ al && al < th1.priv.base + th1.priv.allocs.size do
-          throw "private store to an unknown allocation"
+        unless th1.priv.base ≤ al && al < th1.priv.base + th1.priv.allocs.size do throw "private store to an unknown allocation"
         if !(th1.priv.allocs[al - th1.priv.base]!).live then return #[pathFault pa' "store of a dead allocation"]
         let res ← match scalarOf ty with
           | some (n, _) => privStoreBytes th1.priv al n (storeBytes ty v n) off pa'
@@ -762,58 +554,42 @@ private theorem ex_pstore_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
         | .error why => pure #[pathFault pa' why]
         | .ok (priv', p') => exploreUntil c L shared init stop fuel { p' with th := { th1 with priv := priv' } })).run d' = .ok (ps, d1)) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
-  dsimp only at hx
-  dm_throw hx; rename_i al off
+  dsimp only at hx; dm_throw hx; rename_i al off
   by_cases hal : (al == 0) = true
   · simp only [hal, ↓reduceIte] at hx; rcases DM.pure_ok hx with ⟨rfl, rfl⟩; exact ex_step_fault hc hcap hstep hsteps
-  simp only [hal, Bool.false_eq_true, ↓reduceIte] at hx
-  priv_alloc hx th1 al hlo hhi ha_eq
-  step_fault hx; rename_i hnlv
+  simp only [hal, Bool.false_eq_true, ↓reduceIte] at hx; priv_alloc hx th1 al hlo hhi ha_eq; step_fault hx; rename_i hnlv
   have hlv : (th1.priv.allocs[al - th1.priv.base]'(by omega)).live = true := by rw [ha_eq] at hnlv; simpa using hnlv
   split at hx
-  · rename_i n mk hsc
-    obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+  · rename_i n mk hsc; obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
     cases res with
-    | error why =>
-      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← privStoreBytes_err hres]; exact ex_step_fault hc hcap hstep hsteps
+    | error why => obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← privStoreBytes_err hres]; exact ex_step_fault hc hcap hstep hsteps
     | ok pp =>
       rcases pp with ⟨priv', pl⟩
       obtain ⟨sS, hobl, _, hcond, hwr, hwo, hwc, hrc, hrd, hrg, hst⟩ :=
         privStoreBytes_ok (c := c) (m0 := m0) (ty := ty) (v := v) hlo hhi hlv
           (fun d0 bs d1' hbs => by
-            obtain ⟨aw, x, hty, hby⟩ := storeBytes_ok hsc hbs
-            obtain ⟨hbsz, s2, vbs⟩ := bytesOf_val hby
+            obtain ⟨aw, x, hty, hby⟩ := storeBytes_ok hsc hbs; obtain ⟨hbsz, s2, vbs⟩ := bytesOf_val hby
             exact ⟨scalarOf_pos hsc, s2, fun V mf hV pm hpriv xv hxv o hb _ _ hin hout hinit =>
               priv_store_scalar c.L c.ftz hpriv hty hxv hlo hhi hlv hb
-                (fun i hi => by rw [hin i hi, getElem!_pos bs i (by omega)]; exact vbs V m0 mf hV i (by omega))
-                hout hinit⟩) hres
+                (fun i hi => by rw [hin i hi, getElem!_pos bs i (by omega)]; exact vbs V m0 mf hV i (by omega)) hout hinit⟩) hres
       exact ex_pstore_of_res hc hcap hstep hsteps sS hobl hcond hwr hwo hwc hrc hrd hrg hst (IH _ _ _ _ hx)
-  · dm_throw hx; rename_i n hcsz
-    dm_throw hx; rename_i hdense
-    obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+  · dm_throw hx; rename_i n hcsz; dm_throw hx; rename_i hdense; obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
     cases res with
-    | error why =>
-      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← privStoreBytes_err hres]; exact ex_step_fault hc hcap hstep hsteps
+    | error why => obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← privStoreBytes_err hres]; exact ex_step_fault hc hcap hstep hsteps
     | ok pp =>
       rcases pp with ⟨priv', pl⟩
       obtain ⟨sS, hobl, _, hcond, hwr, hwo, hwc, hrc, hrd, hrg, hst⟩ :=
         privStoreBytes_ok (c := c) (m0 := m0) (ty := ty) (v := v) hlo hhi hlv
-          (fun d0 bs d1' hbs =>
-            ⟨(codecSize_ok c.L c.ftz hcsz).1, (encodeBytes_ok_mem c.L hbs).2.1,
-              fun V mf hV pm hpriv xv hxv o hb _ _ hin hout hinit =>
-                priv_store_comp c.L c.ftz hpriv hcsz hdense hbs hV hxv hlo hhi hlv hb hin hout hinit⟩) hres
+          (fun d0 bs d1' hbs => ⟨(codecSize_ok c.L c.ftz hcsz).1, (encodeBytes_ok_mem c.L hbs).2.1,
+            fun V mf hV pm hpriv xv hxv o hb _ _ hin hout hinit => priv_store_comp c.L c.ftz hpriv hcsz hdense hbs hV hxv hlo hhi hlv hb hin hout hinit⟩) hres
       exact ex_pstore_of_res hc hcap hstep hsteps sS hobl hcond hwr hwo hwc hrc hrd hrg hst (IH _ _ _ _ hx)
 
 private theorem ex_memset_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
     {fuel : Nat} {stop : Option (Nat × Nat × Nat)} {pa : Path} {d d' d1 : Dag}
-    {ps : Array (Path × PEnd)} {v : Arg} {ptr : SV} {n : Nat} {th1 : STh}
-    {obls' : Array (Arg × String)}
-    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
-      .ok (.memset v ptr n th1, { dag := d', obls := obls' }))
+    {ps : Array (Path × PEnd)} {v : Arg} {ptr : SV} {n : Nat} {th1 : STh} {obls' : Array (Arg × String)}
+    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } = .ok (.memset v ptr n th1, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (IH : ∀ pb d_i d_o ps_i,
-      (exploreUntil c L shared init stop fuel pb).run d_i = .ok (ps_i, d_o) →
-      ExOK M c p L shared tg m0 stop pb d_i d_o ps_i)
+    (IH : ∀ pb d_i d_o ps_i, (exploreUntil c L shared init stop fuel pb).run d_i = .ok (ps_i, d_o) → ExOK M c p L shared tg m0 stop pb d_i d_o ps_i)
     (hx : (let pa' : Path := { pa with obls := obls' }
       (do
         let .ptr as al off := ptr | throw "memset address"
@@ -823,32 +599,22 @@ private theorem ex_memset_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
         | .error why => pure #[pathFault pa' why]
         | .ok (th', p') => exploreUntil c L shared init stop fuel { p' with th := th' })).run d' = .ok (ps, d1)) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
-  dsimp only at hx
-  dm_throw hx; rename_i as al off
-  dm_throw hx; rename_i o
-  step_fault hx; rename_i ho63
+  dsimp only at hx; dm_throw hx; rename_i as al off; dm_throw hx; rename_i o; step_fault hx; rename_i ho63
   obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
   cases res with
-  | error why =>
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have := writeMemConst_err hres; subst this
-    exact ex_step_fault hc hcap hstep hsteps
+  | error why => obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have := writeMemConst_err hres; subst this; exact ex_step_fault hc hcap hstep hsteps
   | ok tp =>
-    rcases tp with ⟨th', p'⟩
-    obtain ⟨rfl, hcases⟩ := writeMemConst_ok hres
+    rcases tp with ⟨th', p'⟩; obtain ⟨rfl, hcases⟩ := writeMemConst_ok hres
     rcases hcases with ⟨rfl, hlo, hhi, hlv, hon, rfl, rfl⟩ | ⟨has, has3, S, hSz, hon, rfl, rfl⟩
     · exact ex_memset_priv hc hcap hstep hsteps (by omega) hlo hhi hlv hon (IH _ _ _ _ hx)
     · exact ex_memset_shared hc hcap hstep hsteps has has3 hSz (by omega) hon (IH _ _ _ _ hx)
 
 private theorem ex_memcpy_arm (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : InitOK init tg m0)
     {fuel : Nat} {stop : Option (Nat × Nat × Nat)} {pa : Path} {d d' d1 : Dag}
-    {ps : Array (Path × PEnd)} {dst src : SV} {n : Nat} {th1 : STh}
-    {obls' : Array (Arg × String)}
-    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
-      .ok (.memcpy dst src n th1, { dag := d', obls := obls' }))
+    {ps : Array (Path × PEnd)} {dst src : SV} {n : Nat} {th1 : STh} {obls' : Array (Arg × String)}
+    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } = .ok (.memcpy dst src n th1, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (IH : ∀ pb d_i d_o ps_i,
-      (exploreUntil c L shared init stop fuel pb).run d_i = .ok (ps_i, d_o) →
-      ExOK M c p L shared tg m0 stop pb d_i d_o ps_i)
+    (IH : ∀ pb d_i d_o ps_i, (exploreUntil c L shared init stop fuel pb).run d_i = .ok (ps_i, d_o) → ExOK M c p L shared tg m0 stop pb d_i d_o ps_i)
     (hx : (let pa' : Path := { pa with obls := obls' }
       (do
         let .ptr asD alD offD := dst | throw "memcpy dst address"
@@ -863,24 +629,16 @@ private theorem ex_memcpy_arm (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : Init
           | .error why => pure #[pathFault p1 why]
           | .ok (th', p') => exploreUntil c L shared init stop fuel { p' with th := th' })).run d' = .ok (ps, d1)) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
-  dsimp only at hx
-  dm_throw hx; rename_i asD alD offD
-  dm_throw hx; rename_i asS alS offS
-  dm_throw hx; rename_i oD
-  dm_throw hx; rename_i oS
-  step_fault hx; rename_i ho63
+  dsimp only at hx; dm_throw hx; rename_i asD alD offD; dm_throw hx; rename_i asS alS offS
+  dm_throw hx; rename_i oD; dm_throw hx; rename_i oS; step_fault hx; rename_i ho63
   simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at ho63
   have hoS63 : oS < 2 ^ 63 := by omega
   have hoD63 : oD < 2 ^ 63 := by omega
   obtain ⟨srcRes, d2, hsrc, hx⟩ := DM.bind_ok hx
   cases srcRes with
-  | error why =>
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have := memcpyRead_err hsrc; subst this
-    exact ex_step_fault hc hcap hstep hsteps
+  | error why => obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have := memcpyRead_err hsrc; subst this; exact ex_step_fault hc hcap hstep hsteps
   | ok bsp =>
-    obtain ⟨bs, p1⟩ := bsp
-    obtain ⟨dstRes, d3, hdst, hx⟩ := DM.bind_ok hx
-    unfold memcpyRead at hsrc
+    obtain ⟨bs, p1⟩ := bsp; obtain ⟨dstRes, d3, hdst, hx⟩ := DM.bind_ok hx; unfold memcpyRead at hsrc
     by_cases hasS0 : asS = 0
     · subst hasS0; simp only [beq_self_eq_true, ↓reduceIte] at hsrc
       split at hsrc; · cases (DM.pure_ok hsrc).1
@@ -889,57 +647,39 @@ private theorem ex_memcpy_arm (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : Init
       rename_i hnlvS; have hlvS : (th1.priv.allocs[alS - th1.priv.base]'(by omega)).live = true := by rw [haS_eq] at hnlvS; simpa using hnlvS
       split at hsrc; · cases (DM.pure_ok hsrc).1
       split at hsrc; · cases (DM.pure_ok hsrc).1
-      rename_i hbS hninitS; rw [haS_eq] at hbS hninitS
-      have hinitS := priv_init_all_of_all hninitS
-      obtain ⟨hpair, rfl⟩ := DM.pure_ok hsrc
-      simp only [Except.ok.injEq, Prod.mk.injEq] at hpair; obtain ⟨rfl, rfl⟩ := hpair
+      rename_i hbS hninitS; rw [haS_eq] at hbS hninitS; have hinitS := priv_init_all_of_all hninitS
+      obtain ⟨hpair, rfl⟩ := DM.pure_ok hsrc; simp only [Except.ok.injEq, Prod.mk.injEq] at hpair; obtain ⟨rfl, rfl⟩ := hpair
       cases dstRes with
-      | error why =>
-        obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have := writeMemConst_err hdst; subst this
-        exact ex_step_fault hc hcap hstep hsteps
+      | error why => obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have := writeMemConst_err hdst; subst this; exact ex_step_fault hc hcap hstep hsteps
       | ok tp =>
         rcases tp with ⟨th', p'⟩; obtain ⟨rfl, hcases⟩ := writeMemConst_ok hdst
         rcases hcases with ⟨rfl, hloD, hhiD, hlvD, hbD, rfl, rfl⟩ | ⟨hasD, hasD3, SD, hSD, hoDS, rfl, rfl⟩
-        · exact ex_memcpy_pp hc hcap hstep hsteps hoD63 hoS63 hloS hhiS hlvS (by omega) hinitS
-            hloD hhiD hlvD hbD (IH _ _ _ _ hx)
-        · exact ex_memcpy_ps hc hcap hstep hsteps hasD hasD3 hSD hoD63 hoS63 hoDS
-            hloS hhiS hlvS (by omega) hinitS (IH _ _ _ _ hx)
+        · exact ex_memcpy_pp hc hcap hstep hsteps hoD63 hoS63 hloS hhiS hlvS (by omega) hinitS hloD hhiD hlvD hbD (IH _ _ _ _ hx)
+        · exact ex_memcpy_ps hc hcap hstep hsteps hasD hasD3 hSD hoD63 hoS63 hoDS hloS hhiS hlvS (by omega) hinitS (IH _ _ _ _ hx)
     · simp only [beq_false_of_ne hasS0, Bool.false_eq_true, ↓reduceIte] at hsrc
       dm_throw hsrc; rename_i hasS; have hasS' : 0 < asS ∧ asS ≤ 3 := by simpa using hasS
-      dm_throw hsrc; rename_i SS hSS
-      split at hsrc; · cases (DM.pure_ok hsrc).1
-      rename_i hoSS
-      obtain ⟨bl, d2', hbl, hsrc2⟩ := DM.bind_ok hsrc
-      obtain ⟨hpair, rfl⟩ := DM.pure_ok hsrc2
-      simp only [Except.ok.injEq, Prod.mk.injEq] at hpair; obtain ⟨rfl, rfl⟩ := hpair
+      dm_throw hsrc; rename_i SS hSS; split at hsrc; · cases (DM.pure_ok hsrc).1
+      rename_i hoSS; obtain ⟨bl, d2', hbl, hsrc2⟩ := DM.bind_ok hsrc
+      obtain ⟨hpair, rfl⟩ := DM.pure_ok hsrc2; simp only [Except.ok.injEq, Prod.mk.injEq] at hpair; obtain ⟨rfl, rfl⟩ := hpair
       cases dstRes with
       | error why =>
-        obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have := writeMemConst_err hdst; subst this
-        obtain ⟨hsub0, hobl0⟩ := step_ext hstep
-        obtain ⟨hs_bl, _, _⟩ := DM.mapM_ok (fun _ _ _ => True)
-          (fun _ _ _ _ e => ⟨(byte_val hinit e).1, trivial⟩) (fun _ _ _ _ _ _ => trivial) _ _ _ _ hbl
-        let lsS := (Array.range n).map fun i => ({ space := asS, alloc := alS, off := oS + i } : Loc)
-        obtain ⟨hcrS1, _, hcrS3, _⟩ := addConstReads_spec lsS pa.reads pa.rcond
+        obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have := writeMemConst_err hdst; subst this; obtain ⟨hsub0, hobl0⟩ := step_ext hstep
+        obtain ⟨hs_bl, _, _⟩ := DM.mapM_ok (fun _ _ _ => True) (fun _ _ _ _ e => ⟨(byte_val hinit e).1, trivial⟩) (fun _ _ _ _ _ _ => trivial) _ _ _ _ hbl
+        obtain ⟨hcrS1, _, hcrS3, _⟩ := addConstReads_spec ((Array.range n).map fun i => ({ space := asS, alloc := alS, off := oS + i } : Loc)) pa.reads pa.rcond
         exact ex_fault (hsub0.trans hs_bl) ⟨⟨#[], by simp⟩, hobl0, fun _ h => h, hcrS1, fun _ h => h, id⟩ rfl rfl hcrS3
       | ok tp =>
         rcases tp with ⟨th', p'⟩; obtain ⟨rfl, hcases⟩ := writeMemConst_ok hdst
         rcases hcases with ⟨rfl, hloD, hhiD, hlvD, hbD, rfl, rfl⟩ | ⟨hasD, hasD3, SD, hSD, hoDS, rfl, rfl⟩
-        · exact ex_memcpy_sp hc hcap hinit hstep hsteps hasS'.1 hasS'.2 hSS hoD63 hoS63 (by omega)
-            hloD hhiD hlvD hbD hbl (IH _ _ _ _ hx)
-        · exact ex_memcpy_ss hc hcap hinit hstep hsteps hasS'.1 hasS'.2 hSS hasD hasD3 hSD
-            hoD63 hoS63 (by omega) hoDS hbl (IH _ _ _ _ hx)
+        · exact ex_memcpy_sp hc hcap hinit hstep hsteps hasS'.1 hasS'.2 hSS hoD63 hoS63 (by omega) hloD hhiD hlvD hbD hbl (IH _ _ _ _ hx)
+        · exact ex_memcpy_ss hc hcap hinit hstep hsteps hasS'.1 hasS'.2 hSS hasD hasD3 hSD hoD63 hoS63 (by omega) hoDS hbl (IH _ _ _ _ hx)
 
 private theorem ex_load_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hinit : InitOK init tg m0) (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63)
     {fuel : Nat} {stop : Option (Nat × Nat × Nat)} {pa : Path} {d d' d1 : Dag}
-    {ps : Array (Path × PEnd)} {ty : Ty} {ptr : SV} {dst : Nat} {th1 : STh}
-    {obls' : Array (Arg × String)}
-    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
-      .ok (.load ty ptr dst th1, { dag := d', obls := obls' }))
+    {ps : Array (Path × PEnd)} {ty : Ty} {ptr : SV} {dst : Nat} {th1 : STh} {obls' : Array (Arg × String)}
+    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } = .ok (.load ty ptr dst th1, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (IH : ∀ pb d_i d_o ps_i,
-      (exploreUntil c L shared init stop fuel pb).run d_i = .ok (ps_i, d_o) →
-      ExOK M c p L shared tg m0 stop pb d_i d_o ps_i)
+    (IH : ∀ pb d_i d_o ps_i, (exploreUntil c L shared init stop fuel pb).run d_i = .ok (ps_i, d_o) → ExOK M c p L shared tg m0 stop pb d_i d_o ps_i)
     (hx : (let pa' : Path := { pa with obls := obls' }
       (do
         let .ptr as al off := ptr | throw "load address"
@@ -950,50 +690,34 @@ private theorem ex_load_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
           | none =>
             let some n := codecSize c.L ty | throw "load of an unsupported type"
             sharedLoadElem shared init as al S n (decodeBytes c.L ty)
-              (fun hitOf cnt => do
-                let bs ← gatherBytes (fun off => pa'.byte shared init { space := as, alloc := al, off }) n cnt hitOf
-                decodeBytes c.L ty bs) off pa'
+              (fun hitOf cnt => do let bs ← gatherBytes (fun off => pa'.byte shared init { space := as, alloc := al, off }) n cnt hitOf; decodeBytes c.L ty bs) off pa'
         match res with
         | .error why => pure #[pathFault pa' why]
-        | .ok (v, p') =>
-          exploreUntil c L shared init stop fuel { p' with th := { th1 with regs := th1.regs.setIfInBounds dst v } })).run d' = .ok (ps, d1)) :
+        | .ok (v, p') => exploreUntil c L shared init stop fuel { p' with th := { th1 with regs := th1.regs.setIfInBounds dst v } })).run d' = .ok (ps, d1)) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
-  dsimp only at hx
-  dm_throw hx; rename_i as al off
-  dm_throw hx; rename_i has
+  dsimp only at hx; dm_throw hx; rename_i as al off; dm_throw hx; rename_i has
   have has' : 0 < as ∧ as ≤ 3 := by simpa using has
-  dm_throw hx; rename_i S hSz
-  split at hx
-  · rename_i n mk hsc
-    obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+  dm_throw hx; rename_i S hSz; split at hx
+  · rename_i n mk hsc; obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
     cases res with
-    | error why =>
-      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← matLoadElem_err hres]; exact ex_step_fault hc hcap hstep hsteps
+    | error why => obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← matLoadElem_err hres]; exact ex_step_fault hc hcap hstep hsteps
     | ok vp =>
-      rcases vp with ⟨sv, pl⟩
-      obtain ⟨sL, eL, _, hcond, hwr, hwo, hwc, hrc, hsem⟩ := matLoadElem_ok (c := c) hinit (hS _ _ hSz) hsc hres
+      rcases vp with ⟨sv, pl⟩; obtain ⟨sL, eL, _, hcond, hwr, hwo, hwc, hrc, hsem⟩ := matLoadElem_ok (c := c) hinit (hS _ _ hSz) hsc hres
       exact ex_load_gen hc hcap hstep hsteps has'.1 has'.2 hSz sL eL hcond hwr hwo hwc hrc hsem (IH _ _ _ _ hx)
-  · dm_throw hx; rename_i n hcsz
-    obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+  · dm_throw hx; rename_i n hcsz; obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
     cases res with
-    | error why =>
-      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← sharedLoadElem_err hres]; exact ex_step_fault hc hcap hstep hsteps
+    | error why => obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← sharedLoadElem_err hres]; exact ex_step_fault hc hcap hstep hsteps
     | ok vp =>
-      rcases vp with ⟨sv, pl⟩
-      obtain ⟨sL, eL, _, hcond, hwr, hwo, hwc, hrc, hsem⟩ := sharedLoadComp_ok (c := c) hinit (hS _ _ hSz) hcsz hres
+      rcases vp with ⟨sv, pl⟩; obtain ⟨sL, eL, _, hcond, hwr, hwo, hwc, hrc, hsem⟩ := sharedLoadComp_ok (c := c) hinit (hS _ _ hSz) hcsz hres
       exact ex_load_gen hc hcap hstep hsteps has'.1 has'.2 hSz sL eL hcond hwr hwo hwc hrc hsem (IH _ _ _ _ hx)
 
 private theorem ex_store_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hinit : InitOK init tg m0) (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63)
     {fuel : Nat} {stop : Option (Nat × Nat × Nat)} {pa : Path} {d d' d1 : Dag}
-    {ps : Array (Path × PEnd)} {ty : Ty} {v ptr : SV} {th1 : STh}
-    {obls' : Array (Arg × String)}
-    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
-      .ok (.store ty v ptr th1, { dag := d', obls := obls' }))
+    {ps : Array (Path × PEnd)} {ty : Ty} {v ptr : SV} {th1 : STh} {obls' : Array (Arg × String)}
+    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } = .ok (.store ty v ptr th1, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (IH : ∀ pb d_i d_o ps_i,
-      (exploreUntil c L shared init stop fuel pb).run d_i = .ok (ps_i, d_o) →
-      ExOK M c p L shared tg m0 stop pb d_i d_o ps_i)
+    (IH : ∀ pb d_i d_o ps_i, (exploreUntil c L shared init stop fuel pb).run d_i = .ok (ps_i, d_o) → ExOK M c p L shared tg m0 stop pb d_i d_o ps_i)
     (hx : (let pa' : Path := { pa with obls := obls' }
       (do
         let .ptr as al off := ptr | throw "store address"
@@ -1002,55 +726,40 @@ private theorem ex_store_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
         let some S := L.sizes.get? (as, al) | throw "store to an unknown allocation"
         let res ← match scalarOf ty with
           | some (n, _) => sharedStoreBytes shared init as al S n (storeBytes ty v n) off pa'
-          | none =>
-            let some n := codecSize c.L ty | throw "store of an unsupported type"
-            sharedStoreBytes shared init as al S n (encodeBytes c.L ty v n) off pa'
+          | none => do
+              let some n := codecSize c.L ty | throw "store of an unsupported type"
+              sharedStoreBytes shared init as al S n (encodeBytes c.L ty v n) off pa'
         match res with
         | .error why => pure #[pathFault pa' why]
         | .ok p' => exploreUntil c L shared init stop fuel { p' with th := th1 })).run d' = .ok (ps, d1)) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
-  dsimp only at hx
-  dm_throw hx; rename_i as al off
-  dm_throw hx; rename_i has
+  dsimp only at hx; dm_throw hx; rename_i as al off; dm_throw hx; rename_i has
   have has' : 0 < as ∧ as ≤ 3 := by simpa using has
-  step_fault hx
-  dm_throw hx; rename_i S hSz
-  split at hx
-  · rename_i n mk hsc
-    obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+  step_fault hx; dm_throw hx; rename_i S hSz; split at hx
+  · rename_i n mk hsc; obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
     cases res with
-    | error why =>
-      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← sharedStoreBytes_err hres]; exact ex_step_fault hc hcap hstep hsteps
+    | error why => obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← sharedStoreBytes_err hres]; exact ex_step_fault hc hcap hstep hsteps
     | ok ps0 =>
       obtain ⟨sS, eS, _, hcond, _, hrc, _, hwc, hsem⟩ := matStoreElem_ok (c := c) hinit (hS _ _ hSz) hsc hres
       exact ex_store_gen hc hcap hstep hsteps has'.1 has'.2 hSz sS eS hcond hrc hwc hsem (IH _ _ _ _ hx)
-  · dm_throw hx; rename_i n hcsz
-    obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+  · dm_throw hx; rename_i n hcsz; obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
     cases res with
-    | error why =>
-      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← sharedStoreBytes_err hres]; exact ex_step_fault hc hcap hstep hsteps
+    | error why => obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← sharedStoreBytes_err hres]; exact ex_step_fault hc hcap hstep hsteps
     | ok ps0 =>
       obtain ⟨hn0, _, hnsz⟩ := codecSize_ok c.L c.ftz hcsz
       obtain ⟨sS, eS, _, hcond, _, hrc, _, hwc, hsem⟩ := sharedStoreBytes_ok (c := c) hinit (hS _ _ hSz)
         (fun d0 bs d1' hbs => by
           obtain ⟨hbsz, s2, venc⟩ := encodeBytes_ok_codec c.L c.ftz hnsz.symm hbs
-          exact ⟨hn0, s2, fun V mf hV vc hvc => by
-            obtain ⟨bsC, henc, hsz, hle, hbytes⟩ := venc V m0 mf hV vc hvc
-            exact ⟨bsC, henc, by omega, hle, hbytes⟩⟩) hres
+          exact ⟨hn0, s2, fun V mf hV vc hvc => let ⟨bsC, henc, hsz, hle, hbytes⟩ := venc V m0 mf hV vc hvc; ⟨bsC, henc, by omega, hle, hbytes⟩⟩) hres
       exact ex_store_gen hc hcap hstep hsteps has'.1 has'.2 hSz sS eS hcond hrc hwc hsem (IH _ _ _ _ hx)
 
-/-- **`exploreUntil`** (soundness with acyclic diamond IPDOM merging and bounded loop unrolling). -/
 theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hinit : InitOK init tg m0) (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63) :
     ∀ fuel (stop : Option (Nat × Nat × Nat)) (pa : Path) (d d1 : Dag) (ps : Array (Path × PEnd)),
-    (exploreUntil c L shared init stop fuel pa).run d = .ok (ps, d1) →
-    ExOK M c p L shared tg m0 stop pa d d1 ps
-  | 0, _, pa, d, d1, ps, hx => by
-    rw [exploreUntil] at hx
-    exact (DM.throw_ok hx).elim
+    (exploreUntil c L shared init stop fuel pa).run d = .ok (ps, d1) → ExOK M c p L shared tg m0 stop pa d d1 ps
+  | 0, _, _, _, _, _, hx => by rw [exploreUntil] at hx; exact (DM.throw_ok hx).elim
   | fuel + 1, stop, pa, d, d1, ps, hx => by
-    have IHany := exploreUntil_sim hc hcap hinit hS fuel
-    have IH := IHany stop
+    have IHany := exploreUntil_sim hc hcap hinit hS fuel; have IH := IHany stop
     rw [exploreUntil] at hx
     cases hhit : hitStop stop pa.th with
     | some e =>
@@ -1063,9 +772,7 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
       by_cases hsteps : 2 * pa.th.steps > L.cap
       · simp only [hsteps, ↓reduceIte] at hx; exact (DM.throw_ok (DM.bind_ok hx).choose_spec.choose_spec.1).elim
       simp only [hsteps, ↓reduceIte] at hx
-      obtain ⟨⟨o, obls'⟩, d', h1, hx⟩ := DM.bind_ok hx
-      have hstep := runSM_ok h1
-      dsimp only at hx
+      obtain ⟨⟨o, obls'⟩, d', h1, hx⟩ := DM.bind_ok hx; have hstep := runSM_ok h1; dsimp only at hx
       cases ho : o with
       | next th1 => rw [ho] at hstep hx; exact ex_next hc hcap hstep hsteps (IH _ _ _ _ hx)
       | branch x t f => rw [ho] at hstep hx; exact ex_branch_arm hc hcap hinit hstep hsteps IHany hx
@@ -1073,39 +780,31 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
       | done =>
         rw [ho] at hstep hx; obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
         refine ex_end (th1 := pa.th) hc hcap hstep hsteps (by simp) fun V mf hV hob hnf th hth hlt ⟨t', rv, pm', he⟩ => ?_
-        have := GroupLink.next_done (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz)
-          L.cap hth.stage hth.spin hth.cap hlt he
-        exact ⟨fun f hf => by cases f with | zero => omega | succ f' => exact GroupLink.go_done (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz) L.cap hth.stage hth.spin hth.cap hlt he f',
-          _, by unfold nxOf; rw [this]⟩
-      | fault why =>
-        rw [ho] at hstep hx; obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; exact ex_step_fault hc hcap hstep hsteps
+        have := GroupLink.next_done (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz) L.cap hth.stage hth.spin hth.cap hlt he
+        exact ⟨fun f hf => by cases f with | zero => omega | succ f' => exact GroupLink.go_done (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz) L.cap hth.stage hth.spin hth.cap hlt he f', _, by unfold nxOf; rw [this]⟩
+      | fault why => rw [ho] at hstep hx; obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; exact ex_step_fault hc hcap hstep hsteps
       | barrier prio line th1 memFlags =>
         rw [ho] at hstep hx; obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
         refine ex_end (bf := memFlags) hc hcap hstep hsteps (by simp) fun V mf hV hob hnf th hth hlt ⟨t', args, he, hok⟩ => ?_
-        have := GroupLink.next_barrier (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz)
-          L.cap hth.stage hth.spin hth.cap hlt he
+        have := GroupLink.next_barrier (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz) L.cap hth.stage hth.spin hth.cap hlt he
         exact ⟨fun f hf => by cases f with | zero => omega | succ f' => exact GroupLink.go_barrier (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz) L.cap hth.stage hth.spin hth.cap hlt he f',
-          GroupEval.resumed { th with t := t', pm := th.pm } none, _,
-          by unfold nxOf; rw [this], gth_resumed_none hth hok (lane_of_stop hth he (step_lane hstep))⟩
-      | coll site prio coll args dst th1 => rw [ho] at hstep hx; exact ex_coll_arm hc hcap hstep hsteps hx
-      | matLoad ety vn p0 p1 dst th1 => rw [ho] at hstep hx; exact ex_matLoad_arm hc hcap hinit hS hstep hsteps IH hx
-      | matStore ety v0 v1 p0 p1 th1 => rw [ho] at hstep hx; exact ex_matStore_arm hc hcap hinit hS hstep hsteps IH hx
-      | pload ty ptr dst th1 => rw [ho] at hstep hx; exact ex_pload_arm hc hcap hstep hsteps IH hx
-      | pstore ty v ptr th1 => rw [ho] at hstep hx; exact ex_pstore_arm hc hcap hstep hsteps IH hx
-      | memset v ptr n th1 => rw [ho] at hstep hx; exact ex_memset_arm hc hcap hstep hsteps IH hx
-      | memcpy dst src n th1 => rw [ho] at hstep hx; exact ex_memcpy_arm hc hcap hinit hstep hsteps IH hx
-      | load ty ptr dst th1 => rw [ho] at hstep hx; exact ex_load_arm hc hcap hinit hS hstep hsteps IH hx
-      | store ty v ptr th1 => rw [ho] at hstep hx; exact ex_store_arm hc hcap hinit hS hstep hsteps IH hx
+          GroupEval.resumed { th with t := t', pm := th.pm } none, _, by unfold nxOf; rw [this], gth_resumed_none hth hok (lane_of_stop hth he (step_lane hstep))⟩
+      | coll _ _ _ _ _ _ => rw [ho] at hstep hx; exact ex_coll_arm hc hcap hstep hsteps hx
+      | matLoad _ _ _ _ _ _ => rw [ho] at hstep hx; exact ex_matLoad_arm hc hcap hinit hS hstep hsteps IH hx
+      | matStore _ _ _ _ _ _ => rw [ho] at hstep hx; exact ex_matStore_arm hc hcap hinit hS hstep hsteps IH hx
+      | pload _ _ _ _ => rw [ho] at hstep hx; exact ex_pload_arm hc hcap hstep hsteps IH hx
+      | pstore _ _ _ _ => rw [ho] at hstep hx; exact ex_pstore_arm hc hcap hstep hsteps IH hx
+      | memset _ _ _ _ => rw [ho] at hstep hx; exact ex_memset_arm hc hcap hstep hsteps IH hx
+      | memcpy _ _ _ _ => rw [ho] at hstep hx; exact ex_memcpy_arm hc hcap hinit hstep hsteps IH hx
+      | load _ _ _ _ => rw [ho] at hstep hx; exact ex_load_arm hc hcap hinit hS hstep hsteps IH hx
+      | store _ _ _ _ => rw [ho] at hstep hx; exact ex_store_arm hc hcap hinit hS hstep hsteps IH hx
 
-/-- Top-level `explore` (`exploreUntil` with `stop = none`) satisfies `ExOK` and never emits `.join`. -/
 theorem explore_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hinit : InitOK init tg m0) (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63)
     (fuel : Nat) (pa : Path) (d d1 : Dag) (ps : Array (Path × PEnd))
-    (hx : (explore c L shared init fuel pa).run d = .ok (ps, d1)) :
-    ExOK M c p L shared tg m0 none pa d d1 ps :=
+    (hx : (explore c L shared init fuel pa).run d = .ok (ps, d1)) : ExOK M c p L shared tg m0 none pa d d1 ps :=
   exploreUntil_sim hc hcap hinit hS fuel none pa d d1 ps hx
 
-/-- Top-level `explore` never emits a local `.join` stop. -/
 theorem exploreUntil_noJoin (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hinit : InitOK init tg m0) (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63)
     (fuel : Nat) (pa : Path) (d d1 : Dag) (ps : Array (Path × PEnd))
@@ -1118,162 +817,107 @@ end Diamond
 private def EndSplitRel (m0 : Loc → UInt8) (a : MAcc) (d4' : Dag) (endAt0 endAt e : PEnd) : Prop :=
   match endAt0, endAt, e with
   | .done, .done, .done => True
-  | .barrier p1 l1 pc1, .barrier p2 l2 pc2, .barrier p3 l3 pc3 =>
-      p1 = p2 ∧ l1 = l2 ∧ pc1 = pc2 ∧ p2 = p3 ∧ l2 = l3 ∧ pc2 = pc3
+  | .barrier p1 l1 pc1, .barrier p2 l2 pc2, .barrier p3 l3 pc3 => p1 = p2 ∧ l1 = l2 ∧ pc1 = pc2 ∧ p2 = p3 ∧ l2 = l3 ∧ pc2 = pc3
   | .coll _ _ _ _ _ _, .coll s2 p2 c2 a2 d2 pc2, .coll s3 p3 c3 a3 d3 pc3 =>
       s2 = s3 ∧ p2 = p3 ∧ c2 = c3 ∧ d2 = d3 ∧ pc2 = pc3 ∧ a2.size = a3.size ∧
-      ∀ V mf, d4'.Cons V m0 mf → ∀ i0, Pick V (a.live.map (·.2)) a.live.size i0 →
-        a.collArgs[i0]! = a3 → ∀ argsC : Array Val, SVsOK V a3.toList argsC.toList →
-        SVsOK V a2.toList argsC.toList
+      ∀ V mf, d4'.Cons V m0 mf → ∀ i0, Pick V (a.live.map (·.2)) a.live.size i0 → a.collArgs[i0]! = a3 →
+        ∀ argsC : Array Val, SVsOK V a3.toList argsC.toList → SVsOK V a2.toList argsC.toList
   | _, _, _ => False
 
-/-- **One thread, one interval.** -/
 theorem thread_sim {M : Type} [Inhabited M] {c : Code} {p : Eval.Prog}
     (hc : ProgOK c p) {L : Launch} (hcap : 0 < L.cap)
     (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63)
     {init : Loc → DM Arg} {tg : Loc → Bool} {m0 : Loc → UInt8} (hinit : InitOK init tg m0)
-    {shared : Std.HashMap Loc Arg} {s : STh} {d d1 d2 : Dag} {ps : Array (Path × PEnd)}
-    {ts : TSum}
+    {shared : Std.HashMap Loc Arg} {s : STh} {d d1 d2 : Dag} {ps : Array (Path × PEnd)} {ts : TSum}
     (hx : (explore c L shared init (L.cap + 2) { th := s }).run d = .ok (ps, d1))
     (hm : (merge shared init ps).run d1 = .ok (ts, d2)) :
     d.Sub d2 ∧ ∀ V mf, d2.Cons V m0 mf → (∀ o ∈ ts.obls, holds V o.1) →
     ∀ (th : CTh) (Mm : Loc → UInt8), GThOK V s th → MemOK V m0 tg shared.get? Mm →
     ∃ k x' M' W R,
-      GroupLink.Steps (Phases.proj (kstep (nxOf M c p L.cap)))
-        (⟨nxOf M c p L.cap th, 0, #[]⟩, Mm) k (x', M') W R ∧
+      GroupLink.Steps (Phases.proj (kstep (nxOf M c p L.cap))) (⟨nxOf M c p L.cap th, 0, #[]⟩, Mm) k (x', M') W R ∧
       (∀ a, W a → a ∈ ts.wset ∧ holds V (ts.wcond.getD a (.imm 0))) ∧
       (∀ a, R a → (a ∈ ts.reads ∧ holds V (ts.rcond.getD a (.imm 0))) ∨ (a.space, a.alloc) ∈ ts.regions) ∧
-      (∀ a, W a ∨ R a → InB L a) ∧
-      MemOK V m0 tg (applyWrites shared ts.writes).get? M' ∧
+      (∀ a, W a ∨ R a → InB L a) ∧ MemOK V m0 tg (applyWrites shared ts.writes).get? M' ∧
       (∀ a, ts.writes.any (·.1 == a) = false → M' a = Mm a) ∧
       match ts.endAt with
       | .done => ∃ th', x' = ⟨.done th', 0, #[]⟩
-      | .barrier prio line _ => ∃ th' f, x' = ⟨.barrier line prio f th', 0, #[]⟩ ∧
-          GThOK V ts.th th'
+      | .barrier prio line _ => ∃ th' f, x' = ⟨.barrier line prio f th', 0, #[]⟩ ∧ GThOK V ts.th th'
       | .coll site prio coll args dst _ =>
-        ∃ th' argsC k, x' = ⟨.coll site prio coll argsC th' k, 0, #[]⟩ ∧
-          SVsOK V args.toList argsC.toList ∧ GThOK V ts.th th' ∧
-          ∀ o : Sem.Group.Out,
-            match dst with
-            | some r => ∀ sv', SVOK V sv' o.val →
-                GThOK V { ts.th with regs := ts.th.regs.setIfInBounds r sv' } (k th' o)
+        ∃ th' argsC k, x' = ⟨.coll site prio coll argsC th' k, 0, #[]⟩ ∧ SVsOK V args.toList argsC.toList ∧ GThOK V ts.th th' ∧
+          ∀ o : Sem.Group.Out, match dst with
+            | some r => ∀ sv', SVOK V sv' o.val → GThOK V { ts.th with regs := ts.th.regs.setIfInBounds r sv' } (k th' o)
             | none => GThOK V ts.th (k th' o)
       | .fault _ | .join .. => False := by
   obtain ⟨sx, hext, hall⟩ := explore_sim (M := M) (p := p) hc hcap hinit hS _ _ _ _ _ hx
-  unfold merge at hm
-  obtain ⟨a, d3, hf, hm1⟩ := DM.bind_ok hm
-  clear hm
-  have hnj : ∀ q ∈ ps.toList, ∀ fn pc dp, q.2 ≠ .join fn pc dp := fun q hq =>
-    (hext q (Array.mem_toList_iff.mp hq)).2.2 rfl
+  unfold merge at hm; obtain ⟨a, d3, hf, hm1⟩ := DM.bind_ok hm; clear hm
+  have hnj : ∀ q ∈ ps.toList, ∀ fn pc dp, q.2 ≠ .join fn pc dp := fun q hq => (hext q (Array.mem_toList_iff.mp hq)).2.2 rfl
   obtain ⟨sf, hr, hw, hg, hob, ⟨ys, hsub, hmap, hcasz, hin, hstop, hca⟩, hlive⟩ := merge_fold (m0 := m0) hnj hf
-  -- the path whose condition holds, under `V`
   have key : ∀ V mf, d3.Cons V m0 mf → (∀ o ∈ a.obls, holds V o.1) →
       ∃ q ∈ ps, PC V q.1 ∧ (∀ o ∈ q.1.obls, holds V o.1) ∧ (∀ why, q.2 ≠ .fault why) ∧
-        q ∈ ys ∧ ∃ e0, a.stop = some e0 ∧ e0.sameStop q.2 = true := by
-    intro V mf hc3 hobl
+        q ∈ ys ∧ ∃ e0, a.stop = some e0 ∧ e0.sameStop q.2 = true := fun V mf hc3 hobl => by
     obtain ⟨q, hq, hpc⟩ := (hall V mf (hc3.mono sf)).1 (fun x hx => by simp at hx)
     obtain ⟨ho, hnf⟩ := hob V mf hc3 hobl q (by simpa using hq) hpc
     have hy := hin q (by simpa using hq) hnf
     exact ⟨q, hq, hpc, ho, hnf, hy, hstop q hy⟩
-  dsimp only at hm1
-  split at hm1
+  dsimp only at hm1; split at hm1
   rotate_left
-  · rename_i hnone
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok hm1
-    refine ⟨sx.trans sf, fun V mf hc3 hobl => ?_⟩
-    obtain ⟨q, -, -, -, -, -, e0, hst, -⟩ := key V mf hc3 hobl
-    exact (hnone e0 hst).elim
-  rename_i endAt0 hendAt0
-  obtain ⟨thM, d4, hthM, hm2⟩ := DM.bind_ok hm1
-  -- merged collective operands (when stopping at a collective)
-  have hend_split : ∃ endAt d4', d4.Sub d4' ∧
-      (∀ e : PEnd, endAt0.sameStop e = true → EndSplitRel m0 a d4' endAt0 endAt e) ∧
-      (do
-        let worder := writeOrder a.live
-        let writes ← mergeWrites shared init (a.live.map (·.2)) a.live worder
+  · rename_i hnone; obtain ⟨rfl, rfl⟩ := DM.pure_ok hm1
+    exact ⟨sx.trans sf, fun V mf hc3 hobl => let ⟨_, _, _, _, _, _, e0, hst, _⟩ := key V mf hc3 hobl; (hnone e0 hst).elim⟩
+  rename_i endAt0 hendAt0; obtain ⟨thM, d4, hthM, hm2⟩ := DM.bind_ok hm1
+  have hend_split : ∃ endAt d4', d4.Sub d4' ∧ (∀ e : PEnd, endAt0.sameStop e = true → EndSplitRel m0 a d4' endAt0 endAt e) ∧
+      ((do
+        let worder := writeOrder a.live; let writes ← mergeWrites shared init (a.live.map (·.2)) a.live worder
         let wcond ← mergeConds (a.live.map (·.2)) a.live (·.wcond) worder.toList {}
         let rcond ← mergeConds (a.live.map (·.2)) a.live (·.rcond) a.reads.toList {}
         let barFlags := a.live.foldl (fun acc (p, _) => acc &&& p.barFlags) 3
-        pure ({ endAt, th := thM, writes := writes.toArray
-                reads := a.reads, wset := a.wset, wcond, rcond, regions := a.regions, obls := a.obls,
-                barFlags } : TSum) : DM TSum).run d4' =
-        .ok (ts, d2) := by
+        pure ({ endAt, th := thM, writes := writes.toArray, reads := a.reads, wset := a.wset, wcond, rcond, regions := a.regions, obls := a.obls, barFlags } : TSum)) : DM TSum).run d4' = .ok (ts, d2) := by
     cases h0 : endAt0 with
-    | done =>
-      rw [h0] at hm2; simp only [bind] at hm2
-      exact ⟨.done, d4, Dag.Sub.refl _, fun e hss => by rw [(sameStop_cases hss).1 rfl]; trivial, hm2⟩
-    | barrier p1 l1 pc1 =>
-      rw [h0] at hm2; simp only [bind] at hm2
-      exact ⟨.barrier p1 l1 pc1, d4, Dag.Sub.refl _, fun e hss => by
-        rw [(sameStop_cases hss).2.1 p1 l1 pc1 rfl]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, hm2⟩
-    | fault why =>
-      rw [h0] at hm2; simp only [bind] at hm2
-      exact ⟨.fault why, d4, Dag.Sub.refl _, fun e hss => ((sameStop_cases hss).2.2.2.1 why rfl).elim, hm2⟩
-    | join fn jpc dp =>
-      rw [h0] at hm2; simp only [bind] at hm2
-      exact ⟨.join fn jpc dp, d4, Dag.Sub.refl _, fun e hss => ((sameStop_cases hss).2.2.2.2 fn jpc dp rfl).elim, hm2⟩
+    | done => rw [h0] at hm2; simp only [bind] at hm2; exact ⟨.done, d4, Dag.Sub.refl _, fun e hss => by rw [(sameStop_cases hss).1 rfl]; trivial, hm2⟩
+    | barrier p1 l1 pc1 => rw [h0] at hm2; simp only [bind] at hm2; exact ⟨.barrier p1 l1 pc1, d4, Dag.Sub.refl _, fun e hss => by rw [(sameStop_cases hss).2.1 p1 l1 pc1 rfl]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, hm2⟩
+    | fault why => rw [h0] at hm2; simp only [bind] at hm2; exact ⟨.fault why, d4, Dag.Sub.refl _, fun e hss => ((sameStop_cases hss).2.2.2.1 why rfl).elim, hm2⟩
+    | join fn jpc dp => rw [h0] at hm2; simp only [bind] at hm2; exact ⟨.join fn jpc dp, d4, Dag.Sub.refl _, fun e hss => ((sameStop_cases hss).2.2.2.2 fn jpc dp rfl).elim, hm2⟩
     | coll s1 p1 c1 a1 d1 pc1 =>
       rw [h0] at hm2; dsimp only at hm2
-      obtain ⟨margs, d4', hmargs, hm2'⟩ := DM.bind_ok hm2
-      obtain ⟨s4', hmlen, vmargs⟩ := mergeCollArgs_ok (m0 := m0) hcasz hmargs
+      obtain ⟨margs, d4', hmargs, hm2'⟩ := DM.bind_ok hm2; obtain ⟨s4', hmlen, vmargs⟩ := mergeCollArgs_ok (m0 := m0) hcasz hmargs
       refine ⟨.coll s1 p1 c1 margs.toArray d1 pc1, d4', s4', fun e hss => ?_, hm2'⟩
       obtain ⟨a3, rfl, ha3sz⟩ := (sameStop_cases hss).2.2.1 s1 p1 c1 a1 d1 pc1 rfl
-      exact ⟨rfl, rfl, rfl, rfl, rfl, by simp [hmlen, ha3sz],
-        fun V mf hc i0 hp hca3 argsC hargsC => vmargs V mf hc i0 hp a3 argsC hca3 ha3sz hargsC⟩
-  obtain ⟨s4, vthM⟩ := mergeTh_ok (m0 := m0) hthM
-  obtain ⟨endAt, d4', s4', vendAt, hm2'⟩ := hend_split
-  obtain ⟨writes, d5, hwrs, hm3⟩ := DM.bind_ok hm2'
-  obtain ⟨wcond, d6, hwcs, hm4⟩ := DM.bind_ok hm3
-  obtain ⟨rcond, d7, hrcs, hm5⟩ := DM.bind_ok hm4
-  obtain ⟨rfl, rfl⟩ := DM.pure_ok hm5
+      exact ⟨rfl, rfl, rfl, rfl, rfl, by simp [hmlen, ha3sz], fun V mf hc i0 hp hca3 argsC hargsC => vmargs V mf hc i0 hp a3 argsC hca3 ha3sz hargsC⟩
+  obtain ⟨s4, vthM⟩ := mergeTh_ok (m0 := m0) hthM; obtain ⟨endAt, d4', s4', vendAt, hm2'⟩ := hend_split
+  obtain ⟨writes, d5, hwrs, hm3⟩ := DM.bind_ok hm2'; obtain ⟨wcond, d6, hwcs, hm4⟩ := DM.bind_ok hm3
+  obtain ⟨rcond, d7, hrcs, hm5⟩ := DM.bind_ok hm4; obtain ⟨rfl, rfl⟩ := DM.pure_ok hm5
   obtain ⟨s5, hwl, vw⟩ := mergeWrites_ok (m0 := m0) hinit hwrs
   obtain ⟨s6, vwc⟩ := cond_fold_ok (m0 := m0) (·.wcond) _ {} _ _ _ hwcs
   obtain ⟨s7, vrc⟩ := cond_fold_ok (m0 := m0) (·.rcond) _ {} _ _ _ hrcs
-  refine ⟨sx.trans (sf.trans (s4.trans (s4'.trans (s5.trans (s6.trans s7))))),
-    fun V mf hc7 hobl th Mm hth hmem => ?_⟩
-  have hc6 := hc7.mono s7
-  have hc5 := hc6.mono s6
-  have hc4' := hc5.mono s5
-  have hc4 := hc4'.mono s4'
-  have hc3 := hc4.mono s4
+  refine ⟨sx.trans (sf.trans (s4.trans (s4'.trans (s5.trans (s6.trans s7))))), fun V mf hc7 hobl th Mm hth hmem => ?_⟩
+  have hc6 := hc7.mono s7; have hc5 := hc6.mono s6; have hc4' := hc5.mono s5; have hc4 := hc4'.mono s4'; have hc3 := hc4.mono s4
   obtain ⟨q, hq, hpc, hqo, hnf, hy, e0, hst, hss⟩ := key V mf hc3 hobl
   have hqps : q ∈ ps.toList := by simpa using hq
   have he0 : endAt0 = e0 := by rw [hendAt0] at hst; exact Option.some.inj hst
   subst he0
   obtain ⟨i0, hi0, hi0l, hl0, hyq!, hpick⟩ := live_pick_spec (Pred := PC V) hmap
-    (fun i hi => by rw [getElem!_pos a.live i hi]; exact hlive i hi V mf hc3)
-    ((hall V mf (hc3.mono sf)).2.1.sublist hsub) hy hpc
-  have hfol := (hall V mf (hc3.mono sf)).2.2.2 q hq hpc hqo hnf th Mm hth
-    (by rw [pempty_view]; exact hmem) (pempty_winv s)
-    (fun fn pc dp _ hj => ((hext q hq).2.2 rfl fn pc dp hj).elim)
-  obtain ⟨_, k, x', M', W, R, hstp, hW, hR, hB, hM, hun, hend⟩ := hfol
+    (fun i hi => by rw [getElem!_pos a.live i hi]; exact hlive i hi V mf hc3) ((hall V mf (hc3.mono sf)).2.1.sublist hsub) hy hpc
+  obtain ⟨_, k, x', M', W, R, hstp, hW, hR, hB, hM, hun, hend⟩ :=
+    (hall V mf (hc3.mono sf)).2.2.2 q hq hpc hqo hnf th Mm hth (by rw [pempty_view]; exact hmem) (pempty_winv s)
+      (fun fn pc dp _ hj => ((hext q hq).2.2 rfl fn pc dp hj).elim)
   have hwq : WInv q.1 := (hext q hq).1.winv (pempty_winv s)
-  -- a byte the path writes is a key of the merged writes
-  have hkey : ∀ l, l ∈ q.1.worder → writes.toArray.any (·.1 == l) = true := by
-    intro l hl
-    have hwo := writeOrder_mem (live := a.live) (pe := a.live[i0]'hi0l)
-      (by simp) (l := l) (by rw [← getElem!_pos a.live i0 hi0l, hl0]; exact hl)
-    obtain ⟨j, hj, hjl⟩ := List.getElem_of_mem (Array.mem_toList_iff.mpr hwo)
-    have hj' : j < writes.length := by rw [hwl]; exact hj
+  have hkey : ∀ l, l ∈ q.1.worder → writes.toArray.any (·.1 == l) = true := fun l hl => by
+    have hwo := writeOrder_mem (live := a.live) (pe := a.live[i0]'hi0l) (by simp) (l := l) (by rw [← getElem!_pos a.live i0 hi0l, hl0]; exact hl)
+    obtain ⟨j, hj, hjl⟩ := List.getElem_of_mem (Array.mem_toList_iff.mpr hwo); have hj' : j < writes.length := by rw [hwl]; exact hj
     refine Array.any_eq_true.mpr ⟨j, by simpa using hj', ?_⟩
     simp only [List.getElem_toArray, beq_iff_eq]; rw [(vw j hj' hj).1, hjl]
-  have hnot : ∀ l, writes.toArray.any (·.1 == l) = false → l ∉ q.1.worder := fun l h hl => by
-    rw [hkey l hl] at h; cases h
+  have hnot : ∀ l, writes.toArray.any (·.1 == l) = false → l ∉ q.1.worder := fun l h hl => by rw [hkey l hl] at h; cases h
   refine ⟨k, x', M', W, R, hstp, fun l h => ?_, fun l h => ?_, hB, fun l => ?_, fun l h => hun l (hnot l h), ?_⟩
   · obtain ⟨hwo_l, hwc_l⟩ := hW l h
     refine ⟨hw q hqps l hwo_l, ?_⟩
-    have hwo_mem := writeOrder_mem (live := a.live) (pe := a.live[i0]'hi0l)
-      (by simp) (l := l) (by rw [← getElem!_pos a.live i0 hi0l, hl0]; exact hwo_l)
+    have hwo_mem := writeOrder_mem (live := a.live) (pe := a.live[i0]'hi0l) (by simp) (l := l) (by rw [← getElem!_pos a.live i0 hi0l, hl0]; exact hwo_l)
     rw [(vwc V mf hc6 i0 hpick).1 l (Array.mem_toList_iff.mpr hwo_mem), hl0]; exact hwc_l
   · rcases hR l h with ⟨hr_l, hrc_l⟩ | hrg_l
-    · have hl_rd := hr q hqps l hr_l
-      refine .inl ⟨hl_rd, ?_⟩
+    · have hl_rd := hr q hqps l hr_l; refine .inl ⟨hl_rd, ?_⟩
       rw [(vrc V mf hc7 i0 hpick).1 l (Std.HashSet.mem_toList.mpr hl_rd), hl0]; exact hrc_l
     · exact .inr (hg q hqps _ hrg_l)
   · have hQ : ∀ e ∈ writes.toArray, e.1 = l → (M' l).toNat = (e.2.val V 8).toNat := by
       intro e he hel; obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem (by simpa using he)
-      obtain ⟨h1, h2, h3⟩ := vw j hj (by rw [← hwl]; exact hj)
-      rw [h3 V mf hc5 i0 hpick, hl0, ← hel, h1]
+      obtain ⟨h1, h2, h3⟩ := vw j hj (by rw [← hwl]; exact hj); rw [h3 V mf hc5 i0 hpick, hl0, ← hel, h1]
       exact memOK_cb hM fun hn => by have := h2 i0 hi0l; rw [← getElem!_pos a.live i0 hi0l, hl0] at this; exact this hn
     obtain ⟨g1, g2⟩ := applyWrites_get shared writes.toArray l (fun b => (M' l).toNat = (b.val V 8).toNat) hQ
     cases hany : writes.toArray.any (·.1 == l)
@@ -1292,6 +936,5 @@ theorem thread_sim {M : Type} [Inhabited M] {c : Code} {p : Eval.Prog}
       have hgM : GThOK V thM th' := vthM (by simp) (fun _ h => by cases h) V mf hc4 i0 hpick th' (by rwa [hl0])
       exact ⟨th', argsC, kC, hx', hmerge V mf hc4' i0 hpick hca_i0 argsC hargs, hgM, hcont thM hgM⟩
     · exact fun h _ => h
-
 
 end AIRLean.Prove

@@ -1,37 +1,7 @@
 import AIRLean.Prove.LoopSummaryDefs
 
-/-!
-# Closed-form Semiring Loop Summarization & Double-Buffered Ping-Pong Invariants
-
-Formalizes two complementary loop-level verification principles for tiled Apple Silicon GPU kernels
-(FlashAttention / online softmax, linear attention recurrences, tiled GEMM double-buffering):
-
-1. **Semiring affine loop summarization** (modeled on TensorLean `SemiringLaw` / `semiringForm`):
-   Any affine recurrence `x_{k+1} = a_k * x_k + b_k` over a lawful semiring `(α, +, *, 0, 1)`
-   summarizes into a single pair `(A, B) = summarizeSteps ops steps` satisfying
-   `runAffineLoop ops steps init = A * init + B` (`runAffineLoop_eq_summary`). Summary composition
-   is associative and respects list concatenation (`summarizeSteps_append`) and arbitrary multi-tile
-   chunk partitions (`summarizeSteps_chunks`), while constant-step loops admit `O(log n)` binary
-   exponentiation (`summarizePow_eq_replicate`). Concrete verified `SemiringLaw` instances are
-   provided for `Rat`, `BitVec w`, `Int`, and the max-plus tropical semiring `Option Int`.
-
-2. **2-phase double-buffered ping-pong parity-cycle invariant** (modeled on LePallas Theorem 2):
-   Models a 2-slot threadgroup staging pipeline (`PingPongState`: active read slot `k % 2`,
-   prefetch write slot `(k + 1) % 2`, barrier epoch) with prologue, steady state (both 1-step and
-   2-phase even/odd unrolled with parity tail), and epilogue for arbitrary trip count `n : Nat`.
-   Proves producer/consumer slot disjointness (`pingPong_disjoint_slots`), intra-epoch
-   producer/consumer commutativity (`pingPong_steadyStep_comm`), exact alternating parity slot trace
-   (`pingPong_slotTrace_eq`, `pingPongUnrolled2_slotTrace_eq`), and full functional equivalence with
-   single-buffer sequential execution for every `n : Nat` (`pingPong_parity_equiv`,
-   `pingPongUnrolled2_parity_equiv`).
--/
-
 namespace AIRLean.Prove.LoopSummary
 
-/-! ## Part 1: Semiring Closed-Form Tile-Loop Summarization -/
-
-/-- Semiring laws required for sound closed-form affine recurrence summarization (commutativity is
-not required, so non-commutative semirings such as matrix rings are also supported). -/
 structure SemiringLaw {α : Type} (ops : SemiringOps α) : Prop where
   add_assoc : ∀ a b c, ops.add (ops.add a b) c = ops.add a (ops.add b c)
   zero_add : ∀ a, ops.add ops.zero a = a
@@ -44,399 +14,219 @@ structure SemiringLaw {α : Type} (ops : SemiringOps α) : Prop where
   zero_mul : ∀ a, ops.mul ops.zero a = ops.zero
   mul_zero : ∀ a, ops.mul a ops.zero = ops.zero
 
-/-! ### Semiring loop-summary theorems -/
+theorem composeStep_apply {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops) (s2 s1 : α × α) (x : α) :
+    applySummary ops (composeStep ops s2 s1) x = applySummary ops s2 (applySummary ops s1 x) := by
+  simp only [applySummary, composeStep]; rw [law.left_distrib, law.mul_assoc, law.add_assoc]
 
-theorem composeStep_apply {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops)
-    (s2 s1 : α × α) (x : α) :
-    applySummary ops (composeStep ops s2 s1) x =
-      applySummary ops s2 (applySummary ops s1 x) := by
-  simp only [applySummary, composeStep]
-  rw [law.left_distrib, law.mul_assoc, law.add_assoc]
+theorem composeStep_assoc {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops) (s3 s2 s1 : α × α) :
+    composeStep ops s3 (composeStep ops s2 s1) = composeStep ops (composeStep ops s3 s2) s1 := by
+  simp only [composeStep]; rw [law.mul_assoc, law.left_distrib, law.mul_assoc, law.add_assoc]
 
-theorem composeStep_assoc {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops)
-    (s3 s2 s1 : α × α) :
-    composeStep ops s3 (composeStep ops s2 s1) =
-      composeStep ops (composeStep ops s3 s2) s1 := by
-  simp only [composeStep]
-  rw [law.mul_assoc, law.left_distrib, law.mul_assoc, law.add_assoc]
+theorem composeStep_id_left {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops) (s : α × α) :
+    composeStep ops (ops.one, ops.zero) s = s := by cases s; simp only [composeStep, law.one_mul, law.add_zero]
 
-theorem composeStep_id_left {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops)
-    (s : α × α) :
-    composeStep ops (ops.one, ops.zero) s = s := by
-  cases s with
-  | mk a b =>
-    simp only [composeStep, law.one_mul, law.add_zero]
-
-theorem composeStep_id_right {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops)
-    (s : α × α) :
-    composeStep ops s (ops.one, ops.zero) = s := by
-  cases s with
-  | mk a b =>
-    simp only [composeStep, law.mul_one, law.mul_zero, law.zero_add]
+theorem composeStep_id_right {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops) (s : α × α) :
+    composeStep ops s (ops.one, ops.zero) = s := by cases s; simp only [composeStep, law.mul_one, law.mul_zero, law.zero_add]
 
 theorem applySummary_id {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops) (x : α) :
-    applySummary ops (ops.one, ops.zero) x = x := by
-  simp only [applySummary, law.one_mul, law.add_zero]
+    applySummary ops (ops.one, ops.zero) x = x := by simp only [applySummary, law.one_mul, law.add_zero]
 
 private theorem foldl_act {α β γ : Type} (step : β → α → β) (mul : γ → α → γ) (act : γ → β → β)
     (hact : ∀ a c b, step (act c b) a = act (mul c a) b) :
-    ∀ (xs : List α) (c : γ) (b : β),
-      xs.foldl step (act c b) = act (xs.foldl mul c) b
+    ∀ (xs : List α) (c : γ) (b : β), xs.foldl step (act c b) = act (xs.foldl mul c) b
   | [], _, _ => rfl
-  | x :: rest, c, b => by
-    simp only [List.foldl_cons, hact]; exact foldl_act step mul act hact rest (mul c x) b
+  | x :: rest, c, b => by simp only [List.foldl_cons, hact]; exact foldl_act step mul act hact rest (mul c x) b
 
-/-- **Closed-form affine loop summarization**: running `runAffineLoop ops steps init` equals
-applying the single affine summary `summarizeSteps ops steps` to `init`. -/
 theorem runAffineLoop_eq_summary {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops)
     (steps : List (α × α)) (init : α) :
-    runAffineLoop ops steps init =
-      ops.add (ops.mul (summarizeSteps ops steps).1 init) (summarizeSteps ops steps).2 := by
+    runAffineLoop ops steps init = ops.add (ops.mul (summarizeSteps ops steps).1 init) (summarizeSteps ops steps).2 := by
   have h := foldl_act (step := fun x (ab : α × α) => ops.add (ops.mul ab.1 x) ab.2)
     (mul := fun acc st => composeStep ops st acc) (act := applySummary ops)
     (fun st s x => (composeStep_apply law st s x).symm) steps (ops.one, ops.zero) init
   rwa [applySummary_id law] at h
 
-/-- Splitting a loop into prefix `s1` and suffix `s2` runs `s1` then `s2`. -/
 theorem runAffineLoop_append {α : Type} (ops : SemiringOps α) (s1 s2 : List (α × α)) (init : α) :
     runAffineLoop ops (s1 ++ s2) init = runAffineLoop ops s2 (runAffineLoop ops s1 init) := by
   simp only [runAffineLoop, List.foldl_append]
 
-/-- **Chunking / tiling invariance**: summarizing `s1 ++ s2` equals composing the summary of `s2`
-after the summary of `s1`. Enables O(1) tiled/chunked loop equivalence for arbitrary symbolic trip
-counts. -/
-theorem summarizeSteps_append {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops)
-    (s1 s2 : List (α × α)) :
-    summarizeSteps ops (s1 ++ s2) =
-      composeStep ops (summarizeSteps ops s2) (summarizeSteps ops s1) := by
+theorem summarizeSteps_append {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops) (s1 s2 : List (α × α)) :
+    summarizeSteps ops (s1 ++ s2) = composeStep ops (summarizeSteps ops s2) (summarizeSteps ops s1) := by
   unfold summarizeSteps; rw [List.foldl_append]
-  have h := foldl_act (fun acc st => composeStep ops st acc)
-    (fun acc st => composeStep ops st acc) (composeStep ops)
+  have h := foldl_act (fun acc st => composeStep ops st acc) (fun acc st => composeStep ops st acc) (composeStep ops)
     (fun st c b => composeStep_assoc law st c b) s2 (ops.one, ops.zero)
     (s1.foldl (fun acc step => composeStep ops step acc) (ops.one, ops.zero))
   rwa [composeStep_id_left law] at h
 
-/-- **Multi-tile chunking invariance**: summarizing a flattened list of tiles equals composing
-each tile's independent summary. -/
 theorem summarizeSteps_chunks {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops)
     (chunks : List (List (α × α))) :
     summarizeSteps ops chunks.flatten =
-      chunks.foldl (fun acc ch => composeStep ops (summarizeSteps ops ch) acc)
-        (ops.one, ops.zero) := by
+      chunks.foldl (fun acc ch => composeStep ops (summarizeSteps ops ch) acc) (ops.one, ops.zero) := by
   have h := foldl_act (fun acc ch => composeStep ops (summarizeSteps ops ch) acc)
     (fun acc ch => acc ++ ch) (fun xs s => composeStep ops (summarizeSteps ops xs) s)
-    (fun ch xs s => by rw [summarizeSteps_append law, composeStep_assoc law])
-    chunks [] (ops.one, ops.zero)
-  have hflat : ∀ (cs : List (List (α × α))) (pre : List (α × α)),
-      cs.foldl (· ++ ·) pre = pre ++ cs.flatten := fun cs => by
-    induction cs with
-    | nil => simp
-    | cons ch rest ih => intro pre; simp [ih, List.append_assoc]
+    (fun ch xs s => by rw [summarizeSteps_append law, composeStep_assoc law]) chunks [] (ops.one, ops.zero)
+  have hflat : ∀ (cs : List (List (α × α))) (pre : List (α × α)), cs.foldl (· ++ ·) pre = pre ++ cs.flatten := fun cs => by
+    induction cs with | nil => simp | cons _ _ ih => intro pre; simp [ih, List.append_assoc]
   simp only [summarizeSteps, List.foldl_nil] at h
-  rw [composeStep_id_left law, hflat, List.nil_append, composeStep_id_right law] at h
-  exact h.symm
+  rw [composeStep_id_left law, hflat, List.nil_append, composeStep_id_right law] at h; exact h.symm
 
 private def stepPowNaive {α : Type} (ops : SemiringOps α) (base : α × α) : Nat → α × α
-  | 0 => (ops.one, ops.zero)
-  | n + 1 => composeStep ops base (stepPowNaive ops base n)
+  | 0 => (ops.one, ops.zero) | n + 1 => composeStep ops base (stepPowNaive ops base n)
 
-private theorem stepPowNaive_add {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops)
-    (base : α × α) (m n : Nat) :
-    stepPowNaive ops base (m + n) =
-      composeStep ops (stepPowNaive ops base m) (stepPowNaive ops base n) := by
+private theorem stepPowNaive_add {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops) (base : α × α) (m n : Nat) :
+    stepPowNaive ops base (m + n) = composeStep ops (stepPowNaive ops base m) (stepPowNaive ops base n) := by
   induction m with
-  | zero =>
-    simp only [Nat.zero_add, stepPowNaive]
-    exact (composeStep_id_left law _).symm
-  | succ m ih =>
-    rw [Nat.succ_add]
-    simp only [stepPowNaive]
-    rw [ih, composeStep_assoc law]
+  | zero => simp only [Nat.zero_add, stepPowNaive]; exact (composeStep_id_left law _).symm
+  | succ m ih => rw [Nat.succ_add]; simp only [stepPowNaive]; rw [ih, composeStep_assoc law]
 
-private theorem stepPowNaive_mul2 {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops)
-    (base : α × α) (k : Nat) :
+private theorem stepPowNaive_mul2 {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops) (base : α × α) (k : Nat) :
     stepPowNaive ops (composeStep ops base base) k = stepPowNaive ops base (2 * k) := by
   induction k with
   | zero => rfl
   | succ k ih =>
-    simp only [stepPowNaive, ih]
-    have h2 : 2 * (k + 1) = 2 + 2 * k := by omega
-    rw [h2, stepPowNaive_add law]
+    simp only [stepPowNaive, ih]; rw [show 2 * (k + 1) = 2 + 2 * k by omega, stepPowNaive_add law]
     simp only [stepPowNaive, composeStep_id_right law]
 
-private theorem stepPowNaive_succ_right {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops)
-    (base : α × α) (m : Nat) :
-    composeStep ops (stepPowNaive ops base m) base = stepPowNaive ops base (m + 1) := by
-  have h := stepPowNaive_add law base m 1
-  simp only [stepPowNaive, composeStep_id_right law] at h
-  exact h.symm
-
 private theorem summarizePow_go_eq {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops) :
-    ∀ (n : Nat) (base acc : α × α),
-      summarizePow.go ops n base acc = composeStep ops (stepPowNaive ops base n) acc
-  | 0, base, acc => by
-    simp only [summarizePow.go, beq_self_eq_true, ↓reduceIte, stepPowNaive]
-    exact (composeStep_id_left law acc).symm
+    ∀ (n : Nat) (base acc : α × α), summarizePow.go ops n base acc = composeStep ops (stepPowNaive ops base n) acc
+  | 0, _, acc => by simp only [summarizePow.go, beq_self_eq_true, ↓reduceIte, stepPowNaive]; exact (composeStep_id_left law acc).symm
   | n + 1, base, acc => by
     unfold summarizePow.go
-    have hbn : ((n + 1) == 0) = false := rfl
-    simp only [hbn, Bool.false_eq_true, ↓reduceIte]
-    rw [summarizePow_go_eq law ((n + 1) / 2), stepPowNaive_mul2 law]
-    split
+    simp only [show ((n + 1) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte]
+    rw [summarizePow_go_eq law ((n + 1) / 2), stepPowNaive_mul2 law]; split
     · rename_i hodd; simp only [beq_iff_eq] at hodd
-      rw [composeStep_assoc law, stepPowNaive_succ_right law, show 2 * ((n + 1) / 2) + 1 = n + 1 by omega]
-    · rename_i heven; simp only [beq_iff_eq] at heven
-      rw [show 2 * ((n + 1) / 2) = n + 1 by omega]
+      have hsucc : composeStep ops (stepPowNaive ops base (2 * ((n + 1) / 2))) base = stepPowNaive ops base (2 * ((n + 1) / 2) + 1) := by
+        have h := stepPowNaive_add law base (2 * ((n + 1) / 2)) 1; simp only [stepPowNaive, composeStep_id_right law] at h; exact h.symm
+      rw [composeStep_assoc law, hsucc, show 2 * ((n + 1) / 2) + 1 = n + 1 by omega]
+    · rename_i heven; simp only [beq_iff_eq] at heven; rw [show 2 * ((n + 1) / 2) = n + 1 by omega]
   termination_by n _ _ => n
   decreasing_by omega
 
-private theorem summarizeSteps_replicate_eq_naive {α : Type} {ops : SemiringOps α}
-    (law : SemiringLaw ops) (step : α × α) (n : Nat) :
-    summarizeSteps ops (List.replicate n step) = stepPowNaive ops step n := by
-  induction n with
-  | zero => rfl
-  | succ n ih =>
-    rw [List.replicate_succ', summarizeSteps_append law, ih]
-    simp only [summarizeSteps, List.foldl_cons, List.foldl_nil, composeStep_id_right law,
-      stepPowNaive]
-
-/-- **O(log n) constant-step summarization**: `summarizePow ops step n` equals summarizing `n`
-copies of `step` for every `n : Nat`. -/
-theorem summarizePow_eq_replicate {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops)
-    (step : α × α) (n : Nat) :
+theorem summarizePow_eq_replicate {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops) (step : α × α) (n : Nat) :
     summarizeSteps ops (List.replicate n step) = summarizePow ops step n := by
-  rw [summarizeSteps_replicate_eq_naive law, summarizePow, summarizePow_go_eq law,
-    composeStep_id_right law]
+  have hnaive : ∀ m, summarizeSteps ops (List.replicate m step) = stepPowNaive ops step m := fun m => by
+    induction m with
+    | zero => rfl
+    | succ m ih => rw [List.replicate_succ', summarizeSteps_append law, ih]; simp only [summarizeSteps, List.foldl_cons, List.foldl_nil, composeStep_id_right law, stepPowNaive]
+  rw [hnaive, summarizePow, summarizePow_go_eq law, composeStep_id_right law]
 
-/-! ### Concrete verified `SemiringLaw` instances -/
+theorem ratSemiringLaw : SemiringLaw ratSemiringOps :=
+  ⟨Rat.add_assoc, Rat.zero_add, Rat.add_zero, Rat.mul_assoc, Rat.one_mul, Rat.mul_one, Rat.mul_add, Rat.add_mul, Rat.zero_mul, Rat.mul_zero⟩
 
-/-- Verified `SemiringLaw` for exact rationals `(Rat, +, *, 0, 1)`. -/
-theorem ratSemiringLaw : SemiringLaw ratSemiringOps where
-  add_assoc := Rat.add_assoc
-  zero_add := Rat.zero_add
-  add_zero := Rat.add_zero
-  mul_assoc := Rat.mul_assoc
-  one_mul := Rat.one_mul
-  mul_one := Rat.mul_one
-  left_distrib := Rat.mul_add
-  right_distrib := Rat.add_mul
-  zero_mul := Rat.zero_mul
-  mul_zero := Rat.mul_zero
-
-private theorem bv0_eq (a b : BitVec 0) : a = b := by
-  apply BitVec.eq_of_toNat_eq
-  have ha := a.isLt
-  have hb := b.isLt
-  omega
-
-/-- Verified `SemiringLaw` for `BitVec w` at every bit width `w : Nat` (including `w = 0`). -/
 theorem bvSemiringLaw (w : Nat) : SemiringLaw (bvSemiringOps w) where
   add_assoc := BitVec.add_assoc
-  zero_add := fun a => by
-    show BitVec.ofNat w 0 + a = a
-    exact BitVec.zero_add a
-  add_zero := fun a => by
-    show a + BitVec.ofNat w 0 = a
-    exact BitVec.add_zero a
+  zero_add := fun a => BitVec.zero_add a
+  add_zero := fun a => BitVec.add_zero a
   mul_assoc := BitVec.mul_assoc
-  one_mul := fun a => by
-    cases w with
-    | zero => exact bv0_eq _ _
-    | succ n =>
-      show BitVec.ofNat (n + 1) 1 * a = a
-      exact BitVec.one_mul a
-  mul_one := fun a => by
-    cases w with
-    | zero => exact bv0_eq _ _
-    | succ n =>
-      show a * BitVec.ofNat (n + 1) 1 = a
-      exact BitVec.mul_one a
-  left_distrib := fun a b c => by
-    show a * (b + c) = a * b + a * c
-    exact BitVec.mul_add
-  right_distrib := fun a b c => by
-    show (a + b) * c = a * c + b * c
-    exact BitVec.add_mul
-  zero_mul := fun a => by
-    show BitVec.ofNat w 0 * a = BitVec.ofNat w 0
-    exact BitVec.zero_mul
-  mul_zero := fun a => by
-    show a * BitVec.ofNat w 0 = BitVec.ofNat w 0
-    exact BitVec.mul_zero
+  one_mul := fun a => match w with
+    | 0 => BitVec.eq_of_toNat_eq (by have := (BitVec.ofNat 0 1 * a).isLt; have := a.isLt; omega)
+    | _ + 1 => BitVec.one_mul a
+  mul_one := fun a => match w with
+    | 0 => BitVec.eq_of_toNat_eq (by have := (a * BitVec.ofNat 0 1).isLt; have := a.isLt; omega)
+    | _ + 1 => BitVec.mul_one a
+  left_distrib := fun _ _ _ => BitVec.mul_add
+  right_distrib := fun _ _ _ => BitVec.add_mul
+  zero_mul := fun _ => BitVec.zero_mul
+  mul_zero := fun _ => BitVec.mul_zero
 
-/-- Verified `SemiringLaw` for integers `(Int, +, *, 0, 1)`. -/
-theorem intSemiringLaw : SemiringLaw intSemiringOps where
-  add_assoc := Int.add_assoc
-  zero_add := Int.zero_add
-  add_zero := Int.add_zero
-  mul_assoc := Int.mul_assoc
-  one_mul := Int.one_mul
-  mul_one := Int.mul_one
-  left_distrib := Int.mul_add
-  right_distrib := Int.add_mul
-  zero_mul := Int.zero_mul
-  mul_zero := Int.mul_zero
+theorem intSemiringLaw : SemiringLaw intSemiringOps :=
+  ⟨Int.add_assoc, Int.zero_add, Int.add_zero, Int.mul_assoc, Int.one_mul, Int.mul_one, Int.mul_add, Int.add_mul, Int.zero_mul, Int.mul_zero⟩
 
-/-- Verified `SemiringLaw` for the max-plus tropical semiring `tropMaxSemiringOps`. -/
 theorem tropMaxSemiringLaw : SemiringLaw tropMaxSemiringOps where
-  add_assoc := fun a b c => by
-    cases a <;> cases b <;> cases c <;> simp [tropMaxSemiringOps] <;> omega
+  add_assoc := fun a b c => by cases a <;> cases b <;> cases c <;> simp [tropMaxSemiringOps] <;> omega
   zero_add := fun a => by cases a <;> rfl
   add_zero := fun a => by cases a <;> rfl
-  mul_assoc := fun a b c => by
-    cases a <;> cases b <;> cases c <;> simp [tropMaxSemiringOps] <;> omega
+  mul_assoc := fun a b c => by cases a <;> cases b <;> cases c <;> simp [tropMaxSemiringOps] <;> omega
   one_mul := fun a => by cases a <;> simp [tropMaxSemiringOps]
   mul_one := fun a => by cases a <;> simp [tropMaxSemiringOps]
-  left_distrib := fun a b c => by
-    cases a <;> cases b <;> cases c <;> simp [tropMaxSemiringOps] <;> omega
-  right_distrib := fun a b c => by
-    cases a <;> cases b <;> cases c <;> simp [tropMaxSemiringOps] <;> omega
+  left_distrib := fun a b c => by cases a <;> cases b <;> cases c <;> simp [tropMaxSemiringOps] <;> omega
+  right_distrib := fun a b c => by cases a <;> cases b <;> cases c <;> simp [tropMaxSemiringOps] <;> omega
   zero_mul := fun a => by cases a <;> rfl
   mul_zero := fun a => by cases a <;> rfl
 
-/-! ## Part 2: 2-Phase Double-Buffered Ping-Pong Parity-Cycle Invariant (LePallas Theorem 2) -/
+/-! ## Part 2: 2-Phase Double-Buffered Ping-Pong Parity-Cycle Invariant -/
 
-/-! ### Ping-pong parity-cycle invariant theorems -/
-
-/-- **Slot disjointness**: in every steady-state iteration `k`, consumer read slot `k % 2` and
-producer prefetch write slot `(k + 1) % 2` are strictly distinct. -/
-theorem pingPong_disjoint_slots (k : Nat) : k % 2 ≠ (k + 1) % 2 := by
-  omega
+theorem pingPong_disjoint_slots (k : Nat) : k % 2 ≠ (k + 1) % 2 := by omega
 
 private theorem getSlot_setSlot {T Acc : Type} (st : PingPongState T Acc) (s t : Nat) (v : T) :
     (st.setSlot s v).getSlot t = if s % 2 == t % 2 then some v else st.getSlot t := by
   unfold PingPongState.getSlot PingPongState.setSlot; split <;> split <;> simp_all <;> omega
 
-/-- Reading slot `s` after writing slot `s` returns `some v`. -/
 theorem pingPong_getSlot_setSlot_same {T Acc : Type} (st : PingPongState T Acc) (s : Nat) (v : T) :
-    (st.setSlot s v).getSlot s = some v := by
-  simp [getSlot_setSlot]
+    (st.setSlot s v).getSlot s = some v := by simp [getSlot_setSlot]
 
-/-- Writing prefetch slot `(k + 1) % 2` never clobbers consumer read slot `k % 2`. -/
 theorem pingPong_getSlot_setSlot_other {T Acc : Type} (st : PingPongState T Acc) (k : Nat) (v : T) :
     (st.setSlot ((k + 1) % 2) v).getSlot (k % 2) = st.getSlot (k % 2) := by
   rw [getSlot_setSlot]; split <;> simp_all <;> omega
 
-/-- **Intra-epoch race freedom**: in every steady-state iteration `k`, running consumer-before-producer
-(`pingPongSteadyStep`) produces the exact same `PingPongState` as running producer-before-consumer
-(`pingPongSteadyStepRev`). -/
 theorem pingPong_steadyStep_comm {T Acc : Type} (loadTile : Nat → T) (consume : Acc → T → Acc)
     (st : PingPongState T Acc) (k : Nat) :
     pingPongSteadyStep loadTile consume st k = pingPongSteadyStepRev loadTile consume st k := by
-  unfold pingPongSteadyStep pingPongSteadyStepRev
-  dsimp only
-  rw [pingPong_getSlot_setSlot_other]
-  have hacc : (st.setSlot ((k + 1) % 2) (loadTile (k + 1))).acc = st.acc := by
-    unfold PingPongState.setSlot
-    split <;> rfl
+  unfold pingPongSteadyStep pingPongSteadyStepRev; dsimp only; rw [pingPong_getSlot_setSlot_other]
+  have hacc : (st.setSlot ((k + 1) % 2) (loadTile (k + 1))).acc = st.acc := by unfold PingPongState.setSlot; split <;> rfl
   rw [hacc]
 
-/-- Loop invariant after `k` steady-state steps: active read slot is `k % 2` and holds
-`some (loadTile k)`, write slot is `(k + 1) % 2`, epoch is `k + 1`, and `acc` equals
-`runSequential loadTile consume init k`. -/
-theorem runSteadyLoop_invariant {T Acc : Type} (loadTile : Nat → T) (consume : Acc → T → Acc)
-    (init : Acc) (k : Nat) :
+theorem runSteadyLoop_invariant {T Acc : Type} (loadTile : Nat → T) (consume : Acc → T → Acc) (init : Acc) (k : Nat) :
     let st := runSteadyLoop loadTile consume (pingPongPrologue loadTile init) k
-    st.readSlot = k % 2 ∧
-      st.writeSlot = (k + 1) % 2 ∧
-      st.epoch = k + 1 ∧
-      st.getSlot (k % 2) = some (loadTile k) ∧
-      st.acc = runSequential loadTile consume init k := by
+    st.readSlot = k % 2 ∧ st.writeSlot = (k + 1) % 2 ∧ st.epoch = k + 1 ∧
+      st.getSlot (k % 2) = some (loadTile k) ∧ st.acc = runSequential loadTile consume init k := by
   induction k with
-  | zero =>
-    simp [runSteadyLoop, pingPongPrologue, PingPongState.getSlot, runSequential]
+  | zero => simp [runSteadyLoop, pingPongPrologue, PingPongState.getSlot, runSequential]
   | succ k ih =>
-    rcases ih with ⟨hr, hw, he, hslot, hacc⟩
-    dsimp only [runSteadyLoop, pingPongSteadyStep]
-    refine ⟨rfl, rfl, by omega, ?_, ?_⟩
-    · simpa [PingPongState.getSlot, PingPongState.setSlot] using
-        pingPong_getSlot_setSlot_same
-          (runSteadyLoop loadTile consume (pingPongPrologue loadTile init) k)
-          ((k + 1) % 2) (loadTile (k + 1))
-    · rw [hslot, hacc]; rfl
+    rcases ih with ⟨_, _, _, hslot, hacc⟩; dsimp only [runSteadyLoop, pingPongSteadyStep]
+    refine ⟨rfl, rfl, by omega, ?_, by rw [hslot, hacc]; rfl⟩
+    simpa [PingPongState.getSlot, PingPongState.setSlot] using
+      pingPong_getSlot_setSlot_same (runSteadyLoop loadTile consume (pingPongPrologue loadTile init) k) ((k + 1) % 2) (loadTile (k + 1))
 
-/-- `runSteadyPairs` over `p` even/odd pairs equals `runSteadyLoop` over `2 * p` steps. -/
-theorem runSteadyPairs_eq_runSteadyLoop {T Acc : Type} (loadTile : Nat → T)
-    (consume : Acc → T → Acc) (st : PingPongState T Acc) (p : Nat) :
+theorem runSteadyPairs_eq_runSteadyLoop {T Acc : Type} (loadTile : Nat → T) (consume : Acc → T → Acc)
+    (st : PingPongState T Acc) (p : Nat) :
     runSteadyPairs loadTile consume st p = runSteadyLoop loadTile consume st (2 * p) := by
-  induction p with
-  | zero => rfl
-  | succ p ih =>
-    rw [show 2 * (p + 1) = (2 * p + 1) + 1 by omega]; simp only [runSteadyPairs, runSteadyLoop, ih]
+  induction p with | zero => rfl | succ p ih => rw [show 2 * (p + 1) = (2 * p + 1) + 1 by omega]; simp only [runSteadyPairs, runSteadyLoop, ih]
 
-/-- **2-phase unrolling equivalence**: `runPingPongUnrolled2` (prologue + even/odd pairs +
-parity tail + epilogue) reaches the exact same final `PingPongState` as `runPingPong` for all `n`. -/
-theorem runPingPongUnrolled2_eq_runPingPong {T Acc : Type} (loadTile : Nat → T)
-    (consume : Acc → T → Acc) (init : Acc) (n : Nat) :
-    runPingPongUnrolled2 loadTile consume init n = runPingPong loadTile consume init n := by
+theorem runPingPongUnrolled2_eq_runPingPong {T Acc : Type} (loadTile : Nat → T) (consume : Acc → T → Acc)
+    (init : Acc) (n : Nat) : runPingPongUnrolled2 loadTile consume init n = runPingPong loadTile consume init n := by
   cases n with
   | zero => rfl
   | succ m =>
-    unfold runPingPongUnrolled2 runPingPong; dsimp only; rw [runSteadyPairs_eq_runSteadyLoop]
-    split
+    unfold runPingPongUnrolled2 runPingPong; dsimp only; rw [runSteadyPairs_eq_runSteadyLoop]; split
     · rename_i hodd; simp only [beq_iff_eq] at hodd
-      have hm : 2 * (m / 2) + 1 = m := by omega
-      generalize m / 2 = p at hm ⊢; subst hm; rfl
+      have hm : 2 * (m / 2) + 1 = m := (by omega); generalize m / 2 = p at hm ⊢; subst hm; rfl
     · rename_i heven; simp only [beq_iff_eq] at heven; rw [show 2 * (m / 2) = m by omega]
 
-/-- **Parity slot trace equivalence**: `pingPongSlotTrace n` visits tiles `0, 1, ..., n - 1` in
-exact sequential order on alternating parity slots `k % 2`. -/
-theorem pingPong_slotTrace_eq (n : Nat) :
-    pingPongSlotTrace n = (List.range n).map (fun k => (k, k % 2)) := by
-  cases n with
-  | zero => rfl
-  | succ m => simp only [pingPongSlotTrace, List.range_succ, List.map_append, List.map_singleton]
+theorem pingPong_slotTrace_eq (n : Nat) : pingPongSlotTrace n = (List.range n).map (fun k => (k, k % 2)) := by
+  cases n with | zero => rfl | succ m => simp only [pingPongSlotTrace, List.range_succ, List.map_append, List.map_singleton]
 
 private theorem pairSteps_eq_range (p : Nat) :
-    (List.range p).flatMap (fun j => [(2 * j, 0), (2 * j + 1, 1)]) =
-      (List.range (2 * p)).map (fun k => (k, k % 2)) := by
+    (List.range p).flatMap (fun j => [(2 * j, 0), (2 * j + 1, 1)]) = (List.range (2 * p)).map (fun k => (k, k % 2)) := by
   induction p with
   | zero => rfl
   | succ p ih =>
     rw [show 2 * (p + 1) = (2 * p + 1) + 1 by omega, List.range_succ, List.flatMap_append, ih]
-    simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil, List.range_succ,
-      List.map_append, List.map_singleton, List.append_assoc, show (2 * p) % 2 = 0 by omega,
-      show (2 * p + 1) % 2 = 1 by omega]; rfl
+    simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil, List.range_succ, List.map_append,
+      List.map_singleton, List.append_assoc, show (2 * p) % 2 = 0 by omega, show (2 * p + 1) % 2 = 1 by omega]; rfl
 
-/-- **Unrolled 2-phase parity slot trace equivalence**: even/odd pairs + parity tail + epilogue
-produce the exact same `(tileIdx, slotIdx)` trace `(List.range n).map (fun k => (k, k % 2))`. -/
 theorem pingPongUnrolled2_slotTrace_eq (n : Nat) :
     pingPongUnrolled2SlotTrace n = (List.range n).map (fun k => (k, k % 2)) := by
   cases n with
   | zero => rfl
   | succ m =>
-    unfold pingPongUnrolled2SlotTrace; dsimp only; rw [pairSteps_eq_range]
-    split
+    unfold pingPongUnrolled2SlotTrace; dsimp only; rw [pairSteps_eq_range]; split
     · rename_i hodd; simp only [beq_iff_eq] at hodd
-      have hm : 2 * (m / 2) + 1 = m := by omega
-      generalize m / 2 = p at hm ⊢; subst hm
+      have hm : 2 * (m / 2) + 1 = m := (by omega); generalize m / 2 = p at hm ⊢; subst hm
       simp only [List.range_succ, List.map_append, List.map_singleton, show (2 * p) % 2 = 0 by omega]
     · rename_i heven; simp only [beq_iff_eq] at heven
-      simp only [List.append_nil, show 2 * (m / 2) = m by omega, List.range_succ,
-        List.map_append, List.map_singleton]
+      simp only [List.append_nil, show 2 * (m / 2) = m by omega, List.range_succ, List.map_append, List.map_singleton]
 
-/-- **Ping-pong parity equivalence (LePallas Theorem 2)**: executing the 2-slot double-buffered
-pipeline (`prologue + steadyState(n) + epilogue`) produces the exact same accumulated result as
-single-buffer sequential execution for ALL trip counts `n : Nat`. -/
-theorem pingPong_parity_equiv {T Acc : Type} (loadTile : Nat → T) (consume : Acc → T → Acc)
-    (init : Acc) (n : Nat) :
+theorem pingPong_parity_equiv {T Acc : Type} (loadTile : Nat → T) (consume : Acc → T → Acc) (init : Acc) (n : Nat) :
     (runPingPong loadTile consume init n).acc = runSequential loadTile consume init n := by
   cases n with
   | zero => rfl
   | succ m =>
-    unfold runPingPong pingPongEpilogue
-    dsimp only
+    unfold runPingPong pingPongEpilogue; dsimp only
     obtain ⟨-, -, -, hslot, hacc⟩ := runSteadyLoop_invariant loadTile consume init m
-    rw [hslot, hacc]
-    rfl
+    rw [hslot, hacc]; rfl
 
-/-- **Unrolled 2-phase ping-pong parity equivalence**: executing the explicitly 2-phase unrolled
-`prologue + even/odd pairs + parity-tail + epilogue` pipeline produces the exact same accumulated
-result as single-buffer sequential execution for ALL trip counts `n : Nat`. -/
-theorem pingPongUnrolled2_parity_equiv {T Acc : Type} (loadTile : Nat → T)
-    (consume : Acc → T → Acc) (init : Acc) (n : Nat) :
+theorem pingPongUnrolled2_parity_equiv {T Acc : Type} (loadTile : Nat → T) (consume : Acc → T → Acc) (init : Acc) (n : Nat) :
     (runPingPongUnrolled2 loadTile consume init n).acc = runSequential loadTile consume init n := by
-  rw [runPingPongUnrolled2_eq_runPingPong]
-  exact pingPong_parity_equiv loadTile consume init n
+  rw [runPingPongUnrolled2_eq_runPingPong]; exact pingPong_parity_equiv loadTile consume init n
 
 end AIRLean.Prove.LoopSummary
