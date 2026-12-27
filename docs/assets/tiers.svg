@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="240" viewBox="0 0 960 240" role="img" aria-labelledby="t d">
+  <title id="t">AIRLean Verdict Tiers</title>
+  <desc id="d">Fail-closed three-tier verdict system: CONFIRMED (real GPU observation + Lean gate), DEFINITE (Lean exact witness or verified rule), and SUSPECT (inexact, preview, or unprofiled hardware).</desc>
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace; }
+      .h1 { font-size: 14px; font-weight: 700; fill: #0F172A; }
+      .tier { font-size: 13px; font-weight: 700; }
+      .body { font-size: 10.5px; fill: #334155; }
+      .muted { font-size: 9.5px; fill: #475569; }
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="959" height="239" rx="12" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="22" y="30" class="sans h1">Verdict Tiers — Fail-Closed by Lean 4 Deciders (Verdict/Guards.lean)</text>
+
+  <!-- CONFIRMED -->
+  <g transform="translate(22, 48)">
+    <rect x="0" y="0" width="292" height="168" rx="8" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.4"/>
+    <rect x="0" y="0" width="292" height="32" rx="8" fill="#FEE2E2"/>
+    <rect x="0" y="24" width="292" height="8" fill="#FEE2E2"/>
+    <text x="14" y="21" class="mono tier" fill="#991B1B">CONFIRMED</text>
+    <text x="278" y="21" text-anchor="end" class="sans muted" fill="#991B1B">exit 1 · default</text>
+    <text x="14" y="54" class="sans body">Observed directly on the Apple Silicon GPU:</text>
+    <text x="14" y="76" class="sans body">· Metal Shader Validation fault (exact inputs)</text>
+    <text x="14" y="96" class="sans body">· Repeated-run nondeterminism race</text>
+    <text x="14" y="116" class="sans body">· Differential fuzzer / diffexec mismatch</text>
+    <text x="14" y="136" class="sans body">· Hardware weak-memory litmus (&gt;=2 runs)</text>
+    <text x="14" y="156" class="mono muted">Sealed by StageA / StageD / FuzzGate</text>
+  </g>
+
+  <!-- DEFINITE -->
+  <g transform="translate(334, 48)">
+    <rect x="0" y="0" width="292" height="168" rx="8" fill="#FFFFFF" stroke="#059669" stroke-width="1.4"/>
+    <rect x="0" y="0" width="292" height="32" rx="8" fill="#D1FAE5"/>
+    <rect x="0" y="24" width="292" height="8" fill="#D1FAE5"/>
+    <text x="14" y="21" class="mono tier" fill="#065F46">DEFINITE</text>
+    <text x="278" y="21" text-anchor="end" class="sans muted" fill="#065F46">exit 1 · default</text>
+    <text x="14" y="54" class="sans body">Proved by Lean 4 on exact inputs or spec rules:</text>
+    <text x="14" y="76" class="sans body">· Stage B exact thread &amp; AIR line witness</text>
+    <text x="14" y="96" class="sans body">· Stage C LRAT-verified symbolic witness</text>
+    <text x="14" y="116" class="sans body">· Launch limits, float-CAS lint, hazards</text>
+    <text x="14" y="136" class="sans body">· Zero guessed values on the witness path</text>
+    <text x="14" y="156" class="mono muted">Sealed by LeanEval / Guards / HwProfiles</text>
+  </g>
+
+  <!-- SUSPECT -->
+  <g transform="translate(646, 48)">
+    <rect x="0" y="0" width="292" height="168" rx="8" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.4"/>
+    <rect x="0" y="0" width="292" height="32" rx="8" fill="#F1F5F9"/>
+    <rect x="0" y="24" width="292" height="8" fill="#F1F5F9"/>
+    <text x="14" y="21" class="mono tier" fill="#334155">SUSPECT</text>
+    <text x="278" y="21" text-anchor="end" class="sans muted" fill="#475569">only with --all</text>
+    <text x="14" y="54" class="sans body">Fail-closed fallback when certainty is missing:</text>
+    <text x="14" y="76" class="sans body">· Any guessed / approximate value on path</text>
+    <text x="14" y="96" class="sans body">· Unprofiled chip/OS build (hwGate cap)</text>
+    <text x="14" y="116" class="sans body">· Preview checkers without --preview</text>
+    <text x="14" y="136" class="sans body">· Apple /System/ framework kernels</text>
+    <text x="14" y="156" class="mono muted">Never fails CI unless --fail-on suspect</text>
+  </g>
+</svg>

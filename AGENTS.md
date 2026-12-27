@@ -1,29 +1,17 @@
 # AGENTS.md
 
-Guidance for AI coding agents working in this repository. Human contributors: see
-[.github/CONTRIBUTING.md](.github/CONTRIBUTING.md), which this file follows and does not replace.
+Agent instructions for AIRLean. Human contributors: [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md).
 
-## What AIRLean is
+## Core invariants
 
-AIRLean finds bugs across Apple Metal GPU workloads — both ML frameworks (MLX, PyTorch MPS,
-llama.cpp/ggml, tinygrad, candle) and general Apple Metal shaders and pipelines (standalone
-`.metal`/`.metallib`, graphics/mesh/quad-uniformity, raytracing BLAS/TLAS/IFT/LBVH, video/IOSurface
-NV12/P010, DSP/FFT, parallel sort/scan/histogram, WebGPU/Naga/Tint translated AIR, crypto
-constant-time, Metal 4 `MTL4MachineLearningCommandEncoder`/`MTL4CommandAllocator`, bindless
-`MTLArgumentEncoder [[id(N)]]`/`MTLResidencySet`, and hardware weak-memory litmus tests) — by
-recording real launches from unmodified programs and replaying them on the GPU and in an
-evaluator of the compiled AIR. **Its first rule is no false positives by design**: a CONFIRMED or
-DEFINITE finding is intended to be a real bug (resting on the trust base and hardware profiles);
-treat any false positive as a bug. Judge every change against that rule before anything else.
+| Invariant | Rule |
+|---|---|
+| Zero false positives | Every `CONFIRMED` or `DEFINITE` finding must be a real bug within the trust base and hardware profiles. Treat any false positive as a bug and judge every change against this rule first. |
+| Lean-native core | CLI parsing, recording reading, AIR compilation/disassembly, Stage B/C evaluation, Stage A/D Metal host coordination, inter-dispatch hazards, Wave 1-9 checks, reporting, caching, and verdicts live in compiled Lean 4 (`airlean-bin` with `22` subcommands, `airlean-test` with `13` subcommands, and `lean/ffi/metal_host.m` outside Lean's TCB; zero `lake env lean --stdin` in production). Python (`airlean/`, `11` `.py` files, `3,391` lines, stdlib-only, zero PyObjC/numpy deps) is restricted to the frozen CLI/SDK launcher, `interpose.m` launcher, and `pyhook/`. Never add a Python fallback for a Lean decision: unconfirmed findings stay `SUSPECT`; missing or stale Lean binaries exit `4`. Read [docs/architecture.md](docs/architecture.md) before changing the pipeline. |
 
-**Lean-native core, minimal Python SDK boundary.** All CLI parsing, recording reading, AIR compilation/disassembly orchestration, Stage B/C evaluation, Stage A/D Metal host coordination, inter-dispatch hazard analysis, Wave 1–9 checks, report generation, caching, and verdicts live natively in compiled Lean 4 (`lean/AIRLean/`, `lean/Cmd/`, and `lean/CmdTest/`, served by the multicall native binary `airlean-bin` with 22 subcommands, `airlean-test` with 13 subcommands, and standalone ObjC Metal host `lean/ffi/metal_host.m` strictly outside Lean's TCB; zero `lake env lean --stdin` in production, zero PyObjC/numpy runtime dependencies). Python (`airlean/`, ~3.1k lines across 11 `.py` files, flat layout with only `airlean/pyhook/` for `PYTHONPATH` sitecustomize injection) is restricted strictly to the frozen `pip`/CLI launcher, `airlean.check()`/`capture()` SDK, `pytest --airlean` plugin, `airlean/interpose.m` recorder launcher, and `airlean/pyhook/` (PyTorch MPS / MLX sub-allocation extent hooks). Never add a Python fallback for a Lean decision: a finding no Lean checker confirms is SUSPECT, and a missing or stale Lean binary exits 4. Read [docs/architecture.md](docs/architecture.md) before changing the pipeline.
+## Setup & verification
 
-## Setup
-
-Requires an Apple silicon Mac running macOS 15+ with Xcode and the Metal toolchain (hardware-measured
-rules are validated via declarative profiles in `lean/profiles/` — see
-[docs/compat.md](docs/compat.md#tested-hardware-profiles)), a non-system Python (uv,
-Homebrew or conda; `/usr/bin/python3` cannot be recorded) and elan.
+Requires Apple Silicon, macOS 15+, Xcode's Metal toolchain, non-SIP Python 3.11+ (`/usr/bin/python3` cannot be recorded), and `elan`.
 
 ```bash
 uv venv --python 3.12 .venv
@@ -31,91 +19,42 @@ uv pip install --python .venv/bin/python -e ".[test]"
 .venv/bin/airlean setup --lean
 ```
 
-## Commands
-
 ```bash
-.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"  # fast E2E + contract + native-suite (28 tests, ~20s)
-.venv/bin/python -m pytest tests/test_airlean.py            # after editing any .md
-scripts/preflight.sh                                                 # local superset of CI checks (checks, AxiomAudit, StatementsAudit, py3.11+py3.13 E2E tests, recorder)
-cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean  # after any change under lean/ (set AIRLEAN_DUMP_STATEMENT_CONTRACTS=1 for STATEMENT_CONTRACT_JSON)
-cd lean && lake build airlean-test && lake exe airlean-test native-suite                      # 37 compiled native Lean test suites (~0.2s CPU)
-python3 scripts/audit.py --forbidden lean                                                        # after any change under lean/
-python3 scripts/audit.py                                                                      # before pushing (prepublish + arch lint)
+.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"              # 32 fast tests (~8s)
+.venv/bin/python -m pytest tests/test_airlean.py                                # after editing any .md
+cd lean && lake build airlean-test && lake exe airlean-test native-suite        # 37 native Lean suites (~0.24s)
+cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean  # after lean/ edits
+python3 scripts/audit.py --forbidden lean                                       # after lean/ edits
+python3 scripts/audit.py && scripts/preflight.sh                                # before pushing
 ```
 
-The test session builds the Lean binaries it needs (`tests/conftest.py`). Run the GPU tests
-(`.venv/bin/python -m pytest -m gpu`) and `airlean selftest` when a change touches recording,
-replay, the Metal host, or verdicts.
+`tests/conftest.py` builds needed Lean binaries automatically. Run `.venv/bin/python -m pytest -m gpu` and `airlean selftest` when touching recording, replay, `metal_host.m`, or verdicts. Set `AIRLEAN_DUMP_STATEMENT_CONTRACTS=1` with `StatementsAudit.lean` for `STATEMENT_CONTRACT_JSON`.
 
 ## Repository map
 
-| Path | What it is |
+| Path | Contents |
 |---|---|
-| `lean/AIRLean/`, `lean/Cmd/`, `lean/CmdTest/`, `lean/ffi/` | Complete Lean 4 native engine (`483` `.lean` files total, `442` under `lean/AIRLean/`; `2,082` listed theorems and `105,405` library constants in `AxiomAudit.lean`; `77` headline theorems, `57` `Trust.citedTheorems`, `43,371` core theorems, and `1,786` `Cmd` constants in `StatementsAudit.lean`): IR (`Bitcode`, `BitcodeLift`, `Metallib`, `Reduce`, `WTO`, `CpuIrNorm`), semantics (`Sem/`), witness replay (`Check/`), verdicts (`Verdict/`), Waves 1–9 (`WaveCheck`, 57 ops), 6 Core Engines (`ReportCmd`/`EngineCmd`/`RecCmd`/`HazardExtCmd`/`ExplainPerfCmd`/`UtilCmd`, 61 ops), full native CLI & pipeline (`AIRLean/Native/{CliArgs,RecReader,MetalHost,MetalToolchain,Pipeline}`, `Cmd/{NativeCli,NativeChecks}`), multicall binaries (`airlean-bin`: 22 subcommands, `airlean-test`: 13 subcommands), 37 compiled native Lean test suites in `lean/CmdTest/NativeSuite.lean` and `lean/CmdTest/NativeSuiteWaves.lean` (`CmdTest` lib compiled with `-O0` -> `airlean-test native-suite`), and standalone ObjC Metal host `lean/ffi/metal_host.m` (strictly outside Lean's TCB) |
-| `airlean/` (flat Python boundary, ~3.1k lines, 11 `.py` files) | Frozen public entrypoints (`__init__.py`, `__main__.py`, `analyze.py`, `client.py`, `errors.py`, `pytest_plugin.py`, `lean.py`, `recorder.py`, `py.typed`), the recorder (`interpose.m`, `pyhook/` for PyTorch MPS / MLX tensor extents), and declarative Apple Silicon hardware profiles (`lean/profiles/*.json`, 8 profiles, synced into `Verdict/HwProfiles.lean` and `docs/compat.md` by `scripts/sync_hw_profiles.py`); zero PyObjC/numpy runtime deps |
-| `action.yml` | composite GitHub Action (`docs/usage.md`; excluded from Python wheels) |
-| `tests/` | Unified E2E & contract pytest suite (`conftest.py`, `test_airlean.py`; 31 fast tests, 0 skipped) plus `api-v1.json` and `fixtures/regress/` |
-| `scripts/` | 5 CI/release/verification scripts (`preflight.sh`, `audit.py`, `release.py`, `lean_verify.py`, `sync_hw_profiles.py` + `tsan_stress.m`) |
-| `docs/` | 8 consolidated guides (`usage.md`, `architecture.md`, `analyses.md`, `lean.md`, `apple-gpu.md`, `compat.md`, `developer.md`, `bugs.md` — public upstream bug list; standalone repros live in `qwopqwop200/AIRLean-bugs`), `examples/` (`demo.py`, `add.metal`, `add.spec`), `schema/`, `assets/`, `audit/` |
+| `lean/AIRLean/`, `lean/Cmd/`, `lean/CmdTest/`, `lean/ffi/` | Lean 4 engine: `546` `.lean` files (`187,142` lines; `504` / `172,940` under `lean/AIRLean/`; `321` / `96,562` in `AirleanBin`). `AxiomAudit.lean`: `2,113` theorems, `106,409` constants. `StatementsAudit.lean`: `77` headline theorems, `57` `Trust.citedTheorems`, `43,138` core theorems, `1,752` `Cmd` constants. Builds `airlean-bin` (`22` subcommands), `airlean-test` (`13` subcommands, `37` suites in `NativeSuite*.lean`), and `lean/ffi/metal_host.m`. |
+| `airlean/` | Flat Python boundary (`11` `.py` files, `3,391` lines, stdlib-only), `interpose.m`, and `pyhook/`. Synced with `8` profiles in `lean/profiles/*.json` via `scripts/sync_hw_profiles.py`. |
+| `action.yml` | Composite GitHub Action ([docs/usage.md](docs/usage.md); excluded from wheels). |
+| `tests/` | `conftest.py`, `test_airlean.py` (`32` fast tests, `1` slow audit test, `0` skipped), `api-v1.json`, `fixtures/regress/`. |
+| `scripts/` | `5` scripts (`preflight.sh`, `audit.py`, `release.py`, `lean_verify.py`, `sync_hw_profiles.py`) + `tsan_stress.m`. |
+| `docs/` | `8` guides (`usage.md`, `architecture.md`, `analyses.md`, `lean.md`, `apple-gpu.md`, `compat.md`, `developer.md`, `bugs.md`), `examples/`, `schema/`, `assets/`, `audit/`. |
 
-## Rules
+## Boundaries
 
-**Git workflow**
-- Never commit or push directly to `main`. Always work on a dedicated branch and open a pull
-  request.
-- Every pull request must pass the required CI check (`Checks, recorder & fuzzer (no GPU)`)
-  and be up to date with `main` before merging.
-  In `.github/workflows/ci.yml`, `Route CI runner` (`route`) routes non-Metal PRs to
-  `ubuntu-latest` (skipping macOS and recorder steps); all other PRs run on a single
-  `macos-26` VM with `AIRLEAN_SKIP_AXIOM_AUDIT=1` (fast suite, native-suite, `metal_host`, and
-  conditional `Recorder sanitizers` when `recorder_changed == 'true'`). PRs touching Lean files
-  (`lean/**`, `airlean/lean.py`, `scripts/audit.py --forbidden`, `scripts/lean_verify.py crosscheck`, `scripts/lean_verify.py mutants`, `.github/workflows/ci.yml`) also run
-  `Lean proofs` in parallel inside `.github/workflows/ci.yml`;
-  `.github/workflows/retry-macos-queue.yml` (`Retry macOS Queue Timeout`) retries 0-step macOS
-  queue-acquisition timeouts up to 3 times. `main` is protected by a repository ruleset with no
-  bypass.
+### Git & CI
+- Never commit or push directly to `main`; branch and open a PR (`main` is protected, no bypass).
+- PRs must pass `Checks, recorder & fuzzer (no GPU)` and stay current with `main`. `.github/workflows/ci.yml` routes non-Metal PRs to `ubuntu-latest` (`route`) and Metal PRs to `macos-26` (`AIRLEAN_SKIP_AXIOM_AUDIT=1`; `Recorder sanitizers` on `interpose.m` edits; `Lean proofs` on Lean edits); `.github/workflows/retry-macos-queue.yml` retries 0-step macOS queue timeouts up to 3 times.
 
-**False positives**
-- Fix a false-positive pattern in the evaluator or the Lean verdict rules, never by filtering a
-  kernel name. Add a regression test in `lean/CmdTest/NativeSuite*.lean` (`lake exe airlean-test
-  native-suite`, also run by `tests/test_airlean.py`) and/or `tests/test_airlean.py`
-  (exercising the compiled `airlean-bin` evaluator and CLI).
-- A new bug class or evaluator feature needs a buggy/fixed pair of kernels: one that must
-  produce the finding, one that must not (`tests/test_airlean.py` and
-  `lean/CmdTest/NativeSuite*.lean`).
-- A change that moves a verdict or frozen contract fails `tests/test_airlean.py`,
-  `tests/test_airlean.py`, or `tests/test_airlean.py`. Refresh a fixture/golden expectation
-  only when the move is intended and note the change in the PR / release notes (and a `docs/bugs.md`
-  section C row if it removes a false positive).
+### False positives & tests
+- Fix false positives in the evaluator or Lean verdict rules, never by filtering kernel names, and add a buggy/fixed pair in `lean/CmdTest/NativeSuite*.lean` and/or `tests/test_airlean.py`.
+- Update fixtures or `tests/api-v1.json` only when intended, note it in PR/release notes, and add a `docs/bugs.md` Section C row when removing a false positive.
 
-**Lean**
-- No `sorry`, `sorryAx`, `mkSorry`, `byAsSorry`, `admit`, `admitGoal`, `native_decide`,
-  `ofReduce*` (`ofReduceBool`, `ofReduceNat`), `trustCompiler`, `skipKernelTC`, new `axiom` /
-  `axiomDecl`, `addDecl`, `addAndCompile`, `addDeclWithoutChecking`, `bv_decide`, `csimp`,
-  `implemented_by`, `extern`, `unsafe`, or `debug.*` options (see `FORBIDDEN` in
-  `scripts/audit.py --forbidden`); `scripts/audit.py --forbidden lean` must exit 0 (`clean`). Also keep
-  `partial def` declarations under `lean/AIRLean/` at zero (`MAX_PARTIAL_DEFS = 0` in
-  `scripts/audit.py`).
-- Theorems may use only `propext`, `Classical.choice` and `Quot.sound`. Add new headline
-  theorems to `lean/AxiomAudit.lean` (`2,082` listed theorems and `105,405` library constants
-  audited) and document them in [docs/lean.md](docs/lean.md); run `lean/StatementsAudit.lean`
-  (`77` headline theorems, `57` `Trust.citedTheorems`, `43,371` core theorems, `1,786` `Cmd`
-  constants; set `AIRLEAN_DUMP_STATEMENT_CONTRACTS=1` to emit `STATEMENT_CONTRACT_JSON`) to audit
-  headline `Prop` contracts, `Trust.citedTheorems`, `TrustedClosure`, and the 6 Lean 4
-  codegen-hook `PersistentEnvExtension`s. Keep heavy proof modules decoupled from `airlean-bin`
-  via `*Defs` / `*Core` / `*Keys` modules so runtime builds stay lean.
+### Lean proof rules
+- Forbidden under `lean/` (`scripts/audit.py --forbidden lean` must output `clean`): `sorry`, `sorryAx`, `mkSorry`, `byAsSorry`, `admit`, `admitGoal`, `native_decide`, `ofReduce*`, `trustCompiler`, `skipKernelTC`, new `axiom`/`axiomDecl`, `addDecl`, `addAndCompile`, `addDeclWithoutChecking`, `bv_decide`, `csimp`, `implemented_by`, `extern`, `unsafe`, `debug.*`.
+- Keep `partial def` under `lean/AIRLean/` at `0` (`MAX_PARTIAL_DEFS = 0`). Theorems may use only `propext`, `Classical.choice`, and `Quot.sound`. Add headline theorems to `lean/AxiomAudit.lean` and [docs/lean.md](docs/lean.md), run `lean/StatementsAudit.lean` (`Prop` contracts, `Trust.citedTheorems`, `TrustedClosure`, 6 codegen-hook extensions), and decouple heavy proofs from `airlean-bin` via `*Defs`/`*Core`/`*Keys`.
 
-**Bugs in other projects**
-- Do not name or describe a library bug that is not yet public upstream in any committed file,
-  commit message, test, issue or pull request. Its material belongs in the private bug root
-  (`AIRLEAN_PRIVATE_BUGS`), never in `bugdb/` (when present) or `AIRLean-bugs`; see
-  [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md#publishing-a-bug).
-- A bug enters `docs/bugs.md` only after the checks in [docs/analyses.md](docs/analyses.md)
-  ("Confirming a new finding").
-
-**Repository hygiene**
-- Never commit anything under `out/` (recordings, caches, venvs) or `corpus/`, and never commit
-  machine-local paths; `scripts/audit.py` fails on them.
-- Committed text is in English.
-- Python 3.11+ standard library only in the core package (zero PyObjC/numpy runtime deps); ruff line length 120.
-- Changes to `airlean/interpose.m` must pass `scripts/preflight.sh --only recorder`.
+### Unpublished bugs & repo hygiene
+- Never name or describe an unpublished third-party bug in committed files, commits, tests, issues, or PRs; keep drafts in `AIRLEAN_PRIVATE_BUGS` ([.github/CONTRIBUTING.md](.github/CONTRIBUTING.md#publishing-a-bug)). Add to `docs/bugs.md` only once public upstream and verified per [docs/analyses.md](docs/analyses.md#confirming-a-new-finding).
+- Never commit `out/`, `corpus/`, or machine-local paths (`scripts/audit.py` fails on them). Keep committed text in English, core Python stdlib-only (ruff line length `120`), and verify `airlean/interpose.m` changes with `scripts/preflight.sh --only recorder`.

@@ -9,112 +9,58 @@
 
 ## Threat model
 
-AIRLean is a local developer tool. It assumes that the person running it trusts the program
-being checked and every file it reads.
+AIRLean runs locally and trusts recorded programs and recordings unless `--untrusted` is passed.
 
-- **The recorder runs inside your program.** `airlean check` and `airlean record` start your
-  program with the recorder library injected (`DYLD_INSERT_LIBRARIES`). It runs in your
-  process, with your user's rights, and writes recordings under `out/recordings/` (or
-  `~/.cache/airlean/recordings/` for an installed wheel, or `$AIRLEAN_OUT/recordings/`).
-- **Offline, no telemetry.** Core recording and analysis commands make zero network
-  connections and collect no telemetry ([docs/compat.md](../docs/compat.md#offline-operation-and-telemetry)).
-- **Recordings contain your data.** A recording holds the kernels your program launched, their
-  launch parameters and the contents of their buffers: model weights, inputs, intermediate
-  results. Treat a recording like the data your program processed.
-- **A recording is a program.** Analysing a recording compiles the Metal source it contains,
-  loads the Metal libraries it names, and replays its kernels on the GPU. A crafted recording
-  can therefore read local files or run code. Only `airlean analyze --untrusted` (below) is
-  sandboxed for untrusted recordings; other recording-reading commands such as `airlean export`
-  and `airlean report-fp` compile and replay kernels on the GPU and must be run only on trusted
-  recordings. Do not share your `out/` directory or use someone else's: it holds raw recordings,
-  compiled AIR/dylibs, and cached JSON results.
-- **Hardened-runtime binaries (`--resign-copy`).** macOS strips `DYLD_INSERT_LIBRARIES` from
-  binaries signed with the hardened runtime unless `com.apple.security.cs.allow-dyld-environment-variables`
-  is present. Opt-in `--resign-copy` copies the target binary to a private temporary file and
-  ad-hoc re-signs the copy with `codesign --force --sign -` (plus `--deep` for `.app` bundles) so the recorder can attach; the original binary
-  on disk is never modified. Use `--resign-copy` only on binaries you own and trust.
-- **Verdict sealing.** Every `CONFIRMED` and `DEFINITE` verdict in the pipeline is sealed into a
-  per-run `AIRLEAN_SEAL_LOG` by its authorized Lean decider and verified by `verdictcheck`
-  (`lean/AIRLean/Verdict/Seal.lean` and `lean/AIRLean/Rec/DeciderCert.lean`), failing closed (exit 4)
-  on any unsealed strong finding.
-- **Do not attach raw recordings to issues.** They contain buffer contents. Instead, attach
-  either a small public-API repro script or a redacted bundle made with
-  `airlean report-fp REC.jsonl --fingerprint ID` (which omits buffers not needed to reproduce the
-  finding as `file: null` so they are zero-filled at replay time, strips local paths and usernames,
-  and strips `#line` directives from `kernel.metal` via `without_line_markers` while leaving the
-  remaining kernel source verbatim; always review `bundle/` — including buffers and kernel source
-  — before sharing).
+| Area | Behavior & boundary |
+|---|---|
+| Recorder injection | `check`/`record` inject `libmtlrec.dylib` via `DYLD_INSERT_LIBRARIES` with user rights. Recordings write to `out/recordings/` (checkout), `~/Library/Caches/airlean/recordings/` (wheel), or `$AIRLEAN_OUT/recordings/`. |
+| Offline & telemetry | Core commands make zero network calls and send no telemetry ([docs/compat.md](../docs/compat.md#offline-operation-and-telemetry)). |
+| Recording payloads | Store kernels, launch args, and buffer data (weights, inputs, intermediates). Never share `out/`. |
+| Executable inputs | Analysis compiles Metal source, loads metallibs, and replays kernels. Run `export`/`report-fp` on trusted recordings only; use `analyze --untrusted` otherwise. |
+| Hardened runtime | `--resign-copy` copies the binary to a private temp file and ad-hoc signs it (`codesign --force --sign -`, `--deep` for `.app`) so `DYLD_INSERT_LIBRARIES` attaches; original is untouched. Use on trusted binaries only. |
+| Verdict sealing | Lean deciders seal every `CONFIRMED`/`DEFINITE` verdict into `AIRLEAN_SEAL_LOG`, verified by `verdictcheck` (`Verdict/Seal.lean`, `Rec/DeciderCert.lean`), failing closed (exit `4`) on unsealed findings. |
+| Redacted sharing | Never attach raw recordings. Share a public-API repro or `airlean report-fp REC.jsonl --fingerprint ID` (unused buffers become `file: null`; strips paths, usernames, `#line`; remaining source stays verbatim; review `bundle/` first). |
 
-## Analysing a recording from someone else
+## Sandbox guarantees (`--untrusted`)
 
-`airlean analyze --untrusted REC.jsonl` (macOS only; enforced natively in Lean via
-`AIRLEAN_UNTRUSTED` across `lean/AIRLean/Rec/{Recording,Metallib,DeciderCert}.lean`,
-`lean/AIRLean/Native/{Pipeline,RecReader,MetalToolchain}.lean`, and `airlean-bin`):
+`airlean analyze --untrusted REC.jsonl` (macOS only) enforces isolation natively in Lean via `AIRLEAN_UNTRUSTED` (`Rec/`, `Native/`, `airlean-bin`):
 
-- The recording must pass `airlean rec validate` first; a corrupt one is refused (exit 4).
-- Metal toolchain calls (`metal`, `metal-opt`, `metallib`, `metal-as`) run under `sandbox-exec`
-  with a deny-default profile (`lean/AIRLean/Rec/Metallib.lean` and
-  `lean/AIRLean/Native/MetalToolchain.lean`). Each call may read only the toolchain, the SDK, the
-  system's own files (`/System`, `/usr` without `/usr/local`, `/dev/null`, `/dev/urandom`,
-  `/dev/random`) and its own input folder, and write only its own output folder (plus a per-run
-  temp/module cache). It has no network, no IPC, a minimal environment (`env -i PATH=/usr/bin:/bin`
-  / allowlisted toolchain vars), and a 120 s wall-clock limit. A Metal `#include` of a local file
-  fails with "Operation not permitted".
-- A metallib is read only from the recording's own `libs/` folder (symbolic links followed;
-  a `libs/` that is itself a link is refused), and dynamic libraries are refused. Under `--untrusted`,
-  a `library_path` outside `libs/` or a `blobs_path` outside the recording's directory is
-  not read (note that path resolution may still `stat` the path while checking confinement).
-- Hard size caps are enforced fail-closed in the Lean recording reader (`lean/AIRLean/Rec/`):
-  metallibs above 256 MiB are refused alongside `libs/` confinement and manifest/format checks.
-- The Lean deciders (`airlean-bin` subcommands: `cli`, `airlean-check`, `monitorcheck`, `leaneval`,
-  `verdictcheck`, ...) launched through `airlean/lean.py` run with `DYLD_*` and `MTLREC_*`
-  environment variables stripped, `LEAN_ABORT_ON_PANIC=1`, and a 120 s per-request timeout.
-  `airlean-check` reads recordings itself with its fail-closed Lean reader (`lean/AIRLean/Rec/`),
-  enforcing `libs/` confinement, the 256 MiB metallib cap, and `sandbox-exec` isolation for
-  `metal-opt -S` (`env -i PATH=/usr/bin:/bin`, 120 s limit).
-- Stage A (GPU replay via `lean/ffi/metal_host.m`, its canaries, the GPU checks of `--triage`, and
-  stage D) does not run unless `--allow-gpu`. It would run the recorded kernels with the recorded
-  launch sizes on your GPU, where a crafted kernel can hang or fault the GPU of the whole machine,
-  not just the analysis. With `--allow-gpu`, Metal compiles the recorded source in its own compiler
-  service, outside AIRLean's sandbox; that service cannot read local files either (an `#include` of
-  `/etc/passwd` is "file not found", macOS 27).
+| Control | Enforcement |
+|---|---|
+| Validation | Runs `airlean rec validate` first; corrupt recordings exit `4`. |
+| Toolchain sandbox | Runs `metal`, `metal-opt`, `metallib`, `metal-as` under deny-default `sandbox-exec`: read-only toolchain, SDK, `/System`, `/usr` (no `/usr/local`), `/dev/{null,urandom,random}`, input dir; write-only output dir and temp/module cache; no network/IPC; `env -i PATH=/usr/bin:/bin`; `120 s` cap. Local `#include` fails (`Operation not permitted`). |
+| Confinement & size cap | Metallibs load from `libs/` only (symlink `libs/` and dylibs refused); external `library_path`/`blobs_path` rejected; metallibs `> 256 MiB` fail closed in `lean/AIRLean/Rec/`. Lean deciders strip `DYLD_*`/`MTLREC_*`, set `LEAN_ABORT_ON_PANIC=1`, `120 s` timeout. |
+| GPU replay gating | Skips Stage A (`metal_host.m`), canaries, `--triage` GPU checks, and Stage D unless `--allow-gpu` is passed, blocking GPU hangs/faults. `--allow-gpu` uses Apple's compiler service outside AIRLean's sandbox (local `#include` returns file not found on macOS 27). |
 
-Refused code is not analysed, like any launch AIRLean cannot analyse: the coverage block counts
-it and the report gives the reason. The sandbox adds about 3 ms to each toolchain
-call, plus about 0.8 s once per run to build the module cache. A launch's snapshots are loaded into
-memory whole, at the sizes the recording states (the blob store keeps a repeated chunk once,
-so they can exceed the files' size), so open only a recording whose size you accept. Without `--untrusted`, a
-recording is trusted.
+### Operational notes
 
-## Reporting a vulnerability in AIRLean
+- Refused launches appear in coverage with refusal reasons.
+- `sandbox-exec` adds `~3 ms` per toolchain call plus `~0.8 s` once for the module cache.
+- Snapshots load at declared sizes (deduplicated blobs can expand in memory); open only sizes you accept.
 
-Use GitHub private vulnerability reporting: the "Report a vulnerability" button on the
-repository's Security tab (<https://github.com/qwopqwop200/AIRLean/security/advisories/new>).
-Do not open a public issue. Include the AIRLean version (`airlean --version`), macOS version,
-chip, and steps to reproduce. AIRLean is maintained by one person on a best-effort basis.
+## Reporting a vulnerability
 
-A false positive (AIRLean reports a bug that is not there) is not a vulnerability; report it
-with the false-positive issue template.
+Report AIRLean vulnerabilities privately via GitHub Security Advisories (<https://github.com/qwopqwop200/AIRLean/security/advisories/new>), not public issues.
 
-## Bugs that AIRLean finds in other projects
+- Include `airlean --version`, macOS version, chip, and repro steps.
+- Single-maintainer project, handled best-effort.
+- Report false positives via the false-positive issue template.
 
-AIRLean finds bugs in MLX, PyTorch, llama.cpp/ggml and Apple's frameworks. Some of them, such as
-out-of-bounds writes, may be security issues for that project. Report them upstream, through
-the project's own channel, before mentioning them anywhere public ([CONTRIBUTING.md](CONTRIBUTING.md),
-"Bugs found in other projects"). The channels below are as each project published them on
-2026-12-13; check the linked page on the day you report, since they change.
+## Upstream vulnerability channels
 
-| Project | Channel | Notes from the project's policy |
+Findings in MLX, PyTorch, `llama.cpp`/ggml, or Apple frameworks may be security issues upstream. Report upstream first ([CONTRIBUTING.md](CONTRIBUTING.md)). Policies as of 2026-12-13; verify before reporting.
+
+| Project | Channel | Policy notes |
 |---|---|---|
-| MLX | GitHub private vulnerability reporting on the repository where the bug is (<https://github.com/ml-explore/mlx/security>); policy: <https://github.com/ml-explore/.github/blob/main/SECURITY.md> | Requires affected versions, observed and expected behaviour, steps to reproduce and a proof of concept; fuzzer output must come with a proof of concept. Apple Security Research is for *other* Apple software, not MLX. Earlier out-of-bounds bugs in `load()` and `load_gguf()` were published as advisories |
-| PyTorch | GitHub security advisory: <https://github.com/pytorch/pytorch/security/advisories/new>; policy: <https://github.com/pytorch/pytorch/blob/main/SECURITY.md> | Out-of-bounds access and crashes from invalid shapes or dtypes, numerical differences, and resource denial of service are not vulnerabilities: file them as regular issues. Advisories are made public or dismissed within 90 days |
-| llama.cpp / ggml | Public pull request with the fix; policy: <https://github.com/ggml-org/llama.cpp/blob/master/SECURITY.md> | The private disclosure program is disabled until further notice. `ggml/` is in scope; denial of service is generally not a vulnerability; a working proof of concept is required; reports written exclusively by AI are not accepted |
-| Apple (MPS, Metal, GPU driver, Metal compiler) | Security issues: Apple Security Research, <https://security.apple.com> (needs an Apple Account). Other bugs: Feedback Assistant, <https://feedbackassistant.apple.com> | Give a standalone Metal or MPSGraph repro using public APIs, the macOS build and the chip |
+| MLX | Private repo advisory (<https://github.com/ml-explore/mlx/security>); [policy](https://github.com/ml-explore/.github/blob/main/SECURITY.md) | Versions, observed/expected behavior, repro, PoC (including fuzzer hits). Do not send to Apple Security Research. |
+| PyTorch | Advisory (<https://github.com/pytorch/pytorch/security/advisories/new>); [policy](https://github.com/pytorch/pytorch/blob/main/SECURITY.md) | Shape/dtype OOB crashes, numerical diffs, and DoS are regular issues. Advisories resolve within 90 days. |
+| `llama.cpp` / ggml | Public PR with fix; [policy](https://github.com/ggml-org/llama.cpp/blob/master/SECURITY.md) | Private disclosure disabled; `ggml/` in scope; DoS out of scope; PoC required; AI-only reports rejected. |
+| Apple (MPS, Metal, driver, compiler) | Security: <https://security.apple.com>; other bugs: <https://feedbackassistant.apple.com> | Standalone public-API Metal or MPSGraph repro, macOS build, and chip. |
 
-Defaults when a project states no rule:
+### Default disclosure terms
 
-- A bug becomes public when the project fixes it, or 90 days after the report, plus 14 days
-  if a fix is about to ship (the OSS-Fuzz rule).
-- AIRLean does not request CVEs; the project's maintainers do, if they want one.
-- Reports are written by a person and include a proof of concept that uses the library's
-  public API, not a recording.
+When an upstream project states no policy:
+
+- Disclose on upstream fix, or 90 days after reporting (plus 14 days if a fix is shipping).
+- Upstream maintainers request CVEs; AIRLean does not request CVEs.
+- Reports are human-written with a public-API PoC, never a raw recording.
