@@ -23,7 +23,7 @@ Column legend: `Status upstream` uses `reported #n` (issue, PR, or xfail marker;
 
 ## A. Found by AIRLean (unreported or still open upstream when found)
 
-Found while no upstream report existed or while an upstream PR was still open; linked PRs include independent upstream fixes and PRs filed after discovery.
+Found while no upstream report existed or while an upstream PR was still open; linked PRs include independent upstream fixes and PRs filed after discovery. Breakdown of these 8 new discoveries by detector: **6 by differential fuzzing (`fuzz`)** (`N11`, `N32`, `N33`, `N56`, `N80`, `O1`), **1 by Stage A Metal Shader Validation (`gpu`)** (`N81`), and **1 by Stage B AIR semantic evaluation (`sem`)** (`K1`). Upstream status: 3 fixed on main (`N11` directly; `N33`, `N56` resolved indirectly by upstream refactors), 3 MLX PRs closed unmerged (`N32`, `N80`, `N81`), 1 PyTorch PR closed as stale (`K1`), and 1 PyTorch PR open (`O1`).
 
 | # | Library (versions checked) | What | Status upstream | Upstream | Found by (tier) | Triage |
 |---|---|---|---|---|---|---|

@@ -78,13 +78,13 @@ Findings: 2
 
 | Stage | Role | Verdict tier |
 |---|---|---|
-| Stage A (`metal_host.m --replay`) | Replays recorded or standalone compute launches on the GPU under Metal Shader Validation and optional `--repeats` nondeterminism checks; reports `not_run` when GPU execution is unavailable | `CONFIRMED` (GPU validation fault or nondeterminism on exact inputs) |
-| Stage B (Lean AIR eval + lint) | Materializes recorded bindings, `function_constants`, `threadgroup_memory`, extents, and pointer fixups via `Rec.FinderCase`; runs `LeanEval.run` plus static `float-cas-compare` AIR lint | `DEFINITE` (concrete fault on real inputs) |
-| Stage C/D & standalone checks | Optional `--symbolic` (SAT/LRAT), `--diffexec` (GPU-vs-interpreter output comparison via `StageD`), inter-dispatch launch/error checks, `airlean fuzz` (standalone kernel + `--target torch\|mlx` differential fuzzer judged by `Fuzz.answerAll` + `FuzzGate`), and standalone subcommands (`prove`, `verify-opt`, `metallib-audit`, `hw-litmus`, `wavecheck`) | Every strong finding passes `Verdict.Guards`/`FuzzGate`, `HwProfiles`, and `Verdict.Seal` fail-closed (`SUSPECT` hidden unless `--all`) |
+| Stage A (`metal_host.m --replay`) | Replays recorded or standalone compute launches on the GPU under Metal Shader Validation and optional `--repeats` nondeterminism checks, preserving binding `offset`, `data_before`, `alloc_length`, `pointer_fixups`, `function_constants`, and `threadgroup_memory`; fails closed (`SUSPECT` or `not_run`) on invalid snapshots or unresolved fixups | `CONFIRMED` (GPU validation fault or nondeterminism on exact inputs) |
+| Stage B (Lean AIR eval + `airlean-check` + lint) | Materializes recorded bindings, `function_constants`, `threadgroup_memory`, extents, and pointer fixups via `Rec.FinderCase`; runs `LeanEval.run`, then independently replays every `DEFINITE` witness through `AIRLean.Check.Replay.replay` (`airlean-check`) before issuing a seal, plus static `float-cas-compare` AIR lint | `DEFINITE` (witness independently replayed on real inputs) |
+| Stage C/D, fuzzer & standalone checkers | End-to-end pipeline tools: optional `--symbolic` (SAT/LRAT), `--diffexec` (`StageD` GPU-vs-interpreter comparison), inter-dispatch launch/error checks, and `airlean fuzz` (standalone kernel + `--target torch\|mlx` differential fuzzer judged by `Fuzz.answerAll` + `FuzzGate`). Separate standalone JSON-RPC model checkers (`prove`, `verify-opt`, `metallib-audit`, `hw-litmus`, `wavecheck`) check pre-extracted specs/traces rather than end-to-end AIR lifting | Every strong finding passes `Verdict.Guards`/`FuzzGate`, `HwProfiles`, and independent decider seals (`Verdict.Seal`); `SUSPECT` hidden unless `--all` |
 
 ## Bugs found
 
-[docs/bugs.md](docs/bugs.md) tracks 49 public bugs across 6 libraries: **8 new findings** (Section A, unreported or open when found †: 6 via differential fuzzing, 1 via Stage A GPU validation, 1 via Stage B `sem`; 4 fixed on main, 4 closed unmerged/stale or open) and **41 benchmark re-detections** of known upstream bugs (Section B). Differential fuzzing is exposed natively via `airlean fuzz` (backed by Lean's `Fuzz.answerAll` + `FuzzGate` + `fuzzcheck` seals).
+[docs/bugs.md](docs/bugs.md) tracks 49 public bugs across 6 libraries: **41 benchmark re-detections** of known upstream bugs (Section B) and **8 new discoveries** (Section A, unreported or open when found †). Of the 8 new discoveries, **6 were found by differential fuzzing (`fuzz`)**, **1 by Stage A Metal Shader Validation (`gpu`)**, and **1 by Stage B AIR semantic evaluation (`sem`)**; upstream, 3 are fixed on main (2 via independent refactors), 3 MLX PRs were closed unmerged, 1 PyTorch PR was closed stale, and 1 remains open. Differential fuzzing is exposed natively via `airlean fuzz` (backed by Lean's `Fuzz.answerAll` + `FuzzGate` + `fuzzcheck` seals).
 
 | Library | Representative bug | Found by (tier) | Upstream |
 |---|---|---|---|
@@ -132,7 +132,7 @@ Also includes `airlean init --ci`, Python SDK (`airlean.check(fn)`, `with airlea
 
 ## Overhead
 
-Median of 3 warm-cache runs (including startup) on Apple M4 Pro (14-core CPU, 48 GB, macOS 27.2 `26B123`, `airlean 1.3.1`):
+Median of 3 warm-cache runs (including startup) on Apple M4 Pro (14-core CPU, 48 GB, macOS 27.2 `26B123`, `airlean 1.4.0`):
 
 | Workload | Dispatches | Plain | `record` | `check` | Disk |
 |---|---:|---:|---:|---:|---:|

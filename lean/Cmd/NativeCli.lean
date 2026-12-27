@@ -257,7 +257,7 @@ def mainCli (args : List String) : IO UInt32 := do
   match AIRLean.Native.CliArgs.parseCliArgs args with
   | .error e => IO.eprintln s!"airlean: {e}"; pure 2
   | .ok cmd =>
-    if cmd.showVersion then IO.println "airlean 1.3.1"; return 0
+    if cmd.showVersion then IO.println "airlean 1.4.0"; return 0
     if cmd.showHelp then IO.println (AIRLean.Native.CliArgs.renderHelp cmd.cmdPath); return 0
     let wantJsonStdout := jsonStdoutMode cmd; let jsonOutPath? := jsonFilePath? cmd
     let firstStdoutFmt := (((cmd.getMultiFlag "format").map splitFormatSpec).find? (·.2.isNone)).elim "text" (·.1)

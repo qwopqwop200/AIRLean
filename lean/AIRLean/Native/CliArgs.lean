@@ -756,7 +756,7 @@ private theorem splitPassthrough_append_help (pre post : List String) (hno : "--
     simp only [List.cons_append, splitPassthrough, hx]
     exact List.mem_cons_of_mem x (ih hno.2)
 
-/-- Headline theorem 1: passing `--help` before `--` always returns `.ok` with `showHelp = true`. -/
+/-- Passing `--help` before `--` returns `.ok` with `showHelp = true`. -/
 theorem parseCliArgs_help_flag (pre post : List String) (hno : "--" ∉ pre) :
     ∃ res, parseCliArgs (pre ++ ["--help"] ++ post) = .ok res ∧ res.showHelp = true := by
   have hany : (splitPassthrough (pre ++ ["--help"] ++ post)).1.any isHelpToken = true :=
@@ -769,15 +769,11 @@ theorem parseCliArgs_help_flag (pre post : List String) (hno : "--" ∉ pre) :
     simp only [hany, ↓reduceIte]
     exact ⟨_, rfl, rfl⟩
 
-/-- Headline theorem 2: passing `--version` at top level returns `.ok` with `showVersion = true`. -/
+/-- Passing `--version` at top level returns `.ok` with `showVersion = true`. -/
 theorem parseCliArgs_version_flag :
     ∃ res, parseCliArgs ["--version"] = .ok res ∧ res.showVersion = true := ⟨_, rfl, rfl⟩
 
-/-- Headline theorem 3: `parseCliArgs` is deterministic (pure function of its argument list). -/
-theorem parseCliArgs_deterministic (args1 args2 : List String) (h : args1 = args2) :
-    parseCliArgs args1 = parseCliArgs args2 := congrArg parseCliArgs h
-
-/-- Headline theorem 5: `renderHelp` always starts with `"usage: "`. -/
+/-- `renderHelp` always starts with `"usage: "`. -/
 theorem renderHelp_contains_usage (cmdPath : List String) :
     (renderHelp cmdPath).startsWith "usage: " = true := by
   unfold renderHelp; rw [String.startsWith_string_iff]; exact ⟨(renderHelpBody cmdPath).toList, by simp⟩
@@ -794,12 +790,12 @@ theorem renderHelp_nonempty (cmdPath : List String) :
     omega
   simp [String.isEmpty, h]
 
-/-- Headline theorem 4: every registered command in `allContractCommands` has non-empty help text. -/
+/-- Every registered command in `allContractCommands` has non-empty help text. -/
 theorem allContractCommands_nonempty :
     allContractCommands.all (fun sc => !(renderHelp sc.cmdPath).isEmpty) = true :=
   List.all_eq_true.mpr fun sc _ => renderHelp_nonempty sc.cmdPath
 
-/-- Headline theorem 6: empty argument list cleanly shows help (`showHelp = true`). -/
+/-- Empty argument list shows help (`showHelp = true`). -/
 theorem parseCliArgs_empty_shows_help :
     ∃ res, parseCliArgs [] = .ok res ∧ res.showHelp = true := ⟨_, rfl, rfl⟩
 

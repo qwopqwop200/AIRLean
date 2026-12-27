@@ -659,7 +659,48 @@ private def checkNativeCli (_ : Unit) : Bool :=
     (AIRLean.Native.FuzzRunner.judgeFuzzCandidate fuzzReqGood fuzzReqGood fuzzEvFull).1 == .suspect &&
     (AIRLean.Native.FuzzRunner.generateFuzzBuffer 0 0 64 1 false).size == 64 &&
     (AIRLean.Native.FuzzRunner.generateFuzzBuffer 0 0 64 1 false == AIRLean.Native.FuzzRunner.generateFuzzBuffer 0 0 64 1 false)
-  cliPass && gateSealOk && fuzzOk && hostJsonOk && ds.length == 2 && metas.length == 1 && marks.length == 1 && warns.isEmpty &&
+  let mkTestDisp (bufs : Array AIRLean.Rec.Binding) (fxs : Array (Option AIRLean.Rec.Fixup) := #[]) : AIRLean.Rec.Dispatch := {
+    pid := 1, epoch := 0, seq := 0, kernel := "k", libraryKind := "source", libraryPath := none,
+    source := none, dispatchKind := "threads", grid := #[1, 1, 1], tpt := #[1, 1, 1],
+    commandBuffer := 0, origin := "direct", buffers := bufs, resources := #[],
+    bytesArgs := #[], fixupTargets := #[], fixups := fxs, indirectArgs := none
+  }
+  let bGood : AIRLean.Rec.Binding := {
+    index := 0, length := 16, offset := 0, bufferId := "b0", valid := true,
+    data := some (.bytes (ByteArray.mk (Array.replicate 16 0))) }
+  let bStale : AIRLean.Rec.Binding := { bGood with valid := false }
+  let bOffNoBefore : AIRLean.Rec.Binding := { bGood with offset := 16, before := none }
+  let bOffWithBefore : AIRLean.Rec.Binding := {
+    bGood with offset := 16, before := some (.bytes (ByteArray.mk (Array.replicate 16 0))) }
+  let fxResolved : AIRLean.Rec.Fixup := { inBytes := false, index := 0, offset := 0, target := "b0", targetOffset := 0 }
+  let fxMissing : AIRLean.Rec.Fixup := { inBytes := false, index := 0, offset := 0, target := "missing", targetOffset := 0 }
+  let replayExactOk :=
+    recordedReplayInputsExact (mkTestDisp #[bGood]) &&
+    !recordedReplayInputsExact (mkTestDisp #[bStale]) &&
+    !recordedReplayInputsExact (mkTestDisp #[bOffNoBefore]) &&
+    recordedReplayInputsExact (mkTestDisp #[bOffWithBefore]) &&
+    recordedReplayInputsExact (mkTestDisp #[bGood] #[some fxResolved]) &&
+    !recordedReplayInputsExact (mkTestDisp #[bGood] #[some fxMissing]) &&
+    !recordedReplayInputsExact (mkTestDisp #[bGood] #[none])
+  let specRt : AIRLean.Native.MetalHost.ReplaySpec := {
+    kernel := "k_fix",
+    buffers := [{ index := 0, length := 16, allocLength := some 32, offset := 16, beforeFile := some "/tmp/b.bin" }],
+    pointerFixups := [{ holderKind := "buffer", index := 0, offset := 0, targetIndex := 1, targetOffset := 8 }]
+  }
+  let specRoundtripOk := match AIRLean.Native.MetalHost.ReplaySpec.fromJson specRt.toJson with
+    | .ok parsed =>
+      parsed.pointerFixups == specRt.pointerFixups &&
+      (parsed.buffers.head?.map (fun b => (b.offset, b.allocLength, b.beforeFile))) ==
+        some (16, some 32, some "/tmp/b.bin")
+    | .error _ => false
+  let bogusReplayRejected :=
+    !(replayStageBWitness default (mkTestDisp #[bGood]) (Lean.Json.mkObj []) (fun _ => { data := none, before := none })
+      (Lean.Json.mkObj [("kind", .str "oob-write"), ("line", .num 1),
+        ("thread", Lean.Json.arr #[Lean.Json.arr #[0, 0, 0], Lean.Json.arr #[0, 0, 0]]),
+        ("fact", Lean.Json.mkObj [("rule", .str "out-of-bounds"), ("offset", .num 64),
+          ("bytes", .num 4), ("size", .num 16), ("alloc", .str "buffer(0)")])])).1
+  cliPass && gateSealOk && fuzzOk && hostJsonOk && replayExactOk && specRoundtripOk && bogusReplayRejected &&
+    ds.length == 2 && metas.length == 1 && marks.length == 1 && warns.isEmpty &&
     kept.length == 1 && (kept.head?.map (·.kernel)) == some "k_keep" &&
     !(parseShaderValidationDiagnostics "line1\nMTLShaderValidation: Out of bounds store\nline3").isEmpty &&
     (parseShaderValidationDiagnostics "").isEmpty && (buildMetalArgs "a.metal" "a.ll" {}).contains "-emit-llvm" &&

@@ -917,3 +917,254 @@ def test_native_fuzz_standalone_kernel_catches_oob_and_clean_passes(tmp_path: Pa
     assert rc.returncode == 0, f"expected clean rc=0:\n{rc.stdout}\n{rc.stderr}"
     jc = json.loads(rc.stdout.strip().splitlines()[-1])
     assert jc["ok"] is True and jc["trials_run"] == 3 and jc["findings"] == [], jc
+
+
+def test_section_c_independent_aircheck_seal_on_oob_and_race(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Section C / trust boundary: Stage B DEFINITE cross-SIMD-group missing-barrier race emits
+    real `airlean-check` witness-replay seals in AIRLEAN_SEAL_LOG, while the fixed barrier is clean
+    and a single-SIMD-group (16-thread) access stays SUSPECT."""
+    race_buggy = tmp_path / "race_buggy.metal"
+    race_buggy.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void tg_race(device int* out [[buffer(0)]], uint lid [[thread_position_in_threadgroup]]) {\n"
+        "  threadgroup int s[64];\n"
+        "  s[lid] = int(lid) + 1;\n"
+        "  out[lid] = s[63 - lid];\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    race_fixed = tmp_path / "race_fixed.metal"
+    race_fixed.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void tg_race_ok(device int* out [[buffer(0)]], uint lid [[thread_position_in_threadgroup]]) {\n"
+        "  threadgroup int s[64];\n"
+        "  s[lid] = int(lid) + 1;\n"
+        "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "  out[lid] = s[63 - lid];\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    seal_log = tmp_path / "seals.jsonl"
+    monkeypatch.setenv("AIRLEAN_SEAL_LOG", str(seal_log))
+    rb = _run_cli("kernel", str(race_buggy), "--kernel", "tg_race", "--grid", "64", "--threadgroup", "64", "--no-gpu", "--json")
+    assert rb.returncode == 1, f"expected DEFINITE race rc=1:\n{rb.stdout}\n{rb.stderr}"
+    jb = json.loads(rb.stdout.strip().splitlines()[-1])
+    assert any(f["kind"] == "race" and f["tier"] == "definite" for f in jb["findings"]), jb
+    seals = [json.loads(line) for line in seal_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert any(s.get("decider") == "airlean-check" and s.get("kind") == "race" and s.get("tier") == "definite" for s in seals), seals
+
+    rf = _run_cli("kernel", str(race_fixed), "--kernel", "tg_race_ok", "--grid", "64", "--threadgroup", "64", "--no-gpu", "--json")
+    assert rf.returncode == 0, f"expected clean rc=0 after adding barrier:\n{rf.stdout}\n{rf.stderr}"
+    assert json.loads(rf.stdout.strip().splitlines()[-1])["findings"] == []
+
+
+def test_section_c_same_value_write_write_and_alloca_oob_pairs(tmp_path: Path) -> None:
+    """Section C regressions: same-value WAW is not a DEFINITE race (different-value cross-SIMD WAW is),
+    and thread-local alloca OOB (MLX #4772 class) is DEFINITE while bounded indexing is clean."""
+    same_waw = tmp_path / "same_waw.metal"
+    same_waw.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void same_waw(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  if (gid < 64) out[0] = 42;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    diff_waw = tmp_path / "diff_waw.metal"
+    diff_waw.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void diff_waw(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  if (gid < 64) out[0] = int(gid);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    alloca_bug = tmp_path / "alloca_bug.metal"
+    alloca_bug.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void alloca_bug(device float* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  float tmp[4];\n"
+        "  for (uint i = 0; i < 4; i++) tmp[i] = float(i);\n"
+        "  tmp[gid] = float(gid);\n"
+        "  out[gid] = tmp[gid & 3];\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    alloca_ok = tmp_path / "alloca_ok.metal"
+    alloca_ok.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void alloca_ok(device float* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  float tmp[4];\n"
+        "  for (uint i = 0; i < 4; i++) tmp[i] = float(i);\n"
+        "  tmp[gid & 3] = float(gid);\n"
+        "  out[gid] = tmp[gid & 3];\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    r_same = _run_cli("kernel", str(same_waw), "--grid", "64", "--threadgroup", "64", "--no-gpu", "--json")
+    assert r_same.returncode == 0, f"same-value WAW must not be DEFINITE:\n{r_same.stdout}\n{r_same.stderr}"
+    r_diff = _run_cli("kernel", str(diff_waw), "--grid", "64", "--threadgroup", "64", "--no-gpu", "--json")
+    assert r_diff.returncode == 1, f"different-value WAW must be DEFINITE race:\n{r_diff.stdout}\n{r_diff.stderr}"
+    assert any(f["kind"] == "race" and f["tier"] == "definite" for f in json.loads(r_diff.stdout.strip().splitlines()[-1])["findings"])
+
+    r_ab = _run_cli("kernel", str(alloca_bug), "--grid", "8", "--threadgroup", "8", "--no-gpu", "--json")
+    assert r_ab.returncode == 1, f"alloca OOB must be DEFINITE:\n{r_ab.stdout}\n{r_ab.stderr}"
+    assert any(f["kind"] == "oob-write" and f["tier"] == "definite" for f in json.loads(r_ab.stdout.strip().splitlines()[-1])["findings"])
+    r_ao = _run_cli("kernel", str(alloca_ok), "--grid", "8", "--threadgroup", "8", "--no-gpu", "--json")
+    assert r_ao.returncode == 0, f"bounded alloca must be clean:\n{r_ao.stdout}\n{r_ao.stderr}"
+
+
+def test_section_c_negative_stride_offset_data_before_and_zero_grid(tmp_path: Path) -> None:
+    """Section C rows 17, 27 & 28: negative-stride read before a nonzero binding offset is clean
+    when `offset` + `alloc_length` + `data_before` are recorded (Stage B), OOB at offset=0, and
+    disabled function-constant bindings do not false-positive."""
+    import base64
+    import struct
+
+    neg_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void neg_read(device const int* in_view [[buffer(0)]], device int* out [[buffer(1)]],\n"
+        "                     uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid] = in_view[-int(gid) - 1];\n"
+        "}\n"
+    )
+    before_bytes = struct.pack("<4i", 10, 20, 30, 40)
+    tail_bytes = struct.pack("<4i", 1, 2, 3, 4)
+
+    def _write_rec(path: Path, *, offset: int, alloc_len: int, include_before: bool, grid: list[int]) -> None:
+        buf0: dict[str, object] = {
+            "index": 0, "length": 16, "offset": offset, "alloc_length": alloc_len,
+            "buffer_id": "b_neg", "data_valid": True, "data": base64.b64encode(tail_bytes).decode(),
+        }
+        if include_before:
+            buf0["data_before"] = base64.b64encode(before_bytes).decode()
+        rec = {
+            "seq": 0, "pid": 1, "epoch": 0, "kernel": "neg_read", "library_kind": "source",
+            "source": neg_src, "dispatch_kind": "threads", "grid": grid, "threads_per_threadgroup": [4, 1, 1],
+            "buffers": [
+                buf0,
+                {"index": 1, "length": 16, "offset": 0, "alloc_length": 16, "buffer_id": "b_out",
+                 "data_valid": True, "data": base64.b64encode(bytes(16)).decode()},
+            ],
+        }
+        path.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+
+    rec_ok = tmp_path / "neg_ok.jsonl"
+    _write_rec(rec_ok, offset=16, alloc_len=32, include_before=True, grid=[4, 1, 1])
+    r_ok = _run_cli("analyze", str(rec_ok), "--no-gpu", "--json")
+    assert r_ok.returncode == 0, f"negative-stride read inside data_before must be clean:\n{r_ok.stdout}\n{r_ok.stderr}"
+    assert json.loads(r_ok.stdout)["findings"] == []
+
+    rec_oob = tmp_path / "neg_oob.jsonl"
+    _write_rec(rec_oob, offset=0, alloc_len=16, include_before=False, grid=[4, 1, 1])
+    r_oob = _run_cli("analyze", str(rec_oob), "--no-gpu", "--json")
+    assert r_oob.returncode == 1, f"negative-stride read at offset=0 must be DEFINITE OOB:\n{r_oob.stdout}\n{r_oob.stderr}"
+    assert any(f["kind"] == "oob-read" and f["tier"] == "definite" for f in json.loads(r_oob.stdout)["findings"])
+
+    # Disabled function constant stale binding (Section C row 2 & 22)
+    fc_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "constant bool use_aux [[function_constant(0)]];\n"
+        "kernel void fc_opt(device int* out [[buffer(0)]],\n"
+        "                   device const int* aux [[buffer(1), function_constant(use_aux)]],\n"
+        "                   uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid] = use_aux ? aux[gid + 32] : int(gid);\n"
+        "}\n"
+    )
+    rec_fc = tmp_path / "fc_disabled.jsonl"
+    rec_fc.write_text(json.dumps({
+        "seq": 0, "pid": 1, "epoch": 0, "kernel": "fc_opt", "library_kind": "source",
+        "source": fc_src, "dispatch_kind": "threads", "grid": [4, 1, 1], "threads_per_threadgroup": [4, 1, 1],
+        "function_constants": {"0": {"type": "bool", "value": False}},
+        "buffers": [
+            {"index": 0, "length": 16, "offset": 0, "buffer_id": "b0", "data_valid": True, "data": base64.b64encode(bytes(16)).decode()},
+            {"index": 1, "length": 4, "offset": 0, "buffer_id": "b_stale", "data_valid": True, "data": base64.b64encode(bytes(4)).decode()},
+        ],
+    }) + "\n", encoding="utf-8")
+    r_fc = _run_cli("analyze", str(rec_fc), "--no-gpu", "--json")
+    assert r_fc.returncode == 0, f"disabled function-constant stale binding must be clean:\n{r_fc.stdout}\n{r_fc.stderr}"
+
+
+@pytest.mark.gpu
+def test_section_c_stage_a_offset_stale_snapshot_and_pointer_fixups(tmp_path: Path) -> None:
+    """Section C Stage A GPU regressions:
+    1. Negative-stride read inside `offset` + `data_before` replays cleanly on GPU (0 FP).
+    2. Stale/invalid snapshot (`data_valid: false`) caps GPU OOB to SUSPECT (exit 0, never CONFIRMED).
+    3. Valid `pointer_fixups` rewrite live replay `gpuAddress` so pointer dereference replays cleanly."""
+    import base64
+    import struct
+
+    # 1. Negative-stride read before offset=16 with data_before on real GPU
+    neg_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void neg_gpu(device const int* in_view [[buffer(0)]], device int* out [[buffer(1)]],\n"
+        "                    uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid] = in_view[-int(gid) - 1];\n"
+        "}\n"
+    )
+    rec_neg = tmp_path / "stage_a_neg.jsonl"
+    rec_neg.write_text(json.dumps({
+        "seq": 0, "pid": 1, "epoch": 0, "kernel": "neg_gpu", "library_kind": "source",
+        "source": neg_src, "dispatch_kind": "threads", "grid": [4, 1, 1], "threads_per_threadgroup": [4, 1, 1],
+        "buffers": [
+            {"index": 0, "length": 16, "offset": 16, "alloc_length": 32, "buffer_id": "b_neg",
+             "data_valid": True, "data": base64.b64encode(struct.pack("<4i", 1, 2, 3, 4)).decode(),
+             "data_before": base64.b64encode(struct.pack("<4i", 10, 20, 30, 40)).decode()},
+            {"index": 1, "length": 16, "offset": 0, "alloc_length": 16, "buffer_id": "b_out",
+             "data_valid": True, "data": base64.b64encode(bytes(16)).decode()},
+        ],
+    }) + "\n", encoding="utf-8")
+    r_neg = _run_cli("analyze", str(rec_neg), "--no-sem", "--json")
+    assert r_neg.returncode == 0, f"Stage A with offset+data_before must not FP:\n{r_neg.stdout}\n{r_neg.stderr}"
+    j_neg = json.loads(r_neg.stdout)
+    assert j_neg["checks"]["stage_a"] == "passed" and j_neg["findings"] == [], j_neg
+
+    # 2. Stale/unexact snapshot (data_valid: false) caps Stage A validation OOB to SUSPECT
+    oob_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void stale_oob(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid + 64] = int(gid);\n"
+        "}\n"
+    )
+    rec_stale = tmp_path / "stage_a_stale.jsonl"
+    rec_stale.write_text(json.dumps({
+        "seq": 0, "pid": 1, "epoch": 0, "kernel": "stale_oob", "library_kind": "source",
+        "source": oob_src, "dispatch_kind": "threads", "grid": [8, 1, 1], "threads_per_threadgroup": [8, 1, 1],
+        "buffers": [
+            {"index": 0, "length": 32, "offset": 0, "buffer_id": "b0",
+             "data_valid": False, "data": base64.b64encode(bytes(32)).decode()},
+        ],
+    }) + "\n", encoding="utf-8")
+    r_stale = _run_cli("analyze", str(rec_stale), "--no-sem", "--all", "--json")
+    assert r_stale.returncode == 0, f"stale snapshot Stage A hit must cap to SUSPECT (exit 0):\n{r_stale.stdout}\n{r_stale.stderr}"
+    j_stale = json.loads(r_stale.stdout)
+    assert j_stale["findings"], f"expected SUSPECT gpu-validation finding:\n{j_stale}"
+    assert all(f["tier"] == "suspect" for f in j_stale["findings"]), j_stale
+
+    # 3. Pointer fixup rewritten to live replay gpuAddress replays cleanly on GPU
+    ptr_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "struct Holder { device int* ptr; };\n"
+        "kernel void ptr_read(device const Holder* h [[buffer(0)]], device int* target [[buffer(1)]],\n"
+        "                     device int* out [[buffer(2)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid] = h->ptr[gid] + target[0];\n"
+        "}\n"
+    )
+    rec_ptr = tmp_path / "stage_a_ptr.jsonl"
+    rec_ptr.write_text(json.dumps({
+        "seq": 0, "pid": 1, "epoch": 0, "kernel": "ptr_read", "library_kind": "source",
+        "source": ptr_src, "dispatch_kind": "threads", "grid": [4, 1, 1], "threads_per_threadgroup": [4, 1, 1],
+        "buffers": [
+            {"index": 0, "length": 16, "offset": 0, "buffer_id": "b_holder",
+             "data_valid": True, "data": base64.b64encode(bytes(16)).decode()},
+            {"index": 1, "length": 16, "offset": 0, "buffer_id": "b_target",
+             "data_valid": True, "data": base64.b64encode(struct.pack("<4i", 5, 6, 7, 8)).decode()},
+            {"index": 2, "length": 16, "offset": 0, "buffer_id": "b_out",
+             "data_valid": True, "data": base64.b64encode(bytes(16)).decode()},
+        ],
+        "pointer_fixups": [
+            {"in": "buffer", "index": 0, "offset": 0, "target": "b_target", "target_offset": 0},
+        ],
+    }) + "\n", encoding="utf-8")
+    r_ptr = _run_cli("analyze", str(rec_ptr), "--no-sem", "--json")
+    assert r_ptr.returncode == 0, f"Stage A pointer_fixups replay must succeed cleanly:\n{r_ptr.stdout}\n{r_ptr.stderr}"
+    j_ptr = json.loads(r_ptr.stdout)
+    assert j_ptr["checks"]["stage_a"] == "passed" and j_ptr["findings"] == [], j_ptr

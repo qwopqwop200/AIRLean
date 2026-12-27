@@ -2176,7 +2176,6 @@ end AxiomAudit
   AIRLean.Verdict.ClangAbiParse.checkClangVsAirAbi_sound
   AIRLean.Native.CliArgs.parseCliArgs_help_flag
   AIRLean.Native.CliArgs.parseCliArgs_version_flag
-  AIRLean.Native.CliArgs.parseCliArgs_deterministic
   AIRLean.Native.CliArgs.allContractCommands_nonempty
   AIRLean.Native.CliArgs.renderHelp_contains_usage
   AIRLean.Native.CliArgs.parseCliArgs_empty_shows_help
@@ -2212,6 +2211,8 @@ end AxiomAudit
   AIRLean.Native.Pipeline.applyVerdictGate_never_promotes
   AIRLean.Native.Pipeline.enforceSeals_all_strong_sealed
   AIRLean.Native.Pipeline.decideReplayStageStatus_zero_never_passed
+  AIRLean.Native.Pipeline.replayStageBWitness_sound
+  AIRLean.Native.Pipeline.recordedReplayInputsExact_false_if_invalid
   AIRLean.Native.FuzzRunner.judgeFuzzCandidate_confirmed_sound
   AIRLean.Cmd.NativeChecks.demoKernelBuggy_nonempty
   AIRLean.Cmd.NativeChecks.demoKernelFixed_nonempty

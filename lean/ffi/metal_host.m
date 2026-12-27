@@ -865,6 +865,12 @@ static BOOL parse_bound_buffers(id<MTLDevice> device, id bufsObj, NSUInteger def
             *outErr = [NSString stringWithFormat:@"invalid 'length' in buffer %lu", (unsigned long)idx];
             return NO;
         }
+        NSUInteger reqAllocLen = 0;
+        id allocLenObj = bd[@"alloc_length"];
+        if (allocLenObj && ![allocLenObj isKindOfClass:[NSNull class]] && !parse_json_uint(allocLenObj, &reqAllocLen, YES)) {
+            *outErr = [NSString stringWithFormat:@"invalid 'alloc_length' in buffer %lu", (unsigned long)idx];
+            return NO;
+        }
 
         NSData *initData = nil;
         if ([bd[@"file"] isKindOfClass:[NSString class]] && [(NSString *)bd[@"file"] length] > 0) {
@@ -887,6 +893,27 @@ static BOOL parse_bound_buffers(id<MTLDevice> device, id bufsObj, NSUInteger def
             }
         }
 
+        NSData *beforeData = nil;
+        if ([bd[@"before_file"] isKindOfClass:[NSString class]] && [(NSString *)bd[@"before_file"] length] > 0) {
+            NSString *bFileStr = (NSString *)bd[@"before_file"];
+            if (![NSURL fileURLWithPath:bFileStr]) {
+                *outErr = [NSString stringWithFormat:@"invalid before_file path in buffer %lu", (unsigned long)idx];
+                return NO;
+            }
+            NSError *bfErr = nil;
+            beforeData = [NSData dataWithContentsOfFile:bFileStr options:0 error:&bfErr];
+            if (!beforeData) {
+                *outErr = bfErr ? bfErr.localizedDescription : @"failed to read before_file";
+                return NO;
+            }
+        } else if ([bd[@"before_b64"] isKindOfClass:[NSString class]] && [(NSString *)bd[@"before_b64"] length] > 0) {
+            beforeData = decode_base64_strict((NSString *)bd[@"before_b64"]);
+            if (!beforeData) {
+                *outErr = [NSString stringWithFormat:@"invalid before_b64 in buffer %lu", (unsigned long)idx];
+                return NO;
+            }
+        }
+
         NSUInteger outLen = (reqLen > 0) ? reqLen : (initData ? initData.length : defaultLen);
         NSUInteger needLen = 0;
         if (__builtin_add_overflow(offset, outLen, &needLen)) {
@@ -901,6 +928,7 @@ static BOOL parse_bound_buffers(id<MTLDevice> device, id bufsObj, NSUInteger def
             }
             if (initEnd > needLen) needLen = initEnd;
         }
+        if (reqAllocLen > needLen) needLen = reqAllocLen;
         NSUInteger allocLen = (needLen == 0) ? minTail : needLen;
         if (allocLen <= offset && __builtin_add_overflow(offset, minTail, &allocLen)) {
             *outErr = [NSString stringWithFormat:@"buffer %lu offset overflows", (unsigned long)idx];
@@ -919,6 +947,10 @@ static BOOL parse_bound_buffers(id<MTLDevice> device, id bufsObj, NSUInteger def
         }
         if (!keepInitData) {
             memset(buf.contents, 0, allocLen);
+            if (beforeData && beforeData.length > 0 && offset > 0) {
+                NSUInteger nBefore = beforeData.length < offset ? beforeData.length : offset;
+                memcpy((uint8_t *)buf.contents, beforeData.bytes, nBefore);
+            }
             if (initData && initData.length > 0) {
                 memcpy((uint8_t *)buf.contents + offset, initData.bytes, initData.length);
             }
@@ -980,7 +1012,90 @@ static BOOL parse_bound_bytes(id bytesObj, NSMutableArray<NSDictionary *> *outBy
                        (unsigned long)idx, (unsigned long)data.length, (unsigned long)kMaxMetalSetBytesLength];
             return NO;
         }
-        [outBytes addObject:@{ @"index": @(idx), @"data": data }];
+        [outBytes addObject:[@{ @"index": @(idx), @"data": data } mutableCopy]];
+    }
+    return YES;
+}
+
+static BOOL apply_pointer_fixups(id fixupsObj, NSArray<NSDictionary *> *boundBuffers,
+                                 NSMutableArray<NSMutableDictionary *> *boundBytes, NSString **outErr) {
+    if (!fixupsObj || [fixupsObj isKindOfClass:[NSNull class]]) return YES;
+    if (![fixupsObj isKindOfClass:[NSArray class]]) {
+        *outErr = @"'pointer_fixups' must be a JSON array";
+        return NO;
+    }
+    for (id item in (NSArray *)fixupsObj) {
+        if (![item isKindOfClass:[NSDictionary class]]) {
+            *outErr = @"pointer_fixups entry must be a JSON object";
+            return NO;
+        }
+        NSDictionary *fd = (NSDictionary *)item;
+        NSString *holderKind = [fd[@"holder_kind"] isKindOfClass:[NSString class]] ? (NSString *)fd[@"holder_kind"] : @"buffer";
+        NSUInteger idx = 0, off = 0, targetIdx = 0, targetOff = 0;
+        if (!parse_json_uint(fd[@"index"], &idx, YES) ||
+            !parse_json_uint(fd[@"offset"], &off, YES) ||
+            !parse_json_uint(fd[@"target_index"], &targetIdx, YES) ||
+            !parse_json_uint(fd[@"target_offset"], &targetOff, YES)) {
+            *outErr = @"pointer_fixups entry requires integer index, offset, target_index, target_offset";
+            return NO;
+        }
+        id<MTLBuffer> targetBuf = nil;
+        for (NSDictionary *be in boundBuffers) {
+            if ([be[@"index"] unsignedIntegerValue] == targetIdx) { targetBuf = be[@"buffer"]; break; }
+        }
+        if (!targetBuf || targetOff > targetBuf.length) {
+            *outErr = [NSString stringWithFormat:@"pointer_fixups target buffer %lu offset %lu out of range",
+                       (unsigned long)targetIdx, (unsigned long)targetOff];
+            return NO;
+        }
+        uint64_t addr = (uint64_t)targetBuf.gpuAddress + (uint64_t)targetOff;
+        if ([holderKind isEqualToString:@"bytes"]) {
+            BOOL found = NO;
+            for (NSMutableDictionary *by in boundBytes) {
+                if ([by[@"index"] unsignedIntegerValue] == idx) {
+                    NSData *orig = by[@"data"];
+                    if (off > orig.length || 8 > orig.length - off) {
+                        *outErr = [NSString stringWithFormat:@"pointer_fixups bytes_args %lu offset %lu out of range",
+                                   (unsigned long)idx, (unsigned long)off];
+                        return NO;
+                    }
+                    NSMutableData *mut = [orig mutableCopy];
+                    memcpy((uint8_t *)mut.mutableBytes + off, &addr, sizeof(addr));
+                    by[@"data"] = mut;
+                    found = YES;
+                    break;
+                }
+            }
+            if (!found) {
+                *outErr = [NSString stringWithFormat:@"pointer_fixups bytes_args %lu not bound", (unsigned long)idx];
+                return NO;
+            }
+        } else if ([holderKind isEqualToString:@"buffer"]) {
+            BOOL found = NO;
+            for (NSDictionary *be in boundBuffers) {
+                if ([be[@"index"] unsignedIntegerValue] == idx) {
+                    id<MTLBuffer> hbuf = be[@"buffer"];
+                    NSUInteger boff = [be[@"offset"] unsignedIntegerValue];
+                    NSUInteger writeOff = 0;
+                    if (__builtin_add_overflow(boff, off, &writeOff) ||
+                        writeOff > hbuf.length || 8 > hbuf.length - writeOff) {
+                        *outErr = [NSString stringWithFormat:@"pointer_fixups buffer %lu offset %lu out of range",
+                                   (unsigned long)idx, (unsigned long)off];
+                        return NO;
+                    }
+                    memcpy((uint8_t *)hbuf.contents + writeOff, &addr, sizeof(addr));
+                    found = YES;
+                    break;
+                }
+            }
+            if (!found) {
+                *outErr = [NSString stringWithFormat:@"pointer_fixups buffer %lu not bound", (unsigned long)idx];
+                return NO;
+            }
+        } else {
+            *outErr = [NSString stringWithFormat:@"invalid pointer_fixups holder_kind '%@'", holderKind];
+            return NO;
+        }
     }
     return YES;
 }
@@ -1259,8 +1374,11 @@ static int cmd_replay(const char *argv0, const char *specPath) {
         if (!parse_bound_buffers(device, spec[@"buffers"], 0, 1, NO, NO, 0, NULL, boundBuffers, &err)) {
             return emit_replay_error(devName, gpuFamily, fnName, err, nil, 1);
         }
-        NSMutableArray<NSDictionary *> *boundBytes = [NSMutableArray array];
-        if (!parse_bound_bytes(spec[@"bytes_args"], boundBytes, &err)) {
+        NSMutableArray<NSMutableDictionary *> *boundBytes = [NSMutableArray array];
+        if (!parse_bound_bytes(spec[@"bytes_args"], (NSMutableArray<NSDictionary *> *)boundBytes, &err)) {
+            return emit_replay_error(devName, gpuFamily, fnName, err, nil, 1);
+        }
+        if (!apply_pointer_fixups(spec[@"pointer_fixups"], boundBuffers, boundBytes, &err)) {
             return emit_replay_error(devName, gpuFamily, fnName, err, nil, 1);
         }
         NSMutableArray<NSDictionary *> *tgMemList = [NSMutableArray array];
