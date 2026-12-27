@@ -551,3 +551,4 @@ import AIRLean.Sem.SparseProofs
 -- Added in PR-5 (shared symbolic BV execution core)
 import AIRLean.IR.CoreExecDefs
 import AIRLean.IR.CoreExec
+import AIRLean.Native.FuzzRunner

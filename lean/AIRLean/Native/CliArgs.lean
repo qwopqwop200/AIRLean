@@ -26,7 +26,7 @@ inductive Subcommand where
   | recCmd | recInfo | recValidate | recKernels | recRedact | recRotate | recPack | recUnpack
   | report | diff | osv | osvExport | osvCheck | reportFp | nanOrigin
   | prove | verifyOpt | explain | metallibAudit | hwLitmus | verifyDet
-  | webgpuGate | constTime | airReduce | checkBatchInvariant | completion | init
+  | webgpuGate | constTime | airReduce | checkBatchInvariant | completion | init | fuzz
   | lintReport | verifyReceipt | metalInfo | wavecheck
   deriving Repr, BEq, DecidableEq
 
@@ -83,6 +83,7 @@ private def commandTable : List CommandMeta := [
   { cmd := .checkBatchInvariant, path := ["check-batch-invariant"], pos := "B1.jsonl BK.jsonl", minPos := 2, summary := "check batch-size invariance across B=1 and B=K recordings" },
   { cmd := .completion, path := ["completion"], pos := "{bash,zsh,fish}", minPos := 1, summary := "print shell completion script for bash, zsh, or fish" },
   { cmd := .init, path := ["init"], summary := "detect project type and generate .airlean.toml" },
+  { cmd := .fuzz, path := ["fuzz"], pos := "[FILE.metal|FILE.metallib]", summary := "differential fuzzer for Metal kernels or PyTorch MPS / MLX ops (Lean fuzzcheck)" },
   { cmd := .lintReport, path := ["lint-report"], pos := "FINDINGS.json REPORT.md", minPos := 2, summary := "lint a Markdown report against findings-v1 ground truth", aliases := [["report-lint"]] },
   { cmd := .verifyReceipt, path := ["verify-receipt"], pos := "RECEIPT.json", minPos := 1, summary := "verify structural and digest integrity of a verify-opt receipt" },
   { cmd := .metalInfo, path := ["metal-info"], summary := "query native Metal GPU device properties via airlean-metal-host" },
@@ -463,6 +464,21 @@ private def extraFlagsOf : Subcommand → List FlagSpec
   | .init => [flBool "--ci" "also generate .github/workflows/airlean.yml",
       flBool "--force" "overwrite existing .airlean.toml or workflow",
       flVal "--dir" "DIR" "target project directory (default: current directory)"]
+  | .fuzz => [
+      flVal "--target" "{torch,mlx}" "framework target for CPU-vs-GPU differential fuzzing",
+      flVal "--ops" "OP,..." "comma-separated list of ops to fuzz for --target",
+      flVal "--trials" "N" "number of fuzz trials (default: 8 for kernels, 4 for framework targets)",
+      flVal "--seed" "N" "deterministic PRNG seed (default: 1)",
+      flVal "--kernel" "NAME" "kernel entry point name for standalone .metal/.metallib fuzzing",
+      flVal "--grid" "X[,Y,Z]" "grid dimensions for kernel fuzzing (default: 16,1,1)",
+      flVal "--threadgroup" "X[,Y,Z]" "threadgroup dimensions for kernel fuzzing (default: 16,1,1)",
+      flVal "--repeats" "N" "identical GPU replays per trial for nondeterminism detection (default: 2)",
+      flBool "--no-gpu" "skip GPU replay during kernel fuzzing",
+      flBool "--no-diffexec" "skip Stage D GPU-vs-interpreter output comparison",
+      flVal "--python" "PY" "Python interpreter for --target torch|mlx",
+      targetProfileFlag, previewFlag, flBool "--all" "also print SUSPECT findings",
+      flJson "write fuzz results as JSON to FILE (or stdout)"
+    ]
   | .lintReport => [flJson "write lint report JSON to FILE (or stdout)"]
   | .verifyReceipt => [flJson "write receipt verification JSON to FILE (or stdout)"]
   | .metalInfo => [flVal "--host-bin" "PATH" "path to airlean-metal-host binary",
