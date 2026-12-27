@@ -223,7 +223,7 @@ def fuzzMetalKernelIO (metalOrLibPath : String) (kernel? : Option String)
     let mut findings : Array PipelineFinding := #[]
     let mut seals : Array AIRLean.Verdict.Seal.Record := #[]
     let mut notes : Array String := #[]
-    let (lintFs, lintSs) := lintModuleWithSeals mod (some targetKernel) none ""
+    let (lintFs, lintSs) ← lintModuleWithSealsIO mod (some targetKernel) none ""
     findings := findings ++ lintFs.toArray
     seals := seals ++ lintSs.toArray
     let mut trialsRun := 0; let mut gpuReplayed := 0; let mut diffexecCompared := 0
@@ -249,8 +249,11 @@ def fuzzMetalKernelIO (metalOrLibPath : String) (kernel? : Option String)
         (seed + t) 16 100000 bufFiles (Json.mkObj []) (Json.mkObj [])
       match ← runStageBOnCaseDir caseDir with
       | .ok evJson =>
-        let (fs, ss) := parseEvalFindingsWithSeals evJson targetKernel (some t) "sem" ""
-        findings := findings ++ fs.toArray; seals := seals ++ ss.toArray
+        let bufData := bufFiles.map fun (idx, _, _, bs) => (idx, bs)
+        let (synD, synRaw, synBytes) := buildSyntheticDispatchForAirCheck mod targetKernel
+          [gx, gy, gz] [tx, ty, tz] bufData true (Json.mkObj []) (Json.mkObj [])
+        let (fs, ss, ckNotes) ← verifyStageBFindingsWithAirCheck mod synD synRaw synBytes evJson targetKernel (some t) ""
+        findings := findings ++ fs.toArray; seals := seals ++ ss.toArray; notes := notes ++ ckNotes.toArray
       | .error e => notes := notes.push s!"trial {t} Stage B error: {e}"
       if gpuReady then
         let dumpBase? := if !noDiffexec then some (tDir / "dumps").toString else none

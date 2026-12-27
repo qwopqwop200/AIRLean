@@ -267,6 +267,8 @@ view and exact references; host-side splits (e.g. PyTorch `TensorIterator`) and 
 
 ### Wave 1-9 compiled Lean analyses (`airlean-bin wavecheck`)
 
+> **Scope distinction**: AIRLean's **end-to-end Metal/AIR pipeline** comprises Stage A GPU replay (`metal_host.m --replay`), Stage B AIR semantic evaluation (`LeanEval.run`) + independent concrete witness replay (`AIRLean.Check.Replay.replay` / `airlean-check`), Stage C symbolic search (`--symbolic`), Stage D differential execution (`--diffexec`), inter-dispatch hazard analysis (`hazardcheck`), and differential fuzzing (`airlean fuzz`). By contrast, many `wavecheck` sub-checkers below (e.g., `const-time`, `check-batch-invariant`, `verify-det`, `dual-ad`, `texel-race`, `sort-check`, `frame-ring`) are **standalone JSON-RPC model/trace checkers** that validate pre-extracted JSON traces, IR summaries, or specifications rather than automatically lifting and verifying end-to-end Metal recordings.
+
 Wave 1-9 static checkers, relational verifiers, and litmus gates execute inside the persistent compiled Lean 4 JSON-RPC
 server `airlean-bin wavecheck` (57 ops, ~0.1 ms warm latency, `Cmd/WaveCheck.lean`; proofs indexed in
 [lean.md](lean.md)):

@@ -25,6 +25,7 @@ import AIRLean.Verdict.HwProfiles
 import AIRLean.Verdict.StageA
 import AIRLean.Verdict.StageD
 import AIRLean.Verdict.AutoHarness
+import AIRLean.Check.ReplayDefs
 
 /-!
 # Pure Lean 4 Native Analysis Pipeline (`AIRLean.Native.Pipeline`)
@@ -246,7 +247,7 @@ def incompleteStageLabels (m : AIRLean.Verdict.StopReasons.ChecksMatrix) : List 
    ("stage_b", m.stageB), ("stage_c", m.stageC), ("stage_d", m.stageD)].filterMap fun (name, st) =>
     if st == .incomplete || st == .notRun then some s!"{name}={st.toString}" else none
 
-/-- Headline theorem 1: with no failing findings, any non-empty `toolFailures` exits 4. -/
+/-- With no failing findings, any non-empty `toolFailures` exits 4. -/
 theorem decidePipelineExit_tool_precedence (findings : List PipelineFinding) (failOn : List Tier)
     (toolFailures untrusted : List String)
     (hno : findings.any (findingFailsGate failOn) = false) (htf : toolFailures ≠ []) :
@@ -255,7 +256,7 @@ theorem decidePipelineExit_tool_precedence (findings : List PipelineFinding) (fa
   | nil => exact absurd rfl htf
   | cons _ _ => simp [decidePipelineExit, decidePipelineStatus, hno, PipelineStatus.toExitCode]
 
-/-- Headline theorem 2: any unsuppressed finding in `failOn` always exits 1 (even with in-run tool failures). -/
+/-- Any unsuppressed finding in `failOn` always exits 1 (even with in-run tool failures). -/
 theorem decidePipelineExit_findings_precedence (findings : List PipelineFinding)
     (failOn : List Tier) (toolFailures untrusted : List String) {f : PipelineFinding}
     (hmem : f ∈ findings) (hunsup : f.suppressed = false) (htier : failOn.contains f.tier = true) :
@@ -264,7 +265,7 @@ theorem decidePipelineExit_findings_precedence (findings : List PipelineFinding)
     List.any_eq_true.mpr ⟨f, hmem, by simp only [findingFailsGate, hunsup, htier]; rfl⟩
   simp [decidePipelineExit, decidePipelineStatus, hany, PipelineStatus.toExitCode]
 
-/-- Headline theorem 3: with no tool failures or failing findings, non-empty `untrusted` exits 3. -/
+/-- With no tool failures or failing findings, non-empty `untrusted` exits 3. -/
 theorem decidePipelineExit_untrusted (findings : List PipelineFinding) (failOn : List Tier)
     (untrusted : List String)
     (hno : findings.any (findingFailsGate failOn) = false) (hu : untrusted ≠ []) :
@@ -273,7 +274,7 @@ theorem decidePipelineExit_untrusted (findings : List PipelineFinding) (failOn :
   | nil => exact absurd rfl hu
   | cons _ _ => simp [decidePipelineExit, decidePipelineStatus, hno, PipelineStatus.toExitCode]
 
-/-- Headline theorem 4: with no tool failures, no failing findings, and no untrusted reasons, exit is 0. -/
+/-- With no tool failures, no failing findings, and no untrusted reasons, exit is 0. -/
 theorem decidePipelineExit_clean (findings : List PipelineFinding) (failOn : List Tier)
     (hno : findings.any (findingFailsGate failOn) = false) :
     decidePipelineExit findings failOn [] [] = 0 := by
@@ -327,7 +328,7 @@ def PipelineResult.toJson (r : PipelineResult) : Json :=
   ]
 
 set_option maxHeartbeats 400000 in
-/-- Headline theorem 5: emitted `findings-v1` JSON always carries `"schema_version": "findings-v1"`. -/
+/-- Emitted `findings-v1` JSON always carries `"schema_version": "findings-v1"`. -/
 theorem findingsV1_schema_version (r : PipelineResult) :
     (r.toJson).getObjVal? "schema_version" = .ok (.str "findings-v1") := by
   unfold PipelineResult.toJson findingsV1SchemaVersion
@@ -579,7 +580,10 @@ def detectMacosBuildIO : IO (String × String) := do
     catch _ => pure ""
   pure (← runOne "-productVersion", ← runOne "-buildVersion")
 
-/-- Gate, seal-check, and log strong seals for a batch of candidate findings. -/
+/-- Gate and seal-verify a batch of candidate findings.
+    Independent deciders (`airlean-check`, `verdictcheck`, `hazardcheck`, `fuzzcheck`, `leaneval`)
+    emit and log their own seals when verifying findings; this function never forges or appends
+    seals on behalf of deciders and strictly demotes any unsealed strong finding to `SUSPECT`. -/
 def gateAndSealFindings (preview : Bool) (prof? : Option AIRLean.Verdict.HardwareProfile)
     (macos : String) (seals : List AIRLean.Verdict.Seal.Record) (fs : List PipelineFinding) :
     IO (List PipelineFinding × List String) := do
@@ -589,7 +593,6 @@ def gateAndSealFindings (preview : Bool) (prof? : Option AIRLean.Verdict.Hardwar
     let (f', note?) := applyVerdictGate preview prof? macos f
     gated := gated.push f'
     if let some n := note? then notes := notes.push n
-  for s in seals do AIRLean.Verdict.Seal.appendRecord s
   let (sealed, sealNotes) := enforceSeals seals gated.toList
   pure (sealed, notes.toList ++ sealNotes)
 
@@ -771,82 +774,217 @@ private def buildEvalMessage (kind rule : String) (fact extra : Json) (explicit?
       else if !rule.isEmpty then s!"{kind} ({rule})"
       else kind
 
-/-- Parse findings emitted by `LeanEval.run` or `LeanEval.symb` into `PipelineFinding` records
-    along with the Lean decider `Seal.Record`s for verified strong findings. -/
-def parseEvalFindingsWithSeals (evalJson : Json) (defaultKernel : String)
-    (seq? : Option Nat := none) (source : String := "sem")
-    (codeTag : String := "") : List PipelineFinding × List AIRLean.Verdict.Seal.Record :=
+/-- Normalize one `LeanEval.run` finding JSON object so `AIRLean.Check.Replay.claimOf` receives
+    `address`, `other_line`, `align`, and `use_line` in the fields it expects. -/
+def enrichFindingForAirCheck (fj : Json) : Json :=
+  let nested? := match jGet? fj "finding" with | some inner@(.obj _) => some inner | _ => none
+  let core := nested?.getD fj
+  let fact := jGet core "fact"
+  let extra := jGet core "extra"
+  let race := jGet extra "race"
+  let fact1 := match jGet? fact "use_line", jGet? extra "use_line" with
+    | none, some ul => if ul != .null then fact.setObjVal! "use_line" ul else fact
+    | _, _ => fact
+  let fact2 := match jGet? fact1 "align", jGet? extra "align" with
+    | none, some al => if al != .null then fact1.setObjVal! "align" al else fact1
+    | _, _ => fact1
+  let fact3 := match jGet? fact2 "other_line", jGet? race "other_line" with
+    | none, some ol => if ol != .null then fact2.setObjVal! "other_line" ol else fact2
+    | _, _ => fact2
+  let core1 := core.setObjVal! "fact" fact3
+  match jStrNE? core1 "address", jStrNE? race "alloc" <|> jStrNE? fact3 "alloc" <|> jStrNE? extra "alloc" with
+  | none, some a => core1.setObjVal! "address" (.str a)
+  | _, _ => core1
+
+/-- Independently replay a Stage B witness finding via `AIRLean.Check.Replay.replay` (`airlean-check`).
+    Returns `(true, msg)` only when `claimOf` succeeds and the concrete witness replayer returns
+    `.confirmed` across all required fills of unknown bytes. -/
+def replayStageBWitness (mod : AIRLean.IR.Module) (d : AIRLean.Rec.Dispatch) (rawLine : Json)
+    (bytesOf : AIRLean.Rec.Binding → AIRLean.Check.Replay.Bytes)
+    (findingJson : Json) (lim : AIRLean.Check.Replay.Limits := {}) : Bool × String :=
+  match AIRLean.Check.Replay.claimOf (enrichFindingForAirCheck findingJson) with
+  | .error why => (false, s!"claim rejected: {why}")
+  | .ok claim =>
+    let mach := AIRLean.Check.Machine.concrete mod none false false false
+    let rec go : List String → Bool × String
+      | [] => (true, "verified")
+      | fl :: rest =>
+        let (o, gen) := AIRLean.Check.Replay.replay mach mod fl d rawLine bytesOf claim lim
+        match o with
+        | .confirmed msg => if gen then go rest else (true, msg)
+        | .refuted msg => (false, s!"refuted ({fl}): {msg}")
+        | .unsupported msg => (false, s!"unsupported ({fl}): {msg}")
+    go AIRLean.Check.Replay.fills
+
+/-- Soundness theorem: `replayStageBWitness` returns `true` only when `AIRLean.Check.Replay.claimOf`
+    accepts the finding and `AIRLean.Check.Replay.replay` independently confirms it under `"zero"`. -/
+theorem replayStageBWitness_sound (mod : AIRLean.IR.Module) (d : AIRLean.Rec.Dispatch)
+    (rawLine : Json) (bytesOf : AIRLean.Rec.Binding → AIRLean.Check.Replay.Bytes)
+    (findingJson : Json) (lim : AIRLean.Check.Replay.Limits) (msg : String)
+    (h : replayStageBWitness mod d rawLine bytesOf findingJson lim = (true, msg)) :
+    ∃ claim msg0 gen0,
+      AIRLean.Check.Replay.claimOf (enrichFindingForAirCheck findingJson) = .ok claim ∧
+      AIRLean.Check.Replay.replay (AIRLean.Check.Machine.concrete mod none false false false)
+        mod "zero" d rawLine bytesOf claim lim = (.confirmed msg0, gen0) := by
+  unfold replayStageBWitness at h
+  cases hc : AIRLean.Check.Replay.claimOf (enrichFindingForAirCheck findingJson) with
+  | error why => simp [hc] at h
+  | ok claim =>
+    simp only [hc, AIRLean.Check.Replay.fills, replayStageBWitness.go] at h
+    cases hr : AIRLean.Check.Replay.replay (AIRLean.Check.Machine.concrete mod none false false false)
+      mod "zero" d rawLine bytesOf claim lim with
+    | mk out gen =>
+      rw [hr] at h
+      cases out with
+      | confirmed m0 => exact ⟨claim, m0, gen, rfl, hr⟩
+      | refuted m0 => simp at h
+      | unsupported m0 => simp at h
+
+/-- Parse one raw finding JSON object emitted by `LeanEval.run` or `LeanEval.symb` into a
+    `PipelineFinding` (never fabricates any seal). -/
+private def parseOneEvalFinding (defaultKernel : String) (seq? : Option Nat) (source : String)
+    (codeTag : String) (fj : Json) : PipelineFinding :=
   let apple := codeTag.startsWith "lib:/System/"
-  let parseOne (fj : Json) : PipelineFinding × Option AIRLean.Verdict.Seal.Record :=
-    let nested? := match jGet? fj "finding" with | some inner@(.obj _) => some inner | _ => none
-    let core := nested?.getD fj
-    let fact := jGet core "fact"
-    let extra := jGet core "extra"
-    let kind := (jStrNE? core "kind" <|> jStrNE? fj "kind").getD "unknown"
-    let tier := normalizeTier ((jStrNE? fj "tier" <|> jStrNE? core "tier").getD "definite")
-    let kernel := (jStrNE? core "kernel" <|> jStrNE? fj "kernel").getD defaultKernel
-    let rule := (jStrNE? core "rule" <|> jStrNE? fact "rule" <|> jStrNE? fj "rule").getD ""
-    let line := jNat core "line" (jNat fj "line" 0)
-    let thread? := match jGet? core "thread" <|> jGet? fj "thread" with
-      | some .null | none => none | some t => some t
-    let otherThread? := match jGet? core "other_thread" <|> jGet? fj "other_thread" with
-      | some .null | none => none | some t => some t
-    let explicitMsg? := jStrNE? fj "message" <|> jStrNE? core "message" <|> jStrNE? fj "msg" <|> jStrNE? core "detail"
-    let msg := buildEvalMessage kind rule fact extra explicitMsg?
-    let factKvs : List (String × Json) :=
-      (["alloc", "size", "offset", "bytes", "use"]).filterMap fun k => (jGet? fact k).map (k, ·)
-    let addrKv : List (String × Json) :=
-      match jStrNE? fact "alloc" <|> jStrNE? extra "alloc" with | some a => [("address", .str a)] | none => []
-    let symbKvs : List (String × Json) :=
-      if source == "symb" then
-        (match jGet? fj "witness_tg" with | some wtg => if wtg != .null then [("witness_tg", wtg)] else [] | none => []) ++
-        (match jStrNE? fj "symbcheck" <|> jStrNE? fj "msg" with | some sc => [("symb_condition", .str sc)] | none => [])
-      else []
-    let detKvs : List (String × Json) :=
-      [("source", .str source)] ++
-      (if !rule.isEmpty then [("rule", .str rule)] else []) ++
-      (if !codeTag.isEmpty then [("code", .str codeTag)] else []) ++
-      (if apple then [("apple_code", .bool true)] else []) ++
-      (if rule == "dead-object" then [("dead", .bool true)] else []) ++
-      factKvs ++ addrKv ++ symbKvs
-    let pf : PipelineFinding := ({
-      tier, kind, kernel, rule, line, src := jStr core "src",
-      airAnchor := jStr core "air_anchor", message := msg, source, seq := seq?,
-      thread := thread?, otherThread := otherThread?, details := Json.mkObj detKvs : PipelineFinding
-    }).withFingerprint
-    let hasThread := match thread? with | some (.arr a) => !a.isEmpty | _ => false
-    let optLine := if line == 0 then none else some line
-    let seal? : Option AIRLean.Verdict.Seal.Record :=
-      if tier != .definite then none
-      else if source == "sem" && hasThread && AIRLean.Verdict.Seal.replayedRules.contains rule then
-        some { decider := "airlean-check", source := "sem", kind, tier := AIRLean.Verdict.Seal.DEFINITE,
-               kernel, line := optLine, rule }
-      else if source == "symb" && (jGet? fj "witness_tg").any (· != .null) && (jStrNE? fj "symbcheck").isSome then
-        some { decider := "leaneval", source := "symb", kind, tier := AIRLean.Verdict.Seal.DEFINITE,
-               kernel, line := optLine }
-      else none
-    (pf, seal?)
+  let nested? := match jGet? fj "finding" with | some inner@(.obj _) => some inner | _ => none
+  let core := nested?.getD fj
+  let fact := jGet core "fact"
+  let extra := jGet core "extra"
+  let kind := (jStrNE? core "kind" <|> jStrNE? fj "kind").getD "unknown"
+  let tier := normalizeTier ((jStrNE? fj "tier" <|> jStrNE? core "tier").getD "definite")
+  let kernel := (jStrNE? core "kernel" <|> jStrNE? fj "kernel").getD defaultKernel
+  let rule := (jStrNE? core "rule" <|> jStrNE? fact "rule" <|> jStrNE? fj "rule").getD ""
+  let line := jNat core "line" (jNat fj "line" 0)
+  let thread? := match jGet? core "thread" <|> jGet? fj "thread" with
+    | some .null | none => none | some t => some t
+  let otherThread? := match jGet? core "other_thread" <|> jGet? fj "other_thread" with
+    | some .null | none => none | some t => some t
+  let explicitMsg? := jStrNE? fj "message" <|> jStrNE? core "message" <|> jStrNE? fj "msg" <|> jStrNE? core "detail"
+  let msg := buildEvalMessage kind rule fact extra explicitMsg?
+  let factKvs : List (String × Json) :=
+    (["alloc", "size", "offset", "bytes", "use"]).filterMap fun k => (jGet? fact k).map (k, ·)
+  let addrKv : List (String × Json) :=
+    match jStrNE? fact "alloc" <|> jStrNE? extra "alloc" with | some a => [("address", .str a)] | none => []
+  let symbKvs : List (String × Json) :=
+    if source == "symb" then
+      (match jGet? fj "witness_tg" with | some wtg => if wtg != .null then [("witness_tg", wtg)] else [] | none => []) ++
+      (match jStrNE? fj "symbcheck" <|> jStrNE? fj "msg" with | some sc => [("symb_condition", .str sc)] | none => [])
+    else []
+  let detKvs : List (String × Json) :=
+    [("source", .str source)] ++
+    (if !rule.isEmpty then [("rule", .str rule)] else []) ++
+    (if !codeTag.isEmpty then [("code", .str codeTag)] else []) ++
+    (if apple then [("apple_code", .bool true)] else []) ++
+    (if rule == "dead-object" then [("dead", .bool true)] else []) ++
+    factKvs ++ addrKv ++ symbKvs
+  ({ tier, kind, kernel, rule, line, src := jStr core "src",
+     airAnchor := jStr core "air_anchor", message := msg, source, seq := seq?,
+     thread := thread?, otherThread := otherThread?, details := Json.mkObj detKvs : PipelineFinding }).withFingerprint
+
+/-- Parse findings emitted by `LeanEval.run` or `LeanEval.symb` into `PipelineFinding` records.
+    Never fabricates decider seals. -/
+def parseEvalFindings (evalJson : Json) (defaultKernel : String)
+    (seq? : Option Nat := none) (source : String := "sem") (codeTag : String := "") :
+    List PipelineFinding :=
   let rawItems := jArr evalJson "findings"
   if !rawItems.isEmpty then
-    let pairs := rawItems.map parseOne
-    (pairs.map Prod.fst, pairs.filterMap Prod.snd)
+    rawItems.map (parseOneEvalFinding defaultKernel seq? source codeTag)
   else match jGet? evalJson "fault" with
     | some faultObj =>
       let kind := jStr faultObj "kind"
-      if kind.isEmpty then ([], [])
+      if kind.isEmpty then []
       else
-        let pf : PipelineFinding := ({
-          tier := .suspect, kind, kernel := defaultKernel, line := jNat faultObj "line" 0,
-          message := jStr evalJson "reason" kind, source, seq := seq?,
-          details := Json.mkObj [("source", .str source)] : PipelineFinding
-        }).withFingerprint
-        ([pf], [])
-    | none => ([], [])
+        [({ tier := .suspect, kind, kernel := defaultKernel, line := jNat faultObj "line" 0,
+            message := jStr evalJson "reason" kind, source, seq := seq?,
+            details := Json.mkObj [("source", .str source)] : PipelineFinding }).withFingerprint]
+    | none => []
 
-/-- Parse findings emitted by `LeanEval.run` or `LeanEval.symb` into `PipelineFinding` records. -/
-def parseEvalFindings (evalJson : Json) (defaultKernel : String)
-    (seq? : Option Nat := none) (source : String := "sem") : List PipelineFinding :=
-  (parseEvalFindingsWithSeals evalJson defaultKernel seq? source).1
+/-- Independently verify Stage B `LeanEval.run` findings with `AIRLean.Check.Replay.replay`
+    (`airlean-check`). Only findings confirmed by independent witness replay receive and log a
+    `decider := "airlean-check"` seal; unconfirmed or refuted candidates receive no seal and are
+    demoted to `SUSPECT` by `enforceSeals`. -/
+def verifyStageBFindingsWithAirCheck (mod : AIRLean.IR.Module) (d : AIRLean.Rec.Dispatch)
+    (rawLine : Json) (bytesOf : AIRLean.Rec.Binding → AIRLean.Check.Replay.Bytes)
+    (evalJson : Json) (defaultKernel : String)
+    (seq? : Option Nat := none) (codeTag : String := "") :
+    IO (List PipelineFinding × List AIRLean.Verdict.Seal.Record × List String) := do
+  let rawItems := jArr evalJson "findings"
+  if rawItems.isEmpty then
+    return (parseEvalFindings evalJson defaultKernel seq? "sem" codeTag, [], [])
+  let mut fs : Array PipelineFinding := #[]
+  let mut seals : Array AIRLean.Verdict.Seal.Record := #[]
+  let mut notes : Array String := #[]
+  for fj in rawItems do
+    let pf := parseOneEvalFinding defaultKernel seq? "sem" codeTag fj
+    fs := fs.push pf
+    if pf.tier == .definite then
+      let (ok, why) := replayStageBWitness mod d rawLine bytesOf fj
+      if ok then
+        let optLine := if pf.line == 0 then none else some pf.line
+        let srec : AIRLean.Verdict.Seal.Record := {
+          decider := "airlean-check", source := "sem", kind := pf.kind,
+          tier := AIRLean.Verdict.Seal.DEFINITE, kernel := pf.kernel,
+          line := optLine, rule := pf.rule
+        }
+        AIRLean.Verdict.Seal.appendRecord srec
+        seals := seals.push srec
+      else
+        notes := notes.push s!"{pf.kernel} line {pf.line} ({pf.kind}): airlean-check did not confirm ({why})"
+  pure (fs.toList, seals.toList, notes.toList)
+
+/-- Parse Stage C (`LeanEval.symb`) findings and emit/log `leaneval` `symb` seals only for
+    DEFINITE findings backed by both a concrete `witness_tg` and `symbcheck` certificate. -/
+def verifyStageCFindingsWithSealsIO (symJson : Json) (defaultKernel : String)
+    (seq? : Option Nat := none) (codeTag : String := "") :
+    IO (List PipelineFinding × List AIRLean.Verdict.Seal.Record) := do
+  let rawItems := jArr symJson "findings"
+  if rawItems.isEmpty then
+    return (parseEvalFindings symJson defaultKernel seq? "symb" codeTag, [])
+  let mut fs : Array PipelineFinding := #[]
+  let mut seals : Array AIRLean.Verdict.Seal.Record := #[]
+  for fj in rawItems do
+    let pf := parseOneEvalFinding defaultKernel seq? "symb" codeTag fj
+    fs := fs.push pf
+    if pf.tier == .definite && (jGet? fj "witness_tg").any (· != .null) && (jStrNE? fj "symbcheck").isSome then
+      let optLine := if pf.line == 0 then none else some pf.line
+      let srec : AIRLean.Verdict.Seal.Record := {
+        decider := "leaneval", source := "symb", kind := pf.kind,
+        tier := AIRLean.Verdict.Seal.DEFINITE, kernel := pf.kernel, line := optLine
+      }
+      AIRLean.Verdict.Seal.appendRecord srec
+      seals := seals.push srec
+  pure (fs.toList, seals.toList)
+
+/-- Build a synthetic `AIRLean.Rec.Dispatch` + raw line + `bytesOf` for independent `airlean-check`
+    witness replay of standalone `airlean kernel` and `airlean fuzz` runs. -/
+def buildSyntheticDispatchForAirCheck (mod : AIRLean.IR.Module) (kernel : String)
+    (grid tpt : List Nat) (bufData : List (Nat × ByteArray)) (exact : Bool := true)
+    (fcJson : Json := Json.mkObj []) (tgMemJson : Json := Json.mkObj []) :
+    AIRLean.Rec.Dispatch × Json × (AIRLean.Rec.Binding → AIRLean.Check.Replay.Bytes) :=
+  let (gx, gy, gz) := parseDim3List grid (16, 1, 1)
+  let (tx, ty, tz) := parseDim3List tpt (min gx 16, 1, 1)
+  let bufs : Array AIRLean.Rec.Binding :=
+    (bufData.map fun (idx, bs) => {
+      index := Int.ofNat idx, length := bs.size, offset := 0,
+      bufferId := s!"synth_b{idx}", allocLength := some bs.size,
+      valid := exact, data := some (.bytes bs)
+    }).toArray
+  let d : AIRLean.Rec.Dispatch := {
+    pid := 0, epoch := 0, seq := 0, kernel, libraryKind := "source",
+    libraryPath := none, source := none, dispatchKind := "threads",
+    grid := #[gx, gy, gz], tpt := #[tx, ty, tz], commandBuffer := 0,
+    origin := "synthetic", buffers := bufs, resources := #[],
+    bytesArgs := #[], fixupTargets := #[], indirectArgs := none
+  }
+  let rawLine := Json.mkObj [
+    ("kernel", .str kernel),
+    ("function_constants", fcJson),
+    ("threadgroup_memory", tgMemJson)
+  ]
+  let bytesOf (b : AIRLean.Rec.Binding) : AIRLean.Check.Replay.Bytes :=
+    match bufData.lookup b.index.toNat with
+    | some bs => { data := some bs, before := none, exact }
+    | none => { data := none, before := none, exact }
+  (d, rawLine, bytesOf)
 
 /-- Run the Lean static AIR float-CAS lint (`AIRLean.Verdict.Lint`) on a parsed module and
     return findings plus matching `verdictcheck` `lint` seals. -/
@@ -881,6 +1019,14 @@ def lintModuleWithSeals (mod : AIRLean.IR.Module) (kernel? : Option String := no
     }
     (pf, srec)
   (pairs.map Prod.fst, pairs.map Prod.snd)
+
+/-- Run static AIR float-CAS lint and log matching `verdictcheck` `lint` seals to `AIRLEAN_SEAL_LOG`. -/
+def lintModuleWithSealsIO (mod : AIRLean.IR.Module) (kernel? : Option String := none)
+    (seq? : Option Nat := none) (codeTag : String := "") :
+    IO (List PipelineFinding × List AIRLean.Verdict.Seal.Record) := do
+  let (fs, ss) := lintModuleWithSeals mod kernel? seq? codeTag
+  for s in ss do AIRLean.Verdict.Seal.appendRecord s
+  pure (fs, ss)
 
 private def mkAllocJson (allocId idx space sz : Nat) (kind fname : String)
     (generated : Array Json := #[]) : Json :=
@@ -1117,7 +1263,8 @@ def runStageAReplayIO (spec : AIRLean.Native.MetalHost.ReplaySpec)
     let mut ss : Array AIRLean.Verdict.Seal.Record := #[]
     for rep in reports do
       let kind := AIRLean.Verdict.findingKind rep.op
-      let tierStr := AIRLean.Verdict.validationTier exactInputs false true none spec.kernel rep
+      let mayFormPtrs : Option Bool := if hasFixups then some true else none
+      let tierStr := AIRLean.Verdict.validationTier exactInputs false true mayFormPtrs spec.kernel rep
       let tier := normalizeTier tierStr
       let offPart := rep.offset.elim "" fun o => s!" at offset {o}"
       let addrPart := rep.address.elim "" fun a => s!" at GPU address {a}"
@@ -1139,10 +1286,12 @@ def runStageAReplayIO (spec : AIRLean.Native.MetalHost.ReplaySpec)
       }).withFingerprint
       fs := fs.push pf
       if tier == .confirmed then
-        ss := ss.push {
+        let srec : AIRLean.Verdict.Seal.Record := {
           decider := "verdictcheck", source := "gpu-validation", kind,
           tier := AIRLean.Verdict.Seal.CONFIRMED, kernel := spec.kernel
         }
+        AIRLean.Verdict.Seal.appendRecord srec
+        ss := ss.push srec
     let valErr? : Option String :=
       if valRes.ok || !reports.isEmpty then none
       else valRes.error <|> some s!"GPU replay status: {valRes.status}"
@@ -1201,10 +1350,12 @@ def runStageAReplayIO (spec : AIRLean.Native.MetalHost.ReplaySpec)
           }).withFingerprint
           fs := fs.push pf
           if tier == .confirmed then
-            ss := ss.push {
+            let srec : AIRLean.Verdict.Seal.Record := {
               decider := "verdictcheck", source := "gpu-nondeterminism", kind := "race",
               tier := AIRLean.Verdict.Seal.CONFIRMED, kernel := spec.kernel
             }
+            AIRLean.Verdict.Seal.appendRecord srec
+            ss := ss.push srec
         | none => pure ()
     pure {
       replayed := true,
@@ -1215,10 +1366,49 @@ def runStageAReplayIO (spec : AIRLean.Native.MetalHost.ReplaySpec)
       findings := fs.toList, seals := ss.toList, gpuDumps
     }
 
-/-- Materialize a `MetalHost.ReplaySpec` from a recorded dispatch so Stage A can replay it on the GPU. -/
-private def buildRecordedReplaySpec (rec : AIRLean.Rec.Recording) (rawJson : Json)
+/-- Pure predicate: whether every bound buffer and pointer fixup of recorded dispatch `d` can be
+    replayed faithfully on the GPU without missing snapshots, missing `data_before` bytes before
+    a nonzero offset, or unresolved pointer fixups. -/
+def recordedReplayInputsExact (d : AIRLean.Rec.Dispatch) : Bool :=
+  let bufsOk := d.buffers.toList.all fun b =>
+    if b.index < 0 then true
+    else b.valid && b.data.isSome && (b.offset == 0 || b.before.isSome)
+  let boundIds : List String := d.buffers.toList.filterMap fun b =>
+    if b.index < 0 || b.bufferId.isEmpty then none else some b.bufferId
+  let fixupsOk := d.fixups.toList.all fun
+    | none => false
+    | some fx => !fx.inResource && fx.index ≥ 0 && fx.offset ≥ 0 && fx.targetOffset ≥ 0 &&
+        boundIds.contains fx.target
+  bufsOk && fixupsOk
+
+/-- Fail-closed Stage A exactness theorem: any bound buffer with invalid or missing snapshot data
+    forces `recordedReplayInputsExact d = false` (preventing false-positive Stage A `CONFIRMED`). -/
+theorem recordedReplayInputsExact_false_if_invalid (d : AIRLean.Rec.Dispatch)
+    (b : AIRLean.Rec.Binding) (hmem : b ∈ d.buffers.toList) (hidx : ¬(b.index < 0))
+    (hbad : b.valid = false ∨ b.data = none) :
+    recordedReplayInputsExact d = false := by
+  unfold recordedReplayInputsExact
+  dsimp only
+  have hfalse : (d.buffers.toList.all fun x =>
+      if x.index < 0 then true else x.valid && x.data.isSome && (x.offset == 0 || x.before.isSome)) = false := by
+    cases hall : (d.buffers.toList.all fun x =>
+        if x.index < 0 then true else x.valid && x.data.isSome && (x.offset == 0 || x.before.isSome)) with
+    | false => rfl
+    | true =>
+      have hb := List.all_eq_true.mp hall b hmem
+      simp only [hidx, ↓reduceIte, Bool.and_eq_true] at hb
+      rcases hbad with hv | hd
+      · simp [hv] at hb
+      · simp [hd] at hb
+  rw [hfalse]
+  rfl
+
+/-- Materialize a `MetalHost.ReplaySpec` from a recorded dispatch so Stage A can replay it on the GPU,
+    preserving binding `offset`, `data_before`, `alloc_length`, `pointer_fixups`, `function_constants`,
+    and `threadgroup_memory`. Returns `(spec, exactInputs, hasFixups)`. -/
+def buildRecordedReplaySpec (rec : AIRLean.Rec.Recording) (rawJson : Json)
     (d : AIRLean.Rec.Dispatch) (replayDir : String) :
-    IO (Except String AIRLean.Native.MetalHost.ReplaySpec) := do
+    IO (Except String (AIRLean.Native.MetalHost.ReplaySpec × Bool × Bool)) := do
   let (src?, lib?) ← match d.source, d.libraryPath with
     | some s, _ => pure (some s, none)
     | none, some p =>
@@ -1230,32 +1420,71 @@ private def buildRecordedReplaySpec (rec : AIRLean.Rec.Recording) (rawJson : Jso
   let dir : System.FilePath := replayDir
   IO.FS.createDirAll dir
   let mut bufs : Array AIRLean.Native.MetalHost.ReplayBufferSpec := #[]
+  let mut idToIdx : Std.HashMap String Nat := {}
+  let mut readOk := true
   for b in d.buffers do
     if b.index < 0 then continue
     let idx := b.index.toNat
-    let rawBytes ← match b.data with
-      | some src => try rec.bytes src catch _ => pure (ByteArray.mk (Array.replicate (min b.length 65536) 0))
-      | none => pure (ByteArray.mk (Array.replicate (min b.length 65536) 0))
+    if !b.bufferId.isEmpty && !idToIdx.contains b.bufferId then
+      idToIdx := idToIdx.insert b.bufferId idx
+    let (rawBytes, gotData) ← match b.data with
+      | some src => try pure (← rec.bytes src, true)
+                    catch _ => pure (ByteArray.mk (Array.replicate (min b.length 65536) 0), false)
+      | none => pure (ByteArray.mk (Array.replicate (min b.length 65536) 0), false)
+    if !gotData || !b.valid then readOk := false
     let sz := max b.length rawBytes.size
     let padded := if rawBytes.size < sz then rawBytes ++ ByteArray.mk (Array.replicate (sz - rawBytes.size) 0) else rawBytes
     let fpath := (dir / s!"in_b{idx}.bin").toString
     IO.FS.writeBinFile fpath padded
-    bufs := bufs.push { index := idx, length := sz, file := some fpath, offset := 0 }
+    let beforeFile? ← if b.offset > 0 then
+        match b.before with
+        | some bsrc =>
+          try
+            let bfBytes ← rec.bytes bsrc
+            let bfPath := (dir / s!"before_b{idx}.bin").toString
+            IO.FS.writeBinFile bfPath bfBytes
+            pure (some bfPath)
+          catch _ => readOk := false; pure none
+        | none => readOk := false; pure none
+      else pure none
+    bufs := bufs.push {
+      index := idx, length := sz, allocLength := b.allocLength,
+      file := some fpath, beforeFile := beforeFile?, offset := b.offset
+    }
   let bytesSpecs : List AIRLean.Native.MetalHost.ReplayBytesSpec :=
     d.bytesArgs.toList.filterMap fun (bi, bs) =>
       if bi < 0 then none
       else some { index := bi.toNat, dataB64 := AIRLean.Verdict.AutoHarness.base64Encode bs }
+  let mut fixupSpecs : Array AIRLean.Native.MetalHost.ReplayFixupSpec := #[]
+  let mut fixupsResolved := true
+  for fx? in d.fixups do
+    match fx? with
+    | none => fixupsResolved := false
+    | some fx =>
+      if fx.inResource || fx.index < 0 || fx.offset < 0 || fx.targetOffset < 0 then
+        fixupsResolved := false
+      else match idToIdx[fx.target]? with
+        | some tgtIdx =>
+          fixupSpecs := fixupSpecs.push {
+            holderKind := if fx.inBytes then "bytes" else "buffer",
+            index := fx.index.toNat, offset := fx.offset.toNat,
+            targetIndex := tgtIdx, targetOffset := fx.targetOffset.toNat
+          }
+        | none => fixupsResolved := false
+  let hasFixups := !d.fixups.isEmpty || !(jArr rawJson "pointer_fixups").isEmpty
+  let exactInputs := recordedReplayInputsExact d && readOk && fixupsResolved
   let grid := parseDim3List d.grid.toList (1, 1, 1)
   let tg := parseDim3List d.tpt.toList (1, 1, 1)
   let fcs := AIRLean.Native.MetalHost.functionConstantsOfJsonMap (jGet rawJson "function_constants")
   let tgMem := AIRLean.Native.MetalHost.tgMemOfJsonMap (jGet rawJson "threadgroup_memory")
-  pure (.ok {
+  pure (.ok ({
     metallib := lib?, source := src?, kernel := d.kernel,
     dispatchKind := d.dispatchKind, grid, threadgroup := tg,
     buffers := bufs.toList, bytesArgs := bytesSpecs,
+    pointerFixups := fixupSpecs.toList,
     threadgroupMemory := tgMem, functionConstants := fcs,
     repeats := 1, shaderValidation := true
-  })
+  }, exactInputs, hasFixups))
 
 /-- Run Stage D (`--diffexec`) differential comparison between GPU output dumps and the Lean
     AIR reference interpreter (`LeanEval.run` with `"diffexec": {}` + `AIRLean.Verdict.StageD`). -/
@@ -1338,10 +1567,12 @@ def runStageDDiffExecIO (caseDir : System.FilePath) (mod : AIRLean.IR.Module)
         }).withFingerprint
         outFs := outFs.push pf
         if tier == .confirmed then
-          outSs := outSs.push {
+          let srec : AIRLean.Verdict.Seal.Record := {
             decider := "verdictcheck", source := "diffexec", kind := "gpu-interp-mismatch",
             tier := AIRLean.Verdict.Seal.CONFIRMED, kernel, rule
           }
+          AIRLean.Verdict.Seal.appendRecord srec
+          outSs := outSs.push srec
       pure (.ok (outFs.toList, outSs.toList))
   catch e => pure (.error s!"Stage D failed: {e}")
 
@@ -1387,7 +1618,7 @@ private def analyzeSingleDispatchIO (rec : AIRLean.Rec.Recording) (rawJson : Jso
       | .ok (caseDir, mod) =>
         caseDir? := some (caseDir, mod)
         atomics? := (AIRLean.Verdict.StageD.Code.ofModule mod d.kernel).atomics
-        let (lintFs, lintSeals) := lintModuleWithSeals mod (some d.kernel) (some d.seq) codeTag
+        let (lintFs, lintSeals) ← lintModuleWithSealsIO mod (some d.kernel) (some d.seq) codeTag
         findings := findings ++ lintFs.toArray
         seals := seals ++ lintSeals.toArray
         if !opts.sem then pure ("", "", "", true, 0)
@@ -1395,9 +1626,22 @@ private def analyzeSingleDispatchIO (rec : AIRLean.Rec.Recording) (rawJson : Jso
           | .error e => pure ("stageb", "", e, true, 0)
           | .ok evJson =>
             let statusStr := jStr evJson "status"
-            let (stageBFindings, stageBSeals) := parseEvalFindingsWithSeals evJson d.kernel (some d.seq) "sem" codeTag
+            let bufsMat ← d.buffers.mapM (materializeBinding rec)
+            let resMat ← d.resources.mapM (materializeBinding rec)
+            let dMat : AIRLean.Rec.Dispatch := { d with buffers := bufsMat, resources := resMat }
+            let matAll := (bufsMat ++ resMat).toList
+            let bytesOf (b : AIRLean.Rec.Binding) : AIRLean.Check.Replay.Bytes :=
+              match matAll.find? fun x => x.index == b.index && x.bufferId == b.bufferId with
+              | some m =>
+                let bd := match m.data with | some (.bytes bs) => some bs | _ => none
+                let bb := match m.before with | some (.bytes bs) => some bs | _ => none
+                { data := bd, before := bb, exact := m.valid }
+              | none => { data := none, before := none, exact := b.valid }
+            let (stageBFindings, stageBSeals, checkNotes) ←
+              verifyStageBFindingsWithAirCheck mod dMat rawJson bytesOf evJson d.kernel (some d.seq) codeTag
             findings := findings ++ stageBFindings.toArray
             seals := seals ++ stageBSeals.toArray
+            notes := notes ++ checkNotes.toArray
             let rt := (jArr? evJson "threadgroups").elim
               (if statusStr == "ok" then min totalTgs opts.maxTgs else 0) (·.length)
             let u := if statusStr == "unsupported" && stageBFindings.isEmpty then jStr evJson "reason" "unsupported" else ""
@@ -1405,7 +1649,7 @@ private def analyzeSingleDispatchIO (rec : AIRLean.Rec.Recording) (rawJson : Jso
             if opts.symbolic then
               match ← runStageCOnCaseDir caseDir opts.cadical with
               | .ok symJson =>
-                let (symFs, symSeals) := parseEvalFindingsWithSeals symJson d.kernel (some d.seq) "symb" codeTag
+                let (symFs, symSeals) ← verifyStageCFindingsWithSealsIO symJson d.kernel (some d.seq) codeTag
                 findings := findings ++ symFs.toArray
                 seals := seals ++ symSeals.toArray
               | .error e => notes := notes.push s!"symbolic check skipped for {d.kernel}: {e}"
@@ -1421,11 +1665,11 @@ private def analyzeSingleDispatchIO (rec : AIRLean.Rec.Recording) (rawJson : Jso
       stageAErr := true
       replayCov? := some e
       notes := notes.push s!"Stage A replay skipped for {d.kernel}: {e}"
-    | .ok rSpec =>
+    | .ok (rSpec, replayExact, hasFixups) =>
       let dumpBase? := if opts.diffexec then some (replayDir ++ "/dumps") else none
       if let some db := dumpBase? then try IO.FS.createDirAll db catch _ => pure ()
-      let aOut ← runStageAReplayIO rSpec allExact atomics? (fixupCount > 0) (some d.seq) codeTag
-        opts.repeats dumpBase? opts.hostBin
+      let aOut ← runStageAReplayIO rSpec (allExact && replayExact) atomics? (hasFixups || fixupCount > 0)
+        (some d.seq) codeTag opts.repeats dumpBase? opts.hostBin
       stageAReplayed := aOut.replayed
       stageAErr := !aOut.ok || aOut.error?.isSome
       stageAValHits := aOut.validationHits
@@ -1494,11 +1738,15 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
         for v in launchViols do
           let (pf, s?) := launchViolationToFindingWithSeal v
           rawFindings := rawFindings.push pf
-          if let some s := s? then emittedSeals := emittedSeals.push s
+          if let some s := s? then
+            AIRLean.Verdict.Seal.appendRecord s
+            emittedSeals := emittedSeals.push s
         for ge in gpuErrs do
           let (pf, s?) := gpuErrorToFindingWithSeal ge
           rawFindings := rawFindings.push pf
-          if let some s := s? then emittedSeals := emittedSeals.push s
+          if let some s := s? then
+            AIRLean.Verdict.Seal.appendRecord s
+            emittedSeals := emittedSeals.push s
         hazardSummary? := some (Json.mkObj [
           ("launch_violations", .num launchViols.length), ("gpu_errors", .num gpuErrs.length),
           ("remanence_obligations", .num remObs.length), ("frame_ring_obligations", .num ringObs.length),
@@ -1541,7 +1789,9 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
         for v in directViols do
           let (pf, s?) := launchViolationToFindingWithSeal v
           rawFindings := rawFindings.push pf
-          if let some s := s? then emittedSeals := emittedSeals.push s
+          if let some s := s? then
+            AIRLean.Verdict.Seal.appendRecord s
+            emittedSeals := emittedSeals.push s
       let seenCount := perKernelSeen.getD d.kernel 0
       if !kernelMatchesFilter opts d.kernel || !(opts.maxPerKernel.elim true (seenCount < ·)) then
         covFacts := covFacts.push { sel := .filtered, rep := none, skipped := false, replay := none }

@@ -37,8 +37,11 @@ inductive FunctionConstantSpec where
 structure ReplayBufferSpec where
   index : Nat
   length : Nat := 0
+  allocLength : Option Nat := none
   dataB64 : Option String := none
   file : Option String := none
+  beforeB64 : Option String := none
+  beforeFile : Option String := none
   offset : Nat := 0
   dumpPath : Option String := none
   deriving Repr, BEq, DecidableEq, Inhabited
@@ -47,6 +50,15 @@ structure ReplayBufferSpec where
 structure ReplayBytesSpec where
   index : Nat
   dataB64 : String
+  deriving Repr, BEq, DecidableEq, Inhabited
+
+/-- Recorded GPU pointer fixup rewritten onto live replay `MTLBuffer.gpuAddress` in `metal_host.m`. -/
+structure ReplayFixupSpec where
+  holderKind : String := "buffer"
+  index : Nat
+  offset : Nat
+  targetIndex : Nat
+  targetOffset : Nat := 0
   deriving Repr, BEq, DecidableEq, Inhabited
 
 /-- Full JSON dispatch replay specification consumed by `airlean-metal-host --replay`. -/
@@ -60,6 +72,7 @@ structure ReplaySpec where
   threadgroup : Nat × Nat × Nat := (1, 1, 1)
   buffers : List ReplayBufferSpec := []
   bytesArgs : List ReplayBytesSpec := []
+  pointerFixups : List ReplayFixupSpec := []
   threadgroupMemory : List (Nat × Nat) := []
   functionConstants : List (Nat × FunctionConstantSpec) := []
   repeats : Nat := 1
@@ -205,16 +218,21 @@ def FunctionConstantSpec.fromJson (j : Json) : Except String FunctionConstantSpe
   | other => .error s!"FunctionConstantSpec: unsupported type '{other}'"
 
 def ReplayBufferSpec.toJson (b : ReplayBufferSpec) : Json :=
-  Json.mkObj [
+  Json.mkObj ([
     ("index", .num b.index), ("length", .num b.length), ("data_b64", jOptStr b.dataB64),
     ("file", jOptStr b.file), ("offset", .num b.offset), ("dump_path", jOptStr b.dumpPath)
-  ]
+  ] ++ jOptField "alloc_length" (fun n => Json.num n) b.allocLength
+    ++ jOptField "before_b64" Json.str b.beforeB64
+    ++ jOptField "before_file" Json.str b.beforeFile)
 
 def ReplayBufferSpec.fromJson (j : Json) : Except String ReplayBufferSpec := do
   let index ← reqNat j "index"
   .ok {
-    index, length := jNat j "length" 0, offset := jNat j "offset" 0,
-    dataB64 := jStrNE? j "data_b64", file := jStrNE? j "file", dumpPath := jStrNE? j "dump_path"
+    index, length := jNat j "length" 0, allocLength := jNat? j "alloc_length",
+    offset := jNat j "offset" 0,
+    dataB64 := jStrNE? j "data_b64", file := jStrNE? j "file",
+    beforeB64 := jStrNE? j "before_b64", beforeFile := jStrNE? j "before_file",
+    dumpPath := jStrNE? j "dump_path"
   }
 
 def ReplayBytesSpec.toJson (b : ReplayBytesSpec) : Json :=
@@ -224,6 +242,22 @@ def ReplayBytesSpec.fromJson (j : Json) : Except String ReplayBytesSpec := do
   let index ← reqNat j "index"
   let dataB64 ← reqStr j "data_b64"
   .ok { index, dataB64 }
+
+def ReplayFixupSpec.toJson (f : ReplayFixupSpec) : Json :=
+  Json.mkObj [
+    ("holder_kind", .str f.holderKind), ("index", .num f.index),
+    ("offset", .num f.offset), ("target_index", .num f.targetIndex),
+    ("target_offset", .num f.targetOffset)
+  ]
+
+def ReplayFixupSpec.fromJson (j : Json) : Except String ReplayFixupSpec := do
+  .ok {
+    holderKind := jStr j "holder_kind" "buffer",
+    index := ← reqNat j "index",
+    offset := ← reqNat j "offset",
+    targetIndex := ← reqNat j "target_index",
+    targetOffset := jNat j "target_offset" 0
+  }
 
 private def commonDispatchFields (compileOptions : Option CompileOptionsSpec) (dispatchKind : String)
     (grid threadgroup : Nat × Nat × Nat) (buffers : List ReplayBufferSpec)
@@ -236,11 +270,13 @@ private def commonDispatchFields (compileOptions : Option CompileOptionsSpec) (d
 ]
 
 def ReplaySpec.toJson (s : ReplaySpec) : Json :=
-  Json.mkObj ([("metallib", jOptStr s.metallib), ("source", jOptStr s.source), ("kernel", .str s.kernel)] ++
+  Json.mkObj ([("metallib", jOptStr s.metallib), ("source", jOptStr s.source)] ++
     commonDispatchFields s.compileOptions s.dispatchKind s.grid s.threadgroup s.buffers s.bytesArgs ++ [
+    ("pointer_fixups", jArrMap ReplayFixupSpec.toJson s.pointerFixups),
     ("threadgroup_memory", Json.mkObj (s.threadgroupMemory.map fun (k, v) => (toString k, .num v))),
     ("function_constants", Json.mkObj (s.functionConstants.map fun (k, fc) => (toString k, fc.toJson))),
-    ("repeats", .num s.repeats), ("shader_validation", .bool s.shaderValidation)
+    ("repeats", .num s.repeats), ("shader_validation", .bool s.shaderValidation),
+    ("kernel", .str s.kernel)
   ])
 
 def ReplaySpec.fromJson (j : Json) : Except String ReplaySpec := do
@@ -254,6 +290,7 @@ def ReplaySpec.fromJson (j : Json) : Except String ReplaySpec := do
     threadgroup := ← parseSize3Field j "threadgroup" (1, 1, 1),
     buffers := ← parseArrField "ReplaySpec" "buffers" ReplayBufferSpec.fromJson j,
     bytesArgs := ← parseArrField "ReplaySpec" "bytes_args" ReplayBytesSpec.fromJson j,
+    pointerFixups := ← parseArrField "ReplaySpec" "pointer_fixups" ReplayFixupSpec.fromJson j,
     threadgroupMemory := ← parseNatMapField "ReplaySpec" "threadgroup_memory" "numeric" asNatE j,
     functionConstants := ← parseNatMapField "ReplaySpec" "function_constants" "function constant" FunctionConstantSpec.fromJson j,
     repeats := jNat j "repeats" 1,
@@ -398,7 +435,19 @@ def parseShaderValidationDiagnostics (stderr : String) : List String :=
 
 /-- Every serialized `ReplaySpec` preserves its `"kernel"` field verbatim. -/
 theorem ReplaySpec.toJson_has_kernel (spec : ReplaySpec) :
-    spec.toJson.getObjVal? "kernel" = .ok (.str spec.kernel) := rfl
+    spec.toJson.getObjVal? "kernel" = .ok (.str spec.kernel) := by
+  unfold ReplaySpec.toJson commonDispatchFields
+  generalize jOptStr spec.metallib = v1
+  generalize jOptStr spec.source = v2
+  generalize jOpt CompileOptionsSpec.toJson spec.compileOptions = v3
+  generalize size3ToJson spec.grid = v4
+  generalize size3ToJson spec.threadgroup = v5
+  generalize jArrMap ReplayBufferSpec.toJson spec.buffers = v6
+  generalize jArrMap ReplayBytesSpec.toJson spec.bytesArgs = v7
+  generalize jArrMap ReplayFixupSpec.toJson spec.pointerFixups = v8
+  generalize Json.mkObj (spec.threadgroupMemory.map fun (k, v) => (toString k, .num v)) = v9
+  generalize Json.mkObj (spec.functionConstants.map fun (k, fc) => (toString k, fc.toJson)) = v10
+  rfl
 
 /-- Exact JSON roundtrip for `ReplayBytesSpec`. -/
 theorem ReplayBytesSpec.fromJson_toJson (b : ReplayBytesSpec) :

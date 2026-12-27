@@ -29,8 +29,7 @@ import Cmd.AirCheck
 
 /-! # Pure Lean 4 Native Specialized Check Handlers (`AIRLean.Cmd.NativeChecks`)
 Direct in-process Lean 4 handlers for every specialized AIRLean CLI subcommand.
-Headline theorems: `demoKernelBuggy_nonempty`, `demoKernelFixed_nonempty`,
-`checkExitCode_valid`, `envScript_sets_dyld`, `completionScript_supported_shells`. -/
+Native Lean 4 command handlers for `airlean` subcommands. -/
 
 namespace AIRLean.Cmd.NativeChecks
 
@@ -288,7 +287,7 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
     let mut emittedSeals : List AIRLean.Verdict.Seal.Record := []
     let mut extras : List (String × Json) := []
     let mut toolFailures : List String := []
-    let (lintFs, lintSeals) := lintModuleWithSeals mod (some targetKernel) none ""
+    let (lintFs, lintSeals) ← lintModuleWithSealsIO mod (some targetKernel) none ""
     findings := findings ++ lintFs
     emittedSeals := emittedSeals ++ lintSeals
     if autoHarness then
@@ -340,15 +339,32 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
             | .error e => stageBIncomplete := true; toolFailures := toolFailures ++ [e]
             | .ok evJson =>
               stageBRan := true
-              let (evFindings, evSeals) := parseEvalFindingsWithSeals evJson targetKernel none "sem" ""
+              let synBufData : List (Nat × ByteArray) := match mod.kernels.find? (·.name == targetKernel) with
+                | none => []
+                | some ki =>
+                  let rec mkBufs (args : List AIRLean.IR.KernelArg) (aid : Nat) : List (Nat × ByteArray) :=
+                    match args with
+                    | [] => []
+                    | ka :: rest =>
+                      if ka.kind == .buffer && !ka.unused then
+                        let idx := ka.location.getD aid
+                        let sz := (bufSizes[aid]?).getD (max 64 (gx * gy * gz * 4))
+                        (idx, ByteArray.mk (Array.replicate sz 0)) :: mkBufs rest (aid + 1)
+                      else mkBufs rest aid
+                  mkBufs ki.args 0
+              let (synD, synRaw, synBytes) := buildSyntheticDispatchForAirCheck mod targetKernel
+                runGrid curTg synBufData true fcJson tgMemJson
+              let (evFindings, evSeals, ckNotes) ←
+                verifyStageBFindingsWithAirCheck mod synD synRaw synBytes evJson targetKernel none ""
               findings := findings ++ evFindings
               emittedSeals := emittedSeals ++ evSeals
+              if !ckNotes.isEmpty then extras := extras ++ [("aircheck_notes", jStrArr ckNotes)]
               if jStrD evJson "status" != "ok" && evFindings.isEmpty then stageBIncomplete := true
               if symbolic then
                 match ← runStageCOnCaseDir caseDir (jStrNE? opts "cadical") with
                 | .ok symJson =>
                   stageCRan := true
-                  let (symFindings, symSeals) := parseEvalFindingsWithSeals symJson targetKernel none "symb" ""
+                  let (symFindings, symSeals) ← verifyStageCFindingsWithSealsIO symJson targetKernel none ""
                   findings := findings ++ symFindings
                   emittedSeals := emittedSeals ++ symSeals
                   if jStrD symJson "status" != "ok" && symFindings.isEmpty then stageCIncomplete := true
