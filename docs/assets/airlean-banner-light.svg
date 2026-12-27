@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="240" viewBox="0 0 1200 240" role="img" aria-labelledby="t d">
+  <title id="t">AIRLean — Apple Metal GPU bug finder verified in Lean 4</title>
+  <desc id="d">Light-theme banner for AIRLean, an Apple Metal GPU bug finder with Lean 4 formal verdict deciders.</desc>
+  <defs>
+    <pattern id="grid-light" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="0.9" fill="#CBD5E1"/>
+    </pattern>
+    <style>
+      .word { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", Helvetica, Arial, sans-serif; font-weight: 700; letter-spacing: -2px; }
+      .mono { font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace; }
+      .sub { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Helvetica, Arial, sans-serif; }
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1199" height="239" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+  <rect x="1" y="1" width="1198" height="238" rx="13.5" fill="url(#grid-light)" opacity="0.65"/>
+
+  <!-- Geometric mark -->
+  <g transform="translate(68, 66)">
+    <rect x="0" y="0" width="108" height="108" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+    <g transform="translate(18, 18)">
+      <rect x="0"  y="0"  width="18" height="18" rx="4" fill="#E2E8F0"/>
+      <rect x="27" y="0"  width="18" height="18" rx="4" fill="#E2E8F0"/>
+      <rect x="54" y="0"  width="18" height="18" rx="4" fill="#CBD5E1"/>
+      <rect x="0"  y="27" width="18" height="18" rx="4" fill="#E2E8F0"/>
+      <rect x="27" y="27" width="18" height="18" rx="4" fill="#CBD5E1"/>
+      <rect x="54" y="27" width="18" height="18" rx="4" fill="#15803D"/>
+      <rect x="0"  y="54" width="18" height="18" rx="4" fill="#CBD5E1"/>
+      <rect x="27" y="54" width="18" height="18" rx="4" fill="#E2E8F0"/>
+      <rect x="54" y="54" width="18" height="18" rx="4" fill="#E2E8F0"/>
+      <path d="M 9 63 L 36 36 L 63 36" fill="none" stroke="#15803D" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="9" cy="63" r="3" fill="#15803D"/>
+    </g>
+  </g>
+
+  <!-- Wordmark -->
+  <text x="206" y="138" class="word" font-size="78" fill="#0F172A">AIR<tspan fill="#15803D">Lean</tspan></text>
+
+  <!-- Vertical rule -->
+  <line x1="566" y1="74" x2="566" y2="166" stroke="#CBD5E1" stroke-width="1.5"/>
+
+  <!-- Tagline & concise spec pills -->
+  <text x="602" y="106" class="sub" font-size="22" font-weight="600" fill="#0F172A">Apple Metal GPU bug finder</text>
+  <text x="602" y="136" class="sub" font-size="16" fill="#475569">Real GPU replay + Lean 4 AIR evaluator · zero false positives by design</text>
+
+  <g transform="translate(602, 152)">
+    <rect x="0" y="0" width="114" height="24" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="57" y="16" text-anchor="middle" class="mono" font-size="11.5" fill="#15803D">Lean 4.34</text>
+
+    <rect x="124" y="0" width="136" height="24" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="192" y="16" text-anchor="middle" class="mono" font-size="11.5" fill="#334155">Apple Silicon</text>
+
+    <rect x="270" y="0" width="118" height="24" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="329" y="16" text-anchor="middle" class="mono" font-size="11.5" fill="#334155">0 sorry</text>
+
+    <rect x="398" y="0" width="132" height="24" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="464" y="16" text-anchor="middle" class="mono" font-size="11.5" fill="#334155">2,113 proofs</text>
+  </g>
+</svg>
