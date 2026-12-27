@@ -39,6 +39,7 @@ def _has_toolchain() -> bool:
 def pytest_sessionstart(session: pytest.Session) -> None:
     if os.environ.get("PYTEST_XDIST_WORKER"):
         return
+    leanexe.build_metal_host()
     if not leanexe.stale(leanexe.PROD_BIN) and not leanexe.stale(leanexe.TEST_BIN):
         leanexe.ensure_shims()
         return

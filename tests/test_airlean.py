@@ -396,6 +396,30 @@ def test_metal_host_builds_and_reports_info(tmp_path: Path) -> None:
     assert cli_info.returncode == info.returncode, f"cli rc={cli_info.returncode} host rc={info.returncode}"
     assert cli_data == data
 
+    # --record isolates child stdout from JSON output and defaults MTLREC_SNAPSHOT=1 unless overridden.
+    dylib = recorder.ensure_built()
+    rec_out = tmp_path / "rec.jsonl"
+    child_py = "import os; print('TARGET_STDOUT_NOISE'); print('SNAP=' + os.environ.get('MTLREC_SNAPSHOT', ''))"
+    rec = subprocess.run(
+        [str(host_bin), "--record", str(rec_out), "--dylib", str(dylib), "--", sys.executable, "-c", child_py],
+        capture_output=True, text=True, timeout=30,
+        env={k: v for k, v in os.environ.items() if k != "MTLREC_SNAPSHOT"},
+    )
+    assert rec.returncode == 0, rec.stderr
+    rec_data = json.loads(rec.stdout.strip())
+    assert rec_data.get("ok") is True and rec_data.get("exit_code") == 0, rec_data
+    assert "TARGET_STDOUT_NOISE" in rec.stderr and "SNAP=1" in rec.stderr, rec.stderr
+
+    rec_off = subprocess.run(
+        [str(host_bin), "--record", str(rec_out), "--dylib", str(dylib), "--", sys.executable, "-c", child_py],
+        capture_output=True, text=True, timeout=30,
+        env={**os.environ, "MTLREC_SNAPSHOT": "0"},
+    )
+    assert rec_off.returncode == 0, rec_off.stderr
+    rec_off_data = json.loads(rec_off.stdout.strip())
+    assert rec_off_data.get("ok") is True and rec_off_data.get("exit_code") == 0, rec_off_data
+    assert "SNAP=0" in rec_off.stderr, rec_off.stderr
+
 
 # --- Python SDK, recorder (`interpose.m`) & pytest plugin ---
 

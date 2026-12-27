@@ -535,6 +535,7 @@ static int cmd_record(const char *outDir, const char *dylibOpt, int cmdArgc, con
 
     NSMutableArray<NSString *> *envList = [NSMutableArray array];
     NSString *existingInsert = nil;
+    BOOL hasSnapshot = NO;
     char **env = *_NSGetEnviron();
     if (env) {
         for (char **ep = env; *ep; ep++) {
@@ -545,6 +546,7 @@ static int cmd_record(const char *outDir, const char *dylibOpt, int cmdArgc, con
                 continue;
             }
             if ([entry hasPrefix:@"MTLREC_OUT="]) continue;
+            if ([entry hasPrefix:@"MTLREC_SNAPSHOT="]) hasSnapshot = YES;
             [envList addObject:entry];
         }
     }
@@ -552,6 +554,9 @@ static int cmd_record(const char *outDir, const char *dylibOpt, int cmdArgc, con
         ? [NSString stringWithFormat:@"%@:%@", dylibPath, existingInsert] : dylibPath;
     [envList addObject:[NSString stringWithFormat:@"DYLD_INSERT_LIBRARIES=%@", insertVal]];
     [envList addObject:[NSString stringWithFormat:@"MTLREC_OUT=%@", outDirStr]];
+    if (!hasSnapshot) {
+        [envList addObject:@"MTLREC_SNAPSHOT=1"];
+    }
 
     char **spawnArgv = dup_argv(cmdArgc, cmdArgv);
     char **spawnEnvp = dup_nsstrings(envList);

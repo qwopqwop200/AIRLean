@@ -610,7 +610,12 @@ private def checkNativeCli (_ : Unit) : Bool :=
     "{\"phase\":\"mark\",\"label\":\"m1\",\"seq\":1,\"pid\":1,\"epoch\":0}", mkDisp "k_keep" 2, mkDisp "k_skip" 3])
   let kept := filterDispatches ds marks { skipKernels := ["k_skip"] }
   let fDef : PipelineFinding := { tier := .definite, kind := "oob-write", kernel := "k", message := "oob" }
-  cliPass && ds.length == 2 && metas.length == 1 && marks.length == 1 && warns.isEmpty &&
+  let hostJsonOk :=
+    (parseHostJsonStdout "{\"ok\":true}").isOk &&
+    (parseHostJsonStdout "target stdout noise\n{\"ok\":true,\"exit_code\":0}\n").isOk &&
+    !(parseHostJsonStdout "{\"ok\":true}\ntrailing garbage").isOk &&
+    !(parseHostJsonStdout "not json at all").isOk
+  cliPass && hostJsonOk && ds.length == 2 && metas.length == 1 && marks.length == 1 && warns.isEmpty &&
     kept.length == 1 && (kept.head?.map (·.kernel)) == some "k_keep" &&
     !(parseShaderValidationDiagnostics "line1\nMTLShaderValidation: Out of bounds store\nline3").isEmpty &&
     (parseShaderValidationDiagnostics "").isEmpty && (buildMetalArgs "a.metal" "a.ll" {}).contains "-emit-llvm" &&

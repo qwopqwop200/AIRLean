@@ -485,6 +485,23 @@ def locateMetalHost (explicit? : Option String := none)
 private def missingHostErr : String :=
   "airlean-metal-host binary not found; compile lean/ffi/metal_host.m into out/bin/airlean-metal-host"
 
+/-- Parse JSON object emitted by `airlean-metal-host` on stdout. If stray non-JSON lines precede
+the final JSON object line, parse that final line; fail closed otherwise. -/
+def parseHostJsonStdout (stdout : String) : Except String Json :=
+  let trimmed := stdout.trimAscii.toString
+  match AIRLean.Verdict.JsonLax.parse trimmed with
+  | .ok j => .ok j
+  | .error firstErr =>
+    let revLines := (trimmed.splitOn "\n").reverse.map (fun l => l.trimAscii.toString)
+    match revLines.find? (!·.isEmpty) with
+    | some lastLine =>
+      if lastLine.startsWith "{" then
+        match AIRLean.Verdict.JsonLax.parse lastLine with
+        | .ok j@(.obj _) => .ok j
+        | _ => .error firstErr
+      else .error firstErr
+    | none => .error firstErr
+
 /-- Invoke `airlean-metal-host` with `args` and parse its stdout as JSON. -/
 def runHostJson (explicitBin? : Option String) (args : Array String)
     (label : String := "") (extraCandidates : List System.FilePath := []) :
@@ -498,7 +515,7 @@ def runHostJson (explicitBin? : Option String) (args : Array String)
       if trimmed.isEmpty then
         let errTxt := out.stderr.trimAscii.toString
         pure (.error (if errTxt.isEmpty then s!"airlean-metal-host{label} exited with status {out.exitCode}" else errTxt))
-      else match AIRLean.Verdict.JsonLax.parse trimmed with
+      else match parseHostJsonStdout trimmed with
         | .ok j => pure (.ok (j, out.stderr, out.exitCode))
         | .error e => pure (.error s!"invalid JSON from airlean-metal-host{label}: {e}")
     catch e =>
