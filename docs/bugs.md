@@ -1,14 +1,10 @@
 # AIRLean bug ledger
 
-Public upstream bugs in Apple Metal compute stacks (kernels, host dispatch, and lowering) found automatically by AIRLean without bug-specific rules or hints. Usually one row per bug (a few older validation rows group related issues, noted inline); standalone repros and captured outputs live in [AIRLean-bugs](https://github.com/qwopqwop200/AIRLean-bugs).
+Public upstream bugs in Apple Metal compute stacks (kernels, host dispatch, and lowering) detected automatically without bug-specific rules or hints. Standalone repros and captured outputs live in [AIRLean-bugs](https://github.com/qwopqwop200/AIRLean-bugs).
 
-> **Scope and status snapshot (as of 2026-12-21):** Checked on Apple M4 Pro / macOS 27.2 (`26B123`), Metal toolchain `32023.922` (library versions and methodology in [docs/apple-gpu.md](apple-gpu.md#results)). Rows record correctness and undefined-behaviour findings regardless of workload frequency or whether silent UB alters output on the tested GPU. Section B credits upstream maintainers who originally identified (and, where merged, fixed) those bugs; `reported #n` indicates an upstream issue, PR, or test marker exists and does not imply upstream confirmation or acceptance.
+> Snapshot as of 2026-12-21 on Apple M4 Pro / macOS 27.2 (`26B123`), Metal toolchain `32023.922` (versions and methodology in [apple-gpu.md](apple-gpu.md)). Rows record correctness and UB findings regardless of workload frequency or whether silent UB changes output on the tested GPU. Section B credits upstream maintainers who originally found and fixed those bugs; `reported #n` notes an upstream issue, PR, or xfail marker and does not imply upstream confirmation.
 
-Columns:
-- `Status upstream`: `reported #n` (an upstream issue, PR, or xfail test marker exists, not fixed in a release; `Upstream` notes closures such as `closed unmerged` and `closed stale`, `Status upstream` marks `xfail test`, and footnote `†` breaks down all 14 rows; a closed/unmerged PR does not imply upstream rejected or confirmed the issue), `fixed on main` (fixed after the latest release), `fixed in vX` (fixed in release `X`).
-- `Found by (tier)`: the AIRLean path and reported tier ([docs/analyses.md](analyses.md)): `fuzz` (API differential fuzzer), `sem` (Lean AIR evaluator, stage B), `gpu` (Metal shader validation or GPU nondeterminism replay, stage A), `launch` / `hazard-launch` `launch-limit` (static launch check), `lint` (static AIR lint), `hazard-unwritten` (inter-dispatch unwritten-read check under `--preview`), `check` (full `airlean check` pipeline), plus specialized harnesses (`boundary engine`, `backward sweep`, `Inductor driver`, `ggml audit`, `differential harness`).
-
-Reproduce: standalone `repro.py` scripts for Section A rows (except `O1`, which has no linked triage folder) live in `qwopqwop200/AIRLean-bugs` (`exit 1` reproduced, `0` not reproduced, `2` cannot run). Active regression checks in this repo run via `.venv/bin/python -m pytest tests/test_airlean.py` and `cd lean && lake exe airlean-test native-suite`. The historical benchmark ([docs/apple-gpu.md](apple-gpu.md#results)) covers 42 of the 49 rows (30 of 42 re-detected: 20 from tool-generated input, 10 from targeted programs).
+Column legend: `Status upstream` uses `reported #n` (issue, PR, or xfail marker; closures noted in `Upstream`, breakdown in footnote `†`), `fixed on main`, or `fixed in vX`. `Found by (tier)` names the AIRLean path and tier ([analyses.md](analyses.md)): `fuzz`, `sem` (Stage B), `gpu` (Stage A), `launch`/`hazard-launch`, `lint`, `hazard-unwritten` (`--preview`), `check`, or target harnesses. Section A `repro.py` scripts (except `O1`) live in `qwopqwop200/AIRLean-bugs` (`exit 1` reproduced, `0` not reproduced, `2` cannot run); repo regressions run via `.venv/bin/python -m pytest tests/test_airlean.py` and `cd lean && lake exe airlean-test native-suite`. The benchmark ([apple-gpu.md](apple-gpu.md)) covers 42 of 49 rows (30 re-detected: 20 tool-generated, 10 targeted).
 
 ## Summary
 
@@ -27,7 +23,7 @@ Reproduce: standalone `repro.py` scripts for Section A rows (except `O1`, which 
 
 ## A. Found by AIRLean (unreported or still open upstream when found)
 
-Rows below were found by AIRLean while no upstream report existed (or while an upstream PR was still open); linked PRs include independent upstream fixes as well as PRs filed after discovery (see each link for chronology).
+Found while no upstream report existed or while an upstream PR was still open; linked PRs include independent upstream fixes and PRs filed after discovery.
 
 | # | Library (versions checked) | What | Status upstream | Upstream | Found by (tier) | Triage |
 |---|---|---|---|---|---|---|
@@ -42,7 +38,7 @@ Rows below were found by AIRLean while no upstream report existed (or while an u
 
 ## B. Known upstream bugs re-found without bug-specific rules (tool validation)
 
-Row IDs match the historical benchmark case IDs in [docs/apple-gpu.md](apple-gpu.md) (or prefix, as for `B-torch291`); active regression coverage runs in `tests/test_airlean.py` and `lake exe airlean-test native-suite` (`lean/CmdTest/NativeSuite*.lean`). Historical rows discovered by custom target harnesses or sweeps before unified tier labels were recorded omit the tier parenthetical in `Found by (tier)`.
+IDs match the benchmark cases in [apple-gpu.md](apple-gpu.md); active regressions run in `tests/test_airlean.py` and `lake exe airlean-test native-suite`. Older harness rows omit the tier parenthetical.
 
 | # | Library (versions checked) | What | Status upstream | Upstream | Found by (tier) | Triage |
 |---|---|---|---|---|---|---|
@@ -90,7 +86,7 @@ Row IDs match the historical benchmark case IDs in [docs/apple-gpu.md](apple-gpu
 
 ## C. False positives and soundness fixes (kept as regressions)
 
-Production rules for every pattern below are enforced natively in compiled Lean 4 under `lean/AIRLean/` (`Sem/`, `Check/`, `Verdict/`, `Hazard/`, `Fuzz/`, `Model/`) and `lean/Cmd/`, and regression-tested via `lake exe airlean-test native-suite` (`lean/CmdTest/NativeSuite.lean` and `lean/CmdTest/NativeSuiteWaves.lean`, run by `tests/test_airlean.py`). The `Tests` column preserves historical pre-Lean-migration pytest node IDs (`(gpu)` = required a Metal device) for provenance; legacy Python names in `Fix` cells (`airlean/hazard/`, `airlean.gpu.check.*`, `Machine.*`, `compile.*`, `fp.*`, `intrinsics.*`, `CBlock.*`, `tensorops.*`, `tests/sem_ref/`) name the original reference implementation whose rules now live in `lean/AIRLean/`.
+Production rules live in compiled Lean 4 under `lean/AIRLean/` and `lean/Cmd/`, tested by `lake exe airlean-test native-suite`. `Tests` preserves pre-migration pytest node IDs (`(gpu)` = Metal device) for provenance; legacy Python names in `Fix` identify the original reference implementation.
 
 | Pattern | Where it came from | Fix | Tests |
 |---|---|---|---|
