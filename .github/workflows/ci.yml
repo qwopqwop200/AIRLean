@@ -18,7 +18,7 @@ concurrency:
 
 # Unified CI workflow (single macOS runner budget on PRs):
 # - `route` (`ubuntu-latest`, ~5 s): classifies PR diffs. Docs/release-only PRs route `checks` to
-#   `ubuntu-latest` (~1 min); code/Lean/recorder PRs route `checks` to one `macos-26` VM.
+#   `ubuntu-latest` (~1 min); code/Lean/recorder PRs route `checks` to one `macos-15` VM.
 # - `checks` (`Checks, recorder & fuzzer (no GPU)`): single required status check running preflight
 #   checks, `airlean-test native-suite`, `metal_host.m`, conditional recorder sanitizers, and the
 #   fast Python 3.13 test suite in-runner in parallel.
@@ -65,7 +65,7 @@ jobs:
               lean_changed: bool,
               note: str,
           ) -> None:
-              runner = "ubuntu-latest" if linux_ok else "macos-26"
+              runner = "ubuntu-latest" if linux_ok else "macos-15"
               vals = {
                   "runner": runner,
                   "linux_ok": "true" if linux_ok else "false",
@@ -96,12 +96,12 @@ jobs:
               text=True,
           )
           if r.returncode != 0:
-              emit(False, False, True, True, "git diff failed; routing to macos-26")
+              emit(False, False, True, True, "git diff failed; routing to macos-15")
               raise SystemExit(0)
 
           files = [line.strip() for line in r.stdout.splitlines() if line.strip()]
           if not files:
-              emit(False, False, True, True, "empty diff; routing to macos-26")
+              emit(False, False, True, True, "empty diff; routing to macos-15")
               raise SystemExit(0)
 
           NEVER_DOCS_PREFIXES = ("scripts/", "airlean/", "lean/", "tests/", ".github/", "docs/schema/")
@@ -158,8 +158,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: lean/.lake/build
-          key: lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          key: lean-bins-macos15-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
           restore-keys: |
+            lean-bins-macos15-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
             lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
             lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
       - name: Install Lean toolchain

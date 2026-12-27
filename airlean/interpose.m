@@ -299,7 +299,7 @@ static inline RecWeakBox *wbox(id o) { RecWeakBox *b = [RecWeakBox new]; b->obj 
 // freed unhandled (work the recorder cannot follow to its end), count for good.
 static atomic_long g_active_cbs;
 static size_t g_m4_gsnaps_live;
-static inline void m4_gsnaps_mark_locked(RecCB *s) { if (!s->hasM4Gsnaps) { s->hasM4Gsnaps = YES; g_m4_gsnaps_live++; } }
+static inline void __attribute__((unused)) m4_gsnaps_mark_locked(RecCB *s) { if (!s->hasM4Gsnaps) { s->hasM4Gsnaps = YES; g_m4_gsnaps_live++; } }
 static inline void m4_gsnaps_clear_locked(RecCB *s) { if (s->hasM4Gsnaps) { s->hasM4Gsnaps = NO; if (g_m4_gsnaps_live > 0) g_m4_gsnaps_live--; } }
 static void cb_active(RecCB *s) {
     if (!s || !atomic_exchange(&s->active, YES)) atomic_fetch_add(&g_active_cbs, 1);
@@ -3060,7 +3060,7 @@ static void register_resource_obj(id obj) {
     }
 }
 
-static id lookup_rid_kind(uint64_t rid, int kind) {
+static id __attribute__((unused)) lookup_rid_kind(uint64_t rid, int kind) {
     if (!rid || kind < 0 || kind >= RID_KIND_COUNT) return nil;
     id obj = nil;
     LOCK;
@@ -4086,6 +4086,7 @@ static NSDictionary *capture_accel_desc(id desc) {
         }
         return out;
     }
+#if defined(__MAC_26_0) && !defined(AIRLEAN_DISABLE_MTL4)
     if (@available(macOS 26.0, *)) {
         if ([desc isKindOfClass:[MTL4PrimitiveAccelerationStructureDescriptor class]]) {
             MTL4PrimitiveAccelerationStructureDescriptor *pd = (MTL4PrimitiveAccelerationStructureDescriptor *)desc;
@@ -4151,6 +4152,7 @@ static NSDictionary *capture_accel_desc(id desc) {
             return @{@"kind": @"primitive", @"geometries": geoms};
         }
     }
+#endif
     return @{@"kind": @"unsupported_desc"};
 }
 
@@ -9984,7 +9986,7 @@ static id<MTLBuffer> tensor_plane_backing_buf(id obj, NSInteger plane, NSUIntege
     } @catch (NSException *ex) {}
     return nil;
 }
-static void register_tensor_buffers(id tensor) {
+static void __attribute__((unused)) register_tensor_buffers(id tensor) {
     if (!tensor) return;
     NSUInteger off = 0;
     id<MTLBuffer> b = res_backing_buf(tensor, &off);
@@ -10608,6 +10610,7 @@ static void hook_blit_encoder_class(Class c) {
 // Metal 4 queue: its cross-command-buffer and cross-queue races stay SUSPECT, since ordering
 // may run through Metal 4 queue events. Render and machine-learning encoders, and dispatches
 // on a command buffer the recorder did not see begin, are not recorded (exit 3).
+#if defined(__MAC_26_0) && !defined(AIRLEAN_DISABLE_MTL4)
 @interface RecAT : NSObject {
 @public
     uint64_t addr[MAXB];          // 0: nothing bound
@@ -12510,6 +12513,17 @@ static void hook_mtl4_compiler_class(Class c) {
         LEAVE; return r;
     });
 }
+#else
+static BOOL mtl4_copy(id enc, RecEnc *e, uint64_t addr, NSUInteger words, id seq, NSDictionary *extra) {
+    (void)enc; (void)e; (void)addr; (void)words; (void)seq; (void)extra;
+    return NO;
+}
+static void encode_mtl4_gpu_snapshots(id enc, RecEnc *e, id seq, NSDictionary *extra) {
+    (void)enc; (void)e; (void)seq; (void)extra;
+}
+static void hook_device_mtl4(Class c) { (void)c; }
+static void mtl4_blit_op(RecEnc *e) { (void)e; }
+#endif
 
 // --------------------------------------------------------------------------- shared events
 // The program reading a shared event's value (or waiting for it on the CPU) learns that the
@@ -13835,7 +13849,12 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         g_liblines = [NSMutableArray new];
 
         // Discover the concrete classes by creating dummy objects (before hooking).
-        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        const char *no_gpu_env = getenv("AIRLEAN_NO_GPU");
+        BOOL skip_gpu = (no_gpu_env && *no_gpu_env && strcmp(no_gpu_env, "0") != 0);
+        id<MTLDevice> dev = skip_gpu ? nil : MTLCreateSystemDefaultDevice();
+        if (dev && [[dev name] rangeOfString:@"Paravirtual" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            dev = nil;
+        }
         if (!dev) {
             fprintf(stderr, "[mtlrec] no Metal device\n");
             atomic_store_explicit(&g_recording, false, memory_order_release);
