@@ -131,7 +131,7 @@ Also includes `airlean init --ci`, Python SDK (`airlean.check(fn)`, `with airlea
 
 ## Overhead
 
-Median of 3 warm-cache runs (including startup) on Apple M4 Pro (14-core CPU, 48 GB, macOS 27.2 `26B123`, `airlean 1.2.1`):
+Median of 3 warm-cache runs (including startup) on Apple M4 Pro (14-core CPU, 48 GB, macOS 27.2 `26B123`, `airlean 1.3.0`):
 
 | Workload | Dispatches | Plain | `record` | `check` | Disk |
 |---|---:|---:|---:|---:|---:|
