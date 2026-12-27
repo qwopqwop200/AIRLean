@@ -1,4 +1,4 @@
-"""AIRLean: a bug finder for Apple Metal GPU compute kernels (docs/usage.md)."""
+"""AIRLean: Apple Metal GPU bug finder and formal verifier in Lean 4 (docs/usage.md)."""
 from __future__ import annotations
 
 import importlib

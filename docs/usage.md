@@ -15,7 +15,7 @@ CLI, configuration, Python API, and CI reference for AIRLean. For stage internal
 Requirements:
 - Apple Silicon Mac on macOS 15+ with Xcode and the Metal toolchain (`xcrun metal --version`; on Xcode 26+, run `xcodebuild -downloadComponent MetalToolchain`).
 - Non-system Python 3.11+ (`uv`, Homebrew, or conda). macOS SIP strips `DYLD_INSERT_LIBRARIES` from `/usr/bin/python3`, `/bin/`, `/usr/bin/`, `/System/`, `/Library/Developer/CommandLineTools/`, and hardened-runtime binaries (`check`/`record` exit `2`).
-- Target workloads (`mlx`, `torch`) installed in the same virtual environment. `python -m airlean` is equivalent to `airlean`.
+- Native Metal binaries (Swift, C++, Rust) and standalone `.metal`/`.metallib` files need no extra Python packages; install optional Python target frameworks (e.g. `mlx`, `torch`) in the same venv only when checking Python scripts. `python -m airlean` is equivalent to `airlean`.
 
 | Install method | Lean binaries | Default output root | Notes |
 |---|---|---|---|

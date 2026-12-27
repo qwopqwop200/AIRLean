@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "airlean"
 version = "1.3.0"
-description = "Bug finder for Apple Metal GPU compute kernels (MLX, PyTorch MPS, llama.cpp/ggml, custom Metal) on Apple silicon that replays real launches on the GPU and in a Lean 4 evaluator of compiled AIR"
+description = "Apple Metal GPU bug finder and formal verifier in Lean 4: GPU replay, compiled AIR evaluation, and fail-closed verdicts"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"

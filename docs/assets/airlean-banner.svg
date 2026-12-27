@@ -43,7 +43,7 @@
 
   <!-- Tagline & concise spec pills -->
   <text x="602" y="106" class="sub" font-size="22" font-weight="600" fill="#E6EDF3">Apple Metal GPU bug finder</text>
-  <text x="602" y="136" class="sub" font-size="16" fill="#8B949E">Real GPU replay + Lean 4 AIR evaluator · zero false positives by design</text>
+  <text x="602" y="136" class="sub" font-size="16" fill="#8B949E">Real GPU replay + Lean 4 AIR evaluator · fail-closed verdicts</text>
 
   <g transform="translate(602, 152)">
     <rect x="0" y="0" width="114" height="24" rx="6" fill="#161B22" stroke="#30363D"/>
