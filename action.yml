@@ -1,6 +1,6 @@
 name: "AIRLean Metal GPU Bug Checker"
 description: >-
-  Record Apple Metal GPU compute kernels and formally check them with AIRLean's
+  Record Apple Metal GPU workloads and formally check them with AIRLean's
   Lean 4 evaluator, emitting SARIF 2.1.0 and GitHub annotations.
 branding:
   icon: "shield"

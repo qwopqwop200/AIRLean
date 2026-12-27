@@ -1,11 +1,12 @@
 # Architecture
 
-AIRLean analyzes Apple Metal GPU workloads (MLX, PyTorch MPS, llama.cpp/ggml, tinygrad, candle,
-standalone `.metal`/`.metallib`, graphics/mesh, raytracing, IOSurface video, WebGPU/Naga/Tint,
-Metal 4, and bindless pipelines) by recording real launches from unmodified programs and replaying
-them on the GPU and in a compiled Lean 4 AIR evaluator. Every `CONFIRMED` or `DEFINITE` finding
-is decided by a compiled Lean 4 binary against machine-checked proofs, hardware profiles, and
-explicit trust-base assumptions.
+AIRLean analyzes Apple Metal GPU workloads (Swift/C++/Rust/Python apps, standalone `.metal`/`.metallib`,
+compute, render/mesh, raytracing, IOSurface video, WebGPU/Naga/Tint, Metal 4, bindless pipelines,
+and ML frameworks such as MLX, PyTorch MPS, llama.cpp/ggml, tinygrad, and candle) by recording real
+launches from unmodified programs and replaying them on the GPU and in a compiled Lean 4 AIR
+evaluator. Every `CONFIRMED` or `DEFINITE` finding is decided by a compiled Lean 4 binary against
+machine-checked proofs, hardware profiles, and explicit trust-base assumptions; unproved cases fail
+closed to `SUSPECT`.
 
 ![AIRLean architecture pipeline](assets/pipeline.svg)
 

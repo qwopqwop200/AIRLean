@@ -1,6 +1,6 @@
 # AIRLean bug ledger
 
-Public upstream bugs in Apple Metal compute stacks (kernels, host dispatch, and lowering) detected automatically without bug-specific rules or hints. Standalone repros and captured outputs live in [AIRLean-bugs](https://github.com/qwopqwop200/AIRLean-bugs).
+Public upstream bugs in Apple Metal workloads and libraries (kernels, host dispatch, and lowering) detected automatically without bug-specific rules or hints. Standalone repros and captured outputs live in [AIRLean-bugs](https://github.com/qwopqwop200/AIRLean-bugs).
 
 > Snapshot as of 2026-12-21 on Apple M4 Pro / macOS 27.2 (`26B123`), Metal toolchain `32023.922` (versions and methodology in [apple-gpu.md](apple-gpu.md)). Rows record correctness and UB findings regardless of workload frequency or whether silent UB changes output on the tested GPU. Section B credits upstream maintainers who originally found and fixed those bugs; `reported #n` notes an upstream issue, PR, or xfail marker and does not imply upstream confirmation.
 

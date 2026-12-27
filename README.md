@@ -15,11 +15,11 @@
 </p>
 
 <p align="center">
-  Apple Metal GPU bug finder with Lean 4 verified verdicts for MLX, PyTorch MPS, <code>llama.cpp</code>, and Metal workloads.<br>
+  Apple Metal GPU bug finder and formal verifier in Lean 4: GPU replay, compiled AIR evaluation, and fail-closed verdicts.<br>
   <a href="#quick-start">Quick start</a> · <a href="#what-shader-validation-misses">Why AIRLean</a> · <a href="#how-it-works">How it works</a> · <a href="#bugs-found">Bugs found</a> · <a href="#usage">Usage</a> · <a href="#scope--limitations">Scope</a> · <a href="docs/usage.md">Docs</a>
 </p>
 
-Metal Shader Validation checks only whole-buffer bounds, letting missing-barrier races, thread-local `alloca` overflows, inactive SIMD lane reads, and cross-chip drift pass silently. AIRLean records unmodified Python, C++, or Swift runs via `DYLD_INSERT_LIBRARIES`, replays launches on the GPU, and evaluates the compiled Metal AIR in Lean 4 so only Lean-accepted findings reach `CONFIRMED` or `DEFINITE`.
+Metal Shader Validation checks only whole-buffer bounds, letting missing-barrier races, thread-local `alloca` overflows, inactive SIMD lane reads, and cross-chip drift pass silently. AIRLean works on any Apple Metal workload (Swift, C++, Rust, Python, standalone `.metal`/`.metallib`, compute, render/mesh, ray-tracing, Metal 4, and ML frameworks like MLX, PyTorch MPS, or `llama.cpp`). It records unmodified runs via `DYLD_INSERT_LIBRARIES`, replays launches on the GPU, and evaluates the compiled AIR in Lean 4 so only machine-checked findings reach `CONFIRMED` or `DEFINITE`; uncertain cases fail closed to `SUSPECT`.
 
 <p align="center"><img alt="AIRLean terminal demo" src="docs/assets/airlean-demo.gif" width="800"><br><sub>Live terminal capture (<a href="docs/assets/airlean-demo.mp4">MP4 video</a>)</sub></p>
 
@@ -28,7 +28,7 @@ Metal Shader Validation checks only whole-buffer bounds, letting missing-barrier
 Requires Apple Silicon, macOS 15+, Xcode's Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`), and non-SIP Python 3.11+ (uv, Homebrew, or conda; `/usr/bin/python3` cannot be recorded). The `macosx_15_0_arm64` wheel bundles `airlean-bin`, `airlean-metal-host`, and CaDiCaL with no `elan` needed.
 
 ```bash
-uv venv --python 3.12 .venv && source .venv/bin/activate && uv pip install airlean mlx  # add `torch` for PyTorch
+uv venv --python 3.12 .venv && source .venv/bin/activate && uv pip install airlean
 airlean doctor --probes && airlean demo
 ```
 
@@ -37,7 +37,7 @@ airlean doctor --probes && airlean demo
 
 ```bash
 git clone https://github.com/qwopqwop200/AIRLean && cd AIRLean
-uv venv --python 3.12 .venv && source .venv/bin/activate && uv pip install -e ".[test]" mlx && airlean setup --lean
+uv venv --python 3.12 .venv && source .venv/bin/activate && uv pip install -e ".[test]" && airlean setup --lean
 ```
 </details>
 
@@ -110,9 +110,10 @@ airlean check -c "import mlx.core as mx; x = mx.random.normal((4, 16)); mx.eval(
 ## Usage
 
 ```bash
-airlean check my_training_step.py                                          # record & check (auto-wraps .py)
-airlean record run.jsonl my_script.py && airlean analyze run.jsonl --report report.md
+airlean check -- ./my_metal_app                                            # record & check any native Metal binary
+airlean check my_script.py                                                 # auto-wraps Python workloads
 airlean kernel shader.metal --kernel my_kernel --grid 1024 --threadgroup 256 --watch
+airlean metallib-audit app.metallib                                        # audit an entire .metallib archive
 airlean prove docs/examples/add.metal docs/examples/add.spec               # bounded spec proof
 ```
 
