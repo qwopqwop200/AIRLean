@@ -353,7 +353,7 @@ jobs:
 | `upload-sarif` | `"true"` | Upload SARIF 2.1.0 via `github/codeql-action/upload-sarif` (`security-events: write`) |
 | `python-version` | `"3.12"` | Non-system Python provisioned via `uv` for AIRLean |
 | `extra-args` | `""` | Extra `analyze` flags (`--allow-empty` also forwards to `record`) |
-| `airlean-version` | `""` | Package specifier (empty = latest `airlean`, or e.g. `1.2.1`, `.`) |
+| `airlean-version` | `""` | Package specifier (empty = latest `airlean`, or e.g. `1.3.0`, `.`) |
 | `sarif-category` | `"airlean"` | SARIF upload category (use distinct values in matrix jobs) |
 | `working-directory` | `"."` | Directory where `record` and `analyze` run |
 | `no-gpu` | `"auto"` | `auto` checks `doctor --json` and passes `--no-gpu` when no Apple GPU exists; `true`/`false` forces it |
