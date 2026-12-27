@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -137,6 +138,41 @@ def require(name: str, what: str) -> Path:
     return p
 
 
+def _metal_host_stamp(src: Path, dst: Path) -> str:
+    return f"src:{file_sha256(src)}\nbin:{file_sha256(dst)}\n"
+
+
+def build_metal_host() -> subprocess.CompletedProcess[str] | None:
+    """Compile and SHA-256 stamp `out/bin/airlean-metal-host` from `lean/ffi/metal_host.m` on macOS."""
+    if not CHECKOUT or sys.platform != "darwin":
+        return None
+    src = LEAN / "ffi" / "metal_host.m"
+    if not src.is_file() or shutil.which("clang") is None:
+        return None
+    dst = _default_out() / "bin" / "airlean-metal-host"
+    stamp = dst.with_name("airlean-metal-host.airlean")
+    if _is_exec(dst) and stamp.is_file():
+        with suppress(OSError, UnicodeDecodeError):
+            if stamp.read_text(encoding="utf-8") == _metal_host_stamp(src, dst):
+                return subprocess.CompletedProcess([], 0, "", "")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
+    r = subprocess.run(
+        [
+            "clang", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror",
+            "-framework", "Foundation", "-framework", "Metal", str(src), "-o", str(tmp),
+        ],
+        cwd=REPO, capture_output=True, text=True,
+    )
+    if r.returncode == 0:
+        tmp.replace(dst)
+        stamp.write_text(_metal_host_stamp(src, dst), encoding="utf-8")
+    else:
+        with suppress(OSError):
+            tmp.unlink()
+    return r
+
+
 def build(names: tuple[str, ...] = (PROD_BIN, TEST_BIN)) -> subprocess.CompletedProcess[str]:
     if not CHECKOUT:
         raise ToolError("cannot run `lake build` outside a source checkout")
@@ -148,6 +184,9 @@ def build(names: tuple[str, ...] = (PROD_BIN, TEST_BIN)) -> subprocess.Completed
     if r.returncode == 0:
         stamp_prebuilt(hosts=hosts)
         ensure_shims(names=tuple(n for n in ALL_SUBCMDS if host_bin(n) in hosts))
+        mh = build_metal_host()
+        if mh is not None and mh.returncode != 0:
+            return mh
     return r
 
 
