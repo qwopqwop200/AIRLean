@@ -894,4 +894,243 @@ def runVerifyCertIO (certPath : String) (recPath? : Option String := none)
     ("ok", .bool (verdict == .verified)), ("verdict", .str verdict.text),
     ("exit_code", .num verdict.exit.toNat), ("reason", .str reason), ("sealed", .bool seal?.isSome)])
 
+/-! ## 9. Native CLI handlers for `diagnose`, `perf`, `stream`, `export`, `report-fp`, `rec rotate/pack/unpack` -/
+
+private def readOptText (path : String) : IO (Option String) := do
+  let fp : System.FilePath := path
+  if ← fp.pathExists then try some <$> IO.FS.readFile fp catch _ => pure none else pure none
+
+def runDiagnoseIO (argsJson : Json) : IO (UInt32 × Json) := do
+  let pos := jStrList argsJson "positionals"
+  let some recPath := pos.head? | return (2, errJson "diagnose: missing recording path")
+  let text ← match ← readTextFile recPath with | .ok t => pure t | .error e => return (2, errJson e)
+  let meta? ← readOptText (recPath ++ ".meta.jsonl")
+  let ev? ← readOptText (recPath ++ ".events.jsonl")
+  let info := AIRLean.Rec.Info.computeInfoFromJsonl text meta? ev?
+  let valRep := AIRLean.Rec.Validate.validateJsonl text .dispatch
+  let census := AIRLean.Rec.Info.kernelCensus (AIRLean.Rec.Info.parseDispatchesJsonl text)
+  let compareJson? ← match jStrNE? argsJson "compare" with
+    | none => pure none
+    | some cmpPath =>
+      match ← readTextFile cmpPath with
+      | .error e => return (2, errJson s!"diagnose --compare: {e}")
+      | .ok cmpTxt =>
+        let cmpCensus := AIRLean.Rec.Info.kernelCensus (AIRLean.Rec.Info.parseDispatchesJsonl cmpTxt)
+        let namesA := census.map (·.kernel); let namesB := cmpCensus.map (·.kernel)
+        pure (some (Json.mkObj [
+          ("compare_path", .str cmpPath),
+          ("only_in_primary", jStrArr (namesA.filter (!namesB.contains ·))),
+          ("only_in_compare", jStrArr (namesB.filter (!namesA.contains ·))),
+          ("shared_kernels", .num (namesA.filter namesB.contains).length)]))
+  let txt := s!"Diagnose ({recPath}): valid={valRep.isValid}, records={valRep.recordCount}, unique_kernels={census.length}, gaps={valRep.gaps.length}"
+  pure (0, okJson ([
+    ("recording", .str recPath), ("valid", .bool valRep.isValid),
+    ("record_count", .num valRep.recordCount), ("gap_count", .num valRep.gaps.length),
+    ("error_count", .num valRep.errors.length), ("info", info.toJson),
+    ("unique_kernels", .num census.length), ("text", .str txt)
+  ] ++ (compareJson?.elim [] fun j => [("compare", j)])))
+
+private def loadPerfRecordsFromPath (path : String) : IO (Except String (Array Json)) := do
+  let perfPath := if path.endsWith ".perf.jsonl" then path else path ++ ".perf.jsonl"
+  let perfExists ← (System.FilePath.mk perfPath).pathExists
+  let srcPath := if perfExists then perfPath else path
+  let text ← match ← readTextFile srcPath with | .ok t => pure t | .error e => return .error e
+  let mut recs : Array Json := #[]
+  for rawLine in text.splitOn "\n" do
+    let t := rawLine.trimAscii.toString
+    if t.isEmpty then continue
+    if let .ok j@(.obj _) := Json.parse t then
+      if (jStrNE? j "kind").isSome || (jStrNE? j "metric").isSome then recs := recs.push j
+      else if let some k := jStrNE? j "kernel" then
+        recs := recs.push (Json.mkObj [
+          ("kernel", .str k), ("kind", .str "dispatch"),
+          ("grid", jGet j "grid"), ("threads_per_threadgroup", jGet j "threads_per_threadgroup")])
+  pure (.ok recs)
+
+def runPerfIO (argsJson : Json) : IO (UInt32 × Json) := do
+  let pos := jStrList argsJson "positionals"
+  match pos with
+  | "diff" :: oldPath :: newPath :: _ =>
+    let oldR ← match ← loadPerfRecordsFromPath oldPath with | .ok r => pure r | .error e => return (2, errJson e)
+    let newR ← match ← loadPerfRecordsFromPath newPath with | .ok r => pure r | .error e => return (2, errJson e)
+    callHandler AIRLean.Cmd.ExplainPerfCmd.handleRequest "perf_diff"
+      (Json.mkObj [("old", .arr oldR), ("new", .arr newR)])
+  | recPath :: _ =>
+    let recs ← match ← loadPerfRecordsFromPath recPath with | .ok r => pure r | .error e => return (2, errJson e)
+    callHandler AIRLean.Cmd.ExplainPerfCmd.handleRequest "perf_summary" (Json.mkObj [("records", .arr recs)])
+  | [] => pure (2, errJson "perf: missing recording path (or `perf diff OLD NEW`)")
+
+def runStreamIO (argsJson : Json) : IO (UInt32 × Json) := do
+  let pos := jStrList argsJson "positionals"
+  let some dirPath := pos.head? | return (2, errJson "stream: missing directory path")
+  let fp : System.FilePath := dirPath
+  if !(← fp.pathExists) then return (2, errJson s!"stream: directory '{dirPath}' does not exist")
+  let entries ← try fp.readDir catch e => return (4, errJson s!"stream: cannot read directory '{dirPath}': {e}")
+  let segNames := (entries.toList.map (·.fileName)).filter fun n =>
+    n.endsWith ".jsonl" && !n.endsWith ".meta.jsonl" && !n.endsWith ".events.jsonl" && !n.endsWith ".perf.jsonl"
+  let sortedSegs := segNames.mergeSort (· ≤ ·)
+  let maxPending := jNat argsJson "max_pending" 8
+  let segInfos := sortedSegs.map fun n =>
+    ({ name := n, hasExitOrCrashMeta := true, hasMetaFile := true, mtimeMs := 0, isLatest := false } : AIRLean.Rec.Info.SegmentInfo)
+  let plan := AIRLean.Rec.Info.planStreamPoll { maxPending } segInfos 1000 0 true
+  let opts : PipelineOpts := {
+    gpu := !jBool argsJson "no_gpu", sem := !jBool argsJson "no_sem",
+    symbolic := jBool argsJson "symbolic", noHazard := jBool argsJson "no_hazard",
+    maxPerKernel := jNat? argsJson "max_per_kernel",
+    maxTgs := if jBool argsJson "quick" then 4 else 16 }
+  let mut segReports : Array Json := #[]
+  let mut worstExit : Nat := 0
+  let rankExit (e : Nat) : Nat := match e with | 1 => 3 | 4 => 2 | 3 => 1 | _ => 0
+  for segName in plan.toProcess do
+    let segPath := (fp / segName).toString
+    match ← analyzeRecordingIO segPath opts with
+    | .error e =>
+      if rankExit 4 > rankExit worstExit then worstExit := 4
+      segReports := segReports.push (Json.mkObj [("segment", .str segName), ("error", .str e), ("exit_code", .num 4)])
+    | .ok res =>
+      if rankExit res.exitCode > rankExit worstExit then worstExit := res.exitCode
+      segReports := segReports.push (Json.mkObj [
+        ("segment", .str segName), ("status", .str res.status.toString),
+        ("exit_code", .num res.exitCode), ("findings", .num res.findings.length)])
+  pure (clampCheckExitCode worstExit, okJson [
+    ("dir", .str dirPath), ("processed", .num plan.toProcess.length),
+    ("dropped", .num plan.toDrop.length), ("exit_code", .num worstExit),
+    ("segments", .arr segReports)])
+
+private def selectDispatchLine (text : String) (seq? : Option Nat) : Option (String × Json) :=
+  let parsed := (text.splitOn "\n").filterMap fun ln =>
+    let t := ln.trimAscii.toString
+    if t.isEmpty then none
+    else match Json.parse t with
+      | .ok j@(.obj _) => if (jStrNE? j "kernel").isSome then some (t, j) else none
+      | _ => none
+  match seq? with
+  | some s => parsed.find? (fun (_, j) => jNat? j "seq" == some s) <|> parsed.head?
+  | none => parsed.head?
+
+private def writeRedactedReproBundle (recPath outDir : String) (seq? : Option Nat) :
+    IO (Except String Json) := do
+  let text ← match ← readTextFile recPath with | .ok t => pure t | .error e => return .error e
+  let some (rawLine, j) := selectDispatchLine text seq?
+    | return .error s!"no compute dispatch found in '{recPath}'"
+  let kernel := jStrD j "kernel" "kernel"
+  let seq := jNat j "seq" 0
+  let cfg : AIRLean.Rec.Redact.RedactConfig := {}
+  let redactedLine := AIRLean.Rec.Redact.redactJsonl cfg (rawLine ++ "\n")
+  let dir : System.FilePath := outDir
+  IO.FS.createDirAll dir
+  IO.FS.writeFile (dir / "recording.jsonl") redactedLine
+  let mut wroteSource := false
+  if let some src := jStrNE? j "source" then
+    IO.FS.writeFile (dir / "kernel.metal") src
+    wroteSource := true
+  let manifest := Json.mkObj [
+    ("schema", .str "airlean-repro-v1"), ("kernel", .str kernel), ("seq", .num seq),
+    ("dispatch_kind", .str (jStrD j "dispatch_kind" "threads")),
+    ("grid", jGet j "grid"), ("threads_per_threadgroup", jGet j "threads_per_threadgroup"),
+    ("has_source", .bool wroteSource)]
+  IO.FS.writeFile (dir / "manifest.json") (manifest.pretty ++ "\n")
+  IO.FS.writeFile (dir / "repro.sh") "#!/usr/bin/env bash\nset -euo pipefail\nairlean analyze recording.jsonl \"$@\"\n"
+  pure (.ok manifest)
+
+def runExportIO (argsJson : Json) : IO (UInt32 × Json) := do
+  let pos := jStrList argsJson "positionals"
+  let some recPath := pos.head? | return (2, errJson "export: missing recording path")
+  let seq? := jNat? argsJson "seq"
+  let outDir := (jStrNE? argsJson "out").getD s!"out/repro-{← IO.monoMsNow}"
+  match ← writeRedactedReproBundle recPath outDir seq? with
+  | .error e => pure (2, errJson s!"export: {e}")
+  | .ok manifest =>
+    pure (0, okJson [("out", .str outDir), ("manifest", manifest),
+      ("text", .str s!"Wrote redacted repro bundle to {outDir}")])
+
+def runReportFpIO (argsJson : Json) : IO (UInt32 × Json) := do
+  let pos := jStrList argsJson "positionals"
+  let some recPath := pos.head? | return (2, errJson "report-fp: missing recording path")
+  let seq? := jNat? argsJson "seq"
+  let outDir := (jStrNE? argsJson "out").getD s!"out/fp-report-{← IO.monoMsNow}"
+  let manifest ← match ← writeRedactedReproBundle recPath outDir seq? with
+    | .error e => return (2, errJson s!"report-fp: {e}")
+    | .ok m => pure m
+  let bundleRec := (System.FilePath.mk outDir / "recording.jsonl").toString
+  let mut findingsCount := 0
+  if let .ok res ← analyzeRecordingIO bundleRec { gpu := false, noHazard := true } then
+    findingsCount := res.findings.length
+    IO.FS.writeFile (System.FilePath.mk outDir / "findings.json") (res.toJson.pretty ++ "\n")
+    IO.FS.writeFile (System.FilePath.mk outDir / "REPORT.md") (formatPipelineResult "markdown" res)
+  let mut archivePath? : Option String := none
+  if let some arch := jStrNE? argsJson "archive" then
+    let target := if arch == "true" then outDir ++ ".tar.gz" else arch
+    let out ← IO.Process.output { cmd := "tar", args := #["-czf", target, "-C", outDir, "."] }
+    if out.exitCode != 0 then
+      return (4, errJson s!"report-fp: tar failed: {out.stderr.trimAscii.toString}")
+    archivePath? := some target
+  pure (0, okJson ([("out", .str outDir), ("manifest", manifest), ("findings", .num findingsCount),
+    ("text", .str s!"Wrote redacted false-positive report bundle to {outDir}")] ++
+    jOptField "archive" Json.str archivePath?))
+
+def runRecRotateIO (argsJson : Json) : IO (UInt32 × Json) := do
+  let pos := jStrList argsJson "positionals"
+  let some pidStr := pos.head? | return (2, errJson "rec rotate: missing PID")
+  let some pid := pidStr.trimAscii.toString.toNat? | return (2, errJson s!"rec rotate: invalid PID '{pidStr}'")
+  if pid == 0 then return (2, errJson "rec rotate: PID must be positive")
+  try
+    let out ← IO.Process.output { cmd := "kill", args := #["-USR1", toString pid] }
+    if out.exitCode == 0 then
+      pure (0, okJson [("pid", .num pid), ("signal", .str "SIGUSR1"),
+        ("text", .str s!"Sent SIGUSR1 to process {pid}")])
+    else
+      let err := out.stderr.trimAscii.toString
+      pure (1, errJson (if err.isEmpty then s!"kill -USR1 {pid} failed" else err))
+  catch e => pure (4, errJson s!"rec rotate failed: {e}")
+
+def runRecPackIO (argsJson : Json) : IO (UInt32 × Json) := do
+  let pos := jStrList argsJson "positionals"
+  let some recPath := pos.head? | return (2, errJson "rec pack: missing recording path")
+  let outArchive := (jStrNE? argsJson "out").getD (recPath ++ ".tar.gz")
+  let text ← match ← readTextFile recPath with | .ok t => pure t | .error e => return (2, errJson e)
+  let cfg : AIRLean.Rec.Redact.RedactConfig := {
+    redactPayloads := jBool argsJson "redact_weights",
+    payloadMinBytes := jNat argsJson "weight_min_bytes" 65536 }
+  let tmpDir ← IO.FS.createTempDir
+  try
+    let baseName := (System.FilePath.mk recPath).fileName.getD "recording.jsonl"
+    IO.FS.writeFile (tmpDir / baseName) (AIRLean.Rec.Redact.redactJsonl cfg text)
+    let mut files : List String := [baseName]
+    for suf in [".meta.jsonl", ".events.jsonl"] do
+      if let some sideTxt ← readOptText (recPath ++ suf) then
+        let sname := baseName ++ suf
+        IO.FS.writeFile (tmpDir / sname) (AIRLean.Rec.Redact.redactJsonl cfg sideTxt)
+        files := files ++ [sname]
+    IO.FS.writeFile (tmpDir / "pack-manifest.json")
+      (Json.mkObj [("schema", .str "airlean-pack-v1"), ("files", jStrArr files)]).compress
+    let out ← IO.Process.output { cmd := "tar", args := #["-czf", outArchive, "-C", tmpDir.toString, "."] }
+    if out.exitCode != 0 then
+      return (4, errJson s!"rec pack: tar failed: {out.stderr.trimAscii.toString}")
+    pure (0, okJson [("archive", .str outArchive), ("files", jStrArr files),
+      ("text", .str s!"Packed redacted recording to {outArchive}")])
+  finally tryRmDir tmpDir.toString
+
+def runRecUnpackIO (argsJson : Json) : IO (UInt32 × Json) := do
+  let pos := jStrList argsJson "positionals"
+  let some archPath := pos.head? | return (2, errJson "rec unpack: missing archive path")
+  let outDir := (jStrNE? argsJson "out").getD s!"out/unpacked-{← IO.monoMsNow}"
+  let listOut ← try IO.Process.output { cmd := "tar", args := #["-tzf", archPath] }
+    catch e => return (4, errJson s!"rec unpack: tar list failed: {e}")
+  if listOut.exitCode != 0 then
+    return (2, errJson s!"rec unpack: invalid archive '{archPath}': {listOut.stderr.trimAscii.toString}")
+  let entries := (listOut.stdout.splitOn "\n").filterMap fun ln =>
+    let t := ln.trimAscii.toString
+    if t.isEmpty || t == "." || t == "./" then none
+    else some (if t.startsWith "./" then (t.drop 2).toString else t)
+  for e in entries do
+    if !AIRLean.Rec.Case.safeRelPathPure e then
+      return (2, errJson s!"rec unpack: refused unsafe archive entry '{e}'")
+  IO.FS.createDirAll outDir
+  let extOut ← IO.Process.output { cmd := "tar", args := #["-xzf", archPath, "-C", outDir] }
+  if extOut.exitCode != 0 then
+    return (4, errJson s!"rec unpack: extraction failed: {extOut.stderr.trimAscii.toString}")
+  pure (0, okJson [("out", .str outDir), ("entries", jStrArr entries),
+    ("text", .str s!"Extracted {entries.length} entry(ies) to {outDir}")])
+
 end AIRLean.Cmd.NativeChecks

@@ -244,7 +244,12 @@ private def simpleChecks : List (String × (Json → IO (UInt32 × Json))) := [
   ("doctor", fun _ => AIRLean.Cmd.NativeChecks.runDoctorIO),
   ("clean", AIRLean.Cmd.NativeChecks.runCleanIO),
   ("setup", fun _ => AIRLean.Cmd.NativeChecks.runSetupIO),
-  ("nan-origin", AIRLean.Cmd.NativeChecks.runNanOriginIO)]
+  ("nan-origin", AIRLean.Cmd.NativeChecks.runNanOriginIO),
+  ("diagnose", AIRLean.Cmd.NativeChecks.runDiagnoseIO),
+  ("perf", AIRLean.Cmd.NativeChecks.runPerfIO),
+  ("stream", AIRLean.Cmd.NativeChecks.runStreamIO),
+  ("export", AIRLean.Cmd.NativeChecks.runExportIO),
+  ("report-fp", AIRLean.Cmd.NativeChecks.runReportFpIO)]
 
 def mainCli (args : List String) : IO UInt32 := do
   match AIRLean.Native.CliArgs.parseCliArgs args with
@@ -326,9 +331,10 @@ def mainCli (args : List String) : IO UInt32 := do
       | "kernels" | "redact" =>
         withOnePos s!"airlean rec {sub}: missing recording path" fun path =>
           runRecOp s!"rec_{sub}" (withFields baseReq [("path", .str path)])
-      | "rotate" | "pack" | "unpack" =>
-        IO.eprintln s!"airlean rec {sub}: subcommand '{sub}' is not yet implemented in the native Lean CLI"; pure 2
-      | other => IO.eprintln s!"airlean rec: unknown subcommand '{other}' (expected: info, validate, kernels, redact)"; pure 2
+      | "rotate" => emit (AIRLean.Cmd.NativeChecks.runRecRotateIO baseReq)
+      | "pack" => emit (AIRLean.Cmd.NativeChecks.runRecPackIO baseReq)
+      | "unpack" => emit (AIRLean.Cmd.NativeChecks.runRecUnpackIO baseReq)
+      | other => IO.eprintln s!"airlean rec: unknown subcommand '{other}' (expected: info, validate, kernels, redact, rotate, pack, unpack)"; pure 2
     | ["env"] =>
       let (code, script) ← AIRLean.Cmd.NativeChecks.runEnvIO (cmd.getFlag? "out") none; IO.println script; pure code
     | ["completion"] =>
@@ -346,8 +352,6 @@ def mainCli (args : List String) : IO UInt32 := do
       | op :: jsonPath :: _ => runWavecheckOneShot op (some jsonPath)
       | [op] => runWavecheckOneShot op none
       | [] => IO.eprintln "airlean wavecheck: requires <op> [json-file]"; pure 2
-    | ["diagnose"] | ["perf"] | ["stream"] | ["export"] | ["report-fp"] =>
-      IO.eprintln s!"airlean {String.intercalate " " cmd.cmdPath}: not yet implemented in the native Lean CLI"; pure 2
     | [name] =>
       match simpleChecks.lookup name with
       | some handler => emit (handler (parsedFlagsToJson cmd))

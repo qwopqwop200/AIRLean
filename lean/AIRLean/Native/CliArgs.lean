@@ -9,13 +9,9 @@ TCB / proof invariants:
 - Zero `sorry`, zero `partial def`, zero `unsafe`/`extern`/`implemented_by`/`native_decide`.
 - Standard 3 axioms only (`propext`, `Classical.choice`, `Quot.sound`).
 
-Headline theorems (for `AxiomAudit.lean`):
-- `parseCliArgs_help_flag`
-- `parseCliArgs_version_flag`
-- `parseCliArgs_deterministic`
-- `allContractCommands_nonempty`
-- `renderHelp_contains_usage`
-- `parseCliArgs_empty_shows_help`
+Basic parser helper lemmas (checked by `AxiomAudit.lean`):
+- `parseCliArgs_help_flag`, `parseCliArgs_version_flag`, `parseCliArgs_deterministic`,
+  `allContractCommands_nonempty`, `renderHelp_contains_usage`, `parseCliArgs_empty_shows_help`.
 -/
 
 namespace AIRLean.Native.CliArgs

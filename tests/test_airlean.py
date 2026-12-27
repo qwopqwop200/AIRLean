@@ -823,3 +823,64 @@ def test_stage_a_gpu_catches_oob_without_stage_b_and_runs_diffexec(tmp_path: Pat
     assert r4.returncode == 0, f"expected rc=0:\n{r4.stdout}\n{r4.stderr}"
     j4 = json.loads(r4.stdout.strip().splitlines()[-1])
     assert j4["checks"]["stage_a"] == "passed" and j4["checks"]["stage_b"] == "passed" and j4["checks"]["stage_d"] == "passed", j4
+
+
+def test_native_cli_commands_implemented_no_stubs(tmp_path: Path) -> None:
+    """Every previously stubbed CLI command (`diagnose`, `perf`, `stream`, `export`, `report-fp`, `rec pack/unpack/rotate`) works natively."""
+    rec = tmp_path / "sample.jsonl"
+    disp = {
+        "seq": 1, "pid": 1, "epoch": 0, "kernel": "my_kernel",
+        "source": "kernel void my_kernel() {}",
+        "dispatch_kind": "threads", "grid": [16, 1, 1], "threads_per_threadgroup": [16, 1, 1],
+        "threadgroups_per_grid": [1, 1, 1], "buffers": [],
+    }
+    rec.write_text(json.dumps(disp) + "\n", encoding="utf-8")
+    (tmp_path / "sample.jsonl.meta.jsonl").write_text('{"phase":"start","pid":1,"epoch":0}\n', encoding="utf-8")
+
+    # diagnose
+    rd = _run_cli("diagnose", str(rec), "--json")
+    assert rd.returncode == 0, rd.stderr
+    assert "not yet implemented" not in (rd.stdout + rd.stderr)
+    jd = json.loads(rd.stdout.strip().splitlines()[-1])
+    assert jd["ok"] is True and jd["unique_kernels"] == 1, jd
+
+    # perf & perf diff
+    rp = _run_cli("perf", str(rec), "--json")
+    assert rp.returncode == 0, rp.stderr
+    assert json.loads(rp.stdout.strip().splitlines()[-1])["ok"] is True
+    rpd = _run_cli("perf", "diff", str(rec), str(rec), "--json")
+    assert rpd.returncode == 0, rpd.stderr
+    assert json.loads(rpd.stdout.strip().splitlines()[-1])["ok"] is True
+
+    # stream --once
+    stream_dir = tmp_path / "stream_segs"
+    stream_dir.mkdir()
+    (stream_dir / "seg1.jsonl").write_text("", encoding="utf-8")
+    rs = _run_cli("stream", str(stream_dir), "--once", "--no-gpu", "--no-hazard", "--json")
+    assert rs.returncode in (0, 3), f"{rs.stdout}\n{rs.stderr}"
+    js = json.loads(rs.stdout.strip().splitlines()[-1])
+    assert js["ok"] is True and js["processed"] == 1, js
+
+    # export & report-fp
+    exp_dir = tmp_path / "repro_bundle"
+    re_ = _run_cli("export", str(rec), "--out", str(exp_dir))
+    assert re_.returncode == 0, re_.stderr
+    assert (exp_dir / "recording.jsonl").is_file() and (exp_dir / "manifest.json").is_file() and (exp_dir / "repro.sh").is_file()
+
+    fp_dir = tmp_path / "fp_bundle"
+    rfp = _run_cli("report-fp", str(rec), "--out", str(fp_dir))
+    assert rfp.returncode == 0, rfp.stderr
+    assert (fp_dir / "recording.jsonl").is_file() and (fp_dir / "manifest.json").is_file()
+
+    # rec pack & rec unpack (roundtrip + safe extraction)
+    pack_tar = tmp_path / "packed.tar.gz"
+    rpk = _run_cli("rec", "pack", str(rec), "--out", str(pack_tar))
+    assert rpk.returncode == 0 and pack_tar.is_file(), f"{rpk.stdout}\n{rpk.stderr}"
+    unpack_dir = tmp_path / "unpacked"
+    rup = _run_cli("rec", "unpack", str(pack_tar), "--out", str(unpack_dir))
+    assert rup.returncode == 0 and (unpack_dir / "sample.jsonl").is_file(), f"{rup.stdout}\n{rup.stderr}"
+
+    # rec rotate validates PID natively (no stub message)
+    rrot = _run_cli("rec", "rotate", "not_a_pid")
+    assert rrot.returncode == 2
+    assert "not yet implemented" not in (rrot.stdout + rrot.stderr)

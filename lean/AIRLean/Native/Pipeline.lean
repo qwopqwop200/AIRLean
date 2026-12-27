@@ -57,7 +57,7 @@ def findingsV1SchemaVersion : String := "findings-v1"
 /-- Normalize a raw tier string into the closed `{confirmed, definite, suspect}` domain. -/
 def normalizeTier (s : String) : Tier := Tier.ofString s.trimAscii.toString
 
-/-- Headline theorem: tier normalization is closed over `confirmed | definite | suspect`. -/
+/-- Exhaustiveness helper: `normalizeTier` maps into `confirmed | definite | suspect`. -/
 theorem pipelineFinding_tier_closed (s : String) :
     normalizeTier s = .confirmed ∨ normalizeTier s = .definite ∨ normalizeTier s = .suspect := by
   cases h : normalizeTier s <;> simp

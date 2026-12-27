@@ -78,13 +78,13 @@ Findings: 2
 
 | Stage | Role | Verdict tier |
 |---|---|---|
-| Stage A (`metal_host.m`) | Replays recorded compute, offscreen render, ray-tracing, and ICB launches under Shader Validation and repeats launches to expose races | `CONFIRMED` (GPU fault, nondeterminism, or ref mismatch) |
-| Stage B (Lean AIR eval) | Evaluates compiled Metal AIR for `alloca` OOB, barrier/atomic races, uninit reads, overflow, barrier divergence, Metal 4 tensors, and VFTs | `DEFINITE` (concrete fault on real inputs) |
-| Stage C/D & static checks | SAT (`--symbolic`), GPU-vs-interpreter diff (`--diffexec`), `--target-profile`, inter-dispatch hazards, `wavecheck`, `hw-litmus`, fuzzer | `DEFINITE`/`CONFIRMED` via Lean deciders (`SUSPECT` only with `--all`) |
+| Stage A (`metal_host.m --replay`) | Replays recorded or standalone compute launches on the GPU under Metal Shader Validation and optional `--repeats` nondeterminism checks; reports `not_run` when GPU execution is unavailable | `CONFIRMED` (GPU validation fault or nondeterminism on exact inputs) |
+| Stage B (Lean AIR eval + lint) | Materializes recorded bindings, `function_constants`, `threadgroup_memory`, extents, and pointer fixups via `Rec.FinderCase`; runs `LeanEval.run` plus static `float-cas-compare` AIR lint | `DEFINITE` (concrete fault on real inputs) |
+| Stage C/D & standalone checks | Optional `--symbolic` (SAT/LRAT), `--diffexec` (GPU-vs-interpreter output comparison via `StageD`), inter-dispatch launch/error checks, and standalone subcommands (`prove`, `verify-opt`, `metallib-audit`, `hw-litmus`, `wavecheck`) | Every strong finding passes `Verdict.Guards`, `HwProfiles`, and `Verdict.Seal` fail-closed (`SUSPECT` hidden unless `--all`) |
 
 ## Bugs found
 
-[docs/bugs.md](docs/bugs.md) tracks 49 public bugs across 6 libraries (8 unreported or open when found †, 41 re-found without bug-specific rules) with `0` false positives across 28 judged fixed-twin controls.
+[docs/bugs.md](docs/bugs.md) tracks 49 public bugs across 6 libraries: **8 new findings** (Section A, unreported or open when found †: 6 via the historical differential fuzzer, 1 via Stage A GPU validation, 1 via Stage B `sem`; 4 fixed on main, 4 closed unmerged/stale or open) and **41 benchmark re-detections** of known upstream bugs (Section B). The historical Python differential fuzzer driver was removed during the Lean-native rewrite; Lean's `fuzzcheck` verdict decider and standalone repros in `AIRLean-bugs` remain.
 
 | Library | Representative bug | Found by (tier) | Upstream |
 |---|---|---|---|
