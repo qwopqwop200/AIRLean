@@ -13849,7 +13849,12 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         g_liblines = [NSMutableArray new];
 
         // Discover the concrete classes by creating dummy objects (before hooking).
-        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        const char *no_gpu_env = getenv("AIRLEAN_NO_GPU");
+        BOOL skip_gpu = (no_gpu_env && *no_gpu_env && strcmp(no_gpu_env, "0") != 0);
+        id<MTLDevice> dev = skip_gpu ? nil : MTLCreateSystemDefaultDevice();
+        if (dev && [[dev name] rangeOfString:@"Paravirtual" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            dev = nil;
+        }
         if (!dev) {
             fprintf(stderr, "[mtlrec] no Metal device\n");
             atomic_store_explicit(&g_recording, false, memory_order_release);
