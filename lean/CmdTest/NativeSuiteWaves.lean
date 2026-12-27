@@ -610,12 +610,45 @@ private def checkNativeCli (_ : Unit) : Bool :=
     "{\"phase\":\"mark\",\"label\":\"m1\",\"seq\":1,\"pid\":1,\"epoch\":0}", mkDisp "k_keep" 2, mkDisp "k_skip" 3])
   let kept := filterDispatches ds marks { skipKernels := ["k_skip"] }
   let fDef : PipelineFinding := { tier := .definite, kind := "oob-write", kernel := "k", message := "oob" }
+  let fInBounds : PipelineFinding := {
+    tier := .definite, kind := "oob-write", kernel := "k", rule := "out-of-bounds", line := 10,
+    message := "fake in-bounds oob", source := "sem",
+    thread := some (Lean.Json.arr #[Lean.Json.arr #[0, 0, 0], Lean.Json.arr #[0, 0, 0]]),
+    details := Lean.Json.mkObj [("source", .str "sem"), ("rule", .str "out-of-bounds"),
+      ("offset", .num 0), ("bytes", .num 4), ("size", .num 16)] }
+  let (fGated, gNote?) := applyVerdictGate false none "" fInBounds
+  let (unsealedOut, unsealedNotes) := enforceSeals [] [fDef]
+  let goodSeal : AIRLean.Verdict.Seal.Record := {
+    decider := "airlean-check", source := "sem", kind := "oob-write", tier := "definite",
+    kernel := "k", line := some 10, rule := "out-of-bounds" }
+  let fRealOob : PipelineFinding := {
+    tier := .definite, kind := "oob-write", kernel := "k", rule := "out-of-bounds", line := 10,
+    message := "oob", source := "sem",
+    thread := some (Lean.Json.arr #[Lean.Json.arr #[0, 0, 0], Lean.Json.arr #[0, 0, 0]]),
+    details := Lean.Json.mkObj [("source", .str "sem"), ("rule", .str "out-of-bounds"),
+      ("offset", .num 20), ("bytes", .num 4), ("size", .num 16)] }
+  let (sealedOut, sealedNotes) := enforceSeals [goodSeal] [fRealOob]
+  let fSusp : PipelineFinding := { tier := .suspect, kind := "oob-read", kernel := "k", message := "maybe" }
+  let fakeRes : PipelineResult := { recording := "r.jsonl", status := .clean, exitCode := 0, findings := [fSusp] }
+  let txtHidden := renderPipelineText fakeRes false
+  let txtShown := renderPipelineText fakeRes true
+  let gateSealOk :=
+    fGated.tier == .suspect && gNote?.isSome &&
+    (unsealedOut.head?.map (·.tier)) == some .suspect && !unsealedNotes.isEmpty &&
+    (sealedOut.head?.map (·.tier)) == some .definite && sealedNotes.isEmpty &&
+    decideReplayStageStatus true false 0 1 0 == .notRun &&
+    decideReplayStageStatus true false 1 2 0 == .incomplete &&
+    decideReplayStageStatus true false 1 1 1 == .incomplete &&
+    decideReplayStageStatus true false 1 1 0 == .passed &&
+    decideReplayStageStatus true true 1 1 0 == .failed &&
+    (txtHidden.splitOn "[SUSPECT]").length == 1 && (txtHidden.splitOn "suspect finding(s) hidden").length >= 2 &&
+    (txtShown.splitOn "[SUSPECT]").length >= 2
   let hostJsonOk :=
     (parseHostJsonStdout "{\"ok\":true}").isOk &&
     (parseHostJsonStdout "target stdout noise\n{\"ok\":true,\"exit_code\":0}\n").isOk &&
     !(parseHostJsonStdout "{\"ok\":true}\ntrailing garbage").isOk &&
     !(parseHostJsonStdout "not json at all").isOk
-  cliPass && hostJsonOk && ds.length == 2 && metas.length == 1 && marks.length == 1 && warns.isEmpty &&
+  cliPass && gateSealOk && hostJsonOk && ds.length == 2 && metas.length == 1 && marks.length == 1 && warns.isEmpty &&
     kept.length == 1 && (kept.head?.map (·.kernel)) == some "k_keep" &&
     !(parseShaderValidationDiagnostics "line1\nMTLShaderValidation: Out of bounds store\nline3").isEmpty &&
     (parseShaderValidationDiagnostics "").isEmpty && (buildMetalArgs "a.metal" "a.ll" {}).contains "-emit-llvm" &&

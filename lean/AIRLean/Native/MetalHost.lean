@@ -521,6 +521,51 @@ def runHostJson (explicitBin? : Option String) (args : Array String)
     catch e =>
       pure (.error s!"failed to execute airlean-metal-host{label}: {e}")
 
+/-- Parse a `{"0": {"type": "bool", "value": true}, ...}` JSON object into `FunctionConstantSpec` pairs. -/
+def functionConstantsOfJsonMap (j : Json) : List (Nat × FunctionConstantSpec) :=
+  match j with
+  | .obj kv =>
+    kv.toList.filterMap fun (k, v) =>
+      match k.toNat?, FunctionConstantSpec.fromJson v with
+      | some idx, .ok fc => some (idx, fc)
+      | _, _ => none
+  | _ => []
+
+/-- Parse a `{"0": 128, ...}` JSON object into `(index, bytes)` threadgroup-memory pairs. -/
+def tgMemOfJsonMap (j : Json) : List (Nat × Nat) :=
+  match j with
+  | .obj kv =>
+    kv.toList.filterMap fun (k, v) =>
+      match k.toNat?, asNat? v with
+      | some idx, some sz => some (idx, sz)
+      | _, _ => none
+  | _ => []
+
+/-- Execute a Metal compute dispatch on the GPU via `airlean-metal-host --replay <spec.json>`. -/
+def runReplay (spec : ReplaySpec) (explicitBin? : Option String := none)
+    (extraCandidates : List System.FilePath := []) : IO (Except String ReplayResult) := do
+  let tmpDir ← IO.FS.createTempDir
+  let specPath := tmpDir / "replay_spec.json"
+  try
+    IO.FS.writeFile specPath (spec.toJson.compress ++ "\n")
+    match ← runHostJson explicitBin? #["--replay", specPath.toString] " --replay" extraCandidates with
+    | .error e => pure (.error e)
+    | .ok (j, stderr, _) =>
+      match ReplayResult.fromJson j with
+      | .error e => pure (.error e)
+      | .ok res =>
+        let trimErr := stderr.trimAscii.toString
+        let mergedStderr :=
+          if !res.shaderValidationStderr.isEmpty && !trimErr.isEmpty then
+            res.shaderValidationStderr ++ "\n" ++ trimErr
+          else if !res.shaderValidationStderr.isEmpty then res.shaderValidationStderr
+          else trimErr
+        pure (.ok { res with shaderValidationStderr := mergedStderr })
+  catch e =>
+    pure (.error s!"failed to execute airlean-metal-host --replay: {e}")
+  finally
+    try IO.FS.removeDirAll tmpDir catch _ => pure ()
+
 /-- Execute an inline MSL weak-memory litmus kernel via `airlean-metal-host --litmus <spec.json>`. -/
 def runLitmus (spec : LitmusRunSpec) (explicitBin? : Option String := none) :
     IO (Except String LitmusRunResult) := do

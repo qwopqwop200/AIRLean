@@ -196,19 +196,20 @@ private def printWithNewline (s : String) : IO Unit :=
 
 private def emitPipelineOutputs (cmd : AIRLean.Native.CliArgs.ParsedCmd)
     (res : AIRLean.Native.Pipeline.PipelineResult) : IO Unit := do
+  let showAll := cmd.hasFlag "all"
   let jsonText := res.toJson.compress
   writeOptionalFile (jsonFilePath? cmd) (jsonText ++ "\n")
   if let some p := cmd.getFlag? "report" then
-    if isRealFilePath p then IO.FS.writeFile p (AIRLean.Native.Pipeline.formatPipelineResult "markdown" res)
+    if isRealFilePath p then IO.FS.writeFile p (AIRLean.Native.Pipeline.formatPipelineResult "markdown" res none showAll)
   let mut stdoutFmts : List String := []
   for (fmtName, filePath?) in (cmd.getMultiFlag "format").map splitFormatSpec do
     match filePath? with
-    | some p => IO.FS.writeFile p (AIRLean.Native.Pipeline.formatPipelineResult fmtName res)
+    | some p => IO.FS.writeFile p (AIRLean.Native.Pipeline.formatPipelineResult fmtName res none showAll)
     | none => stdoutFmts := stdoutFmts ++ [fmtName]
   if jsonStdoutMode cmd then IO.println jsonText
   else if !stdoutFmts.isEmpty then
-    for fmtName in stdoutFmts do printWithNewline (AIRLean.Native.Pipeline.formatPipelineResult fmtName res)
-  else printWithNewline (AIRLean.Native.Pipeline.formatPipelineResult "text" res)
+    for fmtName in stdoutFmts do printWithNewline (AIRLean.Native.Pipeline.formatPipelineResult fmtName res none showAll)
+  else printWithNewline (AIRLean.Native.Pipeline.formatPipelineResult "text" res none showAll)
 
 private def emitCheckResult (asJson : Bool) (jsonPath? : Option String) (code : UInt32) (j : Json) : IO UInt32 := do
   writeOptionalFile jsonPath? (j.compress ++ "\n")
@@ -223,7 +224,10 @@ private def buildPipelineOpts (cmd : AIRLean.Native.CliArgs.ParsedCmd) (fmt : St
     noHazard := cmd.hasFlag "no-hazard", failOn := parseFailOnArg (cmd.getFlag? "fail-on"),
     format := fmt, kernelFilter := cmd.getMultiFlag "kernel", skipKernel := cmd.getMultiFlag "skip-kernel",
     maxPerKernel := cmd.getFlagNat? "max-per-kernel", maxTgs := if cmd.hasFlag "quick" then 4 else 16,
-    strictComplete := cmd.hasFlag "strict-complete", suppressions }
+    strictComplete := cmd.hasFlag "strict-complete", suppressions,
+    showAll := cmd.hasFlag "all", preview := cmd.hasFlag "preview",
+    diffexec := cmd.hasFlag "diffexec", repeats := (cmd.getFlagNat? "repeats").getD 1,
+    targetProfile := cmd.getFlag? "target-profile" }
 
 private def simpleChecks : List (String × (Json → IO (UInt32 × Json))) := [
   ("hw-litmus", AIRLean.Cmd.NativeChecks.runHwLitmusIO),
@@ -240,7 +244,12 @@ private def simpleChecks : List (String × (Json → IO (UInt32 × Json))) := [
   ("doctor", fun _ => AIRLean.Cmd.NativeChecks.runDoctorIO),
   ("clean", AIRLean.Cmd.NativeChecks.runCleanIO),
   ("setup", fun _ => AIRLean.Cmd.NativeChecks.runSetupIO),
-  ("nan-origin", AIRLean.Cmd.NativeChecks.runNanOriginIO)]
+  ("nan-origin", AIRLean.Cmd.NativeChecks.runNanOriginIO),
+  ("diagnose", AIRLean.Cmd.NativeChecks.runDiagnoseIO),
+  ("perf", AIRLean.Cmd.NativeChecks.runPerfIO),
+  ("stream", AIRLean.Cmd.NativeChecks.runStreamIO),
+  ("export", AIRLean.Cmd.NativeChecks.runExportIO),
+  ("report-fp", AIRLean.Cmd.NativeChecks.runReportFpIO)]
 
 def mainCli (args : List String) : IO UInt32 := do
   match AIRLean.Native.CliArgs.parseCliArgs args with
@@ -322,9 +331,10 @@ def mainCli (args : List String) : IO UInt32 := do
       | "kernels" | "redact" =>
         withOnePos s!"airlean rec {sub}: missing recording path" fun path =>
           runRecOp s!"rec_{sub}" (withFields baseReq [("path", .str path)])
-      | "rotate" | "pack" | "unpack" =>
-        IO.eprintln s!"airlean rec {sub}: subcommand '{sub}' is not yet implemented in the native Lean CLI"; pure 2
-      | other => IO.eprintln s!"airlean rec: unknown subcommand '{other}' (expected: info, validate, kernels, redact)"; pure 2
+      | "rotate" => emit (AIRLean.Cmd.NativeChecks.runRecRotateIO baseReq)
+      | "pack" => emit (AIRLean.Cmd.NativeChecks.runRecPackIO baseReq)
+      | "unpack" => emit (AIRLean.Cmd.NativeChecks.runRecUnpackIO baseReq)
+      | other => IO.eprintln s!"airlean rec: unknown subcommand '{other}' (expected: info, validate, kernels, redact, rotate, pack, unpack)"; pure 2
     | ["env"] =>
       let (code, script) ← AIRLean.Cmd.NativeChecks.runEnvIO (cmd.getFlag? "out") none; IO.println script; pure code
     | ["completion"] =>
@@ -342,8 +352,6 @@ def mainCli (args : List String) : IO UInt32 := do
       | op :: jsonPath :: _ => runWavecheckOneShot op (some jsonPath)
       | [op] => runWavecheckOneShot op none
       | [] => IO.eprintln "airlean wavecheck: requires <op> [json-file]"; pure 2
-    | ["diagnose"] | ["perf"] | ["stream"] | ["export"] | ["report-fp"] =>
-      IO.eprintln s!"airlean {String.intercalate " " cmd.cmdPath}: not yet implemented in the native Lean CLI"; pure 2
     | [name] =>
       match simpleChecks.lookup name with
       | some handler => emit (handler (parsedFlagsToJson cmd))

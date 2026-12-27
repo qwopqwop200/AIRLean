@@ -48,7 +48,10 @@ companions keep proof-only modules (`FloatProof*`, `TaintNIFull`, `CmdOrderFastC
 standalone Objective-C `lean/ffi/metal_host.m` over `IO.Process` JSON.
 
 `airlean/lean.py` checks `.airlean` SHA-256 bundle stamps (Lean sources, `airlean-bin`,
-`libleanshared.dylib`); wheels never invoke `lake`. CI (`Lean proofs`) runs
+`libleanshared.dylib`); wheels never invoke `lake`. `AxiomAudit.lean` verifies axiom hygiene
+across all audited theorems (including small CLI/parser helper lemmas), while
+`StatementsAudit.lean` checks the `77` core soundness/verdict headline theorems and `57`
+`Trust.citedTheorems`. CI (`Lean proofs`) runs
 `scripts/audit.py --forbidden lean`, `lake build`, `AxiomAudit.lean`, `StatementsAudit.lean`,
 `leanchecker AIRLean`, `leanchecker Cmd`, `airlean-test native-suite`,
 `scripts/lean_verify.py crosscheck` (`28` cases across 10 deciders), and

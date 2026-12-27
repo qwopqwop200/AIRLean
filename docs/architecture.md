@@ -70,25 +70,26 @@ recording. Both run `airlean-bin cli` (`AIRLean/Native/CliArgs.lean` -> `Pipelin
 program (MLX, PyTorch, C++, Swift, Rust, ...)
   |  DYLD_INSERT_LIBRARIES -> airlean/interpose.m (recorder.py / metal_host.m --record)
   v
-REC (.jsonl, .meta.jsonl, .events.jsonl, .gpu.jsonl, .blobs, .after.jsonl, libs/)
-  |  AIRLean/Native/RecReader.lean & AIRLean/Rec/  -->  Dispatch / Recording
+REC (.jsonl, .meta.jsonl, .events.jsonl, .gpu.jsonl, .blobs)
+  |  AIRLean/Rec/Recording.lean + AIRLean/Rec/Case.lean + FinderCase.lean
   v
-Per-launch analysis (Pipeline.lean & Cmd/NativeChecks.lean):
-  +-> Stage A: Metal GPU replay (Native/MetalHost.lean -> lean/ffi/metal_host.m)
-  |     shader validation, offscreen render, accel structs, chained CB/blit/ICB inputs, nondet
-  +-> Stage B: Lean 4 AIR evaluator (Native/MetalToolchain.lean + leaneval / monitorcheck)
-  |     shipped AIR extraction, launch/float-CAS lints, sampled TG execution, multi-fill re-runs
-  +-> Stage C (--symbolic): leaneval --symb checks all threads via CaDiCaL LRAT
-  +-> Benign-race filter, --triage, witness replay (airlean-check), Apple cap,
-  |     tier guards (Verdict/Guards.lean), coverage accounting (coveragecheck)
+Per-launch pipeline (`Pipeline.lean` & `Cmd/NativeChecks.lean`):
+  +-> Stage A: Metal GPU compute replay (`MetalHost.runReplay` -> `metal_host.m --replay`)
+  |     Metal Shader Validation (`Verdict.StageA`) + optional `--repeats` nondeterminism
+  +-> Stage B: Lean 4 AIR evaluator (`LeanEval.run`) + static float-CAS lint (`Verdict.Lint`)
+  |     preserves `function_constants`, `threadgroup_memory`, `pointer_fixups`, extents, views
+  +-> Stage C (`--symbolic`): `LeanEval.symb` all-threads SAT/LRAT check
+  +-> Stage D (`--diffexec`): `LeanEval.dxRun` + `Verdict.StageD` GPU-vs-interpreter diff
   v
-Inter-dispatch & Metal API (hazardcheck, hazardextcmd, apicheck on .events.jsonl)
+Inter-dispatch launch-limit & GPU-error checks (`Hazard/TraceExtract.lean` on `.events.jsonl`)
   v
-Late stages: Stage D diffexec, --precision (nancheck), --live-validation, build failures,
-  kernel identity, hwGate (HwProfiles.lean), preview gate
-  v
-verdictcheck (tier guards, AIRLEAN_SEAL_LOG verification, owner/known-bug labels)
-  + reportcmd (text, JSON, SARIF, JUnit, Markdown, HTML, GitHub, Xcode, suppressions)
+Fail-closed verdict gating (`Pipeline.gateAndSealFindings`):
+  Verdict.Guards (`violation`, preview `gate`, `hwGateWith`, `assumptionGateJson`, `known`)
+  + Verdict.Seal (`enforceSeals`, `AIRLEAN_SEAL_LOG`) + Report.Formats (text/JSON/SARIF/JUnit/MD/HTML/Xcode)
+
+Standalone subcommands (invoked explicitly, outside `analyze`/`check`):
+  prove, verify-opt, metallib-audit, hw-litmus, verify-det, webgpu-gate, const-time,
+  air-reduce, check-batch-invariant, nan-origin, explain, verify, wavecheck (57 RPC ops)
 ```
 
 ## Stage B semantics and limits

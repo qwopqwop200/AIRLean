@@ -9,13 +9,9 @@ TCB / proof invariants:
 - Zero `sorry`, zero `partial def`, zero `unsafe`/`extern`/`implemented_by`/`native_decide`.
 - Standard 3 axioms only (`propext`, `Classical.choice`, `Quot.sound`).
 
-Headline theorems (for `AxiomAudit.lean`):
-- `parseCliArgs_help_flag`
-- `parseCliArgs_version_flag`
-- `parseCliArgs_deterministic`
-- `allContractCommands_nonempty`
-- `renderHelp_contains_usage`
-- `parseCliArgs_empty_shows_help`
+Basic parser helper lemmas (checked by `AxiomAudit.lean`):
+- `parseCliArgs_help_flag`, `parseCliArgs_version_flag`, `parseCliArgs_deterministic`,
+  `allContractCommands_nonempty`, `renderHelp_contains_usage`, `parseCliArgs_empty_shows_help`.
 -/
 
 namespace AIRLean.Native.CliArgs
@@ -324,7 +320,7 @@ private def extraFlagsOf : Subcommand → List FlagSpec
       flBool "--watch" "re-run whenever shader or headers change",
       flVal "--watch-interval" "SEC" "poll interval in seconds for --watch",
       flMulti "--watch-include" "PATH" "extra path to watch with --watch (repeatable)"
-    ] ++ commonStageFlags ++ timeBudgetFlags ++ [previewFlag] ++ reportFlags
+    ] ++ commonStageFlags ++ diffexecFlags ++ timeBudgetFlags ++ [previewFlag] ++ reportFlags
   | .exportCmd => [
       seqFlag, flVal "--seq-b" "M" "second launch sequence number for a 2-launch repro bundle",
       flVal "--relation" "{concurrent-encoder,same-encoder,cross-cb}" "encoder relation for --seq-b pair bundles",
