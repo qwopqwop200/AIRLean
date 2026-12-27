@@ -636,6 +636,11 @@ private def checkNativeCli (_ : Unit) : Bool :=
     fGated.tier == .suspect && gNote?.isSome &&
     (unsealedOut.head?.map (·.tier)) == some .suspect && !unsealedNotes.isEmpty &&
     (sealedOut.head?.map (·.tier)) == some .definite && sealedNotes.isEmpty &&
+    decideReplayStageStatus true false 0 1 0 == .notRun &&
+    decideReplayStageStatus true false 1 2 0 == .incomplete &&
+    decideReplayStageStatus true false 1 1 1 == .incomplete &&
+    decideReplayStageStatus true false 1 1 0 == .passed &&
+    decideReplayStageStatus true true 1 1 0 == .failed &&
     (txtHidden.splitOn "[SUSPECT]").length == 1 && (txtHidden.splitOn "suspect finding(s) hidden").length >= 2 &&
     (txtShown.splitOn "[SUSPECT]").length >= 2
   let hostJsonOk :=

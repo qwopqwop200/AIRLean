@@ -324,7 +324,7 @@ private def extraFlagsOf : Subcommand → List FlagSpec
       flBool "--watch" "re-run whenever shader or headers change",
       flVal "--watch-interval" "SEC" "poll interval in seconds for --watch",
       flMulti "--watch-include" "PATH" "extra path to watch with --watch (repeatable)"
-    ] ++ commonStageFlags ++ timeBudgetFlags ++ [previewFlag] ++ reportFlags
+    ] ++ commonStageFlags ++ diffexecFlags ++ timeBudgetFlags ++ [previewFlag] ++ reportFlags
   | .exportCmd => [
       seqFlag, flVal "--seq-b" "M" "second launch sequence number for a 2-launch repro bundle",
       flVal "--relation" "{concurrent-encoder,same-encoder,cross-cb}" "encoder relation for --seq-b pair bundles",

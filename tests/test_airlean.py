@@ -635,7 +635,7 @@ def test_stage_b_preserves_threadgroup_memory_and_function_constants(tmp_path: P
             "threadgroups_per_grid": [1, 1, 1],
             "function_constants": {"0": {"type": "bool", "value": do_oob}},
             "threadgroup_memory": {"0": 128},
-            "buffers": [{"index": 0, "length": 64, "offset": 0, "valid": True, "data_b64": buf_b64}],
+            "buffers": [{"index": 0, "length": 64, "offset": 0, "data_valid": True, "data": buf_b64}],
         }
         rec.write_text(json.dumps(disp) + "\n", encoding="utf-8")
         ra = _run_cli("analyze", str(rec), "--no-gpu", "--no-hazard", "--json")
@@ -722,3 +722,104 @@ def test_stage_b_lint_and_seal_log_and_suspect_hiding(tmp_path: Path) -> None:
     r_all = _run_cli("analyze", str(sus_rec), "--no-gpu", "--no-hazard", "--all")
     assert r_all.returncode == 0, f"{r_all.stdout}\n{r_all.stderr}"
     assert "[SUSPECT]" in r_all.stdout, r_all.stdout
+
+
+@pytest.mark.toolchain
+def test_stage_a_not_run_when_no_gpu(tmp_path: Path) -> None:
+    """When GPU execution is disabled, Stage A must report `not_run`, never fake `passed`."""
+    ok = tmp_path / "ok.metal"
+    ok.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void ok_k(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid] = int(gid);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    bin_path = leanexe.require(leanexe.PROD_BIN, "stage A no-gpu test")
+    env = dict(os.environ, AIRLEAN_NO_GPU="1")
+    rk = subprocess.run(
+        [str(bin_path), "cli", "kernel", str(ok), "--kernel", "ok_k", "--grid", "8", "--threadgroup", "8", "--no-sem", "--json"],
+        capture_output=True, text=True, timeout=60, env=env,
+    )
+    jk = json.loads(rk.stdout.strip().splitlines()[-1])
+    assert jk["checks"]["stage_a"] == "not_run", jk
+
+    import base64
+    rec = tmp_path / "ok.jsonl"
+    rec.write_text(json.dumps({
+        "seq": 1, "pid": 1, "epoch": 0, "kernel": "ok_k", "source": ok.read_text(encoding="utf-8"),
+        "dispatch_kind": "threads", "grid": [8, 1, 1], "threads_per_threadgroup": [8, 1, 1],
+        "threadgroups_per_grid": [1, 1, 1],
+        "buffers": [{"index": 0, "length": 32, "offset": 0, "data_valid": True, "data": base64.b64encode(b"\x00" * 32).decode("ascii")}],
+    }) + "\n", encoding="utf-8")
+    ra = subprocess.run(
+        [str(bin_path), "cli", "analyze", str(rec), "--no-sem", "--no-hazard", "--json"],
+        capture_output=True, text=True, timeout=60, env=env,
+    )
+    ja = json.loads(ra.stdout.strip().splitlines()[-1])
+    assert ja["checks"]["stage_a"] == "not_run", ja
+
+
+@pytest.mark.gpu
+@pytest.mark.toolchain
+def test_stage_a_gpu_catches_oob_without_stage_b_and_runs_diffexec(tmp_path: Path) -> None:
+    """Real Apple Silicon GPU Stage A catches device OOB under --no-sem, and Stage D --diffexec runs."""
+    import base64
+    buggy_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void oob_k(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid + 64] = int(gid);\n"
+        "}\n"
+    )
+    ok_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void ok_k(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid] = int(gid) + 7;\n"
+        "}\n"
+    )
+    buggy = tmp_path / "oob.metal"
+    buggy.write_text(buggy_src, encoding="utf-8")
+    ok = tmp_path / "ok.metal"
+    ok.write_text(ok_src, encoding="utf-8")
+
+    # 1. `airlean kernel --no-sem` catches real GPU OOB
+    r1 = _run_cli("kernel", str(buggy), "--kernel", "oob_k", "--grid", "8", "--threadgroup", "8", "--no-sem", "--json")
+    assert r1.returncode == 1, f"expected rc=1:\n{r1.stdout}\n{r1.stderr}"
+    j1 = json.loads(r1.stdout.strip().splitlines()[-1])
+    assert j1["checks"]["stage_a"] == "failed", j1
+    assert any(f["tier"] == "confirmed" and f["kind"] == "oob-write" and f["source"] == "gpu-validation" for f in j1["findings"]), j1
+
+    # 2. `airlean analyze --no-sem` catches real GPU OOB from a recorded dispatch
+    z32 = base64.b64encode(b"\x00" * 32).decode("ascii")
+    oob_rec = tmp_path / "oob.jsonl"
+    oob_rec.write_text(json.dumps({
+        "seq": 1, "pid": 1, "epoch": 0, "kernel": "oob_k", "source": buggy_src,
+        "dispatch_kind": "threads", "grid": [8, 1, 1], "threads_per_threadgroup": [8, 1, 1],
+        "threadgroups_per_grid": [1, 1, 1],
+        "buffers": [{"index": 0, "length": 32, "offset": 0, "data_valid": True, "data": z32}],
+    }) + "\n", encoding="utf-8")
+    r2 = _run_cli("analyze", str(oob_rec), "--no-sem", "--no-hazard", "--json")
+    assert r2.returncode == 1, f"expected rc=1:\n{r2.stdout}\n{r2.stderr}"
+    j2 = json.loads(r2.stdout.strip().splitlines()[-1])
+    assert j2["checks"]["stage_a"] == "failed", j2
+    assert any(f["tier"] == "confirmed" and f["kind"] == "oob-write" and f["source"] == "gpu-validation" for f in j2["findings"]), j2
+
+    # 3. `airlean kernel --diffexec` runs Stage A + Stage B + Stage D cleanly
+    r3 = _run_cli("kernel", str(ok), "--kernel", "ok_k", "--grid", "8", "--threadgroup", "8", "--diffexec", "--json")
+    assert r3.returncode == 0, f"expected rc=0:\n{r3.stdout}\n{r3.stderr}"
+    j3 = json.loads(r3.stdout.strip().splitlines()[-1])
+    assert j3["checks"]["stage_a"] == "passed" and j3["checks"]["stage_b"] == "passed" and j3["checks"]["stage_d"] == "passed", j3
+    assert j3["gpu_replay"]["diffexec_compared"] == 1, j3
+
+    # 4. `airlean analyze --diffexec` runs Stage A + Stage B + Stage D cleanly on a recording
+    ok_rec = tmp_path / "ok.jsonl"
+    ok_rec.write_text(json.dumps({
+        "seq": 1, "pid": 1, "epoch": 0, "kernel": "ok_k", "source": ok_src,
+        "dispatch_kind": "threads", "grid": [8, 1, 1], "threads_per_threadgroup": [8, 1, 1],
+        "threadgroups_per_grid": [1, 1, 1],
+        "buffers": [{"index": 0, "length": 32, "offset": 0, "data_valid": True, "data": z32}],
+    }) + "\n", encoding="utf-8")
+    r4 = _run_cli("analyze", str(ok_rec), "--diffexec", "--no-hazard", "--json")
+    assert r4.returncode == 0, f"expected rc=0:\n{r4.stdout}\n{r4.stderr}"
+    j4 = json.loads(r4.stdout.strip().splitlines()[-1])
+    assert j4["checks"]["stage_a"] == "passed" and j4["checks"]["stage_b"] == "passed" and j4["checks"]["stage_d"] == "passed", j4

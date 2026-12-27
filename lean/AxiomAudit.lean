@@ -2211,6 +2211,7 @@ end AxiomAudit
   AIRLean.Native.Pipeline.pipelineFinding_tier_closed
   AIRLean.Native.Pipeline.applyVerdictGate_never_promotes
   AIRLean.Native.Pipeline.enforceSeals_all_strong_sealed
+  AIRLean.Native.Pipeline.decideReplayStageStatus_zero_never_passed
   AIRLean.Cmd.NativeChecks.demoKernelBuggy_nonempty
   AIRLean.Cmd.NativeChecks.demoKernelFixed_nonempty
   AIRLean.Cmd.NativeChecks.checkExitCode_valid

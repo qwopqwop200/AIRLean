@@ -248,6 +248,7 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
   let tgSweep := jBool opts "tg_sweep"; let autoHarness := jBool opts "auto"
   let mslMatrix := jBool opts "msl_matrix"; let noGpu := jBool opts "no_gpu"
   let noSem := jBool opts "no_sem"; let symbolic := jBool opts "symbolic"
+  let diffexec := jBool opts "diffexec"; let repeats := max 1 (jNat opts "repeats" 1)
   let preview := jBool opts "preview"
   let targetProfile? := jStrNE? opts "target_profile"
   let strictComplete := jBool opts "strict_complete" (jBool opts "strict-complete")
@@ -311,58 +312,144 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
         | .error e =>
           matrixRows := matrixRows.push (Json.mkObj [("std", .str st), ("ok", .bool false), ("error", .str e)])
       extras := extras ++ [("msl_matrix", .arr matrixRows)]
+    let dim3 (xs : List Nat) (fb : Nat × Nat × Nat) : Nat × Nat × Nat := match xs with
+      | [x] => (max 1 x, 1, 1) | [x, y] => (max 1 x, max 1 y, 1)
+      | x :: y :: z :: _ => (max 1 x, max 1 y, max 1 z) | [] => fb
+    let cdiv (a b : Nat) := if b == 0 then 1 else max 1 ((a + b - 1) / b)
+    let sweepTgs := if tgSweep then [[1, 1, 1], [32, 1, 1], [64, 1, 1], [128, 1, 1], [256, 1, 1]]
+      else [if tg.isEmpty then [16, 1, 1] else tg]
+    let runGrid := if grid.isEmpty then [16, 1, 1] else grid
+    let (gx, gy, gz) := dim3 runGrid (16, 1, 1)
     let mut stageBRan := false; let mut stageBIncomplete := false
     let mut stageCRan := false; let mut stageCIncomplete := false
-    if !noSem then
-      let dim3 (xs : List Nat) (fb : Nat × Nat × Nat) : Nat × Nat × Nat := match xs with
-        | [x] => (max 1 x, 1, 1) | [x, y] => (max 1 x, max 1 y, 1)
-        | x :: y :: z :: _ => (max 1 x, max 1 y, max 1 z) | [] => fb
-      let cdiv (a b : Nat) := if b == 0 then 1 else max 1 ((a + b - 1) / b)
-      let sweepTgs := if tgSweep then [[1, 1, 1], [32, 1, 1], [64, 1, 1], [128, 1, 1], [256, 1, 1]]
-        else [if tg.isEmpty then [16, 1, 1] else tg]
-      let runGrid := if grid.isEmpty then [16, 1, 1] else grid
-      let (gx, gy, gz) := dim3 runGrid (16, 1, 1)
-      let mut sweepIdx := 0
-      for curTg in sweepTgs do
-        let (tx, ty, tz) := dim3 curTg (min gx 16, 1, 1)
+    let mut caseDirs : Array (List Nat × Option System.FilePath) := #[]
+    let mut sweepIdx := 0
+    for curTg in sweepTgs do
+      let (tx, ty, tz) := dim3 curTg (min gx 16, 1, 1)
+      let subDir := s!"{workDir}/case-{sweepIdx}"; sweepIdx := sweepIdx + 1
+      if !noSem || diffexec then
         if cdiv gx tx * cdiv gy ty * cdiv gz tz > maxTgs then stageBIncomplete := true
-        let subDir := s!"{workDir}/case-{sweepIdx}"; sweepIdx := sweepIdx + 1
         match ← buildSyntheticCaseDir subDir llPath targetKernel runGrid curTg bufSizes maxTgs maxSteps seed fcJson tgMemJson with
-        | .error e => stageBIncomplete := true; toolFailures := toolFailures ++ [e]
+        | .error e =>
+          stageBIncomplete := true; toolFailures := toolFailures ++ [e]
+          caseDirs := caseDirs.push (curTg, none)
         | .ok caseDir =>
-          match ← runStageBOnCaseDir caseDir with
-          | .error e => stageBIncomplete := true; toolFailures := toolFailures ++ [e]
-          | .ok evJson =>
-            stageBRan := true
-            let (evFindings, evSeals) := parseEvalFindingsWithSeals evJson targetKernel none "sem" ""
-            findings := findings ++ evFindings
-            emittedSeals := emittedSeals ++ evSeals
-            if jStrD evJson "status" != "ok" && evFindings.isEmpty then stageBIncomplete := true
-            if symbolic then
-              match ← runStageCOnCaseDir caseDir (jStrNE? opts "cadical") with
-              | .ok symJson =>
-                stageCRan := true
-                let (symFindings, symSeals) := parseEvalFindingsWithSeals symJson targetKernel none "symb" ""
-                findings := findings ++ symFindings
-                emittedSeals := emittedSeals ++ symSeals
-                if jStrD symJson "status" != "ok" && symFindings.isEmpty then stageCIncomplete := true
-              | .error e => stageCIncomplete := true; extras := extras ++ [("symbolic_note", .str e)]
-    let mut gpuHostOk := false
+          caseDirs := caseDirs.push (curTg, some caseDir)
+          if !noSem then
+            match ← runStageBOnCaseDir caseDir with
+            | .error e => stageBIncomplete := true; toolFailures := toolFailures ++ [e]
+            | .ok evJson =>
+              stageBRan := true
+              let (evFindings, evSeals) := parseEvalFindingsWithSeals evJson targetKernel none "sem" ""
+              findings := findings ++ evFindings
+              emittedSeals := emittedSeals ++ evSeals
+              if jStrD evJson "status" != "ok" && evFindings.isEmpty then stageBIncomplete := true
+              if symbolic then
+                match ← runStageCOnCaseDir caseDir (jStrNE? opts "cadical") with
+                | .ok symJson =>
+                  stageCRan := true
+                  let (symFindings, symSeals) := parseEvalFindingsWithSeals symJson targetKernel none "symb" ""
+                  findings := findings ++ symFindings
+                  emittedSeals := emittedSeals ++ symSeals
+                  if jStrD symJson "status" != "ok" && symFindings.isEmpty then stageCIncomplete := true
+                | .error e => stageCIncomplete := true; extras := extras ++ [("symbolic_note", .str e)]
+      else
+        caseDirs := caseDirs.push (curTg, none)
     let mut gpuInfo? : Option Json := none
-    if !noGpu && (← IO.getEnv "AIRLEAN_NO_GPU") != some "1" then
-      match ← runMetalHostInfo (jStrNE? opts "host_bin") with
-      | .ok j => gpuHostOk := true; gpuInfo? := some j; extras := extras ++ [("gpu_host", j)]
+    let mut stageATotal := if !noGpu || diffexec then sweepTgs.length else 0
+    let mut stageAReplayed := 0; let mut stageAErrors := 0; let mut stageAValHits := 0
+    let mut stageDTotal := if diffexec then sweepTgs.length else 0
+    let mut stageDCompared := 0; let mut stageDErrors := 0
+    let mut gpuDeviceName := ""; let mut gpuFamilyName := ""
+    let hostBin? := jStrNE? opts "host_bin"
+    if (!noGpu || diffexec) && (← IO.getEnv "AIRLEAN_NO_GPU") != some "1" then
+      match ← runMetalHostInfo hostBin? with
       | .error msg => extras := extras ++ [("gpu_host_note", .str msg)]
-    let (activeProfile?, macosVer) := resolveActiveProfile targetProfile? gpuInfo?
+      | .ok j =>
+        gpuInfo? := some j
+        extras := extras ++ [("gpu_host", j)]
+        gpuDeviceName := jStrD j "name"; gpuFamilyName := jStrD j "gpu_family"
+        if jBool j "available" true && jBool j "ok" true then
+          let (src?, lib?) ←
+            if metalOrLibPath.endsWith ".metallib" then pure (none, some metalOrLibPath)
+            else if metalOrLibPath.endsWith ".metal" then
+              try pure (some (← IO.FS.readFile metalOrLibPath), none) catch _ => pure (none, none)
+            else pure (none, none)
+          if src?.isNone && lib?.isNone then
+            extras := extras ++ [("gpu_replay_note", .str "GPU replay requires .metal or .metallib input")]
+          else
+            let atomics? := (AIRLean.Verdict.StageD.Code.ofModule mod targetKernel).atomics
+            let bufSpecs : List AIRLean.Native.MetalHost.ReplayBufferSpec :=
+              match mod.kernels.find? (·.name == targetKernel) with
+              | none => []
+              | some ki =>
+                let rec buildBufs (args : List AIRLean.IR.KernelArg) (aid : Nat) :
+                    List AIRLean.Native.MetalHost.ReplayBufferSpec :=
+                  match args with
+                  | [] => []
+                  | ka :: rest =>
+                    if ka.kind == .buffer && !ka.unused then
+                      let idx := ka.location.getD aid
+                      let sz := (bufSizes[aid]?).getD (max 64 (gx * gy * gz * 4))
+                      { index := idx, length := sz } :: buildBufs rest (aid + 1)
+                    else buildBufs rest aid
+                buildBufs ki.args 0
+            let fcs := AIRLean.Native.MetalHost.functionConstantsOfJsonMap fcJson
+            let tgMem := AIRLean.Native.MetalHost.tgMemOfJsonMap tgMemJson
+            let mut rIdx := 0
+            for (curTg, caseDir?) in caseDirs do
+              let (tx, ty, tz) := dim3 curTg (min gx 16, 1, 1)
+              let rSpec : AIRLean.Native.MetalHost.ReplaySpec := {
+                metallib := lib?, source := src?, kernel := targetKernel,
+                dispatchKind := "threads", grid := (gx, gy, gz), threadgroup := (tx, ty, tz),
+                buffers := bufSpecs, threadgroupMemory := tgMem, functionConstants := fcs,
+                repeats := 1, shaderValidation := true
+              }
+              let dumpBase? := if diffexec then some s!"{workDir}/gpu-dumps-{rIdx}" else none
+              if let some db := dumpBase? then try IO.FS.createDirAll db catch _ => pure ()
+              rIdx := rIdx + 1
+              let aOut ← runStageAReplayIO rSpec true atomics? false none "" repeats dumpBase? hostBin?
+              if aOut.replayed then stageAReplayed := stageAReplayed + 1
+              if !aOut.ok || aOut.error?.isSome then stageAErrors := stageAErrors + 1
+              stageAValHits := stageAValHits + aOut.validationHits
+              if !aOut.device.isEmpty then gpuDeviceName := aOut.device
+              if !aOut.gpuFamily.isEmpty then gpuFamilyName := aOut.gpuFamily
+              findings := findings ++ aOut.findings
+              emittedSeals := emittedSeals ++ aOut.seals
+              if let some ae := aOut.error? then extras := extras ++ [("gpu_replay_error", .str ae)]
+              if diffexec then
+                match caseDir? with
+                | none => stageDErrors := stageDErrors + 1
+                | some cdir =>
+                  let totTgs := max 1 (cdiv gx tx * cdiv gy ty * cdiv gz tz)
+                  match ← runStageDDiffExecIO cdir mod targetKernel totTgs aOut.gpuDumps 0 none "" with
+                  | .ok (dFs, dSs) =>
+                    stageDCompared := stageDCompared + 1
+                    findings := findings ++ dFs
+                    emittedSeals := emittedSeals ++ dSs
+                  | .error de =>
+                    stageDErrors := stageDErrors + 1
+                    extras := extras ++ [("diffexec_error", .str de)]
+    let (hostMacos, hostBuild) ← detectMacosBuildIO
+    let (activeProfile?, macosVer) := resolveActiveProfile targetProfile? gpuInfo? hostMacos hostBuild
     let (gatedFindings, gateNotes) ← gateAndSealFindings preview activeProfile? macosVer emittedSeals findings
     if !gateNotes.isEmpty then extras := extras ++ [("verdict_notes", jStrArr gateNotes)]
+    if !noGpu || diffexec then
+      extras := extras ++ [("gpu_replay", Json.mkObj [
+        ("device", .str gpuDeviceName), ("gpu_family", .str gpuFamilyName),
+        ("replayed", .num stageAReplayed), ("total", .num stageATotal),
+        ("errors", .num stageAErrors), ("shader_validation_hits", .num stageAValHits),
+        ("diffexec_compared", .num stageDCompared), ("diffexec_errors", .num stageDErrors)])]
     let (finalFindings, groups) := finalizeFindings [] gatedFindings
     let hasActiveFor (srcPred : String → Bool) := finalFindings.any fun f => srcPred f.source && findingFailsGate failOn f
     let checks : AIRLean.Verdict.StopReasons.ChecksMatrix := {
-      stageA := if noGpu then .notRequested else if hasActiveFor (fun s => s == "gpu" || s == "gpu-validation" || s == "gpu-nondeterminism") then .failed else if gpuHostOk then .passed else .notRun
+      stageA := decideReplayStageStatus (!noGpu)
+        (hasActiveFor fun s => s == "gpu" || s == "gpu-validation" || s == "gpu-nondeterminism")
+        stageAReplayed stageATotal stageAErrors
       stageB := if noSem then .notRequested else if hasActiveFor (fun s => s == "sem" || s == "lint") then .failed else if !stageBRan then .notRun else if stageBIncomplete then .incomplete else .passed
       stageC := if !symbolic then .notRequested else if hasActiveFor (· == "symb") then .failed else if !stageCRan then .notRun else if stageCIncomplete || stageBIncomplete then .incomplete else .passed
-      stageD := .notRequested, interDispatch := .notRequested }
+      stageD := decideReplayStageStatus diffexec (hasActiveFor (· == "diffexec")) stageDCompared stageDTotal stageDErrors
+      interDispatch := .notRequested }
     let untrusted := if strictComplete then (incompleteStageLabels checks).map (s!"strict-complete: {·}") else []
     let exitNat := decidePipelineExit finalFindings failOn toolFailures untrusted
     pure (clampCheckExitCode exitNat, Json.mkObj ([
