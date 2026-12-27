@@ -205,15 +205,60 @@ def runDemoIO : IO (UInt32 × String) := do
 
 /-! ## 2. `runKernelIO` -/
 
+private def parseFcVal (tyStr rawVal : String) : Json :=
+  let t := tyStr.trimAscii.toString.toLower
+  let v := rawVal.trimAscii.toString
+  if t == "bool" then
+    let b := v.toLower == "true" || v == "1"
+    Json.mkObj [("type", .str "bool"), ("value", .bool b)]
+  else if t.startsWith "float" || t.startsWith "half" || t.startsWith "bfloat" || t == "double" then
+    match Json.parse v with
+    | .ok (.num n) => Json.mkObj [("type", .str t), ("value", .num n)]
+    | _ => Json.mkObj [("type", .str t), ("value", .str v)]
+  else
+    match v.toInt? with
+    | some n => Json.mkObj [("type", .str (if t.isEmpty then "uint" else t)), ("value", .num n)]
+    | none => Json.mkObj [("type", .str (if t.isEmpty then "uint" else t)), ("value", .str v)]
+
+private def parseFcFlags (specs : List String) : Json :=
+  let entries := specs.filterMap fun s =>
+    match s.splitOn "=" with
+    | idxStr :: rest@(_ :: _) =>
+      let rhs := String.intercalate "=" rest
+      let idx := idxStr.trimAscii.toString
+      if idx.isEmpty then none
+      else match rhs.splitOn ":" with
+        | ty :: valRest@(_ :: _) => some (idx, parseFcVal ty (String.intercalate ":" valRest))
+        | _ => some (idx, parseFcVal "" rhs)
+    | _ => none
+  Json.mkObj entries
+
+private def parseTgMemFlags (specs : List String) : Json :=
+  let entries := specs.filterMap fun s =>
+    match s.splitOn "=" with
+    | [idxStr, szStr] =>
+      let idx := idxStr.trimAscii.toString
+      (szStr.trimAscii.toString.toNat?).map fun n => (idx, Json.num n)
+    | _ => none
+  Json.mkObj entries
+
 def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
     (grid tg : List Nat) (opts : Json) : IO (UInt32 × Json) := do
   let listKernels := jBool opts "list_kernels"; let abiSchema? := jStrNE? opts "abi_schema"
   let tgSweep := jBool opts "tg_sweep"; let autoHarness := jBool opts "auto"
   let mslMatrix := jBool opts "msl_matrix"; let noGpu := jBool opts "no_gpu"
   let noSem := jBool opts "no_sem"; let symbolic := jBool opts "symbolic"
+  let preview := jBool opts "preview"
+  let targetProfile? := jStrNE? opts "target_profile"
   let strictComplete := jBool opts "strict_complete" (jBool opts "strict-complete")
   let bufSizes := jNatList opts "buffer_sizes"; let maxTgs := jNat opts "max_tgs" 16
   let maxSteps := jNat opts "max_steps" 100000; let seed := jNat opts "seed" 1
+  let fcJson := match jGet? opts "function_constants" with
+    | some j@(.obj _) => j
+    | _ => parseFcFlags (jStrList opts "fc")
+  let tgMemJson := match jGet? opts "threadgroup_memory" with
+    | some j@(.obj _) => j
+    | _ => parseTgMemFlags (jStrList opts "tgmem")
   let defineFlags := (jStrList opts "define").map fun d => if d.startsWith "-D" then d else "-D" ++ d
   let failOn : List AIRLean.Engine.ShardMerge.Tier :=
     match (jStrNE? opts "fail_on").map (fun raw => (splitCsv raw).map normalizeTier) with
@@ -239,8 +284,12 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
     if listKernels then return (0, okJson [("path", .str metalOrLibPath), ("kernels", jStrArr allKernels)])
     let some targetKernel := kernel? <|> allKernels.head? | return (2, errJson "no kernels found in module")
     let mut findings : List PipelineFinding := []
+    let mut emittedSeals : List AIRLean.Verdict.Seal.Record := []
     let mut extras : List (String × Json) := []
     let mut toolFailures : List String := []
+    let (lintFs, lintSeals) := lintModuleWithSeals mod (some targetKernel) none ""
+    findings := findings ++ lintFs
+    emittedSeals := emittedSeals ++ lintSeals
     if autoHarness then
       let airText ← try IO.FS.readFile llPath catch _ => pure ""
       let autoRes ← AIRLean.Cmd.HazardExtCmd.handleRequest (Json.mkObj [
@@ -278,35 +327,41 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
         let (tx, ty, tz) := dim3 curTg (min gx 16, 1, 1)
         if cdiv gx tx * cdiv gy ty * cdiv gz tz > maxTgs then stageBIncomplete := true
         let subDir := s!"{workDir}/case-{sweepIdx}"; sweepIdx := sweepIdx + 1
-        match ← buildSyntheticCaseDir subDir llPath targetKernel runGrid curTg bufSizes maxTgs maxSteps seed with
+        match ← buildSyntheticCaseDir subDir llPath targetKernel runGrid curTg bufSizes maxTgs maxSteps seed fcJson tgMemJson with
         | .error e => stageBIncomplete := true; toolFailures := toolFailures ++ [e]
         | .ok caseDir =>
           match ← runStageBOnCaseDir caseDir with
           | .error e => stageBIncomplete := true; toolFailures := toolFailures ++ [e]
           | .ok evJson =>
             stageBRan := true
-            let evFindings := parseEvalFindings evJson targetKernel none "sem"
+            let (evFindings, evSeals) := parseEvalFindingsWithSeals evJson targetKernel none "sem" ""
             findings := findings ++ evFindings
+            emittedSeals := emittedSeals ++ evSeals
             if jStrD evJson "status" != "ok" && evFindings.isEmpty then stageBIncomplete := true
             if symbolic then
               match ← runStageCOnCaseDir caseDir (jStrNE? opts "cadical") with
               | .ok symJson =>
                 stageCRan := true
-                let symFindings := parseEvalFindings symJson targetKernel none "symb"
+                let (symFindings, symSeals) := parseEvalFindingsWithSeals symJson targetKernel none "symb" ""
                 findings := findings ++ symFindings
+                emittedSeals := emittedSeals ++ symSeals
                 if jStrD symJson "status" != "ok" && symFindings.isEmpty then stageCIncomplete := true
               | .error e => stageCIncomplete := true; extras := extras ++ [("symbolic_note", .str e)]
     let mut gpuHostOk := false
+    let mut gpuInfo? : Option Json := none
     if !noGpu && (← IO.getEnv "AIRLEAN_NO_GPU") != some "1" then
       match ← runMetalHostInfo (jStrNE? opts "host_bin") with
-      | .ok j => gpuHostOk := true; extras := extras ++ [("gpu_host", j)]
+      | .ok j => gpuHostOk := true; gpuInfo? := some j; extras := extras ++ [("gpu_host", j)]
       | .error msg => extras := extras ++ [("gpu_host_note", .str msg)]
-    let (finalFindings, groups) := finalizeFindings [] findings
-    let hasActiveFor (src : String) := finalFindings.any fun f => f.source == src && findingFailsGate failOn f
+    let (activeProfile?, macosVer) := resolveActiveProfile targetProfile? gpuInfo?
+    let (gatedFindings, gateNotes) ← gateAndSealFindings preview activeProfile? macosVer emittedSeals findings
+    if !gateNotes.isEmpty then extras := extras ++ [("verdict_notes", jStrArr gateNotes)]
+    let (finalFindings, groups) := finalizeFindings [] gatedFindings
+    let hasActiveFor (srcPred : String → Bool) := finalFindings.any fun f => srcPred f.source && findingFailsGate failOn f
     let checks : AIRLean.Verdict.StopReasons.ChecksMatrix := {
-      stageA := if noGpu then .notRequested else if hasActiveFor "gpu" then .failed else if gpuHostOk then .passed else .notRun
-      stageB := if noSem then .notRequested else if hasActiveFor "sem" then .failed else if !stageBRan then .notRun else if stageBIncomplete then .incomplete else .passed
-      stageC := if !symbolic then .notRequested else if hasActiveFor "symb" then .failed else if !stageCRan then .notRun else if stageCIncomplete || stageBIncomplete then .incomplete else .passed
+      stageA := if noGpu then .notRequested else if hasActiveFor (fun s => s == "gpu" || s == "gpu-validation" || s == "gpu-nondeterminism") then .failed else if gpuHostOk then .passed else .notRun
+      stageB := if noSem then .notRequested else if hasActiveFor (fun s => s == "sem" || s == "lint") then .failed else if !stageBRan then .notRun else if stageBIncomplete then .incomplete else .passed
+      stageC := if !symbolic then .notRequested else if hasActiveFor (· == "symb") then .failed else if !stageCRan then .notRun else if stageCIncomplete || stageBIncomplete then .incomplete else .passed
       stageD := .notRequested, interDispatch := .notRequested }
     let untrusted := if strictComplete then (incompleteStageLabels checks).map (s!"strict-complete: {·}") else []
     let exitNat := decidePipelineExit finalFindings failOn toolFailures untrusted

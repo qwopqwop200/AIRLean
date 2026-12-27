@@ -196,19 +196,20 @@ private def printWithNewline (s : String) : IO Unit :=
 
 private def emitPipelineOutputs (cmd : AIRLean.Native.CliArgs.ParsedCmd)
     (res : AIRLean.Native.Pipeline.PipelineResult) : IO Unit := do
+  let showAll := cmd.hasFlag "all"
   let jsonText := res.toJson.compress
   writeOptionalFile (jsonFilePath? cmd) (jsonText ++ "\n")
   if let some p := cmd.getFlag? "report" then
-    if isRealFilePath p then IO.FS.writeFile p (AIRLean.Native.Pipeline.formatPipelineResult "markdown" res)
+    if isRealFilePath p then IO.FS.writeFile p (AIRLean.Native.Pipeline.formatPipelineResult "markdown" res none showAll)
   let mut stdoutFmts : List String := []
   for (fmtName, filePath?) in (cmd.getMultiFlag "format").map splitFormatSpec do
     match filePath? with
-    | some p => IO.FS.writeFile p (AIRLean.Native.Pipeline.formatPipelineResult fmtName res)
+    | some p => IO.FS.writeFile p (AIRLean.Native.Pipeline.formatPipelineResult fmtName res none showAll)
     | none => stdoutFmts := stdoutFmts ++ [fmtName]
   if jsonStdoutMode cmd then IO.println jsonText
   else if !stdoutFmts.isEmpty then
-    for fmtName in stdoutFmts do printWithNewline (AIRLean.Native.Pipeline.formatPipelineResult fmtName res)
-  else printWithNewline (AIRLean.Native.Pipeline.formatPipelineResult "text" res)
+    for fmtName in stdoutFmts do printWithNewline (AIRLean.Native.Pipeline.formatPipelineResult fmtName res none showAll)
+  else printWithNewline (AIRLean.Native.Pipeline.formatPipelineResult "text" res none showAll)
 
 private def emitCheckResult (asJson : Bool) (jsonPath? : Option String) (code : UInt32) (j : Json) : IO UInt32 := do
   writeOptionalFile jsonPath? (j.compress ++ "\n")
@@ -223,7 +224,10 @@ private def buildPipelineOpts (cmd : AIRLean.Native.CliArgs.ParsedCmd) (fmt : St
     noHazard := cmd.hasFlag "no-hazard", failOn := parseFailOnArg (cmd.getFlag? "fail-on"),
     format := fmt, kernelFilter := cmd.getMultiFlag "kernel", skipKernel := cmd.getMultiFlag "skip-kernel",
     maxPerKernel := cmd.getFlagNat? "max-per-kernel", maxTgs := if cmd.hasFlag "quick" then 4 else 16,
-    strictComplete := cmd.hasFlag "strict-complete", suppressions }
+    strictComplete := cmd.hasFlag "strict-complete", suppressions,
+    showAll := cmd.hasFlag "all", preview := cmd.hasFlag "preview",
+    diffexec := cmd.hasFlag "diffexec", repeats := (cmd.getFlagNat? "repeats").getD 1,
+    targetProfile := cmd.getFlag? "target-profile" }
 
 private def simpleChecks : List (String × (Json → IO (UInt32 × Json))) := [
   ("hw-litmus", AIRLean.Cmd.NativeChecks.runHwLitmusIO),

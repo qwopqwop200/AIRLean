@@ -586,3 +586,139 @@ def test_recorder_dylib_builds_and_records_subprocess(tmp_path: Path) -> None:
     ds = recorder.record([sys.executable, "-c", "print('ok')"], out, timeout=30)
     assert isinstance(ds, list)
     assert (tmp_path / "smoke.jsonl.meta.jsonl").is_file()
+
+
+@pytest.mark.toolchain
+def test_stage_b_preserves_threadgroup_memory_and_function_constants(tmp_path: Path) -> None:
+    """Stage B forwards threadgroup_memory and function_constants in both `kernel` and `analyze`."""
+    src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "constant bool do_oob [[function_constant(0)]];\n"
+        "kernel void tg_fc_k(device float* out [[buffer(0)]],\n"
+        "                    threadgroup float* smem [[threadgroup(0)]],\n"
+        "                    uint tid [[thread_index_in_threadgroup]],\n"
+        "                    uint gid [[thread_position_in_grid]]) {\n"
+        "  smem[tid] = float(tid);\n"
+        "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "  if (do_oob) { out[gid + 64] = smem[tid]; }\n"
+        "  else { out[gid] = smem[tid]; }\n"
+        "}\n"
+    )
+    metal = tmp_path / "tg_fc.metal"
+    metal.write_text(src, encoding="utf-8")
+
+    # 1. `airlean kernel` with --tgmem and --fc (false -> clean, true -> DEFINITE oob-write)
+    r_ok = _run_cli(
+        "kernel", str(metal), "--kernel", "tg_fc_k", "--grid", "8", "--threadgroup", "8",
+        "--tgmem", "0=128", "--fc", "0=bool:false", "--no-gpu", "--json",
+    )
+    assert r_ok.returncode == 0, f"expected clean with tgmem=128 & fc=false:\n{r_ok.stdout}\n{r_ok.stderr}"
+    j_ok = json.loads(r_ok.stdout.strip().splitlines()[-1])
+    assert j_ok.get("findings") == [], j_ok
+
+    r_bad = _run_cli(
+        "kernel", str(metal), "--kernel", "tg_fc_k", "--grid", "8", "--threadgroup", "8",
+        "--tgmem", "0=128", "--fc", "0=bool:true", "--no-gpu", "--json",
+    )
+    assert r_bad.returncode == 1, f"expected oob-write with fc=true:\n{r_bad.stdout}\n{r_bad.stderr}"
+    j_bad = json.loads(r_bad.stdout.strip().splitlines()[-1])
+    assert any(f.get("kind") == "oob-write" and f.get("tier") == "definite" for f in j_bad["findings"]), j_bad
+
+    # 2. `airlean analyze` on recorded dispatches preserves threadgroup_memory & function_constants
+    import base64
+    buf_b64 = base64.b64encode(b"\x00" * 64).decode("ascii")
+    for do_oob, want_rc in ((False, 0), (True, 1)):
+        rec = tmp_path / f"rec_{int(do_oob)}.jsonl"
+        disp = {
+            "seq": 1, "pid": 1, "epoch": 0, "kernel": "tg_fc_k", "source": src,
+            "dispatch_kind": "threads", "grid": [8, 1, 1], "threads_per_threadgroup": [8, 1, 1],
+            "threadgroups_per_grid": [1, 1, 1],
+            "function_constants": {"0": {"type": "bool", "value": do_oob}},
+            "threadgroup_memory": {"0": 128},
+            "buffers": [{"index": 0, "length": 64, "offset": 0, "valid": True, "data_b64": buf_b64}],
+        }
+        rec.write_text(json.dumps(disp) + "\n", encoding="utf-8")
+        ra = _run_cli("analyze", str(rec), "--no-gpu", "--no-hazard", "--json")
+        assert ra.returncode == want_rc, f"do_oob={do_oob}: rc={ra.returncode}\n{ra.stdout}\n{ra.stderr}"
+        ja = json.loads(ra.stdout.strip().splitlines()[-1])
+        if do_oob:
+            assert any(f["kind"] == "oob-write" and f["tier"] == "definite" for f in ja["findings"]), ja
+        else:
+            assert ja["findings"] == [], ja
+
+
+def test_stage_b_lint_and_seal_log_and_suspect_hiding(tmp_path: Path) -> None:
+    """Static float-CAS lint emits sealed DEFINITE findings; SUSPECT is hidden unless --all is passed."""
+    ll = tmp_path / "float_cas.ll"
+    ll.write_text(
+        "target datalayout = \"e-p:64:64:64-i32:32:32-f32:32:32\"\n"
+        "define void @cas_k(float addrspace(1)* %out) {\n"
+        "entry:\n"
+        "  %exp = alloca float, align 4\n"
+        "  store float 0.0, float* %exp, align 4\n"
+        "  %old = call float @air.atomic.global.cmpxchg.weak.f32(float addrspace(1)* %out, float* %exp, float 1.0)\n"
+        "  %cmp = fcmp oeq float %old, 0.0\n"
+        "  br i1 %cmp, label %done, label %done\n"
+        "done:\n"
+        "  ret void\n"
+        "}\n"
+        "!air.kernel = !{!0}\n"
+        "!0 = !{void (float addrspace(1)*)* @cas_k, !1, !2}\n"
+        "!1 = !{}\n"
+        "!2 = !{!3}\n"
+        "!3 = !{i32 0, !\"air.buffer\", !\"air.location_index\", i32 0, i32 1, !\"air.read_write\", !\"air.address_space\", i32 1, !\"air.arg_type_size\", i32 4, !\"air.arg_type_align_size\", i32 4, !\"air.arg_type_name\", !\"float\", !\"air.arg_name\", !\"out\"}\n",
+        encoding="utf-8",
+    )
+    seal_log = tmp_path / "seals.jsonl"
+    bin_path = leanexe.require(leanexe.PROD_BIN, "lint + seal test")
+    env = dict(os.environ, AIRLEAN_SEAL_LOG=str(seal_log))
+    proc = subprocess.run(
+        [str(bin_path), "cli", "kernel", str(ll), "--kernel", "cas_k", "--no-gpu", "--no-sem", "--json"],
+        capture_output=True, text=True, timeout=60, env=env,
+    )
+    assert proc.returncode == 1, f"expected rc=1 for float-cas-compare:\n{proc.stdout}\n{proc.stderr}"
+    doc = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert any(f["kind"] == "float-cas-compare" and f["tier"] == "definite" for f in doc["findings"]), doc
+    seals = [json.loads(line) for line in seal_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert any(s.get("decider") == "verdictcheck" and s.get("source") == "lint" for s in seals), seals
+
+    # Verify via verdictcheck verify_seals that the emitted findings pass independent Lean seal verification
+    vc = leanexe.ask_json(
+        "verdictcheck", "verdictcheck",
+        [{"op": "verify_seals", "seal_log": str(seal_log), "findings": doc["findings"]}],
+    )[0]
+    assert vc.get("ok") is True and vc.get("unsealed") == [], vc
+
+    # Verify default text output hides SUSPECT unless --all is passed (Apple code finding is capped to SUSPECT)
+    rec = tmp_path / "apple_rec.jsonl"
+    rec.write_text(json.dumps({
+        "seq": 1, "pid": 1, "epoch": 0, "kernel": "cas_k",
+        "library": "/System/Library/Frameworks/Metal.framework/fake.ll",
+        "dispatch_kind": "threads", "grid": [1, 1, 1], "threads_per_threadgroup": [1, 1, 1],
+        "threadgroups_per_grid": [1, 1, 1], "buffers": [],
+    }) + "\n", encoding="utf-8")
+    # Also test a valid recording with a SUSPECT finding via unverified/generated data
+    sus_metal = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void sus_k(device const int* idx [[buffer(0)]], device int* out [[buffer(1)]],\n"
+        "                  uint gid [[thread_position_in_grid]]) {\n"
+        "  out[idx[gid]] = 1;\n"
+        "}\n"
+    )
+    sus_rec = tmp_path / "sus.jsonl"
+    sus_rec.write_text(json.dumps({
+        "seq": 1, "pid": 1, "epoch": 0, "kernel": "sus_k", "source": sus_metal,
+        "dispatch_kind": "threads", "grid": [4, 1, 1], "threads_per_threadgroup": [4, 1, 1],
+        "threadgroups_per_grid": [1, 1, 1],
+        "buffers": [
+            {"index": 0, "length": 16, "offset": 0, "valid": False},
+            {"index": 1, "length": 16, "offset": 0, "valid": True, "data_b64": "AAAAAAAAAAAAAAAAAAAAAA=="},
+        ],
+    }) + "\n", encoding="utf-8")
+    r_def = _run_cli("analyze", str(sus_rec), "--no-gpu", "--no-hazard")
+    assert r_def.returncode == 0, f"{r_def.stdout}\n{r_def.stderr}"
+    assert "[SUSPECT]" not in r_def.stdout, r_def.stdout
+    assert "suspect finding(s) hidden" in r_def.stdout, r_def.stdout
+    r_all = _run_cli("analyze", str(sus_rec), "--no-gpu", "--no-hazard", "--all")
+    assert r_all.returncode == 0, f"{r_all.stdout}\n{r_all.stderr}"
+    assert "[SUSPECT]" in r_all.stdout, r_all.stdout

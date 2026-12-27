@@ -736,6 +736,12 @@ structure LaunchViolation where
   observed : Nat
   limit : Nat
   apiLimit : Option Nat := none
+  tpt : Option (Nat × Nat × Nat) := none
+  grid : Option (Nat × Nat × Nat) := none
+  dispatchKind : String := "threads"
+  maxThreads : Nat := 0
+  staticTg : Nat := 0
+  dynamicTg : Nat := 0
   deriving Repr, DecidableEq
 
 def checkLaunchLimits (spec : LaunchCheckInput) : List LaunchViolation :=
@@ -744,7 +750,9 @@ def checkLaunchLimits (spec : LaunchCheckInput) : List LaunchViolation :=
     grid := spec.dispatchKind == "threads" || spec.dispatchKind == "threadgroups",
     static := spec.staticTg, dynamic := spec.dynamicTg, tgLimit := spec.tgLimit }
   let mkV (rule what : String) (tier : Tier) (observed limit : Nat) (apiLimit : Option Nat := none) : LaunchViolation :=
-    { rule, what, tier, kernel := spec.kernel, seq := spec.seq, opN := spec.opN, observed, limit, apiLimit }
+    { rule, what, tier, kernel := spec.kernel, seq := spec.seq, opN := spec.opN, observed, limit, apiLimit,
+      tpt := some spec.tpt, grid := some spec.grid, dispatchKind := spec.dispatchKind,
+      maxThreads := spec.maxThreads, staticTg := spec.staticTg, dynamicTg := spec.dynamicTg.getD 0 }
   let vThreads := match l.threadsTier with | .none => [] | t => [mkV "launch-threads" "threads-per-threadgroup" t l.threads l.limit]
   let vTg := match l.tgTier, spec.dynamicTg with
     | .none, _ | _, none => []
