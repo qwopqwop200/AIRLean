@@ -7,6 +7,7 @@ import AIRLean.Engine.FindingsCore
 import AIRLean.Native.CliArgs
 import AIRLean.Native.MetalHost
 import AIRLean.Native.Pipeline
+import AIRLean.Native.FuzzRunner
 import Cmd.JsonRpc
 import Cmd.WaveCheck
 import Cmd.NativeChecks
@@ -249,7 +250,8 @@ private def simpleChecks : List (String × (Json → IO (UInt32 × Json))) := [
   ("perf", AIRLean.Cmd.NativeChecks.runPerfIO),
   ("stream", AIRLean.Cmd.NativeChecks.runStreamIO),
   ("export", AIRLean.Cmd.NativeChecks.runExportIO),
-  ("report-fp", AIRLean.Cmd.NativeChecks.runReportFpIO)]
+  ("report-fp", AIRLean.Cmd.NativeChecks.runReportFpIO),
+  ("fuzz", AIRLean.Native.FuzzRunner.runFuzzIO)]
 
 def mainCli (args : List String) : IO UInt32 := do
   match AIRLean.Native.CliArgs.parseCliArgs args with

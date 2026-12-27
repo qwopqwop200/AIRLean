@@ -884,3 +884,36 @@ def test_native_cli_commands_implemented_no_stubs(tmp_path: Path) -> None:
     rrot = _run_cli("rec", "rotate", "not_a_pid")
     assert rrot.returncode == 2
     assert "not yet implemented" not in (rrot.stdout + rrot.stderr)
+
+
+@pytest.mark.toolchain
+def test_native_fuzz_standalone_kernel_catches_oob_and_clean_passes(tmp_path: Path) -> None:
+    """`airlean fuzz FILE.metal` catches adversarial-input OOB and passes clean kernels cleanly."""
+    buggy = tmp_path / "fuzz_oob.metal"
+    buggy.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void fz_bug(device const int* idx [[buffer(0)]], device int* out [[buffer(1)]],\n"
+        "                   uint gid [[thread_position_in_grid]]) {\n"
+        "  int k = idx[gid];\n"
+        "  if (k == 32) { out[gid + 64] = k; }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    clean = tmp_path / "fuzz_ok.metal"
+    clean.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void fz_ok(device const float* inp [[buffer(0)]], device float* out [[buffer(1)]],\n"
+        "                  uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid] = inp[gid] + 1.0f;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    rb = _run_cli("fuzz", str(buggy), "--kernel", "fz_bug", "--grid", "8", "--threadgroup", "8", "--trials", "3", "--no-gpu", "--json")
+    assert rb.returncode == 1, f"expected rc=1 on adversarial k==32 OOB:\n{rb.stdout}\n{rb.stderr}"
+    jb = json.loads(rb.stdout.strip().splitlines()[-1])
+    assert any(f["kind"] == "oob-write" and f["tier"] == "definite" for f in jb["findings"]), jb
+
+    rc = _run_cli("fuzz", str(clean), "--kernel", "fz_ok", "--grid", "8", "--threadgroup", "8", "--trials", "3", "--no-gpu", "--json")
+    assert rc.returncode == 0, f"expected clean rc=0:\n{rc.stdout}\n{rc.stderr}"
+    jc = json.loads(rc.stdout.strip().splitlines()[-1])
+    assert jc["ok"] is True and jc["trials_run"] == 3 and jc["findings"] == [], jc

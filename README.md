@@ -80,11 +80,11 @@ Findings: 2
 |---|---|---|
 | Stage A (`metal_host.m --replay`) | Replays recorded or standalone compute launches on the GPU under Metal Shader Validation and optional `--repeats` nondeterminism checks; reports `not_run` when GPU execution is unavailable | `CONFIRMED` (GPU validation fault or nondeterminism on exact inputs) |
 | Stage B (Lean AIR eval + lint) | Materializes recorded bindings, `function_constants`, `threadgroup_memory`, extents, and pointer fixups via `Rec.FinderCase`; runs `LeanEval.run` plus static `float-cas-compare` AIR lint | `DEFINITE` (concrete fault on real inputs) |
-| Stage C/D & standalone checks | Optional `--symbolic` (SAT/LRAT), `--diffexec` (GPU-vs-interpreter output comparison via `StageD`), inter-dispatch launch/error checks, and standalone subcommands (`prove`, `verify-opt`, `metallib-audit`, `hw-litmus`, `wavecheck`) | Every strong finding passes `Verdict.Guards`, `HwProfiles`, and `Verdict.Seal` fail-closed (`SUSPECT` hidden unless `--all`) |
+| Stage C/D & standalone checks | Optional `--symbolic` (SAT/LRAT), `--diffexec` (GPU-vs-interpreter output comparison via `StageD`), inter-dispatch launch/error checks, `airlean fuzz` (standalone kernel + `--target torch\|mlx` differential fuzzer judged by `Fuzz.answerAll` + `FuzzGate`), and standalone subcommands (`prove`, `verify-opt`, `metallib-audit`, `hw-litmus`, `wavecheck`) | Every strong finding passes `Verdict.Guards`/`FuzzGate`, `HwProfiles`, and `Verdict.Seal` fail-closed (`SUSPECT` hidden unless `--all`) |
 
 ## Bugs found
 
-[docs/bugs.md](docs/bugs.md) tracks 49 public bugs across 6 libraries: **8 new findings** (Section A, unreported or open when found †: 6 via the historical differential fuzzer, 1 via Stage A GPU validation, 1 via Stage B `sem`; 4 fixed on main, 4 closed unmerged/stale or open) and **41 benchmark re-detections** of known upstream bugs (Section B). The historical Python differential fuzzer driver was removed during the Lean-native rewrite; Lean's `fuzzcheck` verdict decider and standalone repros in `AIRLean-bugs` remain.
+[docs/bugs.md](docs/bugs.md) tracks 49 public bugs across 6 libraries: **8 new findings** (Section A, unreported or open when found †: 6 via differential fuzzing, 1 via Stage A GPU validation, 1 via Stage B `sem`; 4 fixed on main, 4 closed unmerged/stale or open) and **41 benchmark re-detections** of known upstream bugs (Section B). Differential fuzzing is exposed natively via `airlean fuzz` (backed by Lean's `Fuzz.answerAll` + `FuzzGate` + `fuzzcheck` seals).
 
 | Library | Representative bug | Found by (tier) | Upstream |
 |---|---|---|---|

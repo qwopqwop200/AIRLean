@@ -88,6 +88,7 @@ Fail-closed verdict gating (`Pipeline.gateAndSealFindings`):
   + Verdict.Seal (`enforceSeals`, `AIRLEAN_SEAL_LOG`) + Report.Formats (text/JSON/SARIF/JUnit/MD/HTML/Xcode)
 
 Standalone subcommands (invoked explicitly, outside `analyze`/`check`):
+  fuzz (standalone Metal kernel + `--target torch|mlx` differential fuzzer -> Lean `Fuzz.answerAll` + `FuzzGate`),
   prove, verify-opt, metallib-audit, hw-litmus, verify-det, webgpu-gate, const-time,
   air-reduce, check-batch-invariant, nan-origin, explain, verify, wavecheck (57 RPC ops)
 ```

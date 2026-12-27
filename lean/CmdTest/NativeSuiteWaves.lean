@@ -28,6 +28,7 @@ import AIRLean.Native.RecReader
 import AIRLean.Native.MetalHost
 import AIRLean.Native.MetalToolchain
 import AIRLean.Native.Pipeline
+import AIRLean.Native.FuzzRunner
 import AIRLean.Rec.Blobs
 import Cmd.NativeChecks
 
@@ -648,7 +649,17 @@ private def checkNativeCli (_ : Unit) : Bool :=
     (parseHostJsonStdout "target stdout noise\n{\"ok\":true,\"exit_code\":0}\n").isOk &&
     !(parseHostJsonStdout "{\"ok\":true}\ntrailing garbage").isOk &&
     !(parseHostJsonStdout "not json at all").isOk
-  cliPass && gateSealOk && hostJsonOk && ds.length == 2 && metas.length == 1 && marks.length == 1 && warns.isEmpty &&
+  let fuzzReqBad := "id=1 op=torch.grad_hardtanh dt=float32 x=3ff0000000000000 g=3ff0000000000000 lo=bff0000000000000 hi=3ff0000000000000 gpu=3ff0000000000000 ref=0000000000000000"
+  let fuzzReqGood := "id=1 op=torch.grad_hardtanh dt=float32 x=3ff0000000000000 g=3ff0000000000000 lo=bff0000000000000 hi=3ff0000000000000 gpu=0000000000000000 ref=0000000000000000"
+  let fuzzEvFull := Lean.Json.mkObj [("kind", .str "exact"), ("dtype", .str "float32"), ("reps", .num 3), ("cpu", .str "pass"), ("fresh", .str "REPRODUCED")]
+  let fuzzEvNoFresh := Lean.Json.mkObj [("kind", .str "exact"), ("dtype", .str "float32"), ("reps", .num 3), ("cpu", .str "pass"), ("fresh", .str "NOT_REPRODUCED")]
+  let fuzzOk :=
+    (AIRLean.Native.FuzzRunner.judgeFuzzCandidate fuzzReqBad fuzzReqGood fuzzEvFull).1 == .confirmed &&
+    (AIRLean.Native.FuzzRunner.judgeFuzzCandidate fuzzReqBad fuzzReqGood fuzzEvNoFresh).1 == .suspect &&
+    (AIRLean.Native.FuzzRunner.judgeFuzzCandidate fuzzReqGood fuzzReqGood fuzzEvFull).1 == .suspect &&
+    (AIRLean.Native.FuzzRunner.generateFuzzBuffer 0 0 64 1 false).size == 64 &&
+    (AIRLean.Native.FuzzRunner.generateFuzzBuffer 0 0 64 1 false == AIRLean.Native.FuzzRunner.generateFuzzBuffer 0 0 64 1 false)
+  cliPass && gateSealOk && fuzzOk && hostJsonOk && ds.length == 2 && metas.length == 1 && marks.length == 1 && warns.isEmpty &&
     kept.length == 1 && (kept.head?.map (·.kernel)) == some "k_keep" &&
     !(parseShaderValidationDiagnostics "line1\nMTLShaderValidation: Out of bounds store\nline3").isEmpty &&
     (parseShaderValidationDiagnostics "").isEmpty && (buildMetalArgs "a.metal" "a.ll" {}).contains "-emit-llvm" &&
