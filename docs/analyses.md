@@ -7,7 +7,8 @@ AIRLean layers GPU replay (Stage A) and compiled Lean 4 AIR evaluation (Stage B)
 
 ## Verdict tiers and fail-closed guards
 
-AIRLean's core invariant is zero false positives at strong tiers. Hardware-measured rules unlock only on builds matching
+AIRLean fails closed at strong tiers: unproved or unprofiled findings cap at `SUSPECT`, and every `CONFIRMED` or
+`DEFINITE` finding must be backed by GPU observation or a compiled Lean decider. Hardware-measured rules unlock only on builds matching
 declarative profiles in `lean/profiles/*.json` (8 profiles: 4 full 9/9 on Apple M4 Pro / macOS 27.2, M5 Pro / macOS 27.3
 `26c62`/`26c91`, and M6 / macOS 27.2; 4 partial 7/9 on M1 and M2 / macOS 26.7 and 27.2; see [compat.md](compat.md)).
 Whenever verification preconditions fail, a finding drops to `SUSPECT`.

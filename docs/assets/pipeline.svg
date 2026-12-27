@@ -56,7 +56,7 @@
     <rect x="0" y="0" width="320" height="66" rx="8" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
     <rect x="0" y="0" width="5" height="66" rx="2.5" fill="#475569"/>
     <text x="16" y="21" class="sans c-title">Unmodified Metal Program</text>
-    <text x="16" y="39" class="mono muted">MLX · PyTorch MPS · llama.cpp · .metal</text>
+    <text x="16" y="39" class="mono muted">Swift · C++ · Rust · Python · .metal</text>
     <text x="16" y="55" class="sans muted">Compute, render, mesh, raytrace &amp; Metal 4</text>
 
     <line x1="320" y1="33" x2="354" y2="33" stroke="#475569" stroke-width="1.5" marker-end="url(#arr-s)"/>

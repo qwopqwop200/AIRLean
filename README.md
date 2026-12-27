@@ -37,7 +37,7 @@ airlean doctor --probes && airlean demo
 
 ```bash
 git clone https://github.com/qwopqwop200/AIRLean && cd AIRLean
-uv venv --python 3.12 .venv && source .venv/bin/activate && uv pip install -e ".[test]" mlx && airlean setup --lean
+uv venv --python 3.12 .venv && source .venv/bin/activate && uv pip install -e ".[test]" && airlean setup --lean
 ```
 </details>
 
