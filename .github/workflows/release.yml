@@ -1,6 +1,6 @@
 name: Release
 
-# A v* tag verifies and builds the reproducible macOS arm64 wheel on a single clean macos-15 VM
+# A v* tag verifies and builds the reproducible macOS arm64 wheel on a single clean macos-26 VM
 # (scripts/release.py wheel + sbom), checks that the installed wheel runs its bundled Lean
 # executables without lake, and publishes to PyPI through trusted publishing (OIDC) + GitHub
 # Releases with provenance and CycloneDX SBOM attestations. Running via workflow_dispatch publishes
@@ -20,7 +20,7 @@ concurrency:                    # one release run per ref at a time; never cance
 jobs:
   build:
     name: Verify & build macOS arm64 wheel
-    runs-on: macos-15           # single clean macOS arm64 VM (Xcode 16; targets macosx_15_0_arm64)
+    runs-on: macos-26           # single clean macOS arm64 VM (targets macosx_15_0_arm64 via -mmacosx-version-min=15.0)
     timeout-minutes: 180
     env:
       AIRLEAN_NO_GPU: "1"

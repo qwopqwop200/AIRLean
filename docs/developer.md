@@ -63,22 +63,22 @@ Five scripts under `scripts/` (plus `scripts/tsan_stress.m`):
 `out/preflight/` with `AIRLEAN_REQUIRE_TOOLCHAIN=1`, `--durations=25`, zero-skip enforcement), and
 `recorder` (ASan/UBSan, TSan via `tsan_stress.m`, `clang --analyze`).
 
-CI workflows under `.github/workflows/` (GitHub-hosted `ubuntu-latest` and `macos-15` only; never
+CI workflows under `.github/workflows/` (GitHub-hosted `ubuntu-latest` and `macos-26` only; never
 `self-hosted`):
 
 - `ci.yml`: `route` (`ubuntu-latest`) classifies changed paths; docs/release-only PRs run `Checks,
   recorder & fuzzer (no GPU)` on `ubuntu-latest`, while code/Lean/recorder/schema/CI PRs route to
-  one `macos-15` VM (`AIRLEAN_SKIP_AXIOM_AUDIT=1`, `native-suite`, `metal_host.m`, conditional
+  one `macos-26` VM (`AIRLEAN_SKIP_AXIOM_AUDIT=1`, `native-suite`, `metal_host.m`, conditional
   `Recorder sanitizers`, Python 3.13 fast tests). `Lean proofs` (`ubuntu-latest`) runs in parallel
   on Lean/audit/verifier changes: `audit.py --forbidden lean`, `lake build`, `AxiomAudit.lean`,
   `StatementsAudit.lean`, `leanchecker AIRLean`, `leanchecker Cmd`, `native-suite`,
   `lean_verify.py crosscheck`, and the `11`-mutant `lean_verify.py mutants --proof-only` subset.
-- `retry-macos-queue.yml`: retries `macos-15` jobs cancelled by 0-step queue timeouts up to 3 times.
+- `retry-macos-queue.yml`: retries `macos-26` jobs cancelled by 0-step queue timeouts up to 3 times.
 - `external-kernel-verify.yml`: weekly `ubuntu-latest` job running `leanchecker --fresh`, Rust
   `nanoda_lib` external kernel check (when `lean4export` builds on the pinned toolchain), and full
   `lean_verify.py mutants --proof-only`.
 - `release.yml`: builds and verifies the reproducible wheel (`release.py wheel` + `sbom`) on
-  `macos-15`, then publishes to PyPI and GitHub Releases with provenance and SBOM attestations.
+  `macos-26`, then publishes to PyPI and GitHub Releases with provenance and SBOM attestations.
 
 ## Tests
 
@@ -102,7 +102,7 @@ Before tagging `v2.Y.Z`:
 
 1. Bump `project.version` in `pyproject.toml`, `version` in `lean/lakefile.toml`, and the version
    string printed by `lean/Cmd/NativeCli.lean`.
-2. Run local Apple Silicon gates (required before tagging because GitHub-hosted `macos-15` CI runs with `AIRLEAN_NO_GPU=1` on paravirtual Metal):
+2. Run local Apple Silicon gates (required before tagging because GitHub-hosted `macos-26` CI runs with `AIRLEAN_NO_GPU=1` on paravirtual Metal):
    ```bash
    python3 scripts/audit.py --forbidden lean && python3 scripts/audit.py --fail-on-leads
    (cd lean && lake build AIRLean airlean-bin airlean-test && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean && lake exe airlean-test native-suite)

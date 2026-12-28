@@ -18,7 +18,7 @@ concurrency:
 
 # Unified CI workflow (single macOS runner budget on PRs):
 # - `route` (`ubuntu-latest`, ~5 s): classifies PR diffs. Docs/release-only PRs route `checks` to
-#   `ubuntu-latest` (~1 min); code/Lean/recorder PRs route `checks` to one `macos-15` VM.
+#   `ubuntu-latest` (~1 min); code/Lean/recorder PRs route `checks` to one `macos-26` VM.
 # - `checks` (`Checks, recorder & fuzzer (no GPU)`): single required status check running preflight
 #   checks, `airlean-test native-suite`, `metal_host.m`, conditional recorder sanitizers, and the
 #   fast Python 3.13 test suite in-runner in parallel.
@@ -65,7 +65,7 @@ jobs:
               lean_changed: bool,
               note: str,
           ) -> None:
-              runner = "ubuntu-latest" if linux_ok else "macos-15"
+              runner = "ubuntu-latest" if linux_ok else "macos-26"
               vals = {
                   "runner": runner,
                   "linux_ok": "true" if linux_ok else "false",
@@ -96,12 +96,12 @@ jobs:
               text=True,
           )
           if r.returncode != 0:
-              emit(False, False, True, True, "git diff failed; routing to macos-15")
+              emit(False, False, True, True, "git diff failed; routing to macos-26")
               raise SystemExit(0)
 
           files = [line.strip() for line in r.stdout.splitlines() if line.strip()]
           if not files:
-              emit(False, False, True, True, "empty diff; routing to macos-15")
+              emit(False, False, True, True, "empty diff; routing to macos-26")
               raise SystemExit(0)
 
           NEVER_DOCS_PREFIXES = ("scripts/", "airlean/", "lean/", "tests/", ".github/", "docs/schema/")

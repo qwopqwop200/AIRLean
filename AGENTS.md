@@ -46,8 +46,8 @@ python3 scripts/audit.py && scripts/preflight.sh                                
 
 ### Git & CI
 - Never commit or push directly to `main`; branch and open a PR (`main` is protected, no bypass).
-- Never use `self-hosted` GitHub Actions runners; use GitHub-hosted `ubuntu-latest` and `macos-15` only.
-- PRs must pass `Checks, recorder & fuzzer (no GPU)` and stay current with `main`. `.github/workflows/ci.yml` routes non-Metal PRs to `ubuntu-latest` (`route`) and Metal PRs to `macos-15` (`AIRLEAN_SKIP_AXIOM_AUDIT=1`; `Recorder sanitizers` on `airlean/interpose/`/`metal_host.m` edits; `Lean proofs` on Lean/`statements.toml` edits, including the 11-mutant CI subset); `.github/workflows/retry-macos-queue.yml` retries 0-step macOS queue timeouts up to 3 times; `.github/workflows/external-kernel-verify.yml` runs weekly `leanchecker --fresh`, Rust `nanoda_lib`, and full mutants.
+- Never use `self-hosted` GitHub Actions runners; use GitHub-hosted `ubuntu-latest` and `macos-26` only.
+- PRs must pass `Checks, recorder & fuzzer (no GPU)` and stay current with `main`. `.github/workflows/ci.yml` routes non-Metal PRs to `ubuntu-latest` (`route`) and Metal PRs to `macos-26` (`AIRLEAN_SKIP_AXIOM_AUDIT=1`; `Recorder sanitizers` on `airlean/interpose/`/`metal_host.m` edits; `Lean proofs` on Lean/`statements.toml` edits, including the 11-mutant CI subset); `.github/workflows/retry-macos-queue.yml` retries 0-step macOS queue timeouts up to 3 times; `.github/workflows/external-kernel-verify.yml` runs weekly `leanchecker --fresh`, Rust `nanoda_lib`, and full mutants.
 
 ### No deceptive implementations or verification bypasses
 Enforced automatically by `lean/StatementsAudit.lean` and `scripts/audit.py` (do not weaken guards, expand allowlists without justification, or lower ratchets to pass CI):

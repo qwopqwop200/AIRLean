@@ -1,6 +1,6 @@
 name: Retry macOS Queue Timeout
 
-# GitHub hosted `macos-15` arm64 runners periodically cancel queued jobs after 15 minutes
+# GitHub hosted `macos-26` / `macos-15` arm64 runners periodically cancel queued jobs after 15 minutes
 # with zero started steps (`steps: []`) during capacity spikes. This lightweight `ubuntu-latest`
 # workflow automatically retries only genuine queue-acquisition timeouts on the current head SHA
 # of an open PR (never superseded commits, never mid-run cancellations, capped at 3 retries),

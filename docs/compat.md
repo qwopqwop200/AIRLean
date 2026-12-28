@@ -22,7 +22,7 @@ symbolic search, Stage D differential execution, inter-dispatch hazards, 32-bit 
   dropped from `CliArgs.lean` (including `--mlx-air`, `--older-than`, `--batch`, `--watch`, and
   `--conformance`).
 - **Updated stability & CI policy:** package version is `2.0.0` (stability policy updated to `2.x`
-  below); hosted CI runners use `ubuntu-latest` and `macos-15`.
+  below); hosted CI runners use `ubuntu-latest` and `macos-26`.
 
 ## Chips and macOS
 
