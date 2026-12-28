@@ -2756,11 +2756,6 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
       let (compileFlags, flagsOk) := compileOptionsToFlagsChecked compileOpts?
       let noTexOrSamp := (jArr rawJson "textures").isEmpty && (jArr rawJson "samplers").isEmpty
       let dispOptsExact := optsOk && flagsOk && noTexOrSamp
-      if !opts.sem && !opts.symbolic && !gpuEnabled then
-        let preExact := recordedReplayInputsExact d && dispOptsExact
-        covFacts := covFacts.push { sel := .chosen, rep := none, skipped := !preExact, replay := none }
-        continue
-      let needAir := opts.sem || opts.symbolic || runDiffThis
       let mut codeTagOverride? : Option String := none
       let mut gpuRefused? : Option String := none
       let mut safeLib? : Option System.FilePath := none
@@ -2779,6 +2774,11 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
           else
             codeTagOverride? := some ("lib:" ++ resolvedLib.toString)
             safeLib? := some resolvedLib
+      if !opts.sem && !opts.symbolic && !gpuEnabled then
+        let preExact := recordedReplayInputsExact d && dispOptsExact
+        covFacts := covFacts.push { sel := .chosen, rep := none, skipped := !preExact, replay := none }
+        continue
+      let needAir := opts.sem || opts.symbolic || runDiffThis
       let (llRes?, airCache') ← if !needAir then pure (none, airCache) else do
         let getOrBuildAir (key : String) (build : String → IO (Except String String))
             (cache : Std.HashMap String (Except String String)) :

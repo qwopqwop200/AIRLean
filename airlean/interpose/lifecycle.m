@@ -1257,12 +1257,11 @@ __attribute__((constructor)) static void mtlrec_init(void) {
                 g_self_stat_ok = YES;
             }
         }
-        BOOL out_created = NO, meta_created = NO;
-        g_out = open_private_ex(out, &out_created);
+        g_out = open_private_ex(out, NULL);
         if (!g_out) { fprintf(stderr, "[mtlrec] cannot open %s\n", out); return; }
         char *init_out_path = strdup(out);
         g_out_base = strdup(out);
-        g_meta = open_side_ex(out, ".meta.jsonl", &meta_created);
+        g_meta = open_side_ex(out, ".meta.jsonl", NULL);
         g_meta_on = (g_meta != NULL);
         char *mp = NULL;
         if (asprintf(&mp, "%s.meta.jsonl", out) < 0) mp = NULL;
@@ -1408,22 +1407,15 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         }
         if (!dev) {
             fprintf(stderr, "[mtlrec] no Metal device\n");
+            if (g_meta) {
+                fprintf(g_meta, "{\"phase\":\"start\",\"format\":\"%s\",\"format_version\":\"%s\",\"pid\":%d,\"no_metal_device\":true}\n",
+                        MTLREC_FORMAT, MTLREC_FORMAT_VERSION, (int)getpid());
+                fflush(g_meta);
+            }
             atomic_store_explicit(&g_recording, false, memory_order_release);
-            struct stat out_st, meta_st;
-            BOOL unlink_out = (out_created && g_out && fstat(fileno(g_out), &out_st) == 0 && S_ISREG(out_st.st_mode) && out_st.st_size == 0);
-            BOOL unlink_meta = (meta_created && g_meta && fstat(fileno(g_meta), &meta_st) == 0 && S_ISREG(meta_st.st_mode) && meta_st.st_size == 0);
             FILE **to_close[] = {&g_out, &g_meta, &g_events, &g_after, &g_gpu, &g_blobs};
             for (size_t ci = 0; ci < sizeof(to_close) / sizeof(to_close[0]); ci++) {
                 if (*to_close[ci]) { fclose(*to_close[ci]); *to_close[ci] = NULL; }
-            }
-            struct stat chk;
-            if (unlink_out && lstat(out, &chk) == 0 && chk.st_dev == out_st.st_dev &&
-                chk.st_ino == out_st.st_ino && chk.st_size == 0) {
-                unlink(out);
-            }
-            if (unlink_meta && mp && lstat(mp, &chk) == 0 && chk.st_dev == meta_st.st_dev &&
-                chk.st_ino == meta_st.st_ino && chk.st_size == 0) {
-                unlink(mp);
             }
             g_meta_on = NO; g_children = 0;
             g_events_on = NO; g_after_on = NO; g_gpu_on = NO; g_blobs_on = NO;

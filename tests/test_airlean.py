@@ -1879,7 +1879,8 @@ def test_v2_fuzz_confirmed_survives_guards_and_logs_seal(
     monkeypatch.setenv("AIRLEAN_SEAL_LOG", str(seal_log))
     r = _run_cli(
         "fuzz", "--target", "torch", "--ops", "grad_hardtanh",
-        "--trials", "1", "--python", sys.executable, "--json",
+        "--trials", "1", "--python", sys.executable,
+        "--target-profile", "apple-m4-pro-macos-27.2-26b123", "--json",
     )
     assert r.returncode == 1, f"expected exit 1 for confirmed grad_hardtanh bug:\n{r.stdout}\n{r.stderr}"
     j = json.loads(r.stdout)
