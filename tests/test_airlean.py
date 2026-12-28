@@ -155,11 +155,13 @@ def test_python_public_api_contract() -> None:
 
 
 def test_c_recorder_exports_contract() -> None:
-    src = (ROOT / "airlean" / "interpose.m").read_text(encoding="utf-8")
+    srcs = sorted((ROOT / "airlean" / "interpose").glob("*.m"))
+    assert srcs, "missing airlean/interpose/*.m"
+    src = "\n".join(p.read_text(encoding="utf-8") for p in srcs)
     norm = " ".join(src.split())
     for decl in CONTRACT["c"]:
         want = f'__attribute__((visibility("default"))) {" ".join(decl.split())}'
-        assert want in norm, f"missing exported C ABI declaration in interpose.m: {want}"
+        assert want in norm, f"missing exported C ABI declaration in airlean/interpose/: {want}"
 
 
 def test_native_lean_cli_flags_contract() -> None:

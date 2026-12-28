@@ -15,7 +15,7 @@ symbolic search, Stage D differential execution, inter-dispatch hazards, 32-bit 
 - **Removed CLI commands:** `prove` (`proveCheck`), `verify-opt`, `verify-receipt`, `wavecheck`
   (Wave 1-9 checkers), `osv` (`osv check`, `osv export`), `hw-litmus`, `verify-det`,
   `webgpu-gate`, `const-time`, `air-reduce`, and `check-batch-invariant`.
-- **Removed Lean modules and assumptions:** `lean/AIRLean/Prove/*`, Wave 1-9 standalone modules,
+- **Removed Lean modules and assumptions:** 104 standalone `lean/AIRLean/Prove/*` specification-prover modules (retaining the 6 `FastDivmod*`, `Prune*`, and `PrecisionGate*` helpers used by `Symb/` and `Verdict/`), Wave 1-9 standalone modules,
   `Cmd/ProveCheck.lean`, `Cmd/WaveCheck.lean`, `A-IDEAL-REAL`, `A-PROVE-DISJOINT-BUFS`, and
   `A-OPAQUE-POINTWISE` (leaving `22` canonical assumptions in `Verdict/Assumptions.lean`).
 - **Removed examples & CLI flags:** `docs/examples/add.metal`, `docs/examples/add.spec`, and flags
@@ -82,7 +82,7 @@ Stage B OOB canaries against an in-bounds control.
 ## Toolchain and Python
 
 Xcode must provide the Metal toolchain (`metal`, `metal-as`, `metal-opt`, `metallib`; on Xcode 26+,
-`xcodebuild -downloadComponent MetalToolchain`) and `clang` for `interpose.m` and `metal_host.m`.
+`xcodebuild -downloadComponent MetalToolchain`) and `clang` for `airlean/interpose/` and `metal_host.m`.
 Tested with toolchains `32023.922` and `32023.928` (Metal 4.1). Source checkouts need `elan`
 matching `lean/lean-toolchain` (`4.34.1`, no Mathlib); the `py3-none-macosx_15_0_arm64` wheel
 bundles prebuilt `airlean-bin`, `libleanshared.dylib`, Lean sources, `cadical`, and `airlean-metal-host` (sdists carry no
@@ -93,7 +93,7 @@ Lean binaries and exit `4` on analysis).
 | AIRLean Python | 3.12 (3.11 and 3.13 in `preflight.sh`) | `>= 3.11`, stdlib-only | `<= 3.10` |
 | Recorded Python | 3.12 | Any non-SIP CPython (`pyhook/` parses on 3.9+) | `/usr/bin/python3` and SIP-protected binaries (macOS strips `DYLD_INSERT_LIBRARIES`) |
 
-Signal handling: `interpose.m` leaves `SIGINT` and `SIGHUP` untouched. When at `SIG_DFL` on entry,
+Signal handling: `airlean/interpose/` leaves `SIGINT` and `SIGHUP` untouched. When at `SIG_DFL` on entry,
 it installs flush-and-reraise handlers on `SIGABRT`, `SIGSEGV`, `SIGBUS`, and `SIGTERM`, plus a
 libdispatch `SIGUSR1` handler for live `airlean rec rotate` (disable with `MTLREC_ROTATE_SIGNAL=0`).
 

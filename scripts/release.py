@@ -584,14 +584,18 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
             "description": "Lean 4 toolchain used to build bundled verdict and evaluator executables",
         })
 
-    if (recorder_src := repo / "airlean" / "interpose.m").is_file():
-        h = hashlib.sha256(recorder_src.read_bytes())
+    if (recorder_dir := repo / "airlean" / "interpose").is_dir() and (
+        recorder_files := sorted(recorder_dir.glob("*.[hm]"))
+    ):
+        h = hashlib.sha256()
+        for rf in recorder_files:
+            h.update(rf.name.encode("utf-8") + b"\0" + rf.read_bytes() + b"\0")
         if (recorder_build := repo / "airlean" / "recorder.py").is_file():
             h.update(recorder_build.read_bytes())
         components.append({
             "type": "library", "bom-ref": "native:libmtlrec.dylib", "name": "libmtlrec.dylib", "version": version,
             "scope": "required",
-            "description": "AIRLean Metal compute recorder interposer (source-built on first use from airlean/interpose.m)",
+            "description": "AIRLean Metal compute recorder interposer (built on first use from airlean/interpose/)",
             "hashes": [{"alg": "SHA-256", "content": h.hexdigest()}],
         })
 

@@ -2102,6 +2102,28 @@ theorem recordedReplayInputsExact_false_if_invalid (d : AIRLean.Rec.Dispatch)
   rw [hfalse]
   rfl
 
+private def hasNonEmptyJsonField (j : Json) (k : String) : Bool :=
+  match jGet? j k with
+  | some (.arr a) => !a.isEmpty
+  | some (.str s) => !s.isEmpty
+  | some (.obj m) => !m.isEmpty
+  | _ => false
+
+/-- True iff a recorded dispatch requires linked visible functions or visible function tables
+    that standalone `airlean-metal-host --replay` cannot reconstruct. -/
+private def hasUnreplayableLinkedFunctions (rawJson : Json) (dMat : AIRLean.Rec.Dispatch) : Bool :=
+  dMat.tables.isSome ||
+  hasNonEmptyJsonField rawJson "function_tables" ||
+  hasNonEmptyJsonField rawJson "linked_blob" ||
+  hasNonEmptyJsonField rawJson "linked_functions" ||
+  dMat.origin.contains "linked-functions"
+
+/-- True iff a Stage A Metal error string indicates missing linked visible functions at
+    compute pipeline creation time. -/
+private def isLinkedFunctionReplayError (err : String) : Bool :=
+  err.contains "unresolved visible function reference" ||
+  err.contains "visible function not loaded"
+
 /-- Materialize a `MetalHost.ReplaySpec` from a pre-materialized dispatch (no shared `Recording`
     state, safe to call concurrently from `IO.asTask`). -/
 def buildRecordedReplaySpecMat (rawJson : Json) (dMat : AIRLean.Rec.Dispatch) (replayDir : String)
@@ -2125,6 +2147,8 @@ def buildRecordedReplaySpecMat (rawJson : Json) (dMat : AIRLean.Rec.Dispatch) (r
     | none, none => pure (none, none)
   if src?.isNone && lib?.isNone then
     return .error "recorded launch has neither MSL source nor .metallib path for GPU replay"
+  if hasUnreplayableLinkedFunctions rawJson dMat then
+    return .error "kernel requires linked visible functions"
   let dir : System.FilePath := replayDir
   IO.FS.createDirAll dir
   let mut bufs : Array AIRLean.Native.MetalHost.ReplayBufferSpec := #[]
@@ -2487,6 +2511,7 @@ private def analyzeSingleDispatchIO (rawJson : Json) (dMat : AIRLean.Rec.Dispatc
             notes := notes.push s!"symbolic check skipped for {dMat.kernel}: {e}"
         pure (howB, uB, erB, true, rtB, tlB, exB)
   let mut stageAReplayed := false; let mut stageAErr := gpuEnabled && !matErrs.isEmpty; let mut stageAValHits := 0
+  let mut stageALinkedSkip := false
   let mut stageADevice := ""; let mut stageAGpuFamily := ""
   let mut gpuDumps : Array (List (Nat × ByteArray)) := #[]
   let mut replayCov? : Option String := none
@@ -2505,7 +2530,11 @@ private def analyzeSingleDispatchIO (rawJson : Json) (dMat : AIRLean.Rec.Dispatc
         stageAErr := true
         stageDExact := false
         replayCov? := some e
-        notes := notes.push s!"Stage A replay skipped for {dMat.kernel}: {e}"
+        if e == "kernel requires linked visible functions" then
+          stageALinkedSkip := true
+          notes := notes.push s!"Stage A skipped for {dMat.kernel}: {e}"
+        else
+          notes := notes.push s!"Stage A replay skipped for {dMat.kernel}: {e}"
       | .ok (rSpec, replayExact, hasFixups) =>
         stageDExact := allExact && replayExact
         let dumpBase? := if runDiffexec then some (replayDir ++ "/dumps") else none
@@ -2519,7 +2548,10 @@ private def analyzeSingleDispatchIO (rawJson : Json) (dMat : AIRLean.Rec.Dispatc
             notes := notes.push s!"Stage D dump directory creation failed for {dMat.kernel}: {e}"
         let aOut ← runStageAReplayIO rSpec stageDExact atomics? (hasFixups || fixupCount > 0)
           (some dMat.seq) codeTag opts.repeats dumpBaseEff? opts.hostBin runNonce? dispKey?
-        stageAReplayed := aOut.replayed
+        let linkedSkip := match aOut.error? with
+          | some ae => isLinkedFunctionReplayError ae
+          | none => false
+        stageAReplayed := if linkedSkip then false else aOut.replayed
         stageAErr := stageAErr || !aOut.ok || aOut.error?.isSome
         stageAValHits := aOut.validationHits
         stageADevice := aOut.device
@@ -2528,11 +2560,18 @@ private def analyzeSingleDispatchIO (rawJson : Json) (dMat : AIRLean.Rec.Dispatc
         findings := findings ++ aOut.findings.toArray
         seals := seals ++ aOut.seals.toArray
         if let some ae := aOut.error? then
-          toolErrors := toolErrors.push s!"Stage A replay error for {dMat.kernel}: {ae}"
-          notes := notes.push s!"Stage A replay error for {dMat.kernel}: {ae}"
+          if linkedSkip then
+            stageALinkedSkip := true
+            notes := notes.push s!"Stage A skipped for {dMat.kernel}: kernel requires linked visible functions"
+          else
+            toolErrors := toolErrors.push s!"Stage A replay error for {dMat.kernel}: {ae}"
+            notes := notes.push s!"Stage A replay error for {dMat.kernel}: {ae}"
         else if !aOut.ok then
           notes := notes.push s!"Stage A replay incomplete for {dMat.kernel}: validation failed with inexact inputs (findings demoted to SUSPECT)"
-        replayCov? := if aOut.ok then none else some (aOut.error?.getD "not replayed")
+        replayCov? :=
+          if aOut.ok then none
+          else if linkedSkip then some "kernel requires linked visible functions"
+          else some (aOut.error?.getD "not replayed")
   let mut stageDCompared := false; let mut stageDErr := runDiffexec && gpuEnabled && (!matErrs.isEmpty || gpuRefused?.isSome)
   if runDiffexec && gpuEnabled && gpuRefused?.isNone then
     match caseDir? with
@@ -2561,6 +2600,7 @@ private def analyzeSingleDispatchIO (rawJson : Json) (dMat : AIRLean.Rec.Dispatc
   let notAnalysedEntry? : Option (String × String) :=
     if !unsup.isEmpty then some (dMat.kernel, unsup)
     else if !err.isEmpty then some (dMat.kernel, err)
+    else if stageALinkedSkip then some (dMat.kernel, "kernel requires linked visible functions")
     else none
   try IO.FS.removeDirAll workDir catch _ => pure ()
   pure {

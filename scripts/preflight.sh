@@ -184,7 +184,8 @@ print(f"skips ok for {sys.argv[1]}: 0 skipped")
 fi
 
 run_recorder_sanitizers() {
-  local src="$ROOT/airlean/interpose.m"
+  local src_dir="$ROOT/airlean/interpose"
+  local srcs=("$src_dir"/*.m)
   local host_src="$ROOT/lean/ffi/metal_host.m"
   RECORDER_TMP="$(mktemp -d)"
   local tmp="$RECORDER_TMP"
@@ -193,11 +194,19 @@ run_recorder_sanitizers() {
   local host_asan="$tmp/airlean-metal-host-asan"
   local host_rel="$tmp/airlean-metal-host"
 
-  clang -dynamiclib -fobjc-arc -O1 -g -Wall -Wno-unused-variable -fsanitize=address,undefined \
-    -framework Metal -framework Foundation -lz -lcompression -o "$out" "$src" &
+  clang -dynamiclib -fobjc-arc -fvisibility=hidden -O1 -g -Wall -Wno-unused-variable -fsanitize=address,undefined \
+    -I"$src_dir" -framework Metal -framework Foundation -lz -lcompression -o "$out" "${srcs[@]}" &
   local pid_asan=$!
-  clang --analyze -fobjc-arc -o /dev/null "$src" 2>"$tmp/analyze.txt" &
-  local pid_analyze=$!
+  local analyze_names=()
+  local analyze_pids=()
+  local f base
+  for f in "${srcs[@]}"; do
+    base="$(basename "$f")"
+    analyze_names+=("$base")
+    clang --analyze -fobjc-arc -I"$src_dir" -o /dev/null "$f" 2>"$tmp/analyze-$base.txt" &
+    analyze_pids+=("$!")
+    bg_pids+=("$!")
+  done
   clang -fobjc-arc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -framework Metal -framework Foundation -o "$host_asan" "$host_src" &
   local pid_host_asan=$!
@@ -206,22 +215,28 @@ run_recorder_sanitizers() {
   local pid_host_rel=$!
   clang --analyze -fobjc-arc -o /dev/null "$host_src" 2>"$tmp/host_analyze.txt" &
   local pid_host_analyze=$!
-  clang -dynamiclib -fobjc-arc -O1 -g -Wall -Wno-unused-variable -fsanitize=thread \
-    -framework Metal -framework Foundation -lz -lcompression -o "$tsan_dylib" "$src" &
+  clang -dynamiclib -fobjc-arc -fvisibility=hidden -O1 -g -Wall -Wno-unused-variable -fsanitize=thread \
+    -I"$src_dir" -framework Metal -framework Foundation -lz -lcompression -o "$tsan_dylib" "${srcs[@]}" &
   local pid_tsan_lib=$!
   clang -fobjc-arc -O1 -g -fsanitize=thread -framework Metal -framework Foundation \
     "$ROOT/scripts/tsan_stress.m" -o "$tmp/tsan_stress" &
   local pid_tsan_bin=$!
-  bg_pids+=("$pid_asan" "$pid_analyze" "$pid_host_asan" "$pid_host_rel" "$pid_host_analyze" "$pid_tsan_lib" "$pid_tsan_bin")
+  bg_pids+=("$pid_asan" "$pid_host_asan" "$pid_host_rel" "$pid_host_analyze" "$pid_tsan_lib" "$pid_tsan_bin")
 
   local rc=0
   wait "$pid_asan" || rc=1
-  if ! wait "$pid_analyze"; then
-    cat "$tmp/analyze.txt" >&2; echo "clang --analyze failed on interpose.m" >&2; rc=1
-  elif grep -q "warning:" "$tmp/analyze.txt"; then
-    cat "$tmp/analyze.txt" >&2
-    echo "clang --analyze: $(grep -c "warning:" "$tmp/analyze.txt") warning(s) in interpose.m" >&2; rc=1
-  fi
+  local i apid aname alog
+  for i in "${!analyze_pids[@]}"; do
+    apid="${analyze_pids[$i]}"
+    aname="${analyze_names[$i]}"
+    alog="$tmp/analyze-$aname.txt"
+    if ! wait "$apid"; then
+      cat "$alog" >&2; echo "clang --analyze failed on interpose/$aname" >&2; rc=1
+    elif grep -q "warning:" "$alog"; then
+      cat "$alog" >&2
+      echo "clang --analyze: $(grep -c "warning:" "$alog") warning(s) in interpose/$aname" >&2; rc=1
+    fi
+  done
   wait "$pid_host_asan" || rc=1
   wait "$pid_host_rel" || rc=1
   if ! wait "$pid_host_analyze"; then

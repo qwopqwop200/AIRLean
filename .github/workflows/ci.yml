@@ -113,7 +113,6 @@ jobs:
               ".github/workflows/retry-macos-queue.yml",
           }
           RECORDER_PATHS = {
-              "airlean/interpose.m",
               "lean/ffi/metal_host.m",
               "scripts/tsan_stress.m",
               "scripts/preflight.sh",
@@ -137,7 +136,7 @@ jobs:
 
           docs_only = all(is_docs_only_file(p) for p in files)
           linux_ok = all(is_linux_ok_file(p) for p in files)
-          recorder_changed = any(p in RECORDER_PATHS for p in files)
+          recorder_changed = any(p.startswith("airlean/interpose/") or p in RECORDER_PATHS for p in files)
           lean_changed = any(p.startswith("lean/") or p in LEAN_PATHS for p in files)
           emit(linux_ok, docs_only, recorder_changed, lean_changed, f"{len(files)} changed file(s)")
           PY

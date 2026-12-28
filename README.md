@@ -110,7 +110,7 @@ airlean check -- ./my_metal_app                                        # record 
 airlean check my_script.py                                             # auto-wraps Python workloads
 airlean kernel shader.metal --kernel my_kernel --grid 1024 --threadgroup 256
 airlean metallib-audit app.metallib                                    # audit a .metallib archive
-airlean fuzz --target torch --ops softmax,rms_norm --trials 4          # differential op fuzzing
+airlean fuzz --target torch --ops expm1,remainder --trials 4          # differential op fuzzing
 ```
 
 Also includes `airlean init --ci`, Python SDK (`airlean.check(fn)`, `with airlean.capture():`), `pytest --airlean`, composite Action ([`action.yml`](action.yml)), and `--format xcode`. [Exit codes](docs/usage.md#exit-codes): `0` clean, `1` finding, `2` usage, `3` untrusted, `4` tool/Lean error. Artifacts live in `out/` (checkout) or `~/Library/Caches/airlean` (wheel); clear with `airlean clean --yes`.
@@ -127,19 +127,19 @@ Also includes `airlean init --ci`, Python SDK (`airlean.check(fn)`, `with airlea
 
 ## Overhead
 
-Historical v1.4.0 measurements — median of 3 warm-cache runs (including startup) on Apple M4 Pro (14-core CPU, 48 GB, macOS 27.2 `26B123`):
+Live v2.0.0 measurements — median of 3 warm-cache runs (including startup; full `mlx_llama` default `check` is a single run) on Apple M4 Pro (14-core CPU, 48 GB, macOS 27.2 `26B123`):
 
 | Workload | Dispatches | Plain | `record` | `check` | Disk |
 |---|---:|---:|---:|---:|---:|
-| MLX 0.32.4: custom Metal kernel (`demo.py mlx-race`) | 2 | 0.25 s | 0.51 s | 2.1 s | 63 KB |
-| PyTorch 2.9.1 MPS: 3-layer CNN, batch 4 | 30 | 0.80 s | 1.03 s | 14.3 s | 15 MB |
-| MLX 0.32.4: 2-layer 4-bit Llama, 8 tokens | 554 | 0.30 s | 0.59 s | 50.3 s | 4.0 MB |
+| MLX 0.32.4: custom Metal kernel (`demo.py mlx-race`) | 2 | 0.27 s | 0.56 s | 3.47 s | 17 KB |
+| PyTorch 2.9.1 MPS: 3-layer CNN, batch 4 (Apple MPSGraph) | 10 | 0.95 s | 1.32 s | 1.81 s | 1.6 MB |
+| MLX 0.32.4: 2-layer 4-bit Llama, 8 tokens | 378 | 0.31 s | 1.60 s | 49.3 s (`--quick`) / 449 s | 20.0 MB |
 
 ## Scope & limitations
 
 | Area | Details |
 |---|---|
-| Lean core & TCB | `390` `.lean` files (`142,209` lines; `350` files / `130,660` lines in `lean/AIRLean/`; `239` files / `82,703` lines reachable from `AirleanBin`), `0` `sorry`, `0` `partial def` in `lean/AIRLean/` (`6` in `lean/Cmd/`). `StatementsAudit.lean` verifies **`56` headline soundness contracts** (locked in `docs/audit/statements.toml`), `52` `Trust.citedTheorems`, `27,208` core theorems, `16,917` user theorems, and `1,119` `Cmd` constants. `AxiomAudit.lean` checks **`1,419` axiom-audited theorems** (including helper lemmas) and `72,447` constants against the 3 standard axioms. Untrusted TCB: `airlean/interpose.m`, `lean/ffi/metal_host.m`, Apple's Metal compiler/driver, AIR parser, `EvalDriver.runTg`, and hardware probes ([docs/lean.md](docs/lean.md)). |
+| Lean core & TCB | `390` `.lean` files (`142,249` lines; `350` files / `130,700` lines in `lean/AIRLean/`; `239` files / `82,743` lines reachable from `AirleanBin`), `0` `sorry`, `0` `partial def` in `lean/AIRLean/` (`6` in `lean/Cmd/`). `StatementsAudit.lean` verifies **`56` headline soundness contracts** (locked in `docs/audit/statements.toml`), `52` `Trust.citedTheorems`, `27,208` core theorems, `16,917` user theorems, and `1,119` `Cmd` constants. `AxiomAudit.lean` checks **`1,419` axiom-audited theorems** (including helper lemmas) and `72,452` constants against the 3 standard axioms. Untrusted TCB: `airlean/interpose/` (`9` `.m` units + `internal.h`, `14,653` lines), `lean/ffi/metal_host.m` (`2,747` lines), Apple's Metal compiler/driver, AIR parser, `EvalDriver.runTg`, and hardware probes ([docs/lean.md](docs/lean.md)). |
 | Hardware profiles | `8` profiles in `lean/profiles/*.json` (4 full on M4 Pro, M5 Pro, M6; 4 partial on M1, M2). Other chips/builds cap measured rules at `SUSPECT` while spec rules stay `DEFINITE`/`CONFIRMED` ([docs/compat.md](docs/compat.md)). |
 | `2.x` stability | CLI flags, exit codes `0`-`4`, `findings-v1`, active `docs/schema/*-v1.json`, `2.x` recordings, Python SDK, `pytest --airlean*`, and `mtlrec_*` C exports stay backward-compatible across `2.x` ([docs/compat.md](docs/compat.md)). |
 | Limits | Checks recorded shapes (fuzzer explores unseen shapes); Apple MPS/MPSGraph gets GPU replay only (`SUSPECT`); graphics/ray-tracing use conservative `Lvl.apx` taint in Stage B; standalone textures replay zero-filled; `--diffexec` is opt-in (optional `--diffexec-max` cap). |

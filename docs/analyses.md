@@ -224,9 +224,12 @@ replaying witness TGs across every fill:
 | `cannot check` | `3` | Recording/inputs/AIR mismatch, chained bytes, unmodelled construct, or replay cap |
 
 Fuzzer `CONFIRMED` verdicts (`airlean fuzz`, `verdictcheck` `observed` `fuzz`, and `airlean-bin fuzzcheck`,
-`Fuzz/Check.lean`) require: (1) error `>= 10x` proved tolerance `B` or exact special/index/integer mismatch; (2) `3/3`
-reproduction before and after minimization; (3) same library's CPU backend passes on the same dtype; (4) fresh-process
-standalone repro.
+`Fuzz/Check.lean`) support arbitrary `.metal` kernel differential fuzzing plus built-in CPU-vs-GPU
+differential op sets (`10` PyTorch MPS ops: `expm1`, `logaddexp`, `remainder`, `scatter_reduce`,
+`grad_hardtanh`, `grad_relu6`, `lshift`, `rshift`, `sqrt`, `rsqrt`; `5` MLX ops: `expm1`,
+`logaddexp`, `irfft_cdc`, `sqrt`, `rsqrt`). They require: (1) error `>= 10x` proved tolerance `B` or
+exact special/index/integer mismatch; (2) `3/3` reproduction before and after minimization; (3) same
+library's CPU backend passes on the same dtype; (4) fresh-process standalone repro.
 
 | Oracle / assumption | Specification | Lean modules |
 |---|---|---|

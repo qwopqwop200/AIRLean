@@ -1,8 +1,8 @@
 # Developer workflow, testing, and releasing
 
 AIRLean's pipeline lives in compiled Lean 4 (`lean/`). Python (`airlean/`, `11` `.py` files,
-`3,588` lines, stdlib-only) is restricted to the CLI/SDK launcher, `pytest --airlean`,
-`interpose.m` launcher, and `pyhook/`. See [usage.md](usage.md) for CLI usage,
+`3,596` lines, stdlib-only) is restricted to the CLI/SDK launcher, `pytest --airlean`,
+`airlean/interpose/` launcher, and `pyhook/`. See [usage.md](usage.md) for CLI usage,
 [architecture.md](architecture.md) for pipeline internals, and
 [.github/CONTRIBUTING.md](../.github/CONTRIBUTING.md) / [AGENTS.md](../AGENTS.md) for contributor
 invariants.
@@ -12,7 +12,7 @@ invariants.
 `lean/lakefile.toml` (`version = "2.0.0"`) builds three libraries (`AIRLean`, `Cmd`, and `CmdTest`
 with `-O0` for fast C compilation) and two multicall binaries:
 
-- `airlean-bin` (`lean/AirleanBin.lean`, `defaultTargets`, `239` reachable files / `82,703` lines):
+- `airlean-bin` (`lean/AirleanBin.lean`, `defaultTargets`, `239` reachable files / `82,743` lines):
   dispatches `20` subcommands (`airlean.lean.PROD_SUBCMDS`): `cli`, `nativecli`, `verdictcheck`,
   `coveragecheck`, `hazardcheck`, `nancheck`, `apicheck`, `symbcheck`, `fuzzcheck`,
   `overflowcheck`, `airlean-check`, `monitorcheck`, `leaneval`, `metallibparse`, `reportcmd`,
@@ -26,7 +26,7 @@ with `-O0` for fast C compilation) and two multicall binaries:
 cd lean && lake build                              # AIRLean proofs + airlean-bin
 cd lean && lake build airlean-test                 # airlean-test (including native-suite)
 cd lean && lake exe airlean-test native-suite      # 16 compiled native Lean suites
-cd lean && lake env lean AxiomAudit.lean           # 1,419 theorems, 72,447 constants
+cd lean && lake env lean AxiomAudit.lean           # 1,419 theorems, 72,452 constants
 cd lean && lake env lean StatementsAudit.lean      # 56 headlines, 52 cited, 27,208 core, 16,917 user, 1,119 Cmd
 python3 scripts/audit.py --forbidden lean          # scans all 390 .lean files + lakefile.toml
 ```
@@ -49,7 +49,7 @@ Five scripts under `scripts/` (plus `scripts/tsan_stress.m`):
 
 | Script | Purpose |
 |---|---|
-| `scripts/preflight.sh` | Pre-merge gate (`--only checks,tests,recorder`, `--py`, `--paths`); `recorder` runs ASan/UBSan, TSan (`scripts/tsan_stress.m`), and `clang --analyze` on `airlean/interpose.m` and ASan/UBSan, release build, and `clang --analyze` on `lean/ffi/metal_host.m` |
+| `scripts/preflight.sh` | Pre-merge gate (`--only checks,tests,recorder`, `--py`, `--paths`); `recorder` runs ASan/UBSan, TSan (`scripts/tsan_stress.m`), and `clang --analyze` on `airlean/interpose/*.m` and ASan/UBSan, release build, and `clang --analyze` on `lean/ffi/metal_host.m` |
 | `scripts/audit.py` | Hygiene audit (`--git-ref`, `--fail-on-leads`, `dist`), Lean lint (`MAX_PARTIAL_DEFS = 0` in `lean/AIRLean/`, `6` `partial def`s in `lean/Cmd/`, closed classifiers, fail-closed `Verdict/Seal.lean`, ratchets), `--statements-toml`, and `--forbidden lean` across all `390` `.lean` files |
 | `scripts/lean_verify.py` | `crosscheck` (`27` JSON-RPC golden cases across `9` deciders plus `symbcheck`, `airlean-check`, and `verify_seals` vs `lake env lean --run`) and `mutants` (`67` decider mutants; `11`-mutant `--proof-only` CI subset) |
 | `scripts/release.py` | `wheel` builds reproducible `macosx_15_0_arm64` wheel (stripped `airlean-bin`, `libleanshared.dylib`, Lean sources, `cadical`, `airlean-metal-host`); `sbom` emits CycloneDX 1.5 SBOM + `SHA256SUMS.txt` |
@@ -93,7 +93,7 @@ Algorithmic tests live in `airlean-test native-suite` (`16` suites). Python test
 `airlean-bin` and `airlean-test` once per session (or reuses `AIRLEAN_PREBUILT_LEAN=1`);
 `tests/test_airlean.py` runs `native-suite`, audits, profile sync, `tests/api-v1.json` contracts,
 fixture integrity, markdown link checks, zero-dep checks, CLI/format E2E, `metal_host.m`,
-`airlean.check()`/`capture()`, `pytest --airlean`, and `interpose.m` recording. Markers: `gpu`,
+`airlean.check()`/`capture()`, `pytest --airlean`, and `airlean/interpose/` recording. Markers: `gpu`,
 `corpus`, `slow`, `toolchain`, `lean`, `airlean`.
 
 ## Releasing
@@ -102,11 +102,12 @@ Before tagging `v2.Y.Z`:
 
 1. Bump `project.version` in `pyproject.toml`, `version` in `lean/lakefile.toml`, and the version
    string printed by `lean/Cmd/NativeCli.lean`.
-2. Run local Apple Silicon gates:
+2. Run local Apple Silicon gates (required before tagging because GitHub-hosted `macos-15` CI runs with `AIRLEAN_NO_GPU=1` on paravirtual Metal):
    ```bash
    python3 scripts/audit.py --forbidden lean && python3 scripts/audit.py --fail-on-leads
    (cd lean && lake build AIRLean airlean-bin airlean-test && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean && lake exe airlean-test native-suite)
-   python3 scripts/lean_verify.py crosscheck && scripts/preflight.sh && .venv/bin/python -m pytest -m gpu
+   python3 scripts/lean_verify.py crosscheck && scripts/preflight.sh
+   .venv/bin/python -m pytest -m "not corpus and not slow" && .venv/bin/airlean selftest
    ```
 3. Run `scripts/release.py wheel --verify-reproducible`, trigger a `release.yml` TestPyPI dry run,
    install the wheel in a clean venv, and run `airlean doctor --probes` and `airlean selftest`.

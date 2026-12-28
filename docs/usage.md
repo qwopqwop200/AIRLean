@@ -63,7 +63,7 @@ airlean diff out/results/bug.json out/results/fixed.json
 
 # 5. Check a standalone Metal kernel or differential-fuzz framework ops
 airlean kernel shader.metal --kernel my_kernel --grid 64 --threadgroup 64
-airlean fuzz --target torch --ops softmax,rms_norm --trials 4
+airlean fuzz --target torch --ops expm1,remainder --trials 4
 ```
 
 Reading output and coverage:
@@ -133,7 +133,7 @@ Pass repeatable `--format FMT[:FILE]` to `check`, `analyze`, `kernel`, or `repor
 | Command | Synopsis and key flags | Purpose |
 |---|---|---|
 | `kernel` | `airlean kernel [FILE.metal\|FILE.metallib] [opts]` | Check one `.metal` or `.metallib` launch. Flags: `--auto`, `--abi-schema FILE`, `--tg-sweep`, `--list-kernels`, `--kernel NAME`, `--grid X[,Y,Z]`, `--threadgroup X[,Y,Z]`, `--dispatch-kind {threads,threadgroups}`, `--fc IDX=TYPE:VAL`, `--tgmem IDX=BYTES`, `--msl-matrix`, `--matrix-stds STD,...`, `-I`/`--include DIR`, `-D`/`--define NAME[=VAL]`, `--std VER`, `--math-mode {safe,relaxed,fast}`, `--fp32-math {fast,precise}`, `--compile-flag FLAG`, `--no-gpu`, `--no-sem`, `--repeats N`, `--symbolic`, `--diffexec`, `--no-diffexec`, `--max-steps N`, `--seed N`, `--cadical PATH`, `--host-bin PATH`, `--quick`, `--preview`, `--target-profile SLUG`, `--fail-on TIERS`, `--json [FILE]`, `--strict-complete` |
-| `fuzz` | `airlean fuzz [FILE.metal\|FILE.metallib] [opts]` | Differential fuzzer for standalone Metal kernels or PyTorch MPS / MLX ops (Lean `fuzzcheck`). Flags: `--target {torch,mlx}`, `--ops OP,...`, `--trials N` (default `8` kernels, `4` frameworks), `--seed N` (default `1`), `--kernel NAME`, `--grid X[,Y,Z]` (default `16,1,1`), `--threadgroup X[,Y,Z]` (default `16,1,1`), `--repeats N` (default `2`), `--no-gpu`, `--no-diffexec`, `--python PY`, `--host-bin PATH`, `--target-profile SLUG`, `--preview`, `--all`, `--json [FILE]` |
+| `fuzz` | `airlean fuzz [FILE.metal\|FILE.metallib] [opts]` | Differential fuzzer for arbitrary `.metal`/`.metallib` kernels or built-in CPU-vs-GPU op sets (`10` PyTorch MPS ops: `expm1`, `logaddexp`, `remainder`, `scatter_reduce`, `grad_hardtanh`, `grad_relu6`, `lshift`, `rshift`, `sqrt`, `rsqrt`; `5` MLX ops: `expm1`, `logaddexp`, `irfft_cdc`, `sqrt`, `rsqrt`; Lean `fuzzcheck`). Flags: `--target {torch,mlx}`, `--ops OP,...`, `--trials N` (default `8` kernels, `4` frameworks), `--seed N` (default `1`), `--kernel NAME`, `--grid X[,Y,Z]` (default `16,1,1`), `--threadgroup X[,Y,Z]` (default `16,1,1`), `--repeats N` (default `2`), `--no-gpu`, `--no-diffexec`, `--python PY`, `--host-bin PATH`, `--target-profile SLUG`, `--preview`, `--all`, `--json [FILE]` |
 | `verify` | `airlean verify CERT.json [...] [--recording REC.jsonl] [--max-bytes N] [--max-steps N] [--max-moves N] [--max-trace N] [--max-releases N] [--json [FILE]]` | Re-check witness certificates independently in Lean `airlean-check` |
 | `metallib-audit` | `airlean metallib-audit FILE.metallib [-k NAME] [--kind KIND ...] [--no-lints] [--json [FILE]]` | Whole-archive `.metallib` integrity (`MTLB`/`HASH`) and static AIR lint audit |
 
@@ -261,7 +261,7 @@ assert not cap.analysis.bugs() and cap.analysis.coverage.launches > 0
 
 ### The recorder's exported functions
 
-C, C++, and Swift targets can look up these frozen symbols in `airlean/interpose.m` via `dlsym(RTLD_DEFAULT, ...)` with no link dependency:
+C, C++, and Swift targets can look up these frozen symbols in `airlean/interpose/` via `dlsym(RTLD_DEFAULT, ...)` with no link dependency:
 
 | Signature | Meaning |
 |---|---|

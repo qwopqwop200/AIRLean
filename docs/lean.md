@@ -8,14 +8,14 @@ by machine-checked theorems.
 The theorems prove soundness for the Lean models in `lean/AIRLean/` (AIR integer/float/memory
 semantics, scheduling, barriers, command ordering, verdict rules), not the entire tool. Links such
 as `Group.loop_run`, `MonitorSound.mstep_o`, and `runTg_defOK` / `runTg_hz_mono` are proved;
-`interpose.m`, `metal_host.m`, Apple's Metal compiler/driver/silicon, full LLVM 14 parser parity,
+`airlean/interpose/`, `metal_host.m`, Apple's Metal compiler/driver/silicon, full LLVM 14 parser parity,
 concrete `EvalDriver.runTg` parity, and hardware probes stay in the trusted computing base (TCB)
 and are tested or measured. A TCB defect can invalidate a verdict while every theorem holds.
 
 ## Build layout and proof separation
 
 `lean/` is a Lean 4.34.1 Lake project (`version = "2.0.0"`) with zero external dependencies (no
-Mathlib): `390` `.lean` files (`142,209` lines) total; `350` files (`130,660` lines) under
+Mathlib): `390` `.lean` files (`142,249` lines) total; `350` files (`130,700` lines) under
 `lean/AIRLean/`, `33` files (`7,490` lines) under `lean/Cmd/`, and `2` files (`1,121` lines) under
 `lean/CmdTest/`.
 
@@ -28,7 +28,7 @@ cd lean && lake exe airlean-test native-suite  # 16 compiled native Lean suites
 
 `lean/lakefile.toml` builds two multicall executables:
 
-- `airlean-bin` (`defaultTargets`, `239` reachable files / `82,703` lines, `20` subcommands in
+- `airlean-bin` (`defaultTargets`, `239` reachable files / `82,743` lines, `20` subcommands in
   `airlean.lean.PROD_SUBCMDS`): verdict-sealing deciders (`verdictcheck`, `airlean-check`,
   `hazardcheck`, `apicheck`, `symbcheck`, `fuzzcheck`, `overflowcheck`, `leaneval`), evaluator and
   audit subcommands (`coveragecheck`, `nancheck`, `monitorcheck`, `metallibparse`), `6` Core Engine
@@ -57,7 +57,7 @@ in standalone Objective-C `lean/ffi/metal_host.m` over `IO.Process` JSON.
   theorems** (non-vacuity/non-tautology, with the tightened struct-projection wrapper guard), and
   **`1,119` `Cmd` constants**.
 - **`AxiomAudit.lean`**: checks **`1,419` axiom-audited theorems** (which include small helper and
-  CLI-parser lemmas, not just headline soundness contracts) and **`72,447` library constants**
+  CLI-parser lemmas, not just headline soundness contracts) and **`72,452` library constants**
   against only `propext`, `Classical.choice`, and `Quot.sound`.
 
 CI (`Lean proofs` in `.github/workflows/ci.yml`) runs `scripts/audit.py --forbidden lean`,
@@ -116,15 +116,15 @@ search heuristics or CaDiCaL, whose wrong answers are rejected or exit `4`):
 
 | Layer | Proved in Lean | Trusted / tested |
 |---|---|---|
-| Kernel & runtime | `AxiomAudit.lean` (`1,419` theorems, `72,447` constants), `StatementsAudit.lean` (`56` headline contracts, `1,119` `Cmd` constants), `leanchecker` | Lean 4 kernel, 3 standard axioms (`propext`, `Classical.choice`, `Quot.sound`), Lean compiler & `libleanshared.dylib` (`0` `extern`/`unsafe`/`implemented_by`) |
+| Kernel & runtime | `AxiomAudit.lean` (`1,419` theorems, `72,452` constants), `StatementsAudit.lean` (`56` headline contracts, `1,119` `Cmd` constants), `leanchecker` | Lean 4 kernel, 3 standard axioms (`propext`, `Classical.choice`, `Quot.sound`), Lean compiler & `libleanshared.dylib` (`0` `extern`/`unsafe`/`implemented_by`) |
 | AIR extraction | `Rec/Metallib.lean` `MTLB` slice bounds + SHA-256 manifest & `bitcode_sha256` verification | Apple `metal` compiler and `metal-opt -S` disassembler (runtime MSL trusts `metal`) |
-| Capture & GPU host | `Rec/{ReaderProof,Sha256Proof,Blobs,DeciderCert,Cert}` (path confinement, `.blobs` headers/shuffles, overlay bounds, SHA-256, certs) | `airlean/interpose.m`, standalone `lean/ffi/metal_host.m` (outside Lean TCB), macOS/Metal driver & silicon, filesystem/gzip/LZ4 I/O |
+| Capture & GPU host | `Rec/{ReaderProof,Sha256Proof,Blobs,DeciderCert,Cert}` (path confinement, `.blobs` headers/shuffles, overlay bounds, SHA-256, certs) | `airlean/interpose/`, standalone `lean/ffi/metal_host.m` (outside Lean TCB), macOS/Metal driver & silicon, filesystem/gzip/LZ4 I/O |
 | Parser & evaluator | `IR/ParseProof.lean` (lexer fuel/determinism, `CanonTy`, `parseModule` WF), `MonitorSound`, `FinderSound*`, `recheckParVerdict_definite_agreed` | Full LLVM 14 grammar parity, concrete `EvalDriver.runTg` parity against GPU (`native-suite`, `test_airlean.py`, `crosscheck`), inter-stage facts |
 | Hardware models | Model theorems in `lean/AIRLean/` + `Verdict/HwProfiles.lean` monotonicity | Empirical chip rules in [apple-gpu.md](apple-gpu.md) and `lean/profiles/*.json` |
 
 ## Theorem inventory
 
-Every constant in `AIRLean` (`1,419` listed theorems including helper lemmas, `72,447` constants)
+Every constant in `AIRLean` (`1,419` listed theorems including helper lemmas, `72,452` constants)
 uses only the 3 standard axioms; `StatementsAudit.lean` checks `56` headline `Prop` contracts, `52`
 `Trust.citedTheorems`, `27,208` core theorems (`TrustedClosure`), `16,917` user theorems, and
 `1,119` `Cmd` constants.
@@ -196,7 +196,7 @@ cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean Statemen
   `addAndCompile`, `addDeclWithoutChecking`, `bv_decide`, `csimp`, `implemented_by`, `extern`,
   `unsafe`, and `debug.*`. Under `lean/AIRLean/`, `0` `sorry`, `0` `partial def` (`6` `partial def`s
   remain in `lean/Cmd/`), and `0` `register_simp_attr` are enforced.
-- `lean/AxiomAudit.lean` verifies `1,419` listed theorems (including helper lemmas) and `72,447`
+- `lean/AxiomAudit.lean` verifies `1,419` listed theorems (including helper lemmas) and `72,452`
   library constants in `AIRLean` against only `propext`, `Classical.choice`, and `Quot.sound`.
 - `lean/StatementsAudit.lean` audits `56` headline `Prop` contracts (`AIRLEAN_DUMP_STATEMENT_CONTRACTS=1`
   dumps JSON), `1,119` `Cmd` constants (3 axioms only), all 6 Lean 4 codegen-hook

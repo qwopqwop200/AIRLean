@@ -65,7 +65,7 @@
     <rect x="356" y="0" width="320" height="66" rx="8" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
     <rect x="356" y="0" width="5" height="66" rx="2.5" fill="#475569"/>
     <text x="372" y="21" class="sans c-title">DYLD Metal Recorder</text>
-    <text x="372" y="39" class="mono muted">airlean/interpose.m · pyhook/</text>
+    <text x="372" y="39" class="mono muted">airlean/interpose/ · pyhook/</text>
     <text x="372" y="55" class="sans muted">Captures encoders, buffers, sync &amp; tensor extents</text>
 
     <line x1="676" y1="33" x2="710" y2="33" stroke="#475569" stroke-width="1.5" marker-end="url(#arr-s)"/>
