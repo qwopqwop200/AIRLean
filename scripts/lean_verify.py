@@ -673,6 +673,15 @@ MUTANTS: tuple[Mutant, ...] = (
            '  if newNs > oldNs then .regression', '  if newNs > oldNs then .speedup', 'classifies slower kernel timing as a speedup instead of regression'),
     Mutant('utilcmd-mutate-builderr-as-killed', 'deciders', 'lean/AIRLean/Engine/MutateCore.lean', 'utilcmd',
            '  if inp.hasBuildError || inp.hasSyntaxError ||\n     decide (inp.status = .buildError) || decide (inp.status = .syntaxError) || decide (inp.status = .parseError) then\n    .invalid_mutant', '  if inp.hasBuildError || inp.hasSyntaxError ||\n     decide (inp.status = .buildError) || decide (inp.status = .syntaxError) || decide (inp.status = .parseError) then\n    .killed_proof', 'counts build/syntax errors as proof kills'),
+    Mutant('pipeline-replay-zero-passed', 'deciders', 'lean/AIRLean/Native/Pipeline.lean', 'nativecli',
+           '  else if replayed == 0 then .notRun', '  else if replayed == 0 then .passed',
+           'reports Stage A / Stage D as passed even when 0 launches executed'),
+    Mutant('pipeline-eval-not-ran-passed', 'deciders', 'lean/AIRLean/Native/Pipeline.lean', 'nativecli',
+           '  else if !ran then .notRun', '  else if !ran then .passed',
+           'reports Stage B / Stage C as passed even when nothing ran'),
+    Mutant('pipeline-inter-no-events-passed', 'deciders', 'lean/AIRLean/Native/Pipeline.lean', 'nativecli',
+           '  else if !hasEvents then .notRun', '  else if !hasEvents then .passed',
+           'reports inter-dispatch hazard check as passed even without .events.jsonl'),
 )
 
 

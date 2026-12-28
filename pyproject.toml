@@ -38,7 +38,7 @@ keywords = [
 dependencies = []
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-xdist>=3.5", "ruff"]
+test = ["pytest", "pytest-xdist>=3.5", "ruff", "hypothesis>=6.100"]
 
 [project.urls]
 Homepage = "https://github.com/qwopqwop200/AIRLean"

@@ -1,0 +1,10 @@
+# Require explicit repository owner review for trust-boundary, audit, proof-contract, and CI files.
+/scripts/audit.py               @qwopqwop200
+/scripts/preflight.sh           @qwopqwop200
+/scripts/lean_verify.py         @qwopqwop200
+/lean/StatementsAudit.lean      @qwopqwop200
+/lean/AxiomAudit.lean           @qwopqwop200
+/docs/audit/statements.toml     @qwopqwop200
+/tests/api-v1.json              @qwopqwop200
+/.github/workflows/             @qwopqwop200
+/.github/CODEOWNERS             @qwopqwop200
