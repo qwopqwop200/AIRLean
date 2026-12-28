@@ -290,7 +290,7 @@ Registered via the `airlean` `pytest11` entry point (`-p no:airlean` disables it
 
 ### GitHub Action
 
-The repository root provides a composite GitHub Action ([`action.yml`](../action.yml)) that runs `record`, `analyze` with SARIF 2.1.0 and `--format github`, uploads SARIF to Code Scanning, and enforces `fail-on`. Scaffold a workflow with `airlean init --ci`:
+The repository root ships a composite GitHub Action ([`action.yml`](../action.yml)) that runs `record`, `analyze` with SARIF 2.1.0 and `--format github`, uploads SARIF to Code Scanning, and enforces `fail-on`. Scaffold a workflow with `airlean init --ci`:
 
 ```yaml
 name: Metal GPU Checks

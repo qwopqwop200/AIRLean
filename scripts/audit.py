@@ -1675,19 +1675,53 @@ def verify_statements_toml(root: Path = ROOT) -> tuple[list[str], str]:
     return errs, f"{len(dumped)} headline contracts matched docs/audit/statements.toml ({summary_line})"
 
 
-_DOC_SLOP_RE = re.compile(
+# Paper-grounded Markdown prose & structure quality rules:
+# - Excess LLM vocabulary (Kobak et al., Science Advances 2025; Liang et al., Nature Human Behaviour)
+# - Rhetorical pivots & stock clichés (Antislop, arXiv:2510.15061)
+# - Structural "SlopShape" & opener/list monotony (arXiv:2609.15369, arXiv:2509.19163, arXiv:2609.33905)
+# - Stylometric punctuation hygiene (Deslopper, arXiv:2612.41139)
+_DOC_EXCESS_VOCAB_RE = re.compile(
     r"\b(delve|tapestry|realm|lifeblood|beacon|ever-evolving|groundbreaking|transformative|"
     r"revolutionary|seamless|seamlessly|leverage|leveraging|utilize|utilizing|showcase|showcasing|"
-    r"it is worth noting|let's dive in|not just\b[^.\n]{1,80}\bbut\b|"
-    r"not merely\b[^.\n]{1,80}\bbut\b)\b",
+    r"comprehensive|crucial|pivotal|paramount|meticulous|meticulously|intricate|"
+    r"underscore|underscores|underscoring|foster|fosters|fostering|bolster|bolsters|bolstering|"
+    r"garner|garners|garnering|boast|boasts|boasting|encompass|encompasses|encompassing|"
+    r"streamline|streamlines|streamlining|facilitate|facilitates|facilitating|"
+    r"moreover|furthermore|additionally|notably|importantly|testament|landscape|paradigm|"
+    r"synergy|holistic|nuanced|multifaceted|commendable|noteworthy)\b",
     re.I,
 )
+_DOC_PIVOT_RE = re.compile(
+    r"(?:"
+    r"\bnot\s+(?:just|merely|only)\b[^.\n]{1,90}\bbut\b"
+    r"|\bmore\s+than\s+just\b"
+    r"|\b(?:at\s+its\s+core|in\s+essence|simply\s+put|put\s+simply|the\s+bottom\s+line|let's\s+dive\s+in)\b"
+    r"|\b(?:it\s+is\s+(?:worth|important)\s+(?:noting|to\s+note)|it\s+should\s+be\s+noted|"
+    r"needless\s+to\s+say|it\s+goes\s+without\s+saying)\b"
+    r"|\bplays\s+a\s+(?:crucial|vital|key|pivotal|central)\s+role\b"
+    r"|\b(?:serves|stands|acts)\s+as\s+a\b"
+    r")",
+    re.I,
+)
+_DOC_SIGNPOST_RE = re.compile(
+    r"\b(?:this\s+(?:document|section|guide|page)\s+(?:explains|describes|covers|details|lists)|"
+    r"the\s+following\s+(?:table|list)\s+shows|the\s+(?:table|list)\s+below|"
+    r"as\s+(?:mentioned|noted|shown)\s+(?:above|earlier|below)|in\s+this\s+section,\s+we)\b",
+    re.I,
+)
+_DOC_ING_TAIL_RE = re.compile(
+    r",\s+(?:ensuring|providing|allowing|enabling|highlighting|demonstrating|reflecting|offering|delivering)\b",
+    re.I,
+)
+_DOC_BOLD_LEAD_BULLET_RE = re.compile(r"^\s*[-*]\s+\*\*(?!`)[^*]+(?:[.:]\*\*\s+|\*\*\s*[:.\-])")
 _DOC_EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
 
 
 def _check_docs_prose_quality(root: Path) -> list[str]:
-    """Reject AI-slop clichés, em-dashes, curly quotes, decorative emojis, and `+ ` list markers
-    outside code blocks/inline code in committed Markdown documentation."""
+    """Enforce paper-grounded prose & structure quality across committed Markdown docs outside
+    code blocks/inline code: blocks excess LLM vocabulary, rhetorical-pivot clichés, meta-signposting,
+    participial padding tails, 3+ bold-lead bullet runs, 3+ repeated sentence openers, prose semicolons,
+    em-dashes, curly quotes, decorative emojis, and `+ ` list markers."""
     errors: list[str] = []
     md_files: list[Path] = []
     for name in ("README.md", "AGENTS.md", ".github/CONTRIBUTING.md", ".github/SECURITY.md"):
@@ -1700,25 +1734,70 @@ def _check_docs_prose_quality(root: Path) -> list[str]:
     for path in md_files:
         rel = path.relative_to(root).as_posix()
         in_fence = False
+        bold_run = 0
+        bold_run_start = 0
+        prose_sents: list[tuple[int, str]] = []
         for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             stripped = line.strip()
             if stripped.startswith("```"):
                 in_fence = not in_fence
+                bold_run = 0
                 continue
             if in_fence:
                 continue
             if re.match(r"^\s*\+\s+", line):
                 errors.append(f"{rel}:{lineno}: use `- ` instead of `+ ` for unordered list items")
+            if _DOC_BOLD_LEAD_BULLET_RE.match(line):
+                if bold_run == 0:
+                    bold_run_start = lineno
+                bold_run += 1
+                if bold_run == 3:
+                    errors.append(
+                        f"{rel}:{bold_run_start}: 3+ consecutive bold-lead bullets (`- **Label.**`); "
+                        "use a table or plain prose/list"
+                    )
+            elif re.match(r"^\s*[-*]\s+", line) or not stripped or stripped.startswith(("#", "|", ">", "```")):
+                bold_run = 0
             plain = re.sub(r"`[^`]*`", " ", line)
             plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", plain)
+            plain_no_ent = re.sub(r"&[A-Za-z0-9#]+;", " ", plain)
             if "\u2014" in plain:
                 errors.append(f"{rel}:{lineno}: em-dash `—` in prose; use plain ASCII punctuation")
             if any(ch in plain for ch in "\u2018\u2019\u201c\u201d"):
                 errors.append(f"{rel}:{lineno}: curly quotation mark in prose; use straight ASCII quotes")
+            if ";" in plain_no_ent:
+                errors.append(f"{rel}:{lineno}: prose semicolon `;`; split into two sentences or use a comma")
             if m_emoji := _DOC_EMOJI_RE.search(plain):
                 errors.append(f"{rel}:{lineno}: decorative emoji `{m_emoji.group(0)}` in prose")
-            if m_slop := _DOC_SLOP_RE.search(plain):
-                errors.append(f"{rel}:{lineno}: AI-slop phrase `{m_slop.group(0)}` in prose")
+            if m_vocab := _DOC_EXCESS_VOCAB_RE.search(plain):
+                errors.append(f"{rel}:{lineno}: AI-slop phrase `{m_vocab.group(0)}` in prose")
+            if m_pivot := _DOC_PIVOT_RE.search(plain):
+                errors.append(f"{rel}:{lineno}: rhetorical-pivot cliché `{m_pivot.group(0)}` in prose")
+            if m_sign := _DOC_SIGNPOST_RE.search(plain):
+                errors.append(f"{rel}:{lineno}: self-announcing signposting `{m_sign.group(0)}` in prose")
+            if m_ing := _DOC_ING_TAIL_RE.search(plain):
+                errors.append(f"{rel}:{lineno}: participial padding tail `{m_ing.group(0).strip()}` in prose")
+            if stripped and not stripped.startswith(("#", "|", ">", "![", "<")):
+                plain_code = re.sub(r"`[^`]*`", " CODE ", line)
+                plain_code = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", plain_code)
+                for sent in re.split(r"(?<=[.!?])\s+", plain_code.strip()):
+                    words = [w.lower().strip("*-•\"'()[]") for w in sent.split()]
+                    words = [w for w in words if w]
+                    if len(words) >= 4:
+                        prose_sents.append((lineno, " ".join(words[:2])))
+        # Flag 3+ consecutive prose sentences starting with the exact same non-code 2-word opener
+        run_len = 1
+        for i in range(1, len(prose_sents)):
+            prev_ln, prev_op = prose_sents[i - 1]
+            cur_ln, cur_op = prose_sents[i]
+            if cur_op == prev_op and "code" not in cur_op.split() and cur_ln - prev_ln <= 4:
+                run_len += 1
+                if run_len == 3:
+                    errors.append(
+                        f"{rel}:{cur_ln}: 3+ consecutive sentences repeat opener `{cur_op}`; vary sentence openings"
+                    )
+            else:
+                run_len = 1
     return errors
 
 

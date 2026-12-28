@@ -12,17 +12,12 @@ the core Metal GPU bug-finding pipeline (recording, GPU replay, compiled AIR eva
 symbolic search, Stage D differential execution, inter-dispatch hazards, 32-bit address overflow,
 `.metallib` audit, and differential fuzzing):
 
-- **Removed CLI commands.** `prove` (`proveCheck`), `verify-opt`, `verify-receipt`, `wavecheck`
-  (Wave 1-9 checkers), `osv` (`osv check`, `osv export`), `hw-litmus`, `verify-det`,
-  `webgpu-gate`, `const-time`, `air-reduce`, and `check-batch-invariant`.
-- **Removed Lean modules and assumptions.** Removed 104 standalone `lean/AIRLean/Prove/*` specification-prover modules (the 6 `FastDivmod*`, `Prune*`, and `PrecisionGate*` helpers used by `Symb/` and `Verdict/` remain), Wave 1-9 standalone modules,
-  `Cmd/ProveCheck.lean`, `Cmd/WaveCheck.lean`, `A-IDEAL-REAL`, `A-PROVE-DISJOINT-BUFS`, and
-  `A-OPAQUE-POINTWISE`. That leaves `22` canonical assumptions in `Verdict/Assumptions.lean`.
-- **Removed examples & CLI flags.** `docs/examples/add.metal`, `docs/examples/add.spec`, and flags
-  dropped from `CliArgs.lean` (including `--mlx-air`, `--older-than`, `--batch`, `--watch`, and
-  `--conformance`).
-- **Updated stability & CI policy.** Package version is `2.0.0` (stability policy updated to `2.x`
-  below). Hosted CI runners use `ubuntu-latest` and `macos-26`.
+| Area | v2.0.0 change |
+|---|---|
+| Removed CLI commands | `prove` (`proveCheck`), `verify-opt`, `verify-receipt`, `wavecheck` (Wave 1-9 checkers), `osv` (`osv check`, `osv export`), `hw-litmus`, `verify-det`, `webgpu-gate`, `const-time`, `air-reduce`, and `check-batch-invariant`. |
+| Removed Lean modules and assumptions | Removed 104 standalone `lean/AIRLean/Prove/*` specification-prover modules (the 6 `FastDivmod*`, `Prune*`, and `PrecisionGate*` helpers used by `Symb/` and `Verdict/` remain), Wave 1-9 standalone modules, `Cmd/ProveCheck.lean`, `Cmd/WaveCheck.lean`, `A-IDEAL-REAL`, `A-PROVE-DISJOINT-BUFS`, and `A-OPAQUE-POINTWISE`. That leaves `22` canonical assumptions in `Verdict/Assumptions.lean`. |
+| Removed examples & CLI flags | `docs/examples/add.metal`, `docs/examples/add.spec`, and flags dropped from `CliArgs.lean` (including `--mlx-air`, `--older-than`, `--batch`, `--watch`, and `--conformance`). |
+| Updated stability & CI policy | Package version is `2.0.0` (stability policy updated to `2.x` below). Hosted CI runners use `ubuntu-latest` and `macos-26`. |
 
 ## Chips and macOS
 
