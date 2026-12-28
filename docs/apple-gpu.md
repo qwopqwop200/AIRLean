@@ -324,11 +324,11 @@ bugs, 30 controls) and 4-workload inference ledger (tiny Llama in MLX and PyTorc
 `stories15M q4_0`). They matched launches on `kernel`, `status`, `inputs_exact`, `not_analysed`, `findings`,
 `definite_found`, `tier`, `kind`, and `known` while ignoring `time_limited` and `nondeterministic`.
 
-### Re-detection (42 of 49 bugs) and controls (0/28 FP)
+### Re-detection (42 of the original 49 bugs) and controls (0/28 FP)
 
 Snapshot `2026-12-16` (commit `797523e03dfc`, Lean deciding every strong tier, MLX `0.32.4`/`0.32.5`/`b38ebf4`, PyTorch
-`2.9.1`/`2.15.0`/`2.17.0.dev20261209`, tinygrad `0.14.0`, llama.cpp `b13115`, candle `0.11.1`). Covers 42 of 49
-[bugs.md](bugs.md) rows (8/8 Section A, 34/41 Section B. Excluded are `B-mlx5060`, `B-mlxlm2010`, `B-mlxlm2172`,
+`2.9.1`/`2.15.0`/`2.17.0.dev20261209`, tinygrad `0.14.0`, llama.cpp `b13115`, candle `0.11.1`). Covers 42 of the
+original 49 [bugs.md](bugs.md) rows before `K2` (8/8 Section A, 34/41 Section B. Excluded are `B-mlx5060`, `B-mlxlm2010`, `B-mlxlm2172`,
 `B-torch200736`, `B-torch200789`, `B-ggml32621`, `B-tinygrad-assign`) on `fuzz`, `san`, `fixture`, `target`,
 `ggml_audit`, `boundary`, `sentinel_variant`, `large`, `large_stride`, `diffexec`, and `none` paths. Only attributed
 `CONFIRMED`/`DEFINITE` counts as detected (internal GPU crashes/signals require 3/3 + fresh repro + CPU pass).
