@@ -13,8 +13,8 @@ execution (`--symbolic`, Stage C) and differential execution (`--diffexec`, Stag
 
 AIRLean fails closed at strong tiers. Unproved or unprofiled findings cap at `SUSPECT`, and every `CONFIRMED` or
 `DEFINITE` finding must be backed by GPU observation or a compiled Lean decider. Hardware-measured rules apply only on
-builds matching declarative profiles in `lean/profiles/*.json`. There are 8 profiles. The 4 full 9/9 profiles cover
-Apple M4 Pro / macOS 27.2, M5 Pro / macOS 27.3 `26c62`/`26c91`, and M6 / macOS 27.2. The 4 partial 7/9 profiles cover
+builds matching declarative profiles in `lean/profiles/*.json`. The 8 profiles include 4 full 9/9 profiles covering
+Apple M4 Pro / macOS 27.2, M5 Pro / macOS 27.3 `26c62`/`26c91`, and M6 / macOS 27.2, and 4 partial 7/9 profiles covering
 M1 and M2 / macOS 26.7 and 27.2. See [compat.md](compat.md). Whenever verification preconditions fail, a finding drops
 to `SUSPECT`.
 
@@ -35,7 +35,7 @@ documented library races (`documented behaviour:`) without changing tiers.
 ### Producer guards, `hwGate`, and Lean deciders
 
 Every `CONFIRMED` or `DEFINITE` finding passes `lake exe airlean-bin verdictcheck` (`Verdict/Guards.lean` and
-`Cmd/VerdictCheck.lean`). There is zero Python fallback, and missing or stale binaries exit `4`. This check runs on all
+`Cmd/VerdictCheck.lean`) with zero Python fallback. Missing or stale binaries exit `4`. This check runs on all
 stages and the final merge (`Native/Pipeline.lean`, `Cmd/NativeChecks.lean`). Passing findings receive
 `details.verdict = "lean"` and `details.trust`. They must match a per-run seal in `AIRLEAN_SEAL_LOG` (`Verdict/Seal.lean`,
 `Rec/DeciderCert.lean`). A mismatch exits `4`.

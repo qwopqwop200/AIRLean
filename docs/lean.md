@@ -41,8 +41,8 @@ cd lean && lake exe airlean-test native-suite  # 16 compiled native Lean suites
   at `-O0`).
 
 `AIRLean/JsonUtil.lean` and `Cmd/JsonRpc.lean` share JSON codecs and batch IPC. `IR/LowerDefs.lean`
-+ `IR/Lower.lean`, `IR/EvalDomainDefs.lean` + `IR/EvalDomain.lean`, and `IR/CoreExecDefs.lean` +
-`IR/CoreExec.lean` split executable IR lowering, domain lifting, and BV execution from their
+and `IR/Lower.lean`, `IR/EvalDomainDefs.lean` and `IR/EvalDomain.lean`, and `IR/CoreExecDefs.lean`
+and `IR/CoreExec.lean` split executable IR lowering, domain lifting, and BV execution from their
 proofs. Runtime `*Defs`/`*Core`/`*Keys` companions keep proof-only modules out of `AirleanBin`. All
 Metal/OS FFI lives outside Lean's TCB in standalone Objective-C `lean/ffi/metal_host.m` over
 `IO.Process` JSON.

@@ -58,7 +58,7 @@ fences, TG-scope fences, and `threadgroup_barrier(mem_device)` do not synchroniz
 
 | Domain | Measured / documented behaviour | Tag & evidence | AIRLean handling |
 |---|---|---|---|
-| Device OOB | Far OOB loads (`+64 B`..`+1 GiB`, `-16 KiB`, `-16 MiB`) return `0` and stores drop silently (AGX soft fault, no hardware bounds check). Small `MTLBuffer`s sub-allocate contiguously (64 x 256 B sit 256 B apart) and placement-heap neighbours alias even when unbound, so OOB reads/writes corrupt neighbours (`a[-1]` reads neighbour). Shader validation spaces buffers apart (it zeros loads and drops stores) and reports all of these, except accesses before a binding offset inside the same `MTLBuffer`. | `MEASURED`, `DOCUMENTED`, `REVERSE-ENGINEERED` (`oob.no_validation`, `oob.shader_validation`, WWDC20 10616, `asahi_drm.h`) | Models whole `MTLBuffer`. Stage B OOB is `DEFINITE`, promoted to `CONFIRMED` by exact-input shader validation. Repros of visible corruption must run without validation. |
+| Device OOB | Far OOB loads (`+64 B`..`+1 GiB`, `-16 KiB`, `-16 MiB`) return `0` and stores drop silently (AGX soft fault, no hardware bounds check). Small `MTLBuffer`s sub-allocate contiguously (64 x 256 B sit 256 B apart) and placement-heap neighbours alias even when unbound, so OOB reads/writes corrupt neighbours (`a[-1]` reads neighbour). Shader validation spaces buffers apart (it zeros loads and drops stores) and reports all these, except accesses before a binding offset inside the same `MTLBuffer`. | `MEASURED`, `DOCUMENTED`, `REVERSE-ENGINEERED` (`oob.no_validation`, `oob.shader_validation`, WWDC20 10616, `asahi_drm.h`) | Models whole `MTLBuffer`. Stage B OOB is `DEFINITE`, promoted to `CONFIRMED` by exact-input shader validation. Repros of visible corruption must run without validation. |
 | Threadgroup OOB | On M4 Pro, 16-bit TG addresses wrap mod 64 KiB (`a[64..127]`, `a[16448]`, `a[65600]` alias `b[0..]`). Past total TG allocation, loads return `0` and stores drop (no cross-TG leak). Shader validation checks total TG allocation only and misses per-variable overrun. | `MEASURED`, `REVERSE-ENGINEERED` (`oob.no_validation`, Mesa `agx_nir_lower_shared_bitsize.c`) | Per-variable TG OOB is `DEFINITE` from Stage B (message notes validation cannot see it). |
 | Uninitialised memory | Uninitialised TG and thread-private stack arrays read `0` on M4 Pro / macOS 27.2 in 8,192 TGs and after marker dispatches (plausible link to M3+ Dynamic Caching, Apple tech talk 111375. M1/M2/other OS `UNKNOWN`). | `MEASURED`, `UNKNOWN` (`oob.no_validation`) | Kept as `DEFINITE` UB (message notes M4 Pro reads `0`). |
 | Misaligned access | Plain loads/stores round addresses down to scalar alignment (`uint` `+1/+2 -> +0`, `float4` `+6 -> +4`, `ushort` odd -> even). 4-byte atomics round to 4 B. Validation reports none. Element-aligned vector loads are context-dependent. One `half4` at `+2` works, while 4 unrolled `half4` loads merge and round to 4 B (`+2 -> +0`, `+6 -> +4`). | `MEASURED`, `REVERSE-ENGINEERED` (`atomics`, `misaligned_merged_loads`, `applegpu`) | Sub-element misalignment is `DEFINITE`. Element-aligned vectors are `SUSPECT` unless Stage D confirms merged-load rounding. |
@@ -314,7 +314,7 @@ Compute-relevant Mesa KosmicKrisp workarounds audited on Apple M4 Pro / macOS 27
 ## Re-detection benchmark and kernel coverage
 
 > Archived v1.x empirical benchmark tables. The historical Python benchmark, fuzzer, and harness
-> runners (`airlean/dev/`, `airlean/targets/`, `airlean/fuzz/`, `eval/`) were retired prior to
+> runners (`airlean/dev/`, `airlean/targets/`, `airlean/fuzz/`, `eval/`) were retired before
 > v2.0.0. Tables below preserve those M4 Pro (20 GPU cores, 48 GB, macOS 27.2 `26B123`, Python
 > 3.12.7) snapshots. Active verification runs via `lake exe airlean-test native-suite` (16 compiled
 > suites) and `tests/test_airlean.py`.
@@ -367,9 +367,9 @@ on mutants).
 | `int-overflow`: `int * 3` (`nsw`) in index / `uint` | 64 | 0 / 0 / 0 | 64 / 0 / 0 | 64 / 0 / 0 | 0 / 0 / 0 |
 | `div-by-zero`: `/ (lid & 7u)` / `/ ((lid & 7u) \| 1u)` | 64 | 0 / 0 / 0 | 64 / 0 / 0 | 64 / 0 / 0 | 0 / 0 / 0 |
 
-Held-out blind recall on 55 upstream-fixed bugs in llama.cpp/ggml, MLX, and PyTorch MPS sampled from GitHub PRs prior to
+Held-out blind recall on 55 upstream-fixed bugs in llama.cpp/ggml, MLX, and PyTorch MPS sampled from GitHub PRs before
 running default `airlean check` (`2026-12-13`, median detect time 13 s, max 1,400 s. 29 missed including 19 pure value
-bugs, 9 not analysed).
+bugs, 9 not analyzed).
 
 | Bug group | Detected | Run | Wilson 95% | Fix-control FP note |
 |---|---:|---:|---|---|

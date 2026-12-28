@@ -104,12 +104,14 @@ Before tagging `v2.Y.Z`, complete these steps.
 1. Bump `project.version` in `pyproject.toml`, `version` in `lean/lakefile.toml`, and the version
    string printed by `lean/Cmd/NativeCli.lean`.
 2. Run local Apple Silicon gates (required before tagging because GitHub-hosted `macos-26` CI runs with `AIRLEAN_NO_GPU=1` on paravirtual Metal).
+
    ```bash
    python3 scripts/audit.py --forbidden lean && python3 scripts/audit.py --fail-on-leads
    (cd lean && lake build AIRLean airlean-bin airlean-test && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean && lake exe airlean-test native-suite)
    python3 scripts/lean_verify.py crosscheck && scripts/preflight.sh
    .venv/bin/python -m pytest -m "not corpus and not slow" && .venv/bin/airlean selftest
    ```
+
 3. Run `scripts/release.py wheel --verify-reproducible`, trigger a `release.yml` TestPyPI dry run,
    install the wheel in a clean venv, and run `airlean doctor --probes` and `airlean selftest`.
 4. Tag and push (`git tag -a v2.Y.Z -m "AIRLean v2.Y.Z" && git push origin v2.Y.Z`). For stable

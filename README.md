@@ -41,6 +41,7 @@ airlean doctor --probes && airlean demo
 git clone https://github.com/qwopqwop200/AIRLean && cd AIRLean
 uv venv --python 3.12 .venv && source .venv/bin/activate && uv pip install -e ".[test]" && airlean setup --lean
 ```
+
 </details>
 
 `airlean demo` runs a built-in Lean 4 demo (no Python target required) over a buggy/fixed Metal pair. It reports `oob-write` at `DEFINITE` on `airlean_demo_buggy`, reports `0` findings on `airlean_demo_fixed`, and exits `0`.
@@ -97,10 +98,12 @@ Findings: 2
 ```bash
 airlean check -c "import mlx.core as mx; x = mx.random.normal((4, 16)); mx.eval(mx.fast.layer_norm(x, mx.ones((16,)), mx.zeros((16,)), 1e-5))"
 ```
+
 ```text
 [DEFINITE] oob-write in layer_normfloat32 [library mlx 0.32.4] (AIR line 118) thread (3, 0, 0) of threadgroup (0, 0, 0): write of 4 bytes at offset -32 of alloca %13 ([8 x float]) in layer_normfloat32, size 32
   known bug: mlx#4772 (layer_norm fill loop writes past a thread-local array; ml-explore/mlx#4772)
 ```
+
 </details>
 
 ## Usage
@@ -120,9 +123,10 @@ Also includes `airlean init --ci`, Python SDK (`airlean.check(fn)`, `with airlea
 
 | Commands | Purpose |
 |---|---|
-| `check`, `record`, `analyze`, `kernel`, `metallib-audit`, `fuzz` | Record/analyse runs (`--target-profile`, `--symbolic`, `--diffexec`), check `.metal`/`.metallib` kernels (`--auto`, `--abi-schema`, `--tg-sweep`, `--msl-matrix`), audit `.metallib` archives, differential fuzzing |
+| `check`, `record`, `analyze`, `kernel`, `metallib-audit`, `fuzz` | Record/analyze runs (`--target-profile`, `--symbolic`, `--diffexec`), check `.metal`/`.metallib` kernels (`--auto`, `--abi-schema`, `--tg-sweep`, `--msl-matrix`), audit `.metallib` archives, differential fuzzing |
 | `explain`, `nan-origin`, `export`, `report-fp`, `verify`, `report`, `diff`, `merge`, `stream`, `rec`, `perf`, `diagnose` | Witness trace/verify, first `NaN`/`Inf`, repro/FP bundles, SARIF/JUnit/MD/HTML/Xcode reports, diffs, shard merges, segment streaming, recording ops, perf/diagnostics |
 | `init`, `setup`, `doctor`, `demo`, `selftest`, `env`, `clean`, `completion`, `lint-report`, `metal-info` | Scaffolding, Lean setup, host probes, built-in demo, self-test, recorder env, cleanup, completions, report lint, GPU info |
+
 </details>
 
 ## Overhead

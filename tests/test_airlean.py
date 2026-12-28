@@ -2923,3 +2923,35 @@ def test_r5_live_schemas_validate_explain_doctor_stream_diff_diagnose(tmp_path: 
     j_exp = json.loads(r_exp.stdout)
     assert "explain_v1" in j_exp, j_exp
     assert _validate(j_exp["explain_v1"], (s := _load_schema("explain-v1.json")), s) == []
+
+
+def test_docs_prose_quality_guard_catches_slop_and_passes_repo(tmp_path: Path) -> None:
+    """`scripts/audit.py` `_check_docs_prose_quality` blocks em-dashes, curly quotes, emojis,
+    AI-slop phrases, and `+ ` lists in Markdown prose while ignoring code fences and inline code."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("audit_docs_mod", ROOT / "scripts" / "audit.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    assert mod._check_docs_prose_quality(ROOT) == []
+
+    bad = tmp_path / "README.md"
+    bad.write_text(
+        "# Title\n\n"
+        "This tool — seamlessly leverages a tapestry of features.\n"
+        "It is not just fast but groundbreaking.\n"
+        "+ bad list marker\n"
+        "```bash\n"
+        "# code fence — seamlessly allowed\n"
+        "```\n"
+        "Inline `— delve` is allowed.\n",
+        encoding="utf-8",
+    )
+    errs = mod._check_docs_prose_quality(tmp_path)
+    joined = "\n".join(errs)
+    assert "em-dash" in joined, joined
+    assert "AI-slop phrase" in joined, joined
+    assert "`+ `" in joined, joined
+    assert not any(":7:" in e or ":9:" in e for e in errs), errs

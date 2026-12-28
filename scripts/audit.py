@@ -1259,7 +1259,7 @@ def _check_cli_flag_wiring(root: Path) -> list[str]:
 # Baseline updated for v2.0.0 core-only slimming and Round-2 fixes.
 MIN_AXIOM_AUDIT_THEOREMS = 1419
 MIN_HEADLINE_STATEMENTS = 56
-MIN_TEST_FUNCTIONS = 68
+MIN_TEST_FUNCTIONS = 69
 MIN_LEAN_MUTANTS = 67
 
 # Exact allowlist of `(rel_path, enclosing_decl)` permitted to use `catch _ =>` for non-cleanup
@@ -1675,6 +1675,53 @@ def verify_statements_toml(root: Path = ROOT) -> tuple[list[str], str]:
     return errs, f"{len(dumped)} headline contracts matched docs/audit/statements.toml ({summary_line})"
 
 
+_DOC_SLOP_RE = re.compile(
+    r"\b(delve|tapestry|realm|lifeblood|beacon|ever-evolving|groundbreaking|transformative|"
+    r"revolutionary|seamless|seamlessly|leverage|leveraging|utilize|utilizing|showcase|showcasing|"
+    r"it is worth noting|let's dive in|not just\b[^.\n]{1,80}\bbut\b|"
+    r"not merely\b[^.\n]{1,80}\bbut\b)\b",
+    re.I,
+)
+_DOC_EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+
+
+def _check_docs_prose_quality(root: Path) -> list[str]:
+    """Reject AI-slop clichés, em-dashes, curly quotes, decorative emojis, and `+ ` list markers
+    outside code blocks/inline code in committed Markdown documentation."""
+    errors: list[str] = []
+    md_files: list[Path] = []
+    for name in ("README.md", "AGENTS.md", ".github/CONTRIBUTING.md", ".github/SECURITY.md"):
+        p = root / name
+        if p.is_file():
+            md_files.append(p)
+    docs_dir = root / "docs"
+    if docs_dir.is_dir():
+        md_files.extend(sorted(docs_dir.rglob("*.md")))
+    for path in md_files:
+        rel = path.relative_to(root).as_posix()
+        in_fence = False
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.strip()
+            if stripped.startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            if re.match(r"^\s*\+\s+", line):
+                errors.append(f"{rel}:{lineno}: use `- ` instead of `+ ` for unordered list items")
+            plain = re.sub(r"`[^`]*`", " ", line)
+            plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", plain)
+            if "\u2014" in plain:
+                errors.append(f"{rel}:{lineno}: em-dash `—` in prose; use plain ASCII punctuation")
+            if any(ch in plain for ch in "\u2018\u2019\u201c\u201d"):
+                errors.append(f"{rel}:{lineno}: curly quotation mark in prose; use straight ASCII quotes")
+            if m_emoji := _DOC_EMOJI_RE.search(plain):
+                errors.append(f"{rel}:{lineno}: decorative emoji `{m_emoji.group(0)}` in prose")
+            if m_slop := _DOC_SLOP_RE.search(plain):
+                errors.append(f"{rel}:{lineno}: AI-slop phrase `{m_slop.group(0)}` in prose")
+    return errors
+
+
 def check_all(root: Path = ROOT) -> list[str]:
     return (
         _check_partial_def_ratchet(root)
@@ -1686,6 +1733,7 @@ def check_all(root: Path = ROOT) -> list[str]:
         + _check_no_swallowed_errors(root)
         + _check_test_integrity(root)
         + _check_ratchets(root)
+        + _check_docs_prose_quality(root)
     )
 
 

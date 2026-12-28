@@ -44,7 +44,7 @@ airlean demo
 Check a program, inspect the witness trace, verify the fix, and build reports using [examples/README.md](examples/README.md):
 
 ```bash
-# 1. Record and analyse a buggy MLX kernel (.py auto-wraps with active non-SIP Python; exit 1)
+# 1. Record and analyze a buggy MLX kernel (.py auto-wraps with active non-SIP Python; exit 1)
 airlean check --out out/recordings/walkthrough.jsonl --keep -- .venv/bin/python docs/examples/demo.py mlx-oob
 
 # 2. Replay the witness threadgroup trace
@@ -53,7 +53,7 @@ airlean explain out/recordings/walkthrough.jsonl --seq 0
 # 3. Re-check the fixed kernel (exit 0)
 airlean check -- .venv/bin/python docs/examples/demo.py mlx-oob-fixed
 
-# 4. Record once, analyse repeatedly, export repro bundle, HTML report, and diff
+# 4. Record once, analyze repeatedly, export repro bundle, HTML report, and diff
 airlean record out/recordings/bug.jsonl -- .venv/bin/python docs/examples/demo.py mlx-oob
 airlean analyze out/recordings/bug.jsonl --json out/results/bug.json
 airlean export out/recordings/bug.jsonl --seq 0 --out out/results/bug-bundle
@@ -67,8 +67,9 @@ airlean fuzz --target torch --ops expm1,remainder --trials 4
 ```
 
 Reading output and coverage:
+
 - Findings group by root cause and print tier (`[CONFIRMED]`, `[DEFINITE]`, `[SUSPECT]`), kind, kernel, owner label, witness `thread (tx, ty, tz) of threadgroup (gx, gy, gz)`, source/AIR line, advice, and a 16-hex fingerprint. See [analyses.md](analyses.md) for tier semantics.
-- Every run prints a Lean-computed coverage block (`full`/`launches`). Unanalysed launches list their reason (`Apple code`, `tensor ops (OOB not checked)`, `unsupported construct`, `buffer too large`, `no AIR`, `budget`, `filtered`, etc.).
+- Every run prints a Lean-computed coverage block (`full`/`launches`). Unanalyzed launches list their reason (`Apple code`, `tensor ops (OOB not checked)`, `unsupported construct`, `buffer too large`, `no AIR`, `budget`, `filtered`, etc.).
 - `airlean check` deletes temporary recordings on completion unless `--keep` or `--out` is passed. Always synchronize (`mx.synchronize()`, `torch.mps.synchronize()`) before exit so snapshots stay valid.
 
 ## CLI reference
@@ -79,21 +80,21 @@ All 36 entries in `AIRLean.Native.CliArgs.commandTable` (`airlean`, 28 top-level
 
 | Command | Synopsis | Purpose |
 |---|---|---|
-| `check` | `airlean check [opts] [-- COMMAND ...]` | Record a program and analyse it |
+| `check` | `airlean check [opts] [-- COMMAND ...]` | Record a program and analyze it |
 | `record` | `airlean record [opts] OUT.jsonl [-- COMMAND ...]` | Record compute launches to `OUT.jsonl` (`--out` alternative to positional) |
-| `analyze` | `airlean analyze [opts] REC.jsonl` | Analyse a saved recording (alias `analyse`) |
+| `analyze` | `airlean analyze [opts] REC.jsonl` | Analyze a saved recording (alias `analyse`) |
 | `env` | `airlean env [--out REC.jsonl]` | Print shell `export` lines for recording inside a subshell via `( eval "$(airlean env --out r.jsonl)"; cmd )` |
 | `nan-origin` | `airlean nan-origin LAUNCHES.json` | Find the first launch that made `NaN` or `Inf` from finite inputs (from prepared launches JSON) |
 | `perf` | `airlean perf REC.jsonl [ARG ...] [--json [FILE]]` | Performance facts of a recording, or `perf diff OLD NEW` |
 | `diagnose` | `airlean diagnose REC.jsonl [--compare REC2.jsonl] [--json]` | Non-tiered operational diagnostics on a recording |
 | `merge` | `airlean merge SHARD.json [...] [-o FILE] [--fail-on TIERS]` | Merge JSON reports from `airlean analyze --shard I/N --json` |
-| `stream` | `airlean stream DIR [--max-pending N] [--json] [--fail-on TIERS]` | Analyse rotated recording segments in `DIR` |
+| `stream` | `airlean stream DIR [--max-pending N] [--json] [--fail-on TIERS]` | Analyze rotated recording segments in `DIR` |
 
 ### Key recording and analysis flags
 
 Defaults match live `lean/Cmd/NativeCli.lean` and `lean/AIRLean/Native/Pipeline.lean`.
 
-| Flag(s) | Scope | Meaning |
+| Flags | Scope | Meaning |
 |---|---|---|
 | `--out REC.jsonl`, `--keep` | `check`, `record` (`--keep` is `check` only) | Recording path. `--keep` retains the recording after analysis |
 | `-c`/`--code CODE`, `-q`/`--quiet`, `--timeout S` | `check`, `record` | Run Python snippet. Silence child output. Stop program after `S` seconds |
@@ -105,13 +106,13 @@ Defaults match live `lean/Cmd/NativeCli.lean` and `lean/AIRLean/Native/Pipeline.
 | `--cadical PATH`, `--host-bin PATH` | `check`, `analyze`, `kernel`, `stream` | Explicit CaDiCaL binary path for Stage C. Explicit `airlean-metal-host` path |
 | `--symbolic`, `--no-hazard` | `check`, `analyze`, `stream` (`--symbolic` also `kernel`) | Enable Stage C all-threads symbolic check. Skip `.events.jsonl` launch-limit & GPU-error checks |
 | `--diffexec`, `--no-diffexec`, `--diffexec-max N` | `check`, `analyze` (`--diffexec`/`--no-diffexec` also `kernel`) | Stage D differential execution. Off by default, enabled with `--diffexec`, with optional cap `--diffexec-max N` |
-| `--apple-air`, `--target-profile SLUG` | `check`, `analyze` (`--apple-air` also `stream`. `--target-profile` also `kernel`) | Also disassemble and analyse `/System/` Apple code (`SUSPECT`). Target Apple Silicon hardware profile slug |
+| `--apple-air`, `--target-profile SLUG` | `check`, `analyze` (`--apple-air` also `stream`. `--target-profile` also `kernel`) | Also disassemble and analyze `/System/` Apple code (`SUSPECT`). Target Apple Silicon hardware profile slug |
 | `--kernel GLOB`, `--skip-kernel GLOB` | `check`, `analyze` | Repeatable kernel name glob filters |
 | `--preview`, `--all`, `--fail-on TIERS` | `check`, `analyze` (`--preview`/`--fail-on` also `kernel`) | Let preview checkers report above `SUSPECT`. Print `SUSPECT` findings. Failing comma-separated tiers (default `confirmed,definite`) |
 | `--report FILE.md`, `--json [FILE]`, `--format FMT[:FILE]` | `check`, `analyze` (`--json` also `kernel` & query cmds) | Markdown report. Schema-v1 JSON (`-` or omitted writes stdout). Repeatable output formats |
 | `--suppress FILE` | `check`, `analyze` | Suppression TOML file (`.airlean-suppress.toml`) |
 | `--require-coverage FRACTION`, `--strict-complete` | `check`, `analyze` (`--strict-complete` also `kernel`) | Exit `3` when fewer than `FRACTION` launches have full coverage. Exit `3` whenever any active stage is `incomplete` or `not_run` |
-| `--shard I/N` | `analyze` | Analyse deterministic 1-based shard `I` of `N` (e.g. `1/4`) |
+| `--shard I/N` | `analyze` | Analyze deterministic 1-based shard `I` of `N` (e.g. `1/4`) |
 | `--untrusted`, `--allow-gpu` | `analyze` | Validate recording and disable GPU execution unless `--allow-gpu` is also set ([SECURITY.md](../.github/SECURITY.md)) |
 
 ### Output formats
@@ -211,12 +212,12 @@ Precedence for `check` and `analyze` (computed in `airlean/errors.py` / `Pipelin
 | `2` | Usage error. Unknown command/flag, invalid arg/suppression, missing recording, or unrecordable SIP/hardened-runtime executable |
 | `1` | At least one unsuppressed finding matches `--fail-on` (default `confirmed,definite`) |
 | `4` | Tool failure. Missing Metal toolchain, missing/stale/crashed Lean binary, missing verdict seal, Lean refutation of a `DEFINITE` finding, missed canary, corrupt/unsupported recording, changed metallib, or unexpected `ToolError` |
-| `3` | Untrustworthy run. Program exited nonzero/signaled/timed out, 0 launches recorded (without `--allow-empty`) or 0 analysed, missing GPU work, recording gaps, or `--require-coverage`/`--strict-complete` failed |
-| `0` | None of the above (no fail-on findings in analysed launches). Inspect the coverage block |
+| `3` | Untrustworthy run. Program exited nonzero/signaled/timed out, 0 launches recorded (without `--allow-empty`) or 0 analyzed, missing GPU work, recording gaps, or `--require-coverage`/`--strict-complete` failed |
+| `0` | None of the above (no fail-on findings in analyzed launches). Inspect the coverage block |
 
 Other commands.
 
-| Command(s) | Codes | Notes |
+| Commands | Codes | Notes |
 |---|---|---|
 | `record` | `0`, `2`, `3`, `4` | `0` clean, `2` usage, `3` empty without `--allow-empty`, `4` recording/child failure or SIP target |
 | `diff` | `0`, `1`, `2`, `3` | `1` on added finding or upward tier move in `--fail-on`. `3` on `--fail-on-coverage-drop` |
