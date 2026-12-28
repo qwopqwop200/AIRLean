@@ -115,12 +115,14 @@ jobs:
           }
           RECORDER_PATHS = {
               "airlean/interpose.m",
+              "lean/ffi/metal_host.m",
               "scripts/tsan_stress.m",
               "scripts/preflight.sh",
               ".github/workflows/ci.yml",
           }
           LEAN_PATHS = {
               "airlean/lean.py",
+              "docs/audit/statements.toml",
               "scripts/audit.py",
               "scripts/lean_verify.py",
               ".github/workflows/ci.yml",
@@ -321,7 +323,7 @@ jobs:
             ) &
           }
           run_bg axiom bash -c 'cd lean && lake env lean AxiomAudit.lean'; p_axiom=$!
-          run_bg stmt bash -c 'cd lean && lake env lean StatementsAudit.lean'; p_stmt=$!
+          run_bg stmt python3 scripts/audit.py --statements-toml; p_stmt=$!
           run_bg lc_air bash -c 'cd lean && lake env leanchecker AIRLean'; p_lc_air=$!
           run_bg lc_cmd bash -c 'cd lean && lake env leanchecker Cmd'; p_lc_cmd=$!
           run_bg ns bash -c 'cd lean && lake exe airlean-test native-suite'; p_ns=$!
@@ -361,9 +363,10 @@ jobs:
             fi
           done
           exit "$rc"
-      - name: Proof-killed Lean mutant subset (8 mutants, 7 deciders)
+      - name: Proof-killed Lean mutant subset (11 mutants, 8 deciders)
         run: >-
           python3 scripts/lean_verify.py mutants --proof-only --only
           observed-failing-drop diffexec-format-sig-close8 hazard-backs-drop-diff
           api-uaf-ignore-unretained fuzz-judge-num-drop-far overflow-definite-ignore-taint
           nan-origin-ignore-inexact-bind decidercert-observed-always-verified
+          pipeline-replay-zero-passed pipeline-eval-not-ran-passed pipeline-inter-no-events-passed

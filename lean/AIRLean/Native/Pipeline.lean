@@ -1375,7 +1375,9 @@ def runStageAReplayIO (spec : AIRLean.Native.MetalHost.ReplaySpec)
                 try
                   let bs ← IO.FS.readBinFile dp
                   oneDump := oneDump ++ [(o.index, bs)]
-                catch _ => pure ()
+                catch e =>
+                  plainOk := false
+                  plainErr? := plainErr? <|> some s!"failed reading GPU dump {dp}: {e}"
             gpuDumps := gpuDumps.push oneDump
     let mut nondetHit := false
     if nPlain >= 2 && plainOk && runDigests.size >= 2 then

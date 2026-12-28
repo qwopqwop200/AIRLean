@@ -105,7 +105,7 @@ if want checks; then
   start_check ruff "ruff" uv run --no-project --with ruff ruff check
   if [ "${AIRLEAN_SKIP_AXIOM_AUDIT:-0}" != "1" ]; then
     start_check axiom-audit "Lean AxiomAudit" bash -c 'cd lean && exec lake env lean AxiomAudit.lean'
-    start_check statements-audit "Lean StatementsAudit" bash -c 'cd lean && exec lake env lean StatementsAudit.lean'
+    start_check statements-audit "Lean StatementsAudit + statements.toml" python3 scripts/audit.py --statements-toml
   fi
   start_check audit "audit, arch lint & forbidden" python3 scripts/audit.py
   start_check hw-profiles "hw profiles sync" python3 scripts/sync_hw_profiles.py --check
@@ -185,23 +185,30 @@ fi
 
 run_recorder_sanitizers() {
   local src="$ROOT/airlean/interpose.m"
+  local host_src="$ROOT/lean/ffi/metal_host.m"
   RECORDER_TMP="$(mktemp -d)"
   local tmp="$RECORDER_TMP"
   local out="$tmp/libmtlrec-asan.dylib"
   local tsan_dylib="$tmp/libmtlrec-tsan.dylib"
+  local host_asan="$tmp/airlean-metal-host-asan"
 
   clang -dynamiclib -fobjc-arc -O1 -g -Wall -Wno-unused-variable -fsanitize=address,undefined \
     -framework Metal -framework Foundation -lz -lcompression -o "$out" "$src" &
   local pid_asan=$!
   clang --analyze -fobjc-arc -o /dev/null "$src" 2>"$tmp/analyze.txt" &
   local pid_analyze=$!
+  clang -fobjc-arc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -framework Metal -framework Foundation -o "$host_asan" "$host_src" &
+  local pid_host_asan=$!
+  clang --analyze -fobjc-arc -o /dev/null "$host_src" 2>"$tmp/host_analyze.txt" &
+  local pid_host_analyze=$!
   clang -dynamiclib -fobjc-arc -O1 -g -Wall -Wno-unused-variable -fsanitize=thread \
     -framework Metal -framework Foundation -lz -lcompression -o "$tsan_dylib" "$src" &
   local pid_tsan_lib=$!
   clang -fobjc-arc -O1 -g -fsanitize=thread -framework Metal -framework Foundation \
     "$ROOT/scripts/tsan_stress.m" -o "$tmp/tsan_stress" &
   local pid_tsan_bin=$!
-  bg_pids+=("$pid_asan" "$pid_analyze" "$pid_tsan_lib" "$pid_tsan_bin")
+  bg_pids+=("$pid_asan" "$pid_analyze" "$pid_host_asan" "$pid_host_analyze" "$pid_tsan_lib" "$pid_tsan_bin")
 
   local rc=0
   wait "$pid_asan" || rc=1
@@ -211,11 +218,24 @@ run_recorder_sanitizers() {
     cat "$tmp/analyze.txt" >&2
     echo "clang --analyze: $(grep -c "warning:" "$tmp/analyze.txt") warning(s) in interpose.m" >&2; rc=1
   fi
+  wait "$pid_host_asan" || rc=1
+  if ! wait "$pid_host_analyze"; then
+    cat "$tmp/host_analyze.txt" >&2; echo "clang --analyze failed on metal_host.m" >&2; rc=1
+  elif grep -q "warning:" "$tmp/host_analyze.txt"; then
+    cat "$tmp/host_analyze.txt" >&2
+    echo "clang --analyze: $(grep -c "warning:" "$tmp/host_analyze.txt") warning(s) in metal_host.m" >&2; rc=1
+  fi
   wait "$pid_tsan_lib" || rc=1
   wait "$pid_tsan_bin" || rc=1
   bg_pids=()
   if [ "$rc" -ne 0 ]; then rm -rf "$tmp"; RECORDER_TMP=""; return "$rc"; fi
 
+  ASAN_OPTIONS="detect_leaks=0:halt_on_error=1" UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" \
+    "$host_asan" --info >/dev/null || {
+      # On headless VMs without a Metal device, `--info` exits 1 with clean JSON; ensure no ASan/UBSan crash (exit >= 128 or 66)
+      local hrc=$?
+      if [ "$hrc" -ne 1 ]; then rc=$hrc; fi
+    }
   MTLREC_OUT="$tmp/tsan.jsonl" MTLREC_SNAPSHOT=1 MTLREC_EVENTS=1 MTLREC_GPU_SNAPSHOT=1 MTLREC_AFTER=1 \
     TSAN_OPTIONS="halt_on_error=1:exitcode=66" \
     DYLD_INSERT_LIBRARIES="$tsan_dylib" "$tmp/tsan_stress" || rc=$?

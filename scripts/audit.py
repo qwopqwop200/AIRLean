@@ -35,9 +35,11 @@ As a pre-push check of the public repository, save as .git/hooks/pre-push (execu
 from __future__ import annotations
 
 import argparse
+import ast
 import bz2
 import gzip
 import io
+import json
 import lzma
 import os
 import re
@@ -1118,6 +1120,215 @@ def _check_cli_flag_wiring(root: Path) -> list[str]:
     return errors
 
 
+# Minimum-count ratchets preventing silent deletion of theorems, headline contracts, tests, or mutants.
+MIN_AXIOM_AUDIT_THEOREMS = 2117
+MIN_HEADLINE_STATEMENTS = 77
+MIN_TEST_FUNCTIONS = 41
+MIN_LEAN_MUTANTS = 50
+
+# Exact allowlist of `(rel_path, enclosing_decl)` permitted to use `catch _ =>` for non-cleanup
+# best-effort probing (temp dir/file cleanup `removeDirAll`/`removeFile`/`createDirAll` is allowed).
+ALLOWED_CATCH_WILDCARD_DECLS: frozenset[tuple[str, str]] = frozenset({
+    ("lean/AIRLean/Native/FuzzRunner.lean", "fuzzMetalKernelIO"),
+    ("lean/AIRLean/Native/FuzzRunner.lean", "fuzzFrameworkIO"),
+    ("lean/AIRLean/Native/MetalHost.lean", "locateMetalHost"),
+    ("lean/AIRLean/Native/Pipeline.lean", "detectMacosBuildIO"),
+    ("lean/AIRLean/Native/Pipeline.lean", "readOptionalFile"),
+    ("lean/AIRLean/Native/Pipeline.lean", "materializeSrc"),
+    ("lean/AIRLean/Native/Pipeline.lean", "buildRecordedReplaySpec"),
+    ("lean/Cmd/NativeChecks.lean", "runKernelIO"),
+    ("lean/Cmd/NativeChecks.lean", "locateRecorderDylib"),
+    ("lean/Cmd/NativeChecks.lean", "readOptText"),
+    ("lean/Cmd/NativeCli.lean", "locateMetalHost"),
+    ("lean/Cmd/ProveCheck.lean", "solve"),
+    ("lean/Cmd/RecCmd.lean", "readOptionalSidecar"),
+})
+
+_CATCH_WILD_RE = re.compile(r"\bcatch\s+_\s*=>")
+_CLEANUP_FS_RE = re.compile(r"\bIO\.FS\.(?:removeDirAll|removeFile|createDirAll)\b")
+
+
+def _check_no_swallowed_errors(root: Path) -> list[str]:
+    """Reject unapproved `catch _ =>` wildcard error swallowing in `lean/AIRLean/Native/` & `lean/Cmd/`."""
+    errors: list[str] = []
+    for sub in ("lean/AIRLean/Native", "lean/Cmd"):
+        sub_dir = root / sub
+        if not sub_dir.is_dir():
+            continue
+        for path in _iter_lean_files(sub_dir):
+            rel = path.relative_to(root).as_posix()
+            raw = path.read_text(encoding="utf-8")
+            if "catch" not in raw:
+                continue
+            no_cmt = _strip_lean_comments_only(raw)
+            lines = no_cmt.splitlines()
+            for m in _CATCH_WILD_RE.finditer(no_cmt):
+                ln = no_cmt.count("\n", 0, m.start()) + 1
+                line_txt = lines[ln - 1] if ln - 1 < len(lines) else ""
+                prev_txt = lines[ln - 2] if ln >= 2 else ""
+                if _CLEANUP_FS_RE.search(line_txt) or _CLEANUP_FS_RE.search(prev_txt):
+                    continue
+                decl = _enclosing_decl_name(no_cmt, m.start())
+                if (rel, decl) not in ALLOWED_CATCH_WILDCARD_DECLS:
+                    errors.append(
+                        f"{rel}:{ln}: unapproved `catch _ =>` error swallowing in `{decl}` "
+                        "(propagate or handle the error explicitly)"
+                    )
+    return errors
+
+
+def _check_test_integrity(root: Path) -> list[str]:
+    """AST-level anti-cheating lint over `tests/*.py`: rejects `assert True`, `except: pass`,
+    `pytest.skip`/`xfail`, and overly loose `returncode in (...)` assertions."""
+    errors: list[str] = []
+    tests_dir = root / "tests"
+    if not tests_dir.is_dir():
+        return errors
+    for path in sorted(tests_dir.glob("test_*.py")):
+        rel = path.relative_to(root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        lines = raw.splitlines()
+        try:
+            tree = ast.parse(raw, filename=rel)
+        except SyntaxError as exc:
+            errors.append(f"{rel}:{exc.lineno}: syntax error: {exc.msg}")
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assert):
+                if isinstance(node.test, ast.Constant) and bool(node.test.value) is True:
+                    errors.append(f"{rel}:{node.lineno}: trivial constant truthy `assert {node.test.value!r}`")
+                if isinstance(node.test, ast.Compare) and len(node.test.ops) == 1 and isinstance(node.test.ops[0], ast.In):
+                    left = node.test.left
+                    right = node.test.comparators[0]
+                    if (
+                        isinstance(left, ast.Attribute)
+                        and left.attr == "returncode"
+                        and isinstance(right, (ast.Tuple, ast.List, ast.Set))
+                        and len(right.elts) >= 2
+                    ):
+                        ln_src = lines[node.lineno - 1] if node.lineno - 1 < len(lines) else ""
+                        if "# allow-loose-rc" not in ln_src:
+                            errors.append(
+                                f"{rel}:{node.lineno}: loose `returncode in (...)` assertion; "
+                                "assert the exact expected exit code (or document `# allow-loose-rc`)"
+                            )
+            elif isinstance(node, ast.ExceptHandler):
+                if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
+                    errors.append(f"{rel}:{node.lineno}: forbidden silent `except ...: pass` in test")
+            elif isinstance(node, ast.Call):
+                fn = node.func
+                if isinstance(fn, ast.Attribute) and fn.attr in ("skip", "xfail"):
+                    if isinstance(fn.value, ast.Name) and fn.value.id == "pytest":
+                        errors.append(f"{rel}:{node.lineno}: forbidden `pytest.{fn.attr}(...)` in test suite")
+            elif isinstance(node, ast.Attribute) and node.attr in ("skip", "skipif", "xfail"):
+                if isinstance(node.value, ast.Attribute) and node.value.attr == "mark":
+                    errors.append(f"{rel}:{node.lineno}: forbidden `@pytest.mark.{node.attr}` in test suite")
+    return errors
+
+
+def _check_ratchets(root: Path) -> list[str]:
+    """Enforce downward-impossible minimum counts on audited theorems, headline statements, tests, and mutants."""
+    errors: list[str] = []
+    aa_path = root / "lean/AxiomAudit.lean"
+    if aa_path.is_file():
+        aa_txt = strip(aa_path.read_text(encoding="utf-8"))
+        m = re.search(r"#audit_axioms\b([\s\S]*)", aa_txt)
+        thms = re.findall(r"^\s+([A-Z][A-Za-z0-9_.']+)", m.group(1), re.M) if m else []
+        if len(thms) < MIN_AXIOM_AUDIT_THEOREMS:
+            errors.append(
+                f"lean/AxiomAudit.lean: audited theorem count {len(thms)} dropped below ratchet {MIN_AXIOM_AUDIT_THEOREMS}"
+            )
+    sa_path = root / "lean/StatementsAudit.lean"
+    if sa_path.is_file():
+        sa_txt = strip(sa_path.read_text(encoding="utf-8"))
+        m = re.search(r"#audit_statements\b([\s\S]*)", sa_txt)
+        stmts = re.findall(r"^\s+([A-Z][A-Za-z0-9_.']+)", m.group(1), re.M) if m else []
+        if len(stmts) < MIN_HEADLINE_STATEMENTS:
+            errors.append(
+                f"lean/StatementsAudit.lean: headline statement count {len(stmts)} dropped below ratchet {MIN_HEADLINE_STATEMENTS}"
+            )
+    ta_path = root / "tests/test_airlean.py"
+    if ta_path.is_file():
+        tree = ast.parse(ta_path.read_text(encoding="utf-8"), filename="tests/test_airlean.py")
+        ntests = sum(1 for n in tree.body if isinstance(n, ast.FunctionDef) and n.name.startswith("test_"))
+        if ntests < MIN_TEST_FUNCTIONS:
+            errors.append(
+                f"tests/test_airlean.py: test function count {ntests} dropped below ratchet {MIN_TEST_FUNCTIONS}"
+            )
+    lv_path = root / "scripts/lean_verify.py"
+    if lv_path.is_file():
+        nmuts = len(re.findall(r"\bMutant\(", lv_path.read_text(encoding="utf-8")))
+        if nmuts < MIN_LEAN_MUTANTS:
+            errors.append(
+                f"scripts/lean_verify.py: Lean mutant count {nmuts} dropped below ratchet {MIN_LEAN_MUTANTS}"
+            )
+    return errors
+
+
+def verify_statements_toml(root: Path = ROOT) -> tuple[list[str], str]:
+    """Run `AIRLEAN_DUMP_STATEMENT_CONTRACTS=1 lake env lean StatementsAudit.lean` and cross-check
+    every elaborated headline theorem contract and policy list against `docs/audit/statements.toml`."""
+    toml_path = root / "docs" / "audit" / "statements.toml"
+    if not toml_path.is_file():
+        return [f"missing {toml_path}"], ""
+    if tomllib is None:
+        return ["tomllib unavailable (requires Python 3.11+)"], ""
+    env = dict(os.environ, AIRLEAN_DUMP_STATEMENT_CONTRACTS="1")
+    elan_bin = str(Path(env["ELAN_HOME"]).expanduser() / "bin" if env.get("ELAN_HOME") else Path.home() / ".elan" / "bin")
+    env["PATH"] = f"{elan_bin}:{env.get('PATH', '')}:/opt/homebrew/bin:/usr/local/bin"
+    proc = subprocess.run(
+        ["lake", "env", "lean", "StatementsAudit.lean"],
+        cwd=root / "lean",
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    if proc.returncode != 0:
+        return [f"StatementsAudit.lean failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}"], ""
+    dumped: dict[str, dict] = {}
+    policy: dict | None = None
+    summary_line = ""
+    for ln in (proc.stdout + "\n" + proc.stderr).splitlines():
+        if ln.startswith("STATEMENT_POLICY_JSON: "):
+            policy = json.loads(ln.split(": ", 1)[1])
+        elif ln.startswith("STATEMENT_CONTRACT_JSON: "):
+            obj = json.loads(ln.split(": ", 1)[1])
+            dumped[obj["name"]] = obj
+        elif "statements audit:" in ln:
+            summary_line = ln.strip()
+    errs: list[str] = []
+    toml_data = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+    toml_policy = toml_data.get("policy", {})
+    if policy is None:
+        errs.append("StatementsAudit.lean did not emit STATEMENT_POLICY_JSON")
+    else:
+        if policy.get("checker_internal_heads") != toml_policy.get("checker_internal_heads"):
+            errs.append("checker_internal_heads mismatch between StatementsAudit.lean and docs/audit/statements.toml")
+        if policy.get("passthrough_allowed") != toml_policy.get("passthrough_allowed", []):
+            errs.append("passthrough_allowed mismatch between StatementsAudit.lean and docs/audit/statements.toml")
+    toml_thms = {t["name"]: t for t in toml_data.get("theorem", [])}
+    for name in sorted(set(dumped) - set(toml_thms)):
+        errs.append(f"headline theorem `{name}` in StatementsAudit.lean missing from docs/audit/statements.toml")
+    for name in sorted(set(toml_thms) - set(dumped)):
+        errs.append(f"theorem `{name}` in docs/audit/statements.toml missing from StatementsAudit.lean")
+    for name in sorted(set(dumped) & set(toml_thms)):
+        d_hyps = [b for b in dumped[name]["binders"] if b["prop"]]
+        t_hyps = toml_thms[name].get("hypothesis", [])
+        if len(d_hyps) != len(t_hyps):
+            errs.append(f"{name}: Prop hypothesis count dumped={len(d_hyps)} vs statements.toml={len(t_hyps)}")
+            continue
+        for dh, th in zip(d_hyps, t_hyps):
+            if dh["name"] != th["name"] or dh["type"] != th["type"]:
+                errs.append(
+                    f"{name}: hypothesis mismatch dumped=({dh['name']}, {dh['type']}) "
+                    f"vs statements.toml=({th['name']}, {th['type']})"
+                )
+            if th.get("category") == "certificate-check" and not dh.get("bool_check"):
+                errs.append(f"{name}.{dh['name']}: category `certificate-check` requires bool_check == true")
+    return errs, f"{len(dumped)} headline contracts matched docs/audit/statements.toml ({summary_line})"
+
+
 def check_all(root: Path = ROOT) -> list[str]:
     return (
         _check_partial_def_ratchet(root)
@@ -1126,6 +1337,9 @@ def check_all(root: Path = ROOT) -> list[str]:
         + _check_pipeline_status_integrity(root)
         + _check_no_tautology_theorems(root)
         + _check_cli_flag_wiring(root)
+        + _check_no_swallowed_errors(root)
+        + _check_test_integrity(root)
+        + _check_ratchets(root)
     )
 
 
@@ -1656,12 +1870,23 @@ def main(argv: list[str] | None = None) -> int:
                             help="run only the Lean closed-classifier wildcard check")
     mode_group.add_argument("--forbidden", nargs="?", const=str(ROOT / "lean"), default=None, metavar="LEAN_DIR",
                             help="run only the Lean forbidden-construct scan on LEAN_DIR (default: lean)")
+    mode_group.add_argument("--statements-toml", action="store_true",
+                            help="run StatementsAudit.lean and cross-check all contracts against docs/audit/statements.toml")
     a = ap.parse_args(argv)
 
-    if a.forbidden is not None or a.no_wildcard or a.arch_only:
+    if a.forbidden is not None or a.no_wildcard or a.arch_only or a.statements_toml:
         if a.tree is not None or a.fail_on_leads:
             bad_opt = "TREE" if a.tree is not None else "--fail-on-leads"
-            ap.error(f"{bad_opt} cannot be combined with --forbidden, --no-wildcard, or --arch-only")
+            ap.error(f"{bad_opt} cannot be combined with --forbidden, --no-wildcard, --arch-only, or --statements-toml")
+
+    if a.statements_toml:
+        errs, summary = verify_statements_toml(ROOT)
+        if errs:
+            for e in errs:
+                print(f"audit (--statements-toml): FAIL: {e}", file=sys.stderr)
+            return 1
+        print(f"audit (--statements-toml): PASS: {summary}")
+        return 0
 
     if a.forbidden is not None:
         lean_root = Path(a.forbidden)

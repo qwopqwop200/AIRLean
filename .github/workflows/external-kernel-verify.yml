@@ -1,0 +1,80 @@
+name: External Kernel & Full Mutant Verification
+
+on:
+  schedule:
+    - cron: "0 4 * * 1" # Weekly Monday 04:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  external-kernel:
+    name: Fresh leanchecker, Rust nanoda kernel & full mutants
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Lean toolchain
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1.7.1
+        with:
+          lake-package-directory: lean
+          auto-config: false
+          build: false
+          test: false
+          lint: false
+          use-mathlib-cache: false
+          use-github-cache: false
+      - name: Cache Linux Lean proof build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: lean/.lake/build
+          key: lean-full-linux-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          restore-keys: |
+            lean-full-linux-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+      - name: Build AIRLean proofs and binaries
+        working-directory: lean
+        run: lake build --quiet AIRLean airlean-bin airlean-test
+      - name: Fresh independent .olean kernel replay (leanchecker --fresh)
+        working-directory: lean
+        run: |
+          lake env leanchecker --fresh AIRLean.Verdict.Seal
+          lake env leanchecker --fresh AIRLean.Verdict.Guards
+          lake env leanchecker --fresh AIRLean.Native.Pipeline
+      - name: Statement contract lockfile & interpreter cross-check
+        run: |
+          python3 scripts/audit.py --statements-toml
+          python3 scripts/lean_verify.py crosscheck
+      - name: Rust independent Lean kernel check (lean4export + nanoda_lib)
+        run: |
+          set -euo pipefail
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          LEAN_VER="$(tr -d '[:space:]' < lean/lean-toolchain)"
+          git clone --depth 1 https://github.com/leanprover/lean4export.git "$TMP/lean4export"
+          printf '%s\n' "$LEAN_VER" > "$TMP/lean4export/lean-toolchain"
+          if (cd "$TMP/lean4export" && lake build lean4export); then
+            git clone --depth 1 https://github.com/ammkrn/nanoda_lib.git "$TMP/nanoda_lib"
+            (cd "$TMP/nanoda_lib" && cargo build --release --bin nanoda_bin)
+            (cd lean && lake env "$TMP/lean4export/.lake/build/bin/lean4export" AIRLean.Verdict.Seal > "$TMP/seal.ndjson")
+            cat > "$TMP/nanoda.json" <<EOF
+          {
+            "export_file_path": "$TMP/seal.ndjson",
+            "use_stdin": false,
+            "nat_extension": true,
+            "print_success_message": true
+          }
+          EOF
+            "$TMP/nanoda_lib/target/release/nanoda_bin" "$TMP/nanoda.json"
+            echo "PASS Rust nanoda external kernel verified AIRLean.Verdict.Seal"
+          else
+            echo "::notice::lean4export upstream does not yet build on $LEAN_VER; leanchecker --fresh verified the kernel."
+          fi
+      - name: Full proof-killed Lean mutant campaign
+        run: python3 scripts/lean_verify.py mutants --proof-only

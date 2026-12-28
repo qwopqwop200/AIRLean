@@ -310,10 +310,12 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
     findings := findings ++ lintFs
     emittedSeals := emittedSeals ++ lintSeals
     if autoHarness then
-      let airText ← try IO.FS.readFile llPath catch _ => pure ""
-      let autoRes ← AIRLean.Cmd.HazardExtCmd.handleRequest (Json.mkObj [
-        ("op", .str "auto_harness"), ("air_text", .str airText), ("kernel", .str targetKernel)])
-      extras := extras ++ [("auto_harness", autoRes)]
+      match ← readTextFile llPath with
+      | .error e => toolFailures := toolFailures ++ [s!"auto-harness: cannot read AIR: {e}"]
+      | .ok airText =>
+        let autoRes ← AIRLean.Cmd.HazardExtCmd.handleRequest (Json.mkObj [
+          ("op", .str "auto_harness"), ("air_text", .str airText), ("kernel", .str targetKernel)])
+        extras := extras ++ [("auto_harness", autoRes)]
     if let some schemaPath := abiSchema? then
       match ← readJsonFile schemaPath with
       | .error e => toolFailures := toolFailures ++ [s!"abi-schema: {e}"]
@@ -327,9 +329,12 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
         let outLl := s!"{workDir}/{st}.ll"
         match ← compileMetalToLl metalOrLibPath outLl (s!"-std={st}" :: extraCompileFlags) with
         | .ok () =>
-          let txt ← try IO.FS.readFile outLl catch _ => pure ""
-          let sha := AIRLean.Rec.Sha256.hex (AIRLean.Rec.Sha256.hash txt.toUTF8)
-          matrixRows := matrixRows.push (Json.mkObj [("std", .str st), ("ok", .bool true), ("air_sha256", .str sha)])
+          match ← readTextFile outLl with
+          | .error e =>
+            matrixRows := matrixRows.push (Json.mkObj [("std", .str st), ("ok", .bool false), ("error", .str e)])
+          | .ok txt =>
+            let sha := AIRLean.Rec.Sha256.hex (AIRLean.Rec.Sha256.hash txt.toUTF8)
+            matrixRows := matrixRows.push (Json.mkObj [("std", .str st), ("ok", .bool true), ("air_sha256", .str sha)])
         | .error e =>
           matrixRows := matrixRows.push (Json.mkObj [("std", .str st), ("ok", .bool false), ("error", .str e)])
       extras := extras ++ [("msl_matrix", .arr matrixRows)]
@@ -618,7 +623,9 @@ def runVerifyOptIO (refPath optPath : String) (optsJson : Json := Json.mkObj [])
     let mut equivStatusStr := "skipped"; let mut extraChecks : List (String × Json) := []
     if compileOk then
       let refLl := refLlRes.toOption.getD ""; let optLl := optLlRes.toOption.getD ""
-      let optAirBytes ← try IO.FS.readBinFile optLl catch _ => pure .empty
+      let optAirBytes ← match ← (try Except.ok <$> IO.FS.readBinFile optLl catch e => pure (.error (toString e))) with
+        | .ok bs => pure bs
+        | .error e => return (4, errJson s!"verify-opt: cannot read compiled candidate AIR: {e}")
       let optMod? := (AIRLean.IR.Parse.parseModule optAirBytes).toOption
       let kname? := jStrNE? optsJson "kernel2" <|> jStrNE? optsJson "kernel" <|>
         optMod?.bind fun m => m.kernels.head?.map (·.name)
@@ -649,7 +656,9 @@ def runVerifyOptIO (refPath optPath : String) (optsJson : Json := Json.mkObj [])
             strongSafetyBugs := (safetyFindings.filter fun f => f.tier == .confirmed || f.tier == .definite).length
             suspectSafetyBugs := (safetyFindings.filter fun f => f.tier == .suspect).length
       if let some fpCertPath := jStrNE? optsJson "fp_cert" then
-        let fpRes := AIRLean.Prove.FpCert.verifyFpCertJson (← try IO.FS.readFile fpCertPath catch _ => pure "")
+        let fpTxt ← match ← readTextFile fpCertPath with
+          | .ok t => pure t | .error e => return (2, errJson s!"verify-opt --fp-cert: {e}")
+        let fpRes := AIRLean.Prove.FpCert.verifyFpCertJson fpTxt
         extraChecks := extraChecks ++ [("fp_cert", fpRes)]
         let st := jStrD fpRes "status"
         if st == "proved" || st == "refuted" then equivStatusStr := st
@@ -878,7 +887,7 @@ def runInitIO (argsJson : Json) : IO (UInt32 × Json) := do
       try
         let entries ← (System.FilePath.mk dirPath).readDir
         pure (withFields argsJson [("files", jStrArr (entries.toList.map (·.fileName)))])
-      catch _ => pure argsJson
+      catch e => return (2, errJson s!"init: cannot read directory '{dirPath}': {e}")
   callHandler AIRLean.Cmd.UtilCmd.handleRequest op req
 
 def runDoctorIO (argsJson : Json := Json.mkObj []) : IO (UInt32 × Json) := do
