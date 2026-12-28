@@ -7,6 +7,7 @@ Agent instructions for AIRLean. Human contributors: [.github/CONTRIBUTING.md](.g
 | Invariant | Rule |
 |---|---|
 | Zero false positives | Every `CONFIRMED` or `DEFINITE` finding must be a real bug within the trust base and hardware profiles. Treat any false positive as a bug and judge every change against this rule first. |
+| No deceptive implementations | Never fake a passing check, forge a seal, bypass an independent decider, stub a command, silently ignore a CLI flag, swallow an error, write a tautological theorem, or weaken a test/guard to get green CI. If a check cannot run honestly, fail closed (`not_run` / `incomplete` / `unsupported` / non-zero exit) and report the blocker. |
 | Lean-native core | CLI parsing, recording reading, AIR compilation/disassembly, Stage B/C evaluation, Stage A/D Metal host coordination, inter-dispatch hazards, Wave 1-9 checks, reporting, caching, and verdicts live in compiled Lean 4 (`airlean-bin` with `22` subcommands, `airlean-test` with `13` subcommands, and `lean/ffi/metal_host.m` outside Lean's TCB; zero `lake env lean --stdin` in production). Python (`airlean/`, `11` `.py` files, `3,391` lines, stdlib-only, zero PyObjC/numpy deps) is restricted to the frozen CLI/SDK launcher, `interpose.m` launcher, and `pyhook/`. Never add a Python fallback for a Lean decision: unconfirmed findings stay `SUSPECT`; missing or stale Lean binaries exit `4`. Read [docs/architecture.md](docs/architecture.md) before changing the pipeline. |
 
 ## Setup & verification
@@ -20,10 +21,10 @@ uv pip install --python .venv/bin/python -e ".[test]"
 ```
 
 ```bash
-.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"              # 32 fast tests (~8s)
+.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"              # 44 fast tests (~18s)
 .venv/bin/python -m pytest tests/test_airlean.py                                # after editing any .md
 cd lean && lake build airlean-test && lake exe airlean-test native-suite        # 37 native Lean suites (~0.24s)
-cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean  # after lean/ edits
+cd lean && lake build && lake env lean AxiomAudit.lean && cd .. && python3 scripts/audit.py --statements-toml  # after lean/ edits
 python3 scripts/audit.py --forbidden lean                                       # after lean/ edits
 python3 scripts/audit.py && scripts/preflight.sh                                # before pushing
 ```
@@ -34,10 +35,10 @@ python3 scripts/audit.py && scripts/preflight.sh                                
 
 | Path | Contents |
 |---|---|
-| `lean/AIRLean/`, `lean/Cmd/`, `lean/CmdTest/`, `lean/ffi/` | Lean 4 engine: `546` `.lean` files (`187,142` lines; `504` / `172,940` under `lean/AIRLean/`; `321` / `96,562` in `AirleanBin`). `AxiomAudit.lean`: `2,113` theorems, `106,409` constants. `StatementsAudit.lean`: `77` headline theorems, `57` `Trust.citedTheorems`, `43,138` core theorems, `1,752` `Cmd` constants. Builds `airlean-bin` (`22` subcommands), `airlean-test` (`13` subcommands, `37` suites in `NativeSuite*.lean`), and `lean/ffi/metal_host.m`. |
+| `lean/AIRLean/`, `lean/Cmd/`, `lean/CmdTest/`, `lean/ffi/` | Lean 4 engine: `547` `.lean` files. `AxiomAudit.lean`: `2,117` theorems, `106,771` constants. `StatementsAudit.lean`: `77` headline theorems (locked to `docs/audit/statements.toml`), `57` `Trust.citedTheorems`, `43,197` core theorems (`TrustedClosure`), `28,999` user theorems (non-vacuity/non-tautology), `1,809` `Cmd` constants. Builds `airlean-bin` (`22` subcommands), `airlean-test` (`13` subcommands, `37` suites in `NativeSuite*.lean`), and `lean/ffi/metal_host.m`. |
 | `airlean/` | Flat Python boundary (`11` `.py` files, `3,391` lines, stdlib-only), `interpose.m`, and `pyhook/`. Synced with `8` profiles in `lean/profiles/*.json` via `scripts/sync_hw_profiles.py`. |
 | `action.yml` | Composite GitHub Action ([docs/usage.md](docs/usage.md); excluded from wheels). |
-| `tests/` | `conftest.py`, `test_airlean.py` (`32` fast tests, `1` slow audit test, `0` skipped), `api-v1.json`, `fixtures/regress/`. |
+| `tests/` | `conftest.py`, `test_airlean.py` (`44` fast tests + `3` GPU tests + `1` slow audit test, `0` skipped, including Hypothesis property tests & negative audit-guard tests), `api-v1.json`, `fixtures/regress/`. |
 | `scripts/` | `5` scripts (`preflight.sh`, `audit.py`, `release.py`, `lean_verify.py`, `sync_hw_profiles.py`) + `tsan_stress.m`. |
 | `docs/` | `8` guides (`usage.md`, `architecture.md`, `analyses.md`, `lean.md`, `apple-gpu.md`, `compat.md`, `developer.md`, `bugs.md`), `examples/`, `schema/`, `assets/`, `audit/`. |
 
@@ -45,7 +46,15 @@ python3 scripts/audit.py && scripts/preflight.sh                                
 
 ### Git & CI
 - Never commit or push directly to `main`; branch and open a PR (`main` is protected, no bypass).
-- PRs must pass `Checks, recorder & fuzzer (no GPU)` and stay current with `main`. `.github/workflows/ci.yml` routes non-Metal PRs to `ubuntu-latest` (`route`) and Metal PRs to `macos-26` (`AIRLEAN_SKIP_AXIOM_AUDIT=1`; `Recorder sanitizers` on `interpose.m` edits; `Lean proofs` on Lean edits); `.github/workflows/retry-macos-queue.yml` retries 0-step macOS queue timeouts up to 3 times.
+- Never use `self-hosted` GitHub Actions runners; use GitHub-hosted `ubuntu-latest` and `macos-15` only.
+- PRs must pass `Checks, recorder & fuzzer (no GPU)` and stay current with `main`. `.github/workflows/ci.yml` routes non-Metal PRs to `ubuntu-latest` (`route`) and Metal PRs to `macos-15` (`AIRLEAN_SKIP_AXIOM_AUDIT=1`; `Recorder sanitizers` on `interpose.m`/`metal_host.m` edits; `Lean proofs` on Lean/`statements.toml` edits); `.github/workflows/retry-macos-queue.yml` retries 0-step macOS queue timeouts up to 3 times; `.github/workflows/external-kernel-verify.yml` runs weekly `leanchecker --fresh`, Rust `nanoda_lib`, and full mutants.
+
+### No deceptive implementations or verification bypasses
+Enforced automatically by `lean/StatementsAudit.lean` and `scripts/audit.py` (do not weaken guards, expand allowlists without justification, or lower ratchets to pass CI):
+- **Zero fake passes or fake clean**: Never assign `.passed` directly outside the proved fail-closed deciders (`decideReplayStageStatus`, `decideEvalStageStatus`, `decideInterDispatchStatus`). Never report `stage_a: passed` from a device `--info` probe, `inter_dispatch: passed` when `.events.jsonl` is missing or pair ordering did not run, `"ok": true` on non-zero exits, or `clean` for unimplemented fuzz ops (always emit `not_run` / `incomplete` / `unsupported`).
+- **Zero self-stamping or decider bypasses**: Every `CONFIRMED`/`DEFINITE` finding must pass through its genuine independent decider (`AIRLean.Check.Replay` for `airlean-check`, `Verdict.Guards` + `enforceSeals` for pipeline/fuzz/verify-opt/demo). Never mint `decider :=` seals in orchestrators (`gateAndSealFindings`) or call raw `parseEvalFindings` outside `Pipeline.lean`.
+- **Zero silent no-ops, stubs, or swallowed errors**: Never leave `"not yet implemented"` CLI stubs, never add an unwired CLI flag to `CliArgs.lean`, and never hide IO/analysis/replay failures behind `catch _ => pure ""` / `pure ()` to exit `0`.
+- **Zero tautological proofs or weakened tests**: Never add `congrArg` / `subst; rfl` congruence tautologies, `: True`, reflexive `x = x`, or vacuous hypotheses (blocked repo-wide by `StatementsAudit.lean` and locked against `docs/audit/statements.toml`). Never weaken tests with `assert True`, `except ...: pass`, `@pytest.mark.skip`/`xfail`, or loose `returncode in (...)`, and never delete theorems, headline contracts, tests, or mutants below the ratchets in `scripts/audit.py`.
 
 ### False positives & tests
 - Fix false positives in the evaluator or Lean verdict rules, never by filtering kernel names, and add a buggy/fixed pair in `lean/CmdTest/NativeSuite*.lean` and/or `tests/test_airlean.py`.
@@ -57,4 +66,4 @@ python3 scripts/audit.py && scripts/preflight.sh                                
 
 ### Unpublished bugs & repo hygiene
 - Never name or describe an unpublished third-party bug in committed files, commits, tests, issues, or PRs; keep drafts in `AIRLEAN_PRIVATE_BUGS` ([.github/CONTRIBUTING.md](.github/CONTRIBUTING.md#publishing-a-bug)). Add to `docs/bugs.md` only once public upstream and verified per [docs/analyses.md](docs/analyses.md#confirming-a-new-finding).
-- Never commit `out/`, `corpus/`, or machine-local paths (`scripts/audit.py` fails on them). Keep committed text in English, core Python stdlib-only (ruff line length `120`), and verify `airlean/interpose.m` changes with `scripts/preflight.sh --only recorder`.
+- Never commit `out/`, `corpus/`, or machine-local paths (`scripts/audit.py` fails on them). Keep committed text in English, core Python stdlib-only (ruff line length `120`), and verify `airlean/interpose.m` or `lean/ffi/metal_host.m` changes with `scripts/preflight.sh --only recorder`.
