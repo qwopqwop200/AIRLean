@@ -5,31 +5,31 @@ compute, render/mesh, raytracing, IOSurface video, WebGPU/Naga/Tint, Metal 4, an
 as MLX, PyTorch MPS, llama.cpp/ggml, tinygrad, and candle) by recording real launches from unmodified
 programs and replaying them on the GPU and in a compiled Lean 4 AIR evaluator. Every `CONFIRMED` or
 `DEFINITE` finding is decided by a compiled Lean 4 binary against machine-checked proofs, hardware
-profiles, and explicit trust-base assumptions; unproved cases fail closed to `SUSPECT`.
+profiles, and explicit trust-base assumptions. Unproved cases fail closed to `SUSPECT`.
 
 ![AIRLean architecture pipeline](assets/pipeline.svg)
 
 ## Goals, non-goals, and design decisions
 
-Goals: detect real bugs across Metal compute, render/mesh, raytracing, Metal 4, and translated AIR
-([bugs.md](bugs.md)); analyze shipped binaries without modifying target code; aim for zero false
+Goals are to detect real bugs in Metal compute, render/mesh, raytracing, Metal 4, and translated AIR
+([bugs.md](bugs.md)), analyze shipped binaries without modifying target code, aim for zero false
 positives at `CONFIRMED`/`DEFINITE` tiers within the trust base, recorded launch, and active
-hardware profile ([analyses.md](analyses.md)); and validate detection on pre-fix upstream bugs
+hardware profile ([analyses.md](analyses.md)), and validate detection on pre-fix upstream bugs
 paired with clean fixed twins.
 
-Non-goals: bit-exact texture filtering (`sample`/`gather`), Stage B evaluation of custom
+Non-goals are bit-exact texture filtering (`sample`/`gather`), Stage B evaluation of custom
 raytracing user payload pointers, Metal 4 render-encoder replay, tile shaders, verifying kernel
 generators instead of emitted launches, and proving Apple's AIR-to-GPU backend correct (checked
 differentially via Stage D).
 
 | Decision | Rationale |
 |---|---|
-| Record real launches instead of hand-written specs | Many defects live in host launch arguments; synthetic grids produce false races ([bugs.md](bugs.md)). |
+| Record real launches instead of hand-written specs | Many defects live in host launch arguments. Synthetic grids produce false races ([bugs.md](bugs.md)). |
 | Analyze shipped AIR from `.metallib` or captured source | Recompiling upstream source does not guarantee identical bitcode. |
 | Use GPU replay (Stage A) as detector and input reconstructor | Metal Shader Validation catches GPU OOB on single-dispatch replay from recorded buffer snapshots. |
-| Report `poison`/`undef` at observable uses with taint tiers | LLVM legally hoists `nsw` arithmetic and leaves `undef` lanes; creation-time trapping rejects valid code. |
-| Bit-exact float math in Stage B; tolerances in differential fuzzing | Stage B needs concrete bits for addresses and branches; ULP budgets belong at the API level. |
-| Lean is the sole decider of `CONFIRMED` and `DEFINITE` | Rules split across two languages drift. Unchecked findings stay `SUSPECT`; missing/stale binaries exit `4`. |
+| Report `poison`/`undef` at observable uses with taint tiers | LLVM legally hoists `nsw` arithmetic and leaves `undef` lanes. Creation-time trapping rejects valid code. |
+| Bit-exact float math in Stage B with tolerances in differential fuzzing | Stage B needs concrete bits for addresses and branches. ULP budgets belong at the API level. |
+| Lean is the sole decider of `CONFIRMED` and `DEFINITE` | Rules split between two languages drift. Unchecked findings are capped at `SUSPECT`. Missing or stale binaries exit `4`. |
 
 ## Lean-native core and Python boundary
 
@@ -41,31 +41,31 @@ launcher, `pytest --airlean`, `airlean/interpose/` launcher, and `pyhook/` tenso
 
 | Component | Scale | Contents & role |
 |---|---|---|
-| Lean 4 workspace (`lean/`) | `390` `.lean` files (`142,249` lines); `350` (`130,700` lines) under `lean/AIRLean/`; `33` (`7,490` lines) under `lean/Cmd/`; `2` (`1,121` lines) under `lean/CmdTest/` | Pipeline, evaluators, Stage C symbolic engine, hazard/API/overflow/fuzz checkers, reporting, and proof library ([lean.md](lean.md)). |
-| `airlean-bin` (`AirleanBin`) | `239` reachable `.lean` files (`82,743` lines), `20` subcommands | Bundled stripped in the `macosx_15_0_arm64` wheel. Hosts `cli`, `nativecli`, `metallibparse`, verdict-sealing deciders (`verdictcheck`, `airlean-check`, `hazardcheck`, `apicheck`, `symbcheck`, `fuzzcheck`, `overflowcheck`, `leaneval`), `coveragecheck`, `nancheck`, `monitorcheck`, and 6 Core Engine subcommands (`reportcmd` 12 ops, `enginecmd` 9 ops, `reccmd` 8 ops, `hazardextcmd` 12 ops, `explainperfcmd` 6 ops, `utilcmd` 11 ops; `58` JSON-RPC ops total including `ping`, `52` non-ping). |
+| Lean 4 workspace (`lean/`) | `390` `.lean` files (`142,249` lines), with `350` (`130,700` lines) under `lean/AIRLean/`, `33` (`7,490` lines) under `lean/Cmd/`, and `2` (`1,121` lines) under `lean/CmdTest/` | Pipeline, evaluators, Stage C symbolic engine, hazard/API/overflow/fuzz checkers, reporting, and proof library ([lean.md](lean.md)). |
+| `airlean-bin` (`AirleanBin`) | `239` reachable `.lean` files (`82,743` lines), `20` subcommands | Bundled stripped in the `macosx_15_0_arm64` wheel. Hosts `cli`, `nativecli`, `metallibparse`, verdict-sealing deciders (`verdictcheck`, `airlean-check`, `hazardcheck`, `apicheck`, `symbcheck`, `fuzzcheck`, `overflowcheck`, `leaneval`), `coveragecheck`, `nancheck`, `monitorcheck`, and 6 Core Engine subcommands (`reportcmd` 12 ops, `enginecmd` 9 ops, `reccmd` 8 ops, `hazardextcmd` 12 ops, `explainperfcmd` 6 ops, `utilcmd` 11 ops). That is `58` JSON-RPC ops total including `ping` (`52` non-ping). |
 | `airlean-test` (`AirleanTest`) | `13` subcommands, `16` native suites | Standalone test runners plus `native-suite` (`lean/CmdTest/`, built `-O0`). Not shipped in wheels. |
 | Python boundary (`airlean/`) | `11` `.py` files (`3,596` lines), stdlib-only | Frozen CLI/SDK entrypoints, POSIX shim & SHA-256 stamp checker (`lean.py`), `pytest --airlean`, `airlean/interpose/` (`9` `.m` units + `internal.h`, `14,653` lines), and `pyhook/`. |
 | Metal host & profiles | `lean/ffi/metal_host.m` (`2,747` lines), `8` `lean/profiles/*.json` | Standalone Objective-C GPU host outside Lean's TCB (called over `IO.Process` JSON) and chip profiles synced to `Verdict/HwProfiles.lean`. |
 | Tests & scripts | `tests/`, `5` scripts | `tests/{conftest,test_airlean}.py`, `tests/api-v1.json`, `tests/fixtures/regress/`, `scripts/{preflight.sh,audit.py,lean_verify.py,release.py,sync_hw_profiles.py}` + `tsan_stress.m`. |
 
-Shared IR infrastructure and strict runtime/proof separation:
+The shared IR infrastructure separates runtime code from proofs.
 
 - `AIRLean/JsonUtil.lean` and `Cmd/JsonRpc.lean` share JSON codecs and persistent batch IPC.
 - `AIRLean/IR/LowerDefs.lean` and `IR/Lower.lean` implement canonical Core AIR lowering and
   equivalence proofs.
 - `AIRLean/IR/EvalDomainDefs.lean` and `IR/EvalDomain.lean` share vector, aggregate, GEP, integer,
-  and CFG domain lifting across evaluators.
+  and CFG domain lifting for the evaluators.
 - `AIRLean/IR/CoreExecDefs.lean` and `IR/CoreExec.lean` provide the policy-parameterized BV
   execution core used by `Symb/SymEval.lean`.
 - Runtime `*Defs`/`*Core`/`*Keys` modules keep proof-only modules out of `AirleanBin`'s transitive
-  closure; all Metal/OS FFI stays outside Lean's TCB in `lean/ffi/metal_host.m`.
+  closure. All Metal/OS FFI lives outside Lean's TCB in `lean/ffi/metal_host.m`.
 
 ## Data flow
 
-`airlean check PROGRAM` records then analyzes; `airlean analyze REC` analyzes an existing
+`airlean check PROGRAM` records then analyzes. `airlean analyze REC` analyzes an existing
 recording. Both run `airlean-bin cli` (`AIRLean/Native/CliArgs.lean` -> `Pipeline.lean`,
-`Cmd/NativeChecks.lean`). Default pipeline settings (`NativeCli.lean` / `Pipeline.lean`):
-`repeats = 3`, `workers = 4`, `maxTgs = 16` (`4` under `--quick`), `maxStepsPerThread = 100,000`,
+`Cmd/NativeChecks.lean`). The default pipeline settings (`NativeCli.lean` / `Pipeline.lean`) are
+`repeats = 3`, `workers = 4`, `maxTgs = 16` (`4` under `--quick`), `maxStepsPerThread = 100,000`, and
 `diffexec = false` unless `--diffexec` is passed.
 
 ```text
@@ -99,19 +99,19 @@ Standalone `airlean-bin` deciders & CLI subcommands (NOT run automatically by `a
 ## Stage B semantics and limits
 
 Stage B (`Sem/Finder.lean`, `leaneval`) and witness replay (`Check/Replay.lean`, `airlean-check`)
-share one AIR semantics:
+share one AIR semantics.
 
 | Aspect | Semantics |
 |---|---|
-| Values | Fixed-width `BitVec` integers; bit-exact IEEE floats plus macOS 27 packed FP8 (`E4M3`/`E5M2`), FP4 (`E2M1`), and `UE8M0` scales (`Sem/PackedFloat.lean`). `air.compile.denorms_disable` flushes fp32 subnormals to zero. `Sem/SpecUlp.lean` encloses fp32 transcendentals in ULP intervals for ordered comparisons while straddling branches stay `SUSPECT`; GPU tables (`--math`, `--rcp`) refine exact values. |
-| Memory & extents | Per-byte initialization state; pointers are `(alloc, offset, addrspace)`. Device buffers span the full `MTLBuffer` for negative-stride views; bytes outside `BufferBinding.extent` read stale (`oob-tensor` on observable use). Buffers `>= 256 MiB` page sparsely. |
-| Stored GPU pointers | Host-written device addresses in buffers, `setBytes`, or depth-2/3 resources (`pointer_fixups`, `resources`) resolve to target allocations; unresolvable addresses yield `SUSPECT` `unresolved-pointer`. |
-| Taint & multi-fill | Generated bytes, derived values, and writes under tainted branches/addresses are tainted (allocation-wide or all-writable fallback capped at 256 MiB). Any `DEFINITE` launch reading generated bytes re-runs with three alternate fills (all-zero, all-one, max positive per element type) up to the witness TG and stays `DEFINITE` only if every re-run confirms it. |
-| Poison & undef | Reported at observable uses (address, branch, divisor); data-only overflow stays `SUSPECT`. |
-| Scheduling & atomics | Threads run to barriers, `simdgroup_barrier`, SIMD collectives, or exit. Per-interval access sets decide races (including intra-TG texture races); `Check/SyncRace.lean` certifies races beside fences and ordered atomics across all valid `rf`. Spin-waits polling unchanged locations yield; an earlier TG waiting on a later TG reports `SUSPECT` `occupancy-hang`. |
-| Graphics & raytracing | `Sem/Render.lean` models vertex/fragment/mesh/object stages (exact built-ins, non-exact interpolated inputs); `Sem/Raytracing.lean` models standard intersections conservatively as `Lvl.apx`. |
-| Threadgroup sampling | Grids `<= 64` TGs run whole (default `maxTgs = 16`, `4` under `--quick`). Larger grids sample corners, shape edges, and seeded random TGs; cross-TG races check executed TGs. |
-| Not analysed | Texture formats outside [apple-gpu.md](apple-gpu.md), Metal 4 tensor ops other than `matmul2d`/`convolution2d`, `/System/` code without `--apple-air`, unordered/missing GPU indirect-arg or ICB-range snapshots, unrecorded function pointers/dynamic libraries/linked functions, custom raytracing IFTs or user payload pointers, and `MTL4RenderCommandEncoder`. |
+| Values | Fixed-width `BitVec` integers, plus bit-exact IEEE floats and macOS 27 packed FP8 (`E4M3`/`E5M2`), FP4 (`E2M1`), and `UE8M0` scales (`Sem/PackedFloat.lean`). `air.compile.denorms_disable` flushes fp32 subnormals to zero. `Sem/SpecUlp.lean` encloses fp32 transcendentals in ULP intervals for ordered comparisons, while straddling branches are capped at `SUSPECT`. GPU tables (`--math`, `--rcp`) refine exact values. |
+| Memory & extents | Per-byte initialization state. Pointers are `(alloc, offset, addrspace)`. Device buffers span the full `MTLBuffer` for negative-stride views. Bytes outside `BufferBinding.extent` read stale (`oob-tensor` on observable use). Buffers `>= 256 MiB` page sparsely. |
+| Stored GPU pointers | Host-written device addresses in buffers, `setBytes`, or depth-2/3 resources (`pointer_fixups`, `resources`) resolve to target allocations. Unresolvable addresses yield `SUSPECT` `unresolved-pointer`. |
+| Taint & multi-fill | Generated bytes, derived values, and writes under tainted branches/addresses are tainted (allocation-wide or all-writable fallback capped at 256 MiB). Any `DEFINITE` launch reading generated bytes re-runs with three alternate fills (all-zero, all-one, max positive per element type) up to the witness TG. It keeps the `DEFINITE` tier only if every re-run confirms it. |
+| Poison & undef | Reported at observable uses (address, branch, divisor). Data-only overflow is capped at `SUSPECT`. |
+| Scheduling & atomics | Threads run to barriers, `simdgroup_barrier`, SIMD collectives, or exit. Per-interval access sets decide races (including intra-TG texture races). `Check/SyncRace.lean` certifies races beside fences and ordered atomics for all valid `rf`. Spin-waits polling unchanged locations yield. An earlier TG waiting on a later TG reports `SUSPECT` `occupancy-hang`. |
+| Graphics & raytracing | `Sem/Render.lean` models vertex/fragment/mesh/object stages (exact built-ins, non-exact interpolated inputs). `Sem/Raytracing.lean` models standard intersections conservatively as `Lvl.apx`. |
+| Threadgroup sampling | Grids `<= 64` TGs run whole (default `maxTgs = 16`, `4` under `--quick`). Larger grids sample corners, shape edges, and seeded random TGs. Cross-TG races check executed TGs. |
+| Not analysed | Texture formats outside [apple-gpu.md](apple-gpu.md), Metal 4 tensor ops other than `matmul2d`/`convolution2d`, `/System/` code without `--apple-air`, unordered or missing GPU indirect-arg or ICB-range snapshots, unrecorded function pointers/dynamic libraries/linked functions, custom raytracing IFTs or user payload pointers, and `MTL4RenderCommandEncoder`. |
 
 ## Trust base, validation, and open risks
 
@@ -121,7 +121,7 @@ share one AIR semantics:
 | `A-AIR` / `A-MODEL` | `air.*` semantics and Lean models match hardware | Stage D differential tests, MSL spec, [apple-gpu.md](apple-gpu.md), `lean_verify.py crosscheck` |
 | `A-MEM` | Race-free kernels run sequentially consistently | MSL 6.10.1 (no published Apple formal memory model) |
 | `A-FP` | Safe-mode float arithmetic is correctly rounded | IEEE 754, GPU differential tests |
-| `A-SAME` | Analyzed AIR is the AIR that ran | Shipped `.metallib` SHA-256 manifest + bitcode hash (`Rec/Metallib.lean`); mismatch exits `4` |
+| `A-SAME` | Analyzed AIR is the AIR that ran | Shipped `.metallib` SHA-256 manifest + bitcode hash (`Rec/Metallib.lean`). A mismatch exits `4` |
 | `A-LEAN` / `A-LEANC` | Lean kernel, 3 standard axioms, compiler & runtime | `AxiomAudit.lean` (`1,419` theorems, `72,452` constants), `StatementsAudit.lean` (`56` headline contracts), `leanchecker` |
 | `A-JSON` / `A-STALE` | Host-to-Lean wire JSON and binary freshness | Native reader (`Rec/`), `tests/test_airlean.py`, SHA-256 `.airlean` bundle stamps |
 | `A-BACK` | Apple's AIR-to-GPU backend preserves semantics | Differential testing only (Stage D, [apple-gpu.md](apple-gpu.md)) |
@@ -130,21 +130,21 @@ Validation combines `airlean-test native-suite` (`16` suites), `tests/test_airle
 pairs, GPU canaries (`airlean doctor --probes`, `airlean selftest`), `AIRLEAN_SEAL_LOG` verification,
 `scripts/audit.py --forbidden lean`, `AxiomAudit.lean`, `StatementsAudit.lean`,
 `lean_verify.py crosscheck` (`27` JSON-RPC golden cases + CLI/solver checks), and
-`lean_verify.py mutants` (`67` mutants; `11`-mutant CI subset). Open risks: coverage is per
-recorded launch (other shapes require fuzzing or symbolic sizes), AIR shifts across macOS releases,
-`A-MEM` lacks a formal vendor model, and TG sampling bounds very large grids.
+`lean_verify.py mutants` (`67` mutants, with an `11`-mutant CI subset). Open risks are that coverage
+is per recorded launch (other shapes require fuzzing or symbolic sizes), AIR shifts between macOS
+releases, `A-MEM` lacks a formal vendor model, and TG sampling bounds very large grids.
 
 ## Recording format (v2.5)
 
-`airlean/interpose/` writes format `2.5`; compiled Lean 4 (`Native/RecReader.lean`, `Rec/`,
+`airlean/interpose/` writes format `2.5`. Compiled Lean 4 (`Native/RecReader.lean`, `Rec/`,
 `Hazard/`) is the sole reader. JSONL schemas live in [schema/recording-v2.json](schema/recording-v2.json).
 Files are UTF-8 JSONL (except binary `REC.blobs`), mode `0600` (`libs/` and folder `0700`), with
 locked multi-process appends (failed writes truncate and log `write-failed`). Every line carries
-`pid` and `epoch` (`CLOCK_MONOTONIC_RAW` ns at init; fresh on `exec`/`fork`); `seq` (dispatches)
+`pid` and `epoch` (`CLOCK_MONOTONIC_RAW` ns at init, fresh on `exec`/`fork`). `seq` (dispatches)
 and `n` (events) count from `0` per `(pid, epoch)` without gaps. The reader streams dispatches and
 lazy-loads blobs (`<= 64 MiB` resident). Direct `fork`/`exec`/`posix_spawn` children inherit
-`DYLD_INSERT_LIBRARIES` (`unrecorded-child` logs SIP/hardened/excluded children;
-`MTLCompilerService` is allowlisted `gpu-free`); out-of-process XPC/`launchd` GPU helpers are not
+`DYLD_INSERT_LIBRARIES` (`unrecorded-child` logs SIP/hardened/excluded children, and
+`MTLCompilerService` is allowlisted `gpu-free`). Out-of-process XPC/`launchd` GPU helpers are not
 intercepted.
 
 | File | Written | Contents |
@@ -155,7 +155,7 @@ intercepted.
 | `REC.gpu.jsonl` | with snapshots unless `MTLREC_GPU_SNAPSHOT=0` | GPU-copied bindings, indirect args, and ICB ranges |
 | `REC.blobs` | with snapshots or `MTLREC_AFTER=1` | Append-only content-addressed binary blob store (codecs `0`-`5`, 64 KiB aligned chunks) |
 | `REC.after.jsonl` | with `MTLREC_AFTER=1` | Post-completion buffer bytes `[offset, alloc_length)` (`null` if failed CB or over cap) |
-| `libs/` | on in-memory metallib load | `<first 12 bytes of sha256>.metallib`, shared across recordings in folder |
+| `libs/` | on in-memory metallib load | `<first 12 bytes of sha256>.metallib`, shared by recordings in the folder |
 
 ### Dispatch and binding fields
 
@@ -175,52 +175,53 @@ no incomplete CB holds an opaque encoder. At `commit`, the recorder re-hashes va
 unless `MTLREC_SNAPSHOT_PRIVATE=0`, private) snapshots and emits `invalid` meta lines on mutation.
 The reader trusts `data_valid` in `snapshot-validity` images except bindings with an `invalid`
 line (or uncommitted CBs when `commit_recheck: true` lacks `cb-checked`). Format `<= 1.1` or
-lines with `fmt` and no `start` line are inexact; `snap: "gpu"` without `invalid` takes exact
-bytes from `REC.gpu.jsonl` (missing/unordered lines stay inexact). Inexact inputs cap dependent
+lines with `fmt` and no `start` line are inexact. `snap: "gpu"` without `invalid` takes exact
+bytes from `REC.gpu.jsonl` (missing or unordered lines are inexact). Inexact inputs cap dependent
 findings at `SUSPECT`.
 
 ### Meta, events, GPU lines, and blob store
 
-- Meta (`REC.meta.jsonl`): `start` (`format: "airlean-recording"`, `format_version: "2.5"`,
+- Meta (`REC.meta.jsonl`). `start` (`format: "airlean-recording"`, `format_version: "2.5"`,
   `requires`, `env`, counts, optional `commit_recheck`/`blobs_path`), `exit`/`crashed` (async-safe
-  crash signal sets `coverage.crashed: true`; optional `MTLREC_CENSUS=1`), `exec`/`exec-failed`,
+  crash signal sets `coverage.crashed: true`, and `MTLREC_CENSUS=1` is optional), `exec`/`exec-failed`,
   `library` (path/size/mtime/sha256), `invalid`, `cb-checked`, `table-changed`, `mark`, `extent`,
   `build-failed`, `ml_dispatch`, `program-exit`, and `note`.
-- Events (`REC.events.jsonl`): `buffer`, `cb`/`enc`/`end`/`enqueue`/`commit`/`complete`,
+- Events (`REC.events.jsonl`). `buffer`, `cb`/`enc`/`end`/`enqueue`/`commit`/`complete`,
   `dispatch`, `barrier`/`q_barrier`/`fence_update`/`fence_wait`/`signal`/`wait`/`q_signal`/
   `q_wait`, `blit`/`indirect_read`/`sparse_map`, `mtl4`/`ml_dispatch`/`opaque_pass`, `wait_enter`/
   `present`/`host_wait`/`host_event`/`host_signal`, `argbuf_slot`/`purgeable`/`release`/
   `buffer_free`/`aliasable`/`allocator_reset`/`concurrent`. Guard mode (`MTLREC_GUARD=1`) maps
   CPU-visible pages `PROT_NONE` between `commit` and completion/wait.
-- GPU lines (`REC.gpu.jsonl`): `{seq, buffer, start, len, blob, status, unordered, pid, epoch}`
+- GPU lines (`REC.gpu.jsonl`). `{seq, buffer, start, len, blob, status, unordered, pid, epoch}`
   written on completion (`status == 4` or Metal 4 post-commit event) by an injected pre-dispatch
   copy kernel (staging capped by `MTLREC_GPU_INFLIGHT`). Unordered bindings start invalid and
   untaint up to the first unordered write (`HazardBind.untaint`).
-- Blob store (`REC.blobs`): 28-byte record header (`0-15` first 16 bytes of
+- Blob store (`REC.blobs`). 28-byte record header (`0-15` first 16 bytes of
   `SHA-256(kind || content)`, `16-19` content len LE, `20-23` stored len LE, `24` kind `0` raw /
-  `1` chunk manifest, `25` codec, `26-27` zero). Codecs: `0` raw, `1` zlib, `2` `shuffle4+zlib`,
-  `3` lz4 raw block, `4` `shuffle2+zlib`, `5` `uniform-fill`. v2.5 splits on 64 KiB boundaries from
+  `1` chunk manifest, `25` codec, `26-27` zero). The codecs are `0` raw, `1` zlib, `2` `shuffle4+zlib`,
+  `3` lz4 raw block, `4` `shuffle2+zlib`, and `5` `uniform-fill`. v2.5 splits on 64 KiB boundaries from
   buffer byte `0` (`aligned-chunks`).
 
 ### Versions and fail-closed reader policy
 
 | Version | Added |
 |---|---|
-| `0` / `1.0` / `1.1` | Legacy unversioned (`0`); `format_version`, `requires`, `fmt`, `write-failed`, non-finite FC strings (`1.0`); `pid`/`epoch`, `icb` barrier, `library`, `enqueue` (`1.1`) |
-| `1.2` / `1.3` | `requires: ["snapshot-validity"]`, `invalid`, `exec*`, `unrecorded-child`, `late-load`, `host_signal`, `env`, `skipped` (`1.2`); `REC.gpu.jsonl`, `snap: "gpu"` (`1.3`) |
-| `2.0` / `2.1` | `requires: [..., "blob-store"]`, `REC.blobs`, `fmt: 2`, `release`, `concurrent`, `census`, `unwaited`, `late-residency`, `resident`, `caller_image`, linked functions, textures, `indirect_args`, `mtl4` (`2.0`); `function_tables`, `preloaded_libraries`, dynamic `libraries`, `table-changed` (`2.1`) |
-| `2.2` / `2.3` | `icb_call` and GPU copies of ICB bindings (`2.2`); `requires: [..., "icb-range"]`, `icb_range_pending`, `icb_pending`, GPU ICB range copies, 24 B Metal 4 indirect args (`2.3`) |
-| `2.4` / `2.5` | `requires: [..., "mtl4-order"]`, Metal 4 ordering events (`2.4`); `requires: [..., "aligned-chunks"]`, 64 KiB buffer-aligned blob chunks (`2.5`) |
+| `0` / `1.0` / `1.1` | Legacy unversioned (`0`). `format_version`, `requires`, `fmt`, `write-failed`, non-finite FC strings (`1.0`). `pid`/`epoch`, `icb` barrier, `library`, `enqueue` (`1.1`) |
+| `1.2` / `1.3` | `requires: ["snapshot-validity"]`, `invalid`, `exec*`, `unrecorded-child`, `late-load`, `host_signal`, `env`, `skipped` (`1.2`). `REC.gpu.jsonl`, `snap: "gpu"` (`1.3`) |
+| `2.0` / `2.1` | `requires: [..., "blob-store"]`, `REC.blobs`, `fmt: 2`, `release`, `concurrent`, `census`, `unwaited`, `late-residency`, `resident`, `caller_image`, linked functions, textures, `indirect_args`, `mtl4` (`2.0`). `function_tables`, `preloaded_libraries`, dynamic `libraries`, `table-changed` (`2.1`) |
+| `2.2` / `2.3` | `icb_call` and GPU copies of ICB bindings (`2.2`). `requires: [..., "icb-range"]`, `icb_range_pending`, `icb_pending`, GPU ICB range copies, 24 B Metal 4 indirect args (`2.3`) |
+| `2.4` / `2.5` | `requires: [..., "mtl4-order"]`, Metal 4 ordering events (`2.4`). `requires: [..., "aligned-chunks"]`, 64 KiB buffer-aligned blob chunks (`2.5`) |
 
-Fail-closed reader policy: unknown major versions, unknown `requires` entries, malformed JSON,
-missing required fields, or a `library` whose size/SHA-256 changed since recording exit `4` (a
-torn last line is dropped with a warning). Recording gaps (`write-failed`, `seq`/`n` holes, missing
-`start`/`exit`/`exec`, unmatched dispatch/event, non-allowlisted `unrecorded-child` or `late-load`,
-uncommitted CB without `exit`) exit `3`, and no ordering verdict crosses an event gap
+Under the fail-closed reader policy, unknown major versions, unknown `requires` entries, malformed
+JSON, missing required fields, or a `library` whose size/SHA-256 changed since recording exit `4`
+(a torn last line is dropped with a warning). Recording gaps (`write-failed`, `seq`/`n` holes,
+missing `start`/`exit`/`exec`, unmatched dispatch/event, non-allowlisted `unrecorded-child` or
+`late-load`, uncommitted CB without `exit`) exit `3`, and no ordering verdict crosses an event gap
 ([usage.md](usage.md#exit-codes)).
 
 ### Validation
 
 `airlean rec validate` (`Rec/Validate.lean`, via `airlean-bin reccmd`) validates untrusted
-recordings: field types, strict base64, allocation bounds, blob id/length presence in `REC.blobs`,
-size budgets, grid bounds (`< 2^64`), and key uniqueness (`(pid, epoch, seq)` and `(pid, epoch, n)`).
+recordings. It checks field types, strict base64, allocation bounds, blob id/length presence in
+`REC.blobs`, size budgets, grid bounds (`< 2^64`), and key uniqueness (`(pid, epoch, seq)` and
+`(pid, epoch, n)`).

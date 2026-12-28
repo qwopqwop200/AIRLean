@@ -2923,3 +2923,48 @@ def test_r5_live_schemas_validate_explain_doctor_stream_diff_diagnose(tmp_path: 
     j_exp = json.loads(r_exp.stdout)
     assert "explain_v1" in j_exp, j_exp
     assert _validate(j_exp["explain_v1"], (s := _load_schema("explain-v1.json")), s) == []
+
+
+def test_docs_prose_quality_guard_catches_slop_and_passes_repo(tmp_path: Path) -> None:
+    """`scripts/audit.py` `_check_docs_prose_quality` enforces paper-grounded prose & structure
+    checks (excess LLM vocab, rhetorical pivots, meta-signposting, participial tails, bold-lead
+    bullet monotony, repeated sentence openers, prose semicolons, em-dashes, curly quotes, emojis,
+    and `+ ` lists) while ignoring code fences, inline code, and HTML entities."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("audit_docs_mod", ROOT / "scripts" / "audit.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    assert mod._check_docs_prose_quality(ROOT) == []
+
+    bad = tmp_path / "README.md"
+    bad.write_text(
+        "# Title\n\n"
+        "This tool — seamlessly leverages a crucial tapestry of features; moreover it works.\n"
+        "It is not just fast but serves as a paradigm, ensuring clarity.\n"
+        "This document explains the setup as shown above.\n"
+        "- **One.** First item.\n"
+        "- **Two.** Second item.\n"
+        "- **Three.** Third item.\n"
+        "We run the check. We run the test. We run the build.\n"
+        "+ bad list marker\n"
+        "```bash\n"
+        "# code fence — seamlessly; moreover allowed\n"
+        "```\n"
+        "Inline `— delve; crucial` &amp; HTML entities are allowed.\n",
+        encoding="utf-8",
+    )
+    errs = mod._check_docs_prose_quality(tmp_path)
+    joined = "\n".join(errs)
+    assert "em-dash" in joined, joined
+    assert "prose semicolon" in joined, joined
+    assert "AI-slop phrase" in joined, joined
+    assert "rhetorical-pivot cliché" in joined, joined
+    assert "self-announcing signposting" in joined, joined
+    assert "participial padding tail" in joined, joined
+    assert "3+ consecutive bold-lead bullets" in joined, joined
+    assert "3+ consecutive sentences repeat opener" in joined, joined
+    assert "`+ `" in joined, joined
+    assert not any(":12:" in e or ":14:" in e for e in errs), errs

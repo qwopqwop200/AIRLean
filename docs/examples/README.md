@@ -4,7 +4,7 @@ Runnable examples for the built-in Lean 4 demo and recorded MLX/PyTorch/Metal wo
 
 ## Built-in Lean 4 demo
 
-Runs a built-in Lean 4 demo (no Python target required) over a buggy/fixed Metal pair:
+Runs a built-in Lean 4 demo (no Python target required) over a buggy/fixed Metal pair.
 
 ```bash
 airlean demo
@@ -14,7 +14,7 @@ Reports `oob-write` at `DEFINITE` on `airlean_demo_buggy`, `0` findings on `airl
 
 ## Recorded framework demos (`demo.py`)
 
-[demo.py](demo.py) ships 4 buggy/fixed GPU kernel pairs (8 cases):
+[demo.py](demo.py) ships 4 buggy/fixed GPU kernel pairs (8 cases).
 
 ```bash
 airlean check -- python docs/examples/demo.py mlx-oob          # DEFINITE oob-read (exit 1)

@@ -7,15 +7,15 @@ by machine-checked theorems.
 
 The theorems prove soundness for the Lean models in `lean/AIRLean/` (AIR integer/float/memory
 semantics, scheduling, barriers, command ordering, verdict rules), not the entire tool. Links such
-as `Group.loop_run`, `MonitorSound.mstep_o`, and `runTg_defOK` / `runTg_hz_mono` are proved;
+as `Group.loop_run`, `MonitorSound.mstep_o`, and `runTg_defOK` / `runTg_hz_mono` are proved.
 `airlean/interpose/`, `metal_host.m`, Apple's Metal compiler/driver/silicon, full LLVM 14 parser parity,
-concrete `EvalDriver.runTg` parity, and hardware probes stay in the trusted computing base (TCB)
+concrete `EvalDriver.runTg` parity, and hardware probes are in the trusted computing base (TCB)
 and are tested or measured. A TCB defect can invalidate a verdict while every theorem holds.
 
 ## Build layout and proof separation
 
 `lean/` is a Lean 4.34.1 Lake project (`version = "2.0.0"`) with zero external dependencies (no
-Mathlib): `390` `.lean` files (`142,249` lines) total; `350` files (`130,700` lines) under
+Mathlib). It has `390` `.lean` files (`142,249` lines) total, with `350` files (`130,700` lines) under
 `lean/AIRLean/`, `33` files (`7,490` lines) under `lean/Cmd/`, and `2` files (`1,121` lines) under
 `lean/CmdTest/`.
 
@@ -26,54 +26,54 @@ cd lean && lake build airlean-test             # 13 test/generator subcommands
 cd lean && lake exe airlean-test native-suite  # 16 compiled native Lean suites
 ```
 
-`lean/lakefile.toml` builds two multicall executables:
+`lean/lakefile.toml` builds two multicall executables.
 
 - `airlean-bin` (`defaultTargets`, `239` reachable files / `82,743` lines, `20` subcommands in
-  `airlean.lean.PROD_SUBCMDS`): verdict-sealing deciders (`verdictcheck`, `airlean-check`,
+  `airlean.lean.PROD_SUBCMDS`) bundles verdict-sealing deciders (`verdictcheck`, `airlean-check`,
   `hazardcheck`, `apicheck`, `symbcheck`, `fuzzcheck`, `overflowcheck`, `leaneval`), evaluator and
   audit subcommands (`coveragecheck`, `nancheck`, `monitorcheck`, `metallibparse`), `6` Core Engine
   subcommands (`reportcmd` 12, `enginecmd` 9, `reccmd` 8, `hazardextcmd` 12, `explainperfcmd` 6,
-  `utilcmd` 11; `58` persistent JSON-RPC ops including `ping`, `52` non-ping), and native CLI
+  `utilcmd` 11, for `58` persistent JSON-RPC ops including `ping` and `52` non-ping), and native CLI
   dispatchers (`nativecli`, `cli`).
-- `airlean-test` (not shipped in wheels): `13` test/generator subcommands (`accesscheck`,
+- `airlean-test` (not shipped in wheels) has `13` test/generator subcommands (`accesscheck`,
   `evaltest`, `memcheck`, `recread`, `intcheck`, `boundsgen`, `airparse`, `grouptest`,
   `floatcheck`, `shadowcheck`, `symbenum`, `drtest`, and `native-suite` with `16` suites compiled
   at `-O0`).
 
-Shared IR and runtime/proof separation: `AIRLean/JsonUtil.lean` + `Cmd/JsonRpc.lean` share JSON
-codecs and batch IPC; `IR/LowerDefs.lean` + `IR/Lower.lean`, `IR/EvalDomainDefs.lean` +
-`IR/EvalDomain.lean`, and `IR/CoreExecDefs.lean` + `IR/CoreExec.lean` split executable IR
-lowering, domain lifting, and BV execution from their proofs. Runtime `*Defs`/`*Core`/`*Keys`
-companions keep proof-only modules out of `AirleanBin`. All Metal/OS FFI stays outside Lean's TCB
-in standalone Objective-C `lean/ffi/metal_host.m` over `IO.Process` JSON.
+`AIRLean/JsonUtil.lean` and `Cmd/JsonRpc.lean` share JSON codecs and batch IPC. `IR/LowerDefs.lean`
+and `IR/Lower.lean`, `IR/EvalDomainDefs.lean` and `IR/EvalDomain.lean`, and `IR/CoreExecDefs.lean`
+and `IR/CoreExec.lean` split executable IR lowering, domain lifting, and BV execution from their
+proofs. Runtime `*Defs`/`*Core`/`*Keys` companions keep proof-only modules out of `AirleanBin`. All
+Metal/OS FFI lives outside Lean's TCB in standalone Objective-C `lean/ffi/metal_host.m` over
+`IO.Process` JSON.
 
 `airlean/lean.py` checks `.airlean` SHA-256 bundle stamps (Lean sources, `airlean-bin`,
-`libleanshared.dylib`); wheels never invoke `lake`. Two distinct audit suites verify proofs:
+`libleanshared.dylib`). Wheels never invoke `lake`. Two audit suites verify the proofs.
 
-- **`StatementsAudit.lean`**: checks the **`56` headline soundness contracts** (locked in
+- **`StatementsAudit.lean`** checks the **`56` headline soundness contracts** (locked in
   `docs/audit/statements.toml`), **`52` `Trust.citedTheorems`** (Phase 4 runs `checkStatement` on
-  all `52`, including `AIRLean.Verdict.decideTier_unknown_source_suspect`, which replaced
+  all `52`, which includes `AIRLean.Verdict.decideTier_unknown_source_suspect`, which replaced
   `violation_unknown_source`), **`27,208` core theorems** (`TrustedClosure`), **`16,917` user
   theorems** (non-vacuity/non-tautology, with the tightened struct-projection wrapper guard), and
   **`1,119` `Cmd` constants**.
-- **`AxiomAudit.lean`**: checks **`1,419` axiom-audited theorems** (which include small helper and
-  CLI-parser lemmas, not just headline soundness contracts) and **`72,452` library constants**
-  against only `propext`, `Classical.choice`, and `Quot.sound`.
+- **`AxiomAudit.lean`** checks **`1,419` axiom-audited theorems** (small helper and CLI-parser
+  lemmas in addition to headline soundness contracts) and **`72,452` library constants** against
+  only `propext`, `Classical.choice`, and `Quot.sound`.
 
 CI (`Lean proofs` in `.github/workflows/ci.yml`) runs `scripts/audit.py --forbidden lean`,
 `lake build`, `AxiomAudit.lean`, `StatementsAudit.lean`, `leanchecker AIRLean`, `leanchecker Cmd`,
 `airlean-test native-suite`, `scripts/lean_verify.py crosscheck` (`27` JSON-RPC golden cases plus
-CLI/solver and `verify_seals` checks), and `scripts/lean_verify.py mutants --proof-only` (`11` mutants across `8`
-deciders in CI; `67` total locally). Weekly `.github/workflows/external-kernel-verify.yml` runs
+CLI/solver and `verify_seals` checks), and `scripts/lean_verify.py mutants --proof-only` (`11` mutants in `8`
+deciders in CI, `67` total locally). Weekly `.github/workflows/external-kernel-verify.yml` runs
 `leanchecker --fresh`, external Rust `nanoda_lib` checking (when `lean4export` builds on the
 pinned toolchain), and the full proof-killed mutant campaign.
 
 ## What Lean decides
 
-No `CONFIRMED` or `DEFINITE` verdict has a Python fallback or bypass switch; `Verdict/Guards.lean`
+No `CONFIRMED` or `DEFINITE` verdict has a Python fallback or bypass switch. `Verdict/Guards.lean`
 caps unchecked findings at `SUSPECT`. Search stages (`Sem/Finder.lean`, `Symb/Search.lean`) only
-propose candidates. No analysis uses an SMT solver: SAT answers come from CaDiCaL with LRAT proofs
-checked by Lean's verified `Std` checker, or models Lean evaluates directly.
+propose candidates. No analysis uses an SMT solver. SAT answers come from CaDiCaL with LRAT proofs
+checked by Lean's verified `Std` checker, or from models Lean evaluates.
 
 | Verdict | Search | Decider | Proved | Measured / assumed | Tested only |
 |---|---|---|---|---|---|
@@ -83,36 +83,36 @@ checked by Lean's verified `Std` checker, or models Lean evaluates directly.
 | Inter-dispatch hazards | `Hazard/` + `hazardextcmd` | `hazardcheck` | `CmdOrder.definite_sound`, `verdictFast_eq`, `pairs_complete`, `race_definite`, `conflict_definite`, `capTier_strong` | `A-CMD`, profile ordering rules | Supplied access sets and AIR facts |
 | Metal API (UAF, concurrent, validation) | `RecReader.lean` | `apicheck` | `definite_sound`, `excluded_access`, `concurrent_sound`, `residency_complete` | `A-OBS`, `A-REPORT`, `A-RETAIN`, `A-RES`, `A-ACCESS` | AIR facts (`quiet`, `uses`) |
 | Stage A/D `CONFIRMED`, gates, seals, lints | `Pipeline`, `MetalHost`, `leaneval`, `EngineCmd` | `verdictcheck` | `Guards`, `Diffexec`, `StageA`, `StageD`, `Seal`, `BuildFail`, `KernelIdentity`, `Lint`, `Observed` (`15` paths) | GPU observations, `HwProfiles`, `2^32` wrap | JSON/wire codecs, producer honesty |
-| Fuzz value `CONFIRMED` | `AIRLean/Fuzz/` | `fuzzcheck` + `verdictcheck` | `judge_num_sound`, `Bounds`, `Flush.dotU_sound`, `FuzzGate.rule_confirmed` | Library ULPs, flush slack, exp model | Winograd tile; addmm/masked/quant underflow |
+| Fuzz value `CONFIRMED` | `AIRLean/Fuzz/` | `fuzzcheck` + `verdictcheck` | `judge_num_sound`, `Bounds`, `Flush.dotU_sound`, `FuzzGate.rule_confirmed` | Library ULPs, flush slack, exp model | Winograd tile, plus addmm/masked/quant underflow |
 | 32-bit index overflow `DEFINITE` | Interval + `Overflow/Search` (LRAT) | `overflowcheck` | `inv_sound`, `clean_sound`, `run_sound`, `definite_sound`, `LowerProof`, `DemandedGuard` | Trust base only | AIR parser, lowering, interval heuristic |
 | NaN origin & precision (leads / `SUSPECT`) | `AIRLean/Nan/` + `leaneval` | `nancheck` | `origin_named`, `birth_impossible`, `site_reported` | Trust base only | Snapshot counts, `Nan/Run.lean` values |
 | Coverage & `--require-coverage` | `Pipeline` (`Coverage/`) | `coveragecheck` | `full_iff`, `accounted`, `below_complete`, `appleReplayed_replayed` | Trust base only | Per-launch Stage B summary |
 
 ### SUSPECT by design
 
-These findings stay `SUSPECT` because neither Metal nor the hardware guarantees a stronger claim
-([analyses.md](analyses.md)):
+These findings keep the `SUSPECT` tier because neither Metal nor the hardware guarantees a stronger claim
+([analyses.md](analyses.md)).
 
 | Class | Lean rule |
 |---|---|
 | Apple `/System/` code (MPS, MPSGraph) | `cap_apple` and `Guards.violation_apple` block all strong verdicts |
-| Approximate op in address, branch, or divisor | Replay yields poison (`unknown_approx`, `approxOps_udiv`, `approxOps_denormal`); `--math`, FTZ `--rcp`, and `SpecUlp` restore exactness |
-| Fault after a dropped OOB store | `A-REPLAY` drops the store and marks loads unknown (`unknownLoads_load`); earlier faults still confirm |
+| Approximate op in address, branch, or divisor | Replay yields poison (`unknown_approx`, `approxOps_udiv`, `approxOps_denormal`). `--math`, FTZ `--rcp`, and `SpecUlp` restore exactness |
+| Fault after a dropped OOB store | `A-REPLAY` drops the store and marks loads unknown (`unknownLoads_load`). Earlier faults still confirm |
 | Spin-wait released only by a later TG | `Progress.obe_hang`: replay returns "cannot check" |
-| Schedule-dependent values & benign races | Atomic RMW returns tainted (`rmw_old_values_differ`); identical-byte writes benign (`BenignRaces.flush_sound`); intra-SIMD excluded (`A-SIMD`) |
-| Data-only overflow, `garbage * exact 0`, inactive-lane fill | `Rules.badUseTier` keeps stored-data overflow `SUSPECT`; `mulSh` taints `garbage * 0` |
-| Texture faults, non-buffer texels, `precision-loss`, GPU-only `DEFINITE` | OOB textures are defined (MSL 2.2); non-buffer texels stay unknown (`texel_known`); `nancheck` emits leads; GPU caps at `CONFIRMED` |
+| Schedule-dependent values & benign races | Atomic RMW returns tainted (`rmw_old_values_differ`). Identical-byte writes are benign (`BenignRaces.flush_sound`). Intra-SIMD is excluded (`A-SIMD`) |
+| Data-only overflow, `garbage * exact 0`, inactive-lane fill | `Rules.badUseTier` keeps stored-data overflow `SUSPECT`. `mulSh` taints `garbage * 0` |
+| Texture faults, non-buffer texels, `precision-loss`, GPU-only `DEFINITE` | OOB textures are defined (MSL 2.2). Non-buffer texels are unknown (`texel_known`). `nancheck` emits leads. GPU caps at `CONFIRMED` |
 
-Temporarily `SUSPECT`: fast fp32 division without `--rcp`, sync races on incomplete traces,
-unmeasured `simdgroup_matrix` products without `--math`, and replays past resource limits
-(`--max-bytes` 256 MiB, `--max-steps` 2M, `--max-moves` `2^28`, `--max-trace` `2^20`,
-`--max-releases` `1,024`, depth `256`). Tool failures never degrade to `SUSPECT`: missing/stale
-binaries, decider crashes/timeouts, or search-vs-decider disagreements exit `4`.
+Temporarily `SUSPECT` findings include fast fp32 division without `--rcp`, sync races on
+incomplete traces, unmeasured `simdgroup_matrix` products without `--math`, and replays past resource
+limits (`--max-bytes` 256 MiB, `--max-steps` 2M, `--max-moves` `2^28`, `--max-trace` `2^20`,
+`--max-releases` `1,024`, depth `256`). Tool failures never degrade to `SUSPECT`. Missing or stale
+binaries, decider crashes or timeouts, and search-vs-decider disagreements exit `4`.
 
 ## Trust base
 
 Trusting a `CONFIRMED` or `DEFINITE` verdict requires trusting the items in the right column (not
-search heuristics or CaDiCaL, whose wrong answers are rejected or exit `4`):
+search heuristics or CaDiCaL, whose wrong answers are rejected or exit `4`).
 
 | Layer | Proved in Lean | Trusted / tested |
 |---|---|---|
@@ -125,11 +125,11 @@ search heuristics or CaDiCaL, whose wrong answers are rejected or exit `4`):
 ## Theorem inventory
 
 Every constant in `AIRLean` (`1,419` listed theorems including helper lemmas, `72,452` constants)
-uses only the 3 standard axioms; `StatementsAudit.lean` checks `56` headline `Prop` contracts, `52`
+uses only the 3 standard axioms. `StatementsAudit.lean` checks `56` headline `Prop` contracts, `52`
 `Trust.citedTheorems`, `27,208` core theorems (`TrustedClosure`), `16,917` user theorems, and
 `1,119` `Cmd` constants.
 
-| Family | Key modules | Headline guarantees |
+| Family | Modules | Headline guarantees |
 |---|---|---|
 | Shared IR, lowering, parser & metallib | `IR/{Lower*,EvalDomain*,CoreExec*,ParseProof,WF,Kernel,Devirt,CFG,Metallib,Bitcode.lean}` | Canonical lowering & domain/BV lifting, lexer/WF (`parseModule_blocks_terminated`), total `MTLB` slice bounds (`parseMetallib_slices_in_bounds`). |
 | Concurrency, scheduling & replay | `Model/{Epoch*,Phases*,Atomics,BenignRaces,Barriers,Grid,Progress,Simd*}`, `Sem/{Group*,ReplayPrefix,AffineRun}`, `Check/{Replay,AccessList,GpuAddr,PoisonBranch,Texture,Race,Relaxed,SyncRace}` | Schedule independence (`final_unique`, `phased_seq_det`, `atomic_final_unique`, `flush_sound`, `grid_phased_det`, `phased_det_sg`), barrier/OBE progress, witness & sync-race replay (`judge_confirmed`, `judge_relaxed`, `judgeSync_sound`). |
@@ -137,28 +137,28 @@ uses only the 3 standard axioms; `StatementsAudit.lean` checks `56` headline `Pr
 | Verdicts, seals, profiles, recordings, hazards & API | `Verdict/{HwProfiles,ProfileMonotone,Guards,Corollaries,Diffexec,StageA,StageD,Seal,Assumptions,Trust,Observed,FuzzGate,Lint,BuildFail,KernelIdentity}`, `Rec/{DeciderCert,Cert,Sha256Proof,Blobs,ReaderProof}`, `Hazard/{CmdOrder*,Hazard*,HeapAlias,Ivs}`, `Api/ApiRules*`, `Coverage/*` | Profile/tier/seal gating (`profile_monotone`, `violation_apple`, `verifySeals_ok`, `confirmed_or_definite_has_authorized_seal`), SHA-256 & `.blobs` involutions, Metal 3/4 command-order completeness, API lifecycle (`definite_sound`, `residency_complete`), coverage (`full_iff`, `accounted`). |
 | Numerics, fuzzing, NaN & 32-bit overflow | `Bounds/{ErrorBounds,FormatBounds,KernelBounds,FuzzSound,Chain}`, `Fuzz/{Num,Bounds,Flush,Check,Series,Special*}`, `Nan/{Ieee,Birth,ShadowRun,Origin,Precision}`, `Overflow/{Check,Run*,DemandedGuard,AccumBounds,Lower*,KnownBits}` | Order-independent sum/dot/SDPA bounds, FTZ/series fuzz confirmation (`dotU_sound`, `judge_num_sound`), NaN birth/origin/bit-loss, interval/DemandedBits/accum wrap soundness (`inv_sound`, `run_sound`, `shrunkFits_sound_mod`). |
 | Stage C symbolic BV validity | `Symb/{Encode,Simp,Poly,Solve,DivFact,DiffBound,WrappedInterval,Congruence,Narrow,SymEvalProof,TabSound}` | LRAT CNF & Stage C soundness (`holds_of_check_opt`, `concrete_sound_of_check_opt`, `tabQuery_implies_of_check_opt`). |
-| Core Engines | `Engine/`, `Rec/`, `Report/`, `Hazard/TraceExtract`, `IR/CpuIrNorm`, `Verdict/{AutoHarness,ClangAbiParse}` | SARIF/JUnit/HTML/Markdown/Xcode rendering, config/suppression parsing, sampling, recording validation (`58` JSON-RPC ops including `ping`, `52` non-ping, across `6` `airlean-bin` subcommands). |
+| Core Engines | `Engine/`, `Rec/`, `Report/`, `Hazard/TraceExtract`, `IR/CpuIrNorm`, `Verdict/{AutoHarness,ClangAbiParse}` | SARIF/JUnit/HTML/Markdown/Xcode rendering, config/suppression parsing, sampling, recording validation (`58` JSON-RPC ops including `ping`, `52` non-ping, in `6` `airlean-bin` subcommands). |
 
 ## Canonical assumptions (`22`)
 
 `Verdict/Assumptions.lean` registers `22` canonical assumption IDs attached to strong findings via
-`details.trust` (`Verdict/Trust.lean`, `52` cited theorems; any `violated` quad-state status caps
-strong tiers at `SUSPECT`). `A-IDEAL-REAL`, `A-PROVE-DISJOINT-BUFS`, and `A-OPAQUE-POINTWISE` were
+`details.trust` (`Verdict/Trust.lean`, `52` cited theorems). Any `violated` quad-state status caps
+strong tiers at `SUSPECT`. `A-IDEAL-REAL`, `A-PROVE-DISJOINT-BUFS`, and `A-OPAQUE-POINTWISE` were
 removed in v2.0.0 alongside `airlean prove`.
 
 | ID | Assumption | Module / evidence |
 |---|---|---|
 | `A-MEM` | Race-free kernels run sequentially consistently | MSL 6.10.1 |
-| `A-SIMD` | SIMD lanes run lock-step and reconverge at IPDOM; divergent arms run in compiler-chosen order | `Model/Simd.lean`, [apple-gpu.md](apple-gpu.md) |
+| `A-SIMD` | SIMD lanes run lock-step and reconverge at IPDOM. Divergent arms run in compiler-chosen order | `Model/Simd.lean`, [apple-gpu.md](apple-gpu.md) |
 | `A-CMD` | Metal orders GPU work only via modelled fences, events, tracked queues, host sync, serial encoders, and Metal 3/4 barriers | `Hazard/CmdOrder.lean`, [apple-gpu.md](apple-gpu.md) |
 | `A-OBS` | Host observes completion only via modelled APIs and memory | `Api/ApiRules.lean` |
 | `A-REPORT` | Metal reports `Completed` status in queue order | `Api/ApiRules.lean` |
 | `A-RETAIN` | Retained command buffers keep referenced buffers alive | `Api/ApiRules.lean` |
 | `A-RES` | Residency selectors match the modelled residency graph | `Api/ApiRules.lean` |
 | `A-ACCESS` | AIR argument usage matches actual buffer access | `Api/ApiRules.lean` |
-| `A-OBE` | Threadgroups launch in index order; resident TGs stay scheduled while others spin (`<= C`) | `Model/Progress.lean`, [apple-gpu.md](apple-gpu.md) |
+| `A-OBE` | Threadgroups launch in index order. Resident TGs are kept scheduled while others spin (`<= C`) | `Model/Progress.lean`, [apple-gpu.md](apple-gpu.md) |
 | `A-RLX` | Relaxed atomics give atomicity and per-location modification order without happens-before | `Check/Relaxed.lean`, [apple-gpu.md](apple-gpu.md) |
-| `A-REPLAY` | Replay runs the witness TG alone; dropped OOB stores taint loads and do not reorder earlier | `Check/Replay.lean` |
+| `A-REPLAY` | Replay runs the witness TG alone. Dropped OOB stores taint loads and do not reorder earlier | `Check/Replay.lean` |
 | `A-LLVM14` | AIR integer and CFG semantics match LLVM 14 `BitVec` semantics | `Sem/IntSpec.lean` |
 | `A-APPLE-FLOAT` | Float ops follow Apple FTZ, tie-breaking, and canonical NaN rules | `Sem/FloatProofApple.lean`, [apple-gpu.md](apple-gpu.md) |
 | `A-IEEE754` | Safe-mode float arithmetic follows IEEE 754-2019 | `Sem/FloatProof*.lean` |
@@ -173,7 +173,7 @@ removed in v2.0.0 alongside `airlean prove`.
 
 ## Not done
 
-Findings depending on these stay `SUSPECT` or "not analysed":
+Findings depending on these are capped at `SUSPECT` or marked "not analysed".
 
 - Monitor/finder interprocedural calls/frames and full-schedule `Sem/RaceDet.lean` replay correspondence.
 - Unchecked `coveragecheck` per-launch summaries and `Nan/Run.lean` concrete values.
@@ -202,8 +202,8 @@ cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean Statemen
   dumps JSON), `1,119` `Cmd` constants (3 axioms only), all 6 Lean 4 codegen-hook
   `PersistentEnvExtension`s (`exportAttr.ext`, `regularInitAttr.ext`, `builtinInitAttr.ext`,
   `Compiler.LCNF.passManagerExt`, `Compiler.LCNF.Simp.ConstantFold.folderExt`,
-  `Compiler.LCNF.postponedCompileDeclsExt`), `TrustedClosure` across `27,208` core theorems (no
+  `Compiler.LCNF.postponedCompileDeclsExt`), `TrustedClosure` on `27,208` core theorems (no
   dependency on `Cmd.*`, `AirleanBin`, or `IO`), `16,917` user theorems (non-vacuity/non-tautology,
-  including the tightened struct-projection wrapper guard), and all `52`
-  `Verdict.Trust.citedTheorems` (Phase 4 runs `checkStatement` across all `52`, with
+  with the tightened struct-projection wrapper guard), and all `52`
+  `Verdict.Trust.citedTheorems` (Phase 4 runs `checkStatement` on all `52`, with
   `AIRLean.Verdict.decideTier_unknown_source_suspect` replacing `violation_unknown_source`).
