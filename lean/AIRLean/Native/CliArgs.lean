@@ -10,7 +10,7 @@ TCB / proof invariants:
 - Standard 3 axioms only (`propext`, `Classical.choice`, `Quot.sound`).
 
 Basic parser helper lemmas (checked by `AxiomAudit.lean`):
-- `parseCliArgs_help_flag`, `parseCliArgs_version_flag`, `parseCliArgs_deterministic`,
+- `parseCliArgs_help_flag`, `parseCliArgs_version_flag`,
   `allContractCommands_nonempty`, `renderHelp_contains_usage`, `parseCliArgs_empty_shows_help`.
 -/
 

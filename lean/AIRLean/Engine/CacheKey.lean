@@ -141,9 +141,6 @@ private theorem sortBy_mem {α : Type} (le : α → α → Bool) (xs : List α) 
     simp only [sortBy, List.foldr_cons]
     exact (insertSorted_mem le x e (sortBy le rest)).trans (by simp [ih])
 
-theorem cacheKey_deterministic (a b : CacheKeyInput) (h : a = b) : cacheKey a = cacheKey b :=
-  congrArg cacheKey h
-
 theorem evictPlan_respects_budget (policy : EvictPolicy) (entries : List CacheEntry) :
     (planEviction policy entries).remainingBytes ≤
       max policy.maxBytes (totalBytes (entries.filter (fun e => e.pinned))) := by

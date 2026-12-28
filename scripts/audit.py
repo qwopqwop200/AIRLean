@@ -816,8 +816,317 @@ def _check_no_wildcard_classifiers(root: Path) -> list[str]:
     return errors
 
 
+# --- Automated trust-boundary, status-honesty, tautology & CLI-wiring guards ---
+
+# Exact allowlist of Lean files permitted to construct `Seal.Record` decider stamps or call
+# `Seal.appendRecord`. Value is the set of allowed literal `decider := "..."` names (empty set =
+# forwarding seals returned by a decider only, never minting a new `decider :=` literal).
+SEAL_DECIDER_ALLOWLIST: dict[str, frozenset[str]] = {
+    "lean/AIRLean/Native/Pipeline.lean": frozenset({"airlean-check", "leaneval", "verdictcheck", "hazardcheck"}),
+    "lean/AIRLean/Native/FuzzRunner.lean": frozenset({"fuzzcheck"}),
+    "lean/AIRLean/Rec/DeciderCert.lean": frozenset({"fuzzcheck", "verdictcheck", "apicheck", "hazardcheck", "overflowcheck"}),
+    "lean/AIRLean/Symb/Search.lean": frozenset({"leaneval"}),
+    "lean/AIRLean/Verdict/Lint.lean": frozenset({"verdictcheck"}),
+    "lean/AIRLean/Verdict/Seal.lean": frozenset(),
+    "lean/Cmd/AirCheck.lean": frozenset({"airlean-check"}),
+    "lean/Cmd/ApiCheck.lean": frozenset({"apicheck"}),
+    "lean/Cmd/FuzzCheck.lean": frozenset({"fuzzcheck"}),
+    "lean/Cmd/HazardCheck.lean": frozenset({"hazardcheck"}),
+    "lean/Cmd/NativeChecks.lean": frozenset(),
+    "lean/Cmd/OverflowCheck.lean": frozenset({"overflowcheck"}),
+    "lean/Cmd/SymbCheck.lean": frozenset({"symbcheck"}),
+    "lean/Cmd/VerdictCheck.lean": frozenset({"verdictcheck"}),
+}
+
+# Exact allowlist of proved fail-closed status decider definitions permitted to mention `.passed`
+# under `lean/AIRLean/Native/` and `lean/Cmd/`.
+ALLOWED_PASSED_DEFS: dict[str, frozenset[str]] = {
+    "lean/AIRLean/Native/Pipeline.lean": frozenset({
+        "decideReplayStageStatus",
+        "decideReplayStageStatus_zero_never_passed",
+        "decideEvalStageStatus",
+        "decideEvalStageStatus_not_ran_never_passed",
+        "decideEvalStageStatus_incomplete_never_passed",
+        "decideInterDispatchStatus",
+        "decideInterDispatchStatus_no_events_never_passed",
+        "decideInterDispatchStatus_unverified_never_passed",
+    }),
+}
+
+# Frozen CLI flags declared in `CliArgs.lean` (primarily for `tests/api-v1.json` compatibility or
+# documented planned modes) that are not yet wired into Lean or Python handlers. Any new flag added
+# to `CliArgs.lean` must be wired (never silently dropped); once a flag below is wired, remove it
+# from this ratchet set.
+LEGACY_UNWIRED_CLI_FLAGS: frozenset[str] = frozenset({
+    "allow-gpu",
+    "batch",
+    "changed-since",
+    "compare-assumptions",
+    "compile-commands",
+    "conformance",
+    "cpu-ref-symbol",
+    "diffexec-time-limit",
+    "extra-shape",
+    "fail-on-match",
+    "force",
+    "from-histogram",
+    "gputrace",
+    "matrix-fast-math",
+    "matrix-lean-parse",
+    "matrix-verify",
+    "max-baseline-age",
+    "mlx-air",
+    "new-since",
+    "no-minimise",
+    "no-snapshot",
+    "older-than",
+    "once",
+    "poll-interval",
+    "probes",
+    "rebuild",
+    "report-bound",
+    "resign-copy",
+    "secret-buf",
+    "sem-time-limit",
+    "settle",
+    "target-line",
+    "watch-include",
+    "watch-interval",
+    "xcconfig",
+})
+
+_DECIDER_LITERAL_RE = re.compile(r'\bdecider\s*:=\s*"([^"]+)"')
+_APPEND_RECORD_RE = re.compile(r"\b(?:AIRLean\.Verdict\.)?Seal\.appendRecord\b")
+_PARSE_EVAL_RE = re.compile(r"\bparseEvalFindings\b")
+_NOT_YET_IMPL_RE = re.compile(r'"[^"]*not yet implemented[^"]*"', re.I)
+_DOT_PASSED_RE = re.compile(r"(?<![A-Za-z0-9_'])\.passed\b")
+_TOP_DECL_RE = re.compile(
+    r"^(?:@\[[^\]]*\]\s+)*(?:(?:private|protected)\s+)?(?:def|theorem|lemma)\s+([A-Za-z0-9_.']+)",
+    re.M,
+)
+_TAUT_DECL_RE = re.compile(
+    r"(?:^|\n)((?:(?:private|protected)\s+)?(?:theorem|lemma)\s+([A-Za-z0-9_.']+)[\s\S]*?)"
+    r"(?=\n(?:(?:private|protected)\s+)?(?:def|theorem|lemma|structure|inductive|abbrev|instance|"
+    r"section|end|namespace)\b|\Z)"
+)
+_SUBST_RFL_RE = re.compile(r"(?:by\s+)?(?:subst\s+[A-Za-z0-9_']+\s*[;\n]\s*)+rfl$")
+_PURE_CONGRARG_RE = re.compile(r"(?:by\s+)?(?:exact\s+)?congrArg\b.*$")
+_LITERAL_TRUE_SIG_RE = re.compile(r":\s*True\s*$")
+
+
+def _strip_lean_comments_only(text: str) -> str:
+    """Blank `--` and nested `/- ... -/` Lean comments while preserving string literals and newlines."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                elif text[j] == '"':
+                    j += 1
+                    break
+                else:
+                    j += 1
+            out.append(text[i:j])
+            i = j
+        elif text.startswith("/-", i):
+            depth, start, i = 1, i, min(n, i + 2)
+            while i < n and depth:
+                if text.startswith("/-", i):
+                    depth += 1
+                    i += 2
+                elif text.startswith("-/", i):
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            out.append(_blank_keep_newlines(text[start:i]))
+        elif text.startswith("--", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(" " * (j - i))
+            i = j
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _enclosing_decl_name(code: str, offset: int) -> str:
+    name = "<top-level>"
+    for m in _TOP_DECL_RE.finditer(code, 0, offset):
+        name = m.group(1)
+    return name
+
+
+def _check_seal_provenance(root: Path) -> list[str]:
+    """Enforce seal provenance: only allowlisted deciders may mint `decider :=` stamps or call
+    `Seal.appendRecord`, `gateAndSealFindings` may never forge seals, `airlean-check` stamps in
+    `Pipeline.lean` must live in `verifyStageBFindingsWithAirCheck` backed by `replayStageBWitness`,
+    and `parseEvalFindings` may never be called outside `Pipeline.lean`."""
+    errors: list[str] = []
+    lean_root = root / "lean"
+    if not lean_root.is_dir():
+        return errors
+    for path in _iter_lean_files(lean_root):
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith("lean/CmdTest/"):
+            continue
+        raw = path.read_text(encoding="utf-8")
+        if not any(tok in raw for tok in ("decider", "appendRecord", "parseEvalFindings")):
+            continue
+        no_cmt = _strip_lean_comments_only(raw)
+        if rel != "lean/AIRLean/Native/Pipeline.lean":
+            for m in _PARSE_EVAL_RE.finditer(no_cmt):
+                ln = no_cmt.count("\n", 0, m.start()) + 1
+                errors.append(
+                    f"{rel}:{ln}: forbidden call to raw `parseEvalFindings` outside Pipeline.lean "
+                    "(must verify via verifyStageBFindingsWithAirCheck + gateAndSealFindings)"
+                )
+        else:
+            if re.search(r"^def\s+parseEvalFindings\b", no_cmt, re.M):
+                errors.append(f"{rel}: `parseEvalFindings` must remain `private def`")
+            gate_body = _lean_def_body(no_cmt, "gateAndSealFindings")
+            if gate_body and (_DECIDER_LITERAL_RE.search(gate_body) or _APPEND_RECORD_RE.search(gate_body)):
+                errors.append(f"{rel}: `gateAndSealFindings` must never mint or append seals")
+            vb_body = _lean_def_body(no_cmt, "verifyStageBFindingsWithAirCheck")
+            if not vb_body or "replayStageBWitness" not in vb_body:
+                errors.append(f"{rel}: `verifyStageBFindingsWithAirCheck` must call `replayStageBWitness`")
+        if rel == "lean/AIRLean/Native/FuzzRunner.lean":
+            ff_body = _lean_def_body(no_cmt, "fuzzFrameworkIO")
+            if not ff_body or "judgeFuzzCandidate" not in ff_body or "gateAndSealFindings" not in ff_body:
+                errors.append(f"{rel}: `fuzzFrameworkIO` must verify via `judgeFuzzCandidate` and `gateAndSealFindings`")
+
+        allowed_deciders = SEAL_DECIDER_ALLOWLIST.get(rel)
+        for m in _DECIDER_LITERAL_RE.finditer(no_cmt):
+            dec = m.group(1)
+            ln = no_cmt.count("\n", 0, m.start()) + 1
+            if allowed_deciders is None or dec not in allowed_deciders:
+                errors.append(f"{rel}:{ln}: unapproved seal stamp `decider := \"{dec}\"`")
+            elif rel == "lean/AIRLean/Native/Pipeline.lean" and dec == "airlean-check":
+                decl = _enclosing_decl_name(no_cmt, m.start())
+                if decl != "verifyStageBFindingsWithAirCheck":
+                    errors.append(
+                        f"{rel}:{ln}: `decider := \"airlean-check\"` only permitted in "
+                        f"`verifyStageBFindingsWithAirCheck` (found in `{decl}`)"
+                    )
+        for m in _APPEND_RECORD_RE.finditer(no_cmt):
+            if rel not in SEAL_DECIDER_ALLOWLIST:
+                ln = no_cmt.count("\n", 0, m.start()) + 1
+                errors.append(f"{rel}:{ln}: unapproved `Seal.appendRecord` outside allowlisted deciders")
+    return errors
+
+
+def _check_pipeline_status_integrity(root: Path) -> list[str]:
+    """Reject fake `.passed` status assignments and `not yet implemented` stubs in Native/ & Cmd/."""
+    errors: list[str] = []
+    for sub in ("lean/AIRLean/Native", "lean/Cmd"):
+        sub_dir = root / sub
+        if not sub_dir.is_dir():
+            continue
+        for path in _iter_lean_files(sub_dir):
+            rel = path.relative_to(root).as_posix()
+            raw = path.read_text(encoding="utf-8")
+            no_cmt = _strip_lean_comments_only(raw)
+            for m in _NOT_YET_IMPL_RE.finditer(no_cmt):
+                ln = no_cmt.count("\n", 0, m.start()) + 1
+                errors.append(f"{rel}:{ln}: forbidden CLI stub string `{m.group(0)}`")
+            if ".passed" in no_cmt:
+                allowed_defs = ALLOWED_PASSED_DEFS.get(rel, frozenset())
+                cleaned = strip(raw)
+                for m in _DOT_PASSED_RE.finditer(cleaned):
+                    decl = _enclosing_decl_name(cleaned, m.start())
+                    if decl not in allowed_defs:
+                        ln = cleaned.count("\n", 0, m.start()) + 1
+                        errors.append(
+                            f"{rel}:{ln}: direct `.passed` in `{decl}` forbidden; "
+                            "must use proved `decideReplayStageStatus`/`decideEvalStageStatus`/`decideInterDispatchStatus`"
+                        )
+    fuzz_path = root / "lean/AIRLean/Native/FuzzRunner.lean"
+    if fuzz_path.is_file():
+        fuzz_txt = fuzz_path.read_text(encoding="utf-8")
+        if "'_unsupported'" not in fuzz_txt or '"unsupported"' not in fuzz_txt:
+            errors.append(
+                "lean/AIRLean/Native/FuzzRunner.lean: framework probe must explicitly report "
+                "`unsupported` ops instead of silently returning `clean`"
+            )
+    return errors
+
+
+def _check_no_tautology_theorems(root: Path) -> list[str]:
+    """Static check rejecting pure `congrArg`, `subst; rfl`, and `: True` tautology theorems."""
+    errors: list[str] = []
+    lean_root = root / "lean"
+    if not lean_root.is_dir():
+        return errors
+    for path in _iter_lean_files(lean_root):
+        raw = path.read_text(encoding="utf-8")
+        if "theorem " not in raw and "lemma " not in raw:
+            continue
+        cleaned = strip(raw)
+        rel = path.relative_to(root).as_posix()
+        for m in _TAUT_DECL_RE.finditer(cleaned):
+            blk, name = m.group(1), m.group(2)
+            if ":=" not in blk:
+                continue
+            sig, proof = blk.split(":=", 1)
+            proof_s = re.sub(r"\s+", " ", proof).strip()
+            ln = cleaned.count("\n", 0, m.start()) + 1
+            if _SUBST_RFL_RE.fullmatch(proof_s):
+                errors.append(f"{rel}:{ln}: tautological `subst; rfl` theorem `{name}`")
+            elif _PURE_CONGRARG_RE.fullmatch(proof_s) and "funext" not in proof_s and "\n" not in proof.strip():
+                errors.append(f"{rel}:{ln}: tautological `congrArg` theorem `{name}`")
+            elif _LITERAL_TRUE_SIG_RE.search(sig.strip()):
+                errors.append(f"{rel}:{ln}: trivial `: True` theorem `{name}`")
+    return errors
+
+
+def _check_cli_flag_wiring(root: Path) -> list[str]:
+    """Ensure every `--flag` declared in `CliArgs.lean` is wired in Lean/Python or explicitly
+    tracked in the downward-ratcheted `LEGACY_UNWIRED_CLI_FLAGS` set."""
+    errors: list[str] = []
+    cli_path = root / "lean/AIRLean/Native/CliArgs.lean"
+    if not cli_path.is_file():
+        return errors
+    flags = sorted(set(re.findall(r'"--([a-z0-9][a-z0-9-]*)"', cli_path.read_text(encoding="utf-8"))))
+    corpus_parts: list[str] = []
+    lean_root = root / "lean"
+    if lean_root.is_dir():
+        for p in _iter_lean_files(lean_root):
+            rel = p.relative_to(root).as_posix()
+            if rel == "lean/AIRLean/Native/CliArgs.lean" or rel.startswith("lean/CmdTest/"):
+                continue
+            corpus_parts.append(p.read_text(encoding="utf-8"))
+    py_root = root / "airlean"
+    if py_root.is_dir():
+        for p in sorted(py_root.rglob("*.py")):
+            corpus_parts.append(p.read_text(encoding="utf-8"))
+    corpus = "\n".join(corpus_parts)
+
+    unwired: set[str] = set()
+    for f in flags:
+        u = f.replace("-", "_")
+        if not (f'"{f}"' in corpus or f'"{u}"' in corpus or f"--{f}" in corpus or f".{u}" in corpus):
+            unwired.add(f)
+    for f in sorted(unwired - LEGACY_UNWIRED_CLI_FLAGS):
+        errors.append(f"lean/AIRLean/Native/CliArgs.lean: unwired CLI flag `--{f}` (wire it or document in LEGACY_UNWIRED_CLI_FLAGS)")
+    for f in sorted(LEGACY_UNWIRED_CLI_FLAGS - unwired):
+        errors.append(f"scripts/audit.py: flag `--{f}` is now wired (or removed); drop it from LEGACY_UNWIRED_CLI_FLAGS")
+    return errors
+
+
 def check_all(root: Path = ROOT) -> list[str]:
-    return _check_partial_def_ratchet(root) + _check_no_wildcard_classifiers(root)
+    return (
+        _check_partial_def_ratchet(root)
+        + _check_no_wildcard_classifiers(root)
+        + _check_seal_provenance(root)
+        + _check_pipeline_status_integrity(root)
+        + _check_no_tautology_theorems(root)
+        + _check_cli_flag_wiring(root)
+    )
 
 
 # --- Lean forbidden-construct scanner (formerly scripts/lean_forbidden.py) ---

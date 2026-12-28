@@ -274,9 +274,4 @@ theorem classifyMutant_refuted_is_killed (inp : MutantEvalInput)
     classifyMutant inp = .killed_proof ∧ (classifyMutant inp).isKilled = true := by
   simp [classifyMutant, hnoBuild, hnoSyntax, href, MutantClass.isKilled]
 
-theorem generateMutants_deterministic (src1 src2 : String) (k1 k2 : Option String)
-    (m1 m2 : Option Nat) (hs : src1 = src2) (hk : k1 = k2) (hm : m1 = m2) :
-    generateMutants src1 k1 m1 = generateMutants src2 k2 m2 := by
-  subst hs; subst hk; subst hm; rfl
-
 end AIRLean.Engine.MutateCore

@@ -2026,7 +2026,6 @@ end AxiomAudit
   AIRLean.Verdict.TileMaskLint.tileMaskLint_never_definite
   AIRLean.Verdict.TileMaskLint.tileMaskLint_sound_dataflow
   -- Pure-Lean Core Engine headline theorems (Report, Engine, Rec, Hazard, IR, Util)
-  AIRLean.Engine.CacheKey.cacheKey_deterministic
   AIRLean.Engine.CacheKey.evictPlan_respects_budget
   AIRLean.Engine.CacheKey.evictPlan_respects_budget_when_pinned_fits
   AIRLean.Engine.CacheKey.evictPlan_preserves_pinned
@@ -2048,12 +2047,10 @@ end AxiomAudit
   AIRLean.Engine.FindingsCore.sortFindings_tier_ordered
   AIRLean.Engine.FindingsCore.sortFindings_length
   AIRLean.Engine.FindingsCore.computeStats_percentile_monotone
-  AIRLean.Engine.InitGen.detectProject_deterministic
   AIRLean.Engine.InitGen.renderAirleanToml_nonempty
   AIRLean.Engine.InitGen.renderCiYaml_nonempty
   AIRLean.Engine.MutateCore.classifyMutant_buildError_never_killed
   AIRLean.Engine.MutateCore.classifyMutant_refuted_is_killed
-  AIRLean.Engine.MutateCore.generateMutants_deterministic
   AIRLean.Engine.Sampling.inBoundsB_iff
   AIRLean.Engine.Sampling.ceilDivNat_pos
   AIRLean.Engine.Sampling.gridTgDims_nonEmpty
@@ -2108,7 +2105,6 @@ end AxiomAudit
   AIRLean.IR.CpuIrNorm.stripHostFix_of_fixed
   AIRLean.IR.CpuIrNorm.stripHostFix_sub
   AIRLean.IR.CpuIrNorm.stripHostAttrs_idempotent
-  AIRLean.IR.CpuIrNorm.normalizeCpuIr_deterministic
   AIRLean.IR.CpuIrNorm.typedPtr_zero
   AIRLean.Rec.Info.kernelCensus_sum_eq_launches
   AIRLean.Rec.Info.filterDispatches_subset
@@ -2172,7 +2168,6 @@ end AxiomAudit
   AIRLean.Verdict.ClangAbiParse.mslVecSpec_half3_align8
   AIRLean.Verdict.ClangAbiParse.mslVecSpec_packedHalf3_size6
   AIRLean.Verdict.ClangAbiParse.mslVecSpec_bool_align1
-  AIRLean.Verdict.ClangAbiParse.parseClangLayout_deterministic
   AIRLean.Verdict.ClangAbiParse.checkClangVsAirAbi_sound
   AIRLean.Native.CliArgs.parseCliArgs_help_flag
   AIRLean.Native.CliArgs.parseCliArgs_version_flag
@@ -2211,6 +2206,10 @@ end AxiomAudit
   AIRLean.Native.Pipeline.applyVerdictGate_never_promotes
   AIRLean.Native.Pipeline.enforceSeals_all_strong_sealed
   AIRLean.Native.Pipeline.decideReplayStageStatus_zero_never_passed
+  AIRLean.Native.Pipeline.decideEvalStageStatus_not_ran_never_passed
+  AIRLean.Native.Pipeline.decideEvalStageStatus_incomplete_never_passed
+  AIRLean.Native.Pipeline.decideInterDispatchStatus_no_events_never_passed
+  AIRLean.Native.Pipeline.decideInterDispatchStatus_unverified_never_passed
   AIRLean.Native.Pipeline.replayStageBWitness_sound
   AIRLean.Native.Pipeline.recordedReplayInputsExact_false_if_invalid
   AIRLean.Native.FuzzRunner.judgeFuzzCandidate_confirmed_sound

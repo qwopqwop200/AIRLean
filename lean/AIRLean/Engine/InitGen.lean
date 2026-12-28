@@ -188,14 +188,11 @@ def renderCiYaml (info : ProjectInfo) : String :=
   s!"      - name: Run AIRLean\n        uses: qwopqwop200/AIRLean@v1\n        with:\n          command: \"{info.suggestedCommand}\"\n" ++
   "          fail-on: \"confirmed,definite\"\n          upload-sarif: \"true\"\n          python-version: \"3.12\"\n"
 
-/-! ## Headline Theorems -/
+/-! ## Helper Lemmas -/
 
 private theorem append_ne_empty_of_left {a b : String} (ha : a.length > 0) : a ++ b ≠ "" := by
   intro h; have hlen : (a ++ b).length = 0 := by rw [h]; rfl
   rw [String.length_append] at hlen; omega
-
-theorem detectProject_deterministic (a b : ProjectInput) (h : a = b) :
-    detectProject a = detectProject b := congrArg detectProject h
 
 theorem renderAirleanToml_nonempty (info : ProjectInfo) : renderAirleanToml info ≠ "" := by
   unfold renderAirleanToml; apply append_ne_empty_of_left

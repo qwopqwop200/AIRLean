@@ -207,6 +207,76 @@ def isReflexiveNe (e : Expr) : Bool :=
   | some (_, l, r) => l == r
   | none => false
 
+/-- True when `body` is an equality `lhs = rhs` that becomes syntactically identical (`lhs' == rhs'`)
+solely by substituting free-variable equality hypotheses `x = y` from `xs` without unfolding any
+definitions (i.e., a pure congruence tautology provable for any function via `congrArg` / `subst; rfl`). -/
+def isPureCongruenceTautology (xs : Array Expr) (body : Expr) : MetaM Bool := do
+  let some (_, lhs0, rhs0) := body.eq? | return false
+  if lhs0 == rhs0 then return true
+  let mut eqs : Array (FVarId × Expr) := #[]
+  for x in xs do
+    let d ← x.fvarId!.getDecl
+    if let some (_, a, b) := d.type.eq? then
+      if a.isFVar && b.isFVar then
+        let fa := a.fvarId!; let fb := b.fvarId!
+        if fa != fb then
+          if fa.name.quickLt fb.name then eqs := eqs.push (fb, a)
+          else eqs := eqs.push (fa, b)
+      else if a.isFVar && !b.containsFVar a.fvarId! then
+        eqs := eqs.push (a.fvarId!, b)
+      else if b.isFVar && !a.containsFVar b.fvarId! then
+        eqs := eqs.push (b.fvarId!, a)
+  if eqs.isEmpty then return false
+  let step (e : Expr) : Expr :=
+    eqs.foldl (fun acc (fid, repl) =>
+      acc.replace fun sub => if sub.isFVar && sub.fvarId! == fid then some repl else none) e
+  let mut lhs := lhs0
+  let mut rhs := rhs0
+  for _ in [:16] do
+    let lhs' := step lhs
+    let rhs' := step rhs
+    if lhs' == rhs' then return true
+    if lhs' == lhs && rhs' == rhs then break
+    lhs := lhs'; rhs := rhs'
+  return lhs == rhs
+
+/-- Lightweight structural non-vacuity and non-tautology check run across EVERY user-written
+`AIRLean.*` and `Cmd.*` theorem in the environment (catches `congrArg`/`subst; rfl` determinism
+tautologies, `True` conclusions, reflexive `x = x` conclusions, and contradictory hypotheses). -/
+def checkUserTheoremNonVacuous (n : Name) : MetaM (List String) := do
+  let env ← getEnv
+  let some (.thmInfo ci) := env.find? n | return []
+  forallTelescope ci.type fun xs body => do
+    let mut errs : List String := []
+    if body.isConstOf ``True then
+      errs := errs ++ [s!"{n}: trivial conclusion `True`"]
+    if isReflexiveEq body then
+      errs := errs ++ [s!"{n}: reflexive conclusion `x = x`"]
+    if ← isPureCongruenceTautology xs body then
+      errs := errs ++ [s!"{n}: pure congruence tautology (provable for any function via congrArg/subst)"]
+    let mut propHyps : Array Expr := #[]
+    for x in xs do
+      let d ← x.fvarId!.getDecl
+      let ty := d.type
+      if ← isProp ty then
+        propHyps := propHyps.push ty
+        if ty.isConstOf ``False then
+          errs := errs ++ [s!"{n}: contradictory hypothesis `False`"]
+        if let some inner := negatedOf? ty then
+          if inner.isConstOf ``True then
+            errs := errs ++ [s!"{n}: contradictory hypothesis `¬ True`"]
+        if isContradictoryBoolEq ty then
+          errs := errs ++ [s!"{n}: contradictory Bool equality hypothesis"]
+        if isReflexiveNe ty then
+          errs := errs ++ [s!"{n}: contradictory reflexive disequality hypothesis"]
+        if ty == body then
+          errs := errs ++ [s!"{n}: conclusion trivially restates a hypothesis"]
+    for h1 in propHyps do
+      if let some inner := negatedOf? h1 then
+        if propHyps.any (· == inner) then
+          errs := errs ++ [s!"{n}: directly contradictory hypothesis pair (`P` and `¬ P`)"]
+    return errs
+
 /-- The only permitted `regularInitAttr` (`initialize`) declarations in `AIRLean.*` are the 4 pure
 runtime `IO.Ref` caches (which `TrustedClosure` below proves are unreachable from any user-written
 `AIRLean.*` theorem). `Cmd.*` and `AirleanBin` permit zero `regularInitAttr` entries. -/
@@ -340,6 +410,8 @@ def checkStatement (n : Name) : MetaM (List String) := do
       errs := errs ++ [s!"{n}: trivial conclusion `True`"]
     if isReflexiveEq body then
       errs := errs ++ [s!"{n}: reflexive conclusion `x = x`"]
+    if ← isPureCongruenceTautology xs body then
+      errs := errs ++ [s!"{n}: pure congruence tautology (provable for any function via congrArg/subst)"]
     let conjs := splitConjuncts 32 body
     let mut propHyps : Array Expr := #[]
     for x in xs do
@@ -435,20 +507,28 @@ elab "#audit_statements " ids:ident* : command => do
     errs := errs.push e
   for e in auditCodegenHooks env isCmdModule (allowRuntimeInit := false) do
     errs := errs.push e
-  -- 3. One-way TrustedClosure check: NO `AIRLean.*` core theorem may transitively depend on
-  --    `Cmd.*`/`AirleanBin`, and NO user-written `AIRLean.*` core theorem may depend on `IO`.
+  -- 3. One-way TrustedClosure check + repo-wide non-vacuity/non-tautology sweep across ALL
+  --    user-written `AIRLean.*` and `Cmd.*` theorems.
   let mut closureSt : ClosureState := {}
   let mut coreTheoremsChecked : Nat := 0
+  let mut userTheoremsVacuityChecked : Nat := 0
   for (n, ci) in env.constants.map₁ do
     let .thmInfo _ := ci | continue
     let some idx := env.getModuleIdxFor? n | continue
-    unless isCoreMod[idx.toNat]! do continue
-    let (bad?, closureSt') := (findUntrustedDep env isCmdMod n).run closureSt
-    closureSt := closureSt'
-    coreTheoremsChecked := coreTheoremsChecked + 1
-    if let some bad := bad? then
-      if isCmdConst env isCmdMod bad || !isCompilerAuxTheorem n then
-        errs := errs.push s!"{n}: TrustedClosure violation — core theorem transitively depends on `{bad}`"
+    let isCore := isCoreMod[idx.toNat]!
+    let isCmd := isCmdMod[idx.toNat]!
+    if isCore then
+      let (bad?, closureSt') := (findUntrustedDep env isCmdMod n).run closureSt
+      closureSt := closureSt'
+      coreTheoremsChecked := coreTheoremsChecked + 1
+      if let some bad := bad? then
+        if isCmdConst env isCmdMod bad || !isCompilerAuxTheorem n then
+          errs := errs.push s!"{n}: TrustedClosure violation — core theorem transitively depends on `{bad}`"
+    if (isCore || isCmd) && !isCompilerAuxTheorem n then
+      userTheoremsVacuityChecked := userTheoremsVacuityChecked + 1
+      let vErrs ← liftTermElabM (checkUserTheoremNonVacuous n)
+      for e in vErrs do
+        errs := errs.push e
   if coreTheoremsChecked == 0 then
     errs := errs.push "TrustedClosure: no AIRLean.* core theorems found in environment"
   -- 4. Verify every entry in `AIRLean.Verdict.Trust.citedTheorems` exists as a theorem in Prop,
@@ -476,7 +556,7 @@ elab "#audit_statements " ids:ident* : command => do
   if cmdChecked == 0 then
     errs := errs.push "no Cmd or AirleanBin constants found in environment"
   if errs.isEmpty then
-    logInfo m!"statements audit: {ids.size} headline theorems, {cited.length} Trust.citedTheorems, {coreTheoremsChecked} core theorems (TrustedClosure), and {cmdChecked} Cmd constants verified"
+    logInfo m!"statements audit: {ids.size} headline theorems, {cited.length} Trust.citedTheorems, {coreTheoremsChecked} core theorems (TrustedClosure), {userTheoremsVacuityChecked} user theorems (non-vacuity/non-tautology), and {cmdChecked} Cmd constants verified"
   else
     throwError m!"statements audit: {errs.size} failure(s):\n{"\n".intercalate (errs.toList.take 50)}"
 

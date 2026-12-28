@@ -303,9 +303,9 @@ def fuzzMetalKernelIO (metalOrLibPath : String) (kernel? : Option String)
 
 private def defaultOpsFor (target : String) : List String :=
   if target == "mlx" then
-    ["expm1", "logaddexp", "remainder", "irfft_cdc", "rms_norm", "layer_norm", "quantize", "lshift", "rshift", "sqrt", "rsqrt", "softmax"]
+    ["expm1", "logaddexp", "irfft_cdc", "sqrt", "rsqrt"]
   else
-    ["expm1", "logaddexp", "remainder", "scatter_reduce", "grad_hardtanh", "grad_relu6", "lshift", "rshift", "sqrt", "rsqrt", "softmax", "log_softmax"]
+    ["expm1", "logaddexp", "remainder", "scatter_reduce", "grad_hardtanh", "grad_relu6", "lshift", "rshift", "sqrt", "rsqrt"]
 
 /-- Self-contained inline target probe script run in the user's Python environment (no `airlean` third-party deps).
     Executes CPU vs GPU ops on adversarial/boundary/random cases and emits JSONL with `fuzzcheck` request lines. -/
@@ -352,19 +352,35 @@ private def frameworkProbePy : String :=
   "            'gpu_req':f'id=1 op=torch.remainder dt={dt_name} x={f64hex(xv)} y={f64hex(yv)} gpu={f64hex(gv)} ref={f64hex(cv)}',\n" ++
   "            'cpu_req':f'id=1 op=torch.remainder dt={dt_name} x={f64hex(xv)} y={f64hex(yv)} gpu={f64hex(cv)} ref={f64hex(cv)}',\n" ++
   "            'detail':f'x={xv} y={yv} gpu={gv} cpu={cv}'}\n" ++
-  "    elif op == 'grad_hardtanh':\n" ++
-  "      xs = [-1.0, 1.0, 0.0, -2.0, 2.0] if case_idx == 0 else [rng.uniform(-3.0, 3.0) for _ in range(8)]\n" ++
+  "    elif op == 'logaddexp':\n" ++
+  "      xs = [0.0, -0.0, 1.0, -1.0, 10.0, -10.0, 80.0, -80.0] if case_idx == 0 else [rng.uniform(-30.0, 30.0) for _ in range(8)]\n" ++
+  "      ys = [0.0, -0.0, -1.0, 1.0, 10.0, -10.0, 80.0, -80.0] if case_idx == 0 else [rng.uniform(-30.0, 30.0) for _ in range(8)]\n" ++
+  "      x_c = torch.tensor(xs, dtype=dt); y_c = torch.tensor(ys, dtype=dt)\n" ++
+  "      ref = torch.logaddexp(x_c.to(torch.float64), y_c.to(torch.float64))\n" ++
+  "      g_runs = [torch.logaddexp(x_c.to('mps'), y_c.to('mps')).cpu() for _ in range(3)]\n" ++
+  "      g = g_runs[0]; stable = all(same_t(g, r) for r in g_runs[1:])\n" ++
+  "      for i in range(len(xs)):\n" ++
+  "        gv = float(g[i].item()); cv = float(ref[i].item()); xv = float(x_c[i].item()); yv = float(y_c[i].item())\n" ++
+  "        if gv != cv and not (math.isnan(gv) and math.isnan(cv)):\n" ++
+  "          return {'op':'torch.logaddexp','dt':dt_name,'kind':'value','reps':3 if stable else 1,'cpu':'pass',\n" ++
+  "            'gpu_req':f'id=1 op=torch.logaddexp dt={dt_name} x={f64hex(xv)} y={f64hex(yv)} gpu={f64hex(gv)} ref={f64hex(cv)}',\n" ++
+  "            'cpu_req':f'id=1 op=torch.logaddexp dt={dt_name} x={f64hex(xv)} y={f64hex(yv)} gpu={f64hex(cv)} ref={f64hex(cv)}',\n" ++
+  "            'detail':f'x={xv} y={yv} gpu={gv} cpu={cv}'}\n" ++
+  "    elif op in ('grad_hardtanh','grad_relu6'):\n" ++
+  "      lo, hi = (-1.0, 1.0) if op == 'grad_hardtanh' else (0.0, 6.0)\n" ++
+  "      xs = [lo, hi, (lo + hi) * 0.5, lo - 1.0, hi + 1.0] if case_idx == 0 else [rng.uniform(lo - 2.0, hi + 2.0) for _ in range(8)]\n" ++
   "      def run_dev(dev):\n" ++
   "        x = torch.tensor(xs, dtype=dt, device=dev, requires_grad=True)\n" ++
-  "        y = torch.nn.functional.hardtanh(x, -1.0, 1.0); y.sum().backward(); return x.grad.detach().cpu()\n" ++
+  "        y = torch.nn.functional.hardtanh(x, lo, hi) if op == 'grad_hardtanh' else torch.nn.functional.relu6(x)\n" ++
+  "        y.sum().backward(); return x.grad.detach().cpu()\n" ++
   "      ref = run_dev('cpu'); g_runs = [run_dev('mps') for _ in range(3)]\n" ++
   "      g = g_runs[0]; stable = all(same_t(g, r) for r in g_runs[1:])\n" ++
   "      for i in range(len(xs)):\n" ++
   "        gv = float(g[i].item()); cv = float(ref[i].item()); xv = float(xs[i])\n" ++
   "        if gv != cv:\n" ++
-  "          return {'op':'torch.grad_hardtanh','dt':dt_name,'kind':'exact','reps':3 if stable else 1,'cpu':'pass',\n" ++
-  "            'gpu_req':f'id=1 op=torch.grad_hardtanh dt={dt_name} x={f64hex(xv)} g={f64hex(1.0)} lo={f64hex(-1.0)} hi={f64hex(1.0)} gpu={f64hex(gv)} ref={f64hex(cv)}',\n" ++
-  "            'cpu_req':f'id=1 op=torch.grad_hardtanh dt={dt_name} x={f64hex(xv)} g={f64hex(1.0)} lo={f64hex(-1.0)} hi={f64hex(1.0)} gpu={f64hex(cv)} ref={f64hex(cv)}',\n" ++
+  "          return {'op':f'torch.{op}','dt':dt_name,'kind':'exact','reps':3 if stable else 1,'cpu':'pass',\n" ++
+  "            'gpu_req':f'id=1 op=torch.{op} dt={dt_name} x={f64hex(xv)} g={f64hex(1.0)} lo={f64hex(lo)} hi={f64hex(hi)} gpu={f64hex(gv)} ref={f64hex(cv)}',\n" ++
+  "            'cpu_req':f'id=1 op=torch.{op} dt={dt_name} x={f64hex(xv)} g={f64hex(1.0)} lo={f64hex(lo)} hi={f64hex(hi)} gpu={f64hex(cv)} ref={f64hex(cv)}',\n" ++
   "            'detail':f'x={xv} grad_gpu={gv} grad_cpu={cv}'}\n" ++
   "    elif op == 'scatter_reduce':\n" ++
   "      if case_idx > 0: return None\n" ++
@@ -395,12 +411,15 @@ private def frameworkProbePy : String :=
   "            'gpu_req':f'id=1 op=torch.{op} dt=int32 odt=int32 x={xs[i]} y={ss[i]} gpu={gv} ref={cv}',\n" ++
   "            'cpu_req':f'id=1 op=torch.{op} dt=int32 odt=int32 x={xs[i]} y={ss[i]} gpu={cv} ref={cv}',\n" ++
   "            'detail':f'x={xs[i]} shift={ss[i]} gpu={gv} cpu={cv}'}\n" ++
+  "    else:\n" ++
+  "      return {'_unsupported': True}\n" ++
   "    return None\n" ++
   "  cases = [single] if single else [(op, 'float32', t) for op in ops for t in range(trials)]\n" ++
   "  for op, dt_name, ci in cases:\n" ++
   "    try:\n" ++
   "      hit = run_torch_op(op, dt_name, ci)\n" ++
-  "      if hit: emit({'type':'candidate', 'case':[op, dt_name, ci], **hit})\n" ++
+  "      if hit and hit.get('_unsupported'): emit({'type':'unsupported', 'op':f'torch.{op}', 'dt':dt_name})\n" ++
+  "      elif hit: emit({'type':'candidate', 'case':[op, dt_name, ci], **hit})\n" ++
   "      else: emit({'type':'clean', 'op':f'torch.{op}', 'dt':dt_name})\n" ++
   "    except Exception as e:\n" ++
   "      emit({'type':'error', 'op':f'torch.{op}', 'error':str(e)})\n" ++
@@ -425,6 +444,22 @@ private def frameworkProbePy : String :=
   "            'gpu_req':f'id=1 op=mlx.{op} dt={dt_name} x={f64hex(xv)} gpu={f64hex(gv)} ref={f64hex(cv)}',\n" ++
   "            'cpu_req':f'id=1 op=mlx.{op} dt={dt_name} x={f64hex(xv)} gpu={f64hex(cv)} ref={f64hex(cv)}',\n" ++
   "            'detail':f'x={xv} gpu={gv} cpu={cv}'}\n" ++
+  "    elif op == 'logaddexp':\n" ++
+  "      xs = [0.0, -0.0, 1.0, -1.0, 10.0, -10.0] if case_idx == 0 else [rng.uniform(-20.0, 20.0) for _ in range(8)]\n" ++
+  "      ys = [0.0, -0.0, -1.0, 1.0, 10.0, -10.0] if case_idx == 0 else [rng.uniform(-20.0, 20.0) for _ in range(8)]\n" ++
+  "      ax = mx.array(xs, dtype=dt); ay = mx.array(ys, dtype=dt)\n" ++
+  "      ref = mx.logaddexp(ax, ay, stream=mx.cpu); mx.eval(ref); ref_l = ref.tolist()\n" ++
+  "      g_runs = []\n" ++
+  "      for _ in range(3):\n" ++
+  "        gr = mx.logaddexp(ax, ay, stream=mx.gpu); mx.eval(gr); g_runs.append(gr.tolist())\n" ++
+  "      g = g_runs[0]; stable = all(same_l(g, r) for r in g_runs[1:])\n" ++
+  "      for i in range(len(xs)):\n" ++
+  "        gv = float(g[i]); cv = float(ref_l[i]); xv = float(xs[i]); yv = float(ys[i])\n" ++
+  "        if gv != cv and not (math.isnan(gv) and math.isnan(cv)):\n" ++
+  "          return {'op':'mlx.logaddexp','dt':dt_name,'kind':'value','reps':3 if stable else 1,'cpu':'pass',\n" ++
+  "            'gpu_req':f'id=1 op=mlx.logaddexp dt={dt_name} x={f64hex(xv)} y={f64hex(yv)} gpu={f64hex(gv)} ref={f64hex(cv)}',\n" ++
+  "            'cpu_req':f'id=1 op=mlx.logaddexp dt={dt_name} x={f64hex(xv)} y={f64hex(yv)} gpu={f64hex(cv)} ref={f64hex(cv)}',\n" ++
+  "            'detail':f'x={xv} y={yv} gpu={gv} cpu={cv}'}\n" ++
   "    elif op == 'irfft_cdc':\n" ++
   "      if case_idx > 0: return None\n" ++
   "      n = 6\n" ++
@@ -443,12 +478,15 @@ private def frameworkProbePy : String :=
   "            'gpu_req':f'id=1 op=mlx.irfft_cdc dt=float32 a={a_s} b={b_s} n={n} j={j} gpu={f64hex(gv)} ref={f64hex(cv)}',\n" ++
   "            'cpu_req':f'id=1 op=mlx.irfft_cdc dt=float32 a={a_s} b={b_s} n={n} j={j} gpu={f64hex(cv)} ref={f64hex(cv)}',\n" ++
   "            'detail':f'n={n} j={j} gpu={gv} cpu={cv}'}\n" ++
+  "    else:\n" ++
+  "      return {'_unsupported': True}\n" ++
   "    return None\n" ++
   "  cases = [single] if single else [(op, 'float32', t) for op in ops for t in range(trials)]\n" ++
   "  for op, dt_name, ci in cases:\n" ++
   "    try:\n" ++
   "      hit = run_mlx_op(op, dt_name, ci)\n" ++
-  "      if hit: emit({'type':'candidate', 'case':[op, dt_name, ci], **hit})\n" ++
+  "      if hit and hit.get('_unsupported'): emit({'type':'unsupported', 'op':f'mlx.{op}', 'dt':dt_name})\n" ++
+  "      elif hit: emit({'type':'candidate', 'case':[op, dt_name, ci], **hit})\n" ++
   "      else: emit({'type':'clean', 'op':f'mlx.{op}', 'dt':dt_name})\n" ++
   "    except Exception as e:\n" ++
   "      emit({'type':'error', 'op':f'mlx.{op}', 'error':str(e)})\n" ++
@@ -496,6 +534,7 @@ def fuzzFrameworkIO (target : String) (opts : Json) : IO (UInt32 × Json) := do
     let .ok j := Json.parse t | continue
     match jStr j "type" with
     | "unavailable" => unavailable? := some (jStr j "reason" "target unavailable")
+    | "unsupported" => notes := notes.push s!"{jStr j "op"}: unsupported op skipped (not marked clean)"
     | "clean" => checked := checked + 1
     | "error" => notes := notes.push s!"{jStr j "op"}: {jStr j "error"}"
     | "candidate" =>
@@ -535,14 +574,8 @@ def fuzzFrameworkIO (target : String) (opts : Json) : IO (UInt32 × Json) := do
         message := s!"{opName} ({jStr j "dt"}): {jStr j "detail"} [{gAns}]",
         source := "fuzz", details := det : PipelineFinding
       }).withFingerprint
-      -- Apply hardware profile gate fail-closed (measured source "fuzz" requires validated profile)
-      let (hwCap, hwTierStr) := AIRLean.Verdict.hwGateWith pf0.toVerdictFinding activeProfile?
-      let tier1 := if hwCap then normalizeTier hwTierStr else tier0
-      if hwCap && tier1 != tier0 then
-        notes := notes.push s!"{opName}: capped to SUSPECT by hardware profile gate"
-      let pf1 : PipelineFinding := { pf0 with tier := tier1 }
-      findings := findings.push pf1
-      if tier1 == .confirmed then
+      findings := findings.push pf0
+      if tier0 == .confirmed then
         let srec : AIRLean.Verdict.Seal.Record := {
           decider := "fuzzcheck", source := "fuzz", kind := "numeric",
           tier := AIRLean.Verdict.Seal.CONFIRMED, kernel := opName
@@ -553,8 +586,8 @@ def fuzzFrameworkIO (target : String) (opts : Json) : IO (UInt32 × Json) := do
   if let some why := unavailable? then
     return (3, Json.mkObj [("ok", .bool false), ("mode", .str "framework"), ("target", .str target),
       ("status", .str "unavailable"), ("reason", .str why), ("text", .str s!"Fuzz unavailable ({target}): {why}")])
-  let (sealed, sealNotes) := enforceSeals seals.toList findings.toList
-  notes := notes ++ sealNotes.toArray
+  let (sealed, gateNotes) ← gateAndSealFindings preview activeProfile? macosVer seals.toList findings.toList
+  notes := notes ++ gateNotes.toArray
   let (finalFindings, groups) := finalizeFindings [] sealed
   let showAll := jBool opts "all"
   let visibleFindings := if showAll then finalFindings else finalFindings.filter (·.tier != .suspect)
