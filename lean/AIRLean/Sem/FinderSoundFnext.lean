@@ -80,8 +80,6 @@ theorem YieldOK.state_ok {P : Fnd → Prop} {y : Yield FT Mem} (h : YieldOK P y)
   cases y with | load _ _ _ _ _ | atomic _ _ _ _ _ _ _ _ | coll _ _ _ _ _ _ => exact h.1 | _ => exact h
 
 theorem FndOK.of_suspect {P : Fnd → Prop} {f : Fnd} (h : f.definite = false) : FndOK P f := fun _ hd => by rw [h] at hd; cases hd
-theorem FndOK.of_rule {P : Fnd → Prop} (hR : RuleOK P) {f : Fnd} (hru : f.raceUse = none) (hr : isFinderDefRule f.rule) : FndOK P f :=
-  fun _ hd => hR.rule f hru hd hr
 theorem FndOK.mw {P : Fnd → Prop} (hR : RuleOK P) {f : Fnd} (hf : FndOK P f) (m : Option UInt8) : FndOK P { f with mw := m } :=
   fun hru hd => by simpa using hR.stable f f.count m (hf hru hd)
 theorem FndOK.of_array_append {P : Fnd → Prop} {a b : Array Fnd} (ha : ∀ f ∈ a, FndOK P f) (hb : ∀ f ∈ b, FndOK P f) :
@@ -156,18 +154,18 @@ theorem convAll_fndOK {P : Fnd → Prop} (hR : RuleOK P) {ann : Std.HashSet Nat}
 theorem accessFnd_fndOK {P : Fnd → Prop} (hR : RuleOK P) {ctx : ThreadCtx} {kind : String}
     {line : Nat} {pa : Path} {a : Sh} {q : Ptr} {n : Nat} {f : Fnd}
     (h : accessFnd ctx kind line pa a q n = .ok f) : FndOK P f := by
-  unfold accessFnd at h; cases h; exact FndOK.of_rule hR rfl (by simp [isFinderDefRule])
+  unfold accessFnd at h; cases h; exact fun _ hd => hR.rule _ rfl hd (by simp [isFinderDefRule])
 theorem constWriteFnd_fndOK {P : Fnd → Prop} (hR : RuleOK P) {ctx : ThreadCtx}
     {line : Nat} {pa : Path} {a : Sh} {q : Ptr} {n : Nat} {f : Fnd}
     (h : constWriteFnd ctx line pa a q n = .ok f) : FndOK P f := by
-  unfold constWriteFnd accessFnd at h; cases h; exact FndOK.of_rule hR rfl (by simp [isFinderDefRule])
+  unfold constWriteFnd accessFnd at h; cases h; exact fun _ hd => hR.rule _ rfl hd (by simp [isFinderDefRule])
 theorem memcpyOverlapFnd_fndOK {P : Fnd → Prop} (hR : RuleOK P) {ctx : ThreadCtx}
     {line : Nat} {pa : Path} {sd ss sn : Sh} : FndOK P (memcpyOverlapFnd ctx line pa sd ss sn) :=
-  FndOK.of_rule hR rfl (by simp [memcpyOverlapFnd, isFinderDefRule])
+  fun _ hd => hR.rule _ rfl hd (by simp [memcpyOverlapFnd, isFinderDefRule])
 theorem nullFnd_fndOK {P : Fnd → Prop} (hR : RuleOK P) {ctx : ThreadCtx} {kind : String}
     {line : Nat} {pa : Path} {a : Sh} {q : Ptr} {n : Nat} {f : Fnd}
     (h : nullFnd? ctx kind line pa a q n = some f) : FndOK P f := by
-  unfold nullFnd? at h; dsimp only at h; split at h; cases h; exact FndOK.of_rule hR rfl (by simp [isFinderDefRule]); cases h
+  unfold nullFnd? at h; dsimp only at h; split at h; cases h; exact fun _ hd => hR.rule _ rfl hd (by simp [isFinderDefRule]); cases h
 theorem unboundFnd_fndOK {P : Fnd → Prop} {c : Cfg} {fn : Nat} {o : Option Opnd} {x : Fnd}
     (hx : FndOK P x) : FndOK P (unboundFnd c fn o x) := by unfold unboundFnd; dsimp only; split; exact hx; split <;> exact FndOK.of_suspect rfl
 theorem rawAcc_fndOK {P : Fnd → Prop} {c : Cfg} {ctx : ThreadCtx} {w : Bool}
@@ -176,7 +174,7 @@ theorem rawAcc_fndOK {P : Fnd → Prop} {c : Cfg} {ctx : ThreadCtx} {w : Bool}
   unfold rawAcc at h; split at h; cases h; split at h; cases h; cases h; exact FndOK.of_suspect rfl
 theorem misFnd_fndOK {P : Fnd → Prop} (hR : RuleOK P) {L : Layout} {ctx : ThreadCtx}
     {line : Nat} {pa : Path} {a : Sh} {ty : Ty} {id : Nat} {off : Int} {n abase al : Nat} :
-    FndOK P (misFnd L ctx line pa a ty id off n abase al) := FndOK.of_rule hR rfl (by simp [misFnd, isFinderDefRule])
+    FndOK P (misFnd L ctx line pa a ty id off n abase al) := fun _ hd => hR.rule _ rfl hd (by simp [misFnd, isFinderDefRule])
 
 theorem texFnd_fndOK {P : Fnd → Prop} (hR : RuleOK P) {ann : Std.HashSet Nat} {ft : FT}
     {line : Nat} {tf : Texture.TF} {f : Fnd} (h : texFnd ann ft line tf = .ok f) : FndOK P f := by
@@ -192,7 +190,7 @@ theorem texFnd_fndOK {P : Fnd → Prop} (hR : RuleOK P) {ann : Std.HashSet Nat} 
           exact hR.rule _ hru (by simp [hd.1, hd.2]) hr
       · exact fun hru => by simp at hru
   | oob _ _ _ _ _ => unfold texFnd at h; cases h; exact FndOK.of_suspect rfl
-  | race _ _ _ _ _ _ _ _ _ _ => unfold texFnd at h; cases h; exact FndOK.of_rule hR rfl (by simp [isFinderDefRule])
+  | race _ _ _ _ _ _ _ _ _ _ => unfold texFnd at h; cases h; exact fun _ hd => hR.rule _ rfl hd (by simp [isFinderDefRule])
 
 /-! ## Shared `Acc` / `FndOK` / helper combinators -/
 
@@ -227,7 +225,7 @@ private theorem pushMis_fndOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {ft :
 private theorem privMisPush_fndOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {ft : FT} {pm : Concrete.Priv}
     {line : Nat} {pa : Path} {a : Sh} {ty : Ty} {q : Ptr} {al : Nat} {alLine : Option Nat} {fs : Array Fnd}
     (hfs : ∀ f ∈ fs, FndOK P f) : ∀ f ∈ privMisPush c ft pm line pa a ty q al alLine fs, FndOK P f := by
-  unfold privMisPush; split; exact FndOK.of_array_push hfs (FndOK.of_rule hR rfl (by simp [misFnd, isFinderDefRule])); exact hfs
+  unfold privMisPush; split; exact FndOK.of_array_push hfs (fun _ hd => hR.rule _ rfl hd (by simp [misFnd, isFinderDefRule])); exact hfs
 private theorem loadMemSh_pres (c : Cfg) (ft : FT) (ety : Ty) (q : Ptr) (n line : Nat) (ms : MemShs) (fs : Acc) :
     (loadMemSh c ft ety q n line ms fs).1.pendAt = ft.pendAt ∧ (loadMemSh c ft ety q n line ms fs).2.1.fs = fs.fs := by
   unfold loadMemSh; exact ⟨noteOrigin_pendAt ft line _ true, by cases fs.rt <;> rfl⟩
@@ -248,11 +246,11 @@ private theorem reportStoreBad_fndOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg
   exact fun f hf => let ⟨x, hx, he⟩ := Array.mem_map.mp hf; he ▸ fun hru hd => hR.rule _ hru hd (convAll_rule_ok hc x hx hru hd)
 private theorem privOobFnd_fndOK {P : Fnd → Prop} (hR : RuleOK P) {ctx : ThreadCtx} {w : Bool}
     {line : Nat} {pa : Path} {a : Sh} {id : Nat} {off : Int} {msz al size : Nat} :
-    FndOK P (privOobFnd ctx w line pa a id off msz al size) := FndOK.of_rule hR rfl (by simp [privOobFnd, isFinderDefRule])
+    FndOK P (privOobFnd ctx w line pa a id off msz al size) := fun _ hd => hR.rule _ rfl hd (by simp [privOobFnd, isFinderDefRule])
 private theorem privDeadFnd_fndOK {P : Fnd → Prop} (hR : RuleOK P) {ft : FT} {pm : Concrete.Priv}
     {w : Bool} {line : Nat} {pa : Path} {a : Sh} {id al n : Nat} {off : Int} {frees : Nat}
     {defFlag : Bool} {x : Fnd} (h : privDeadFnd ft pm w line pa a id al n off frees defFlag = some x) : FndOK P x := by
-  unfold privDeadFnd at h; dsimp only at h; split at h; cases h; cases h; exact FndOK.of_rule hR rfl (by simp [isFinderDefRule])
+  unfold privDeadFnd at h; dsimp only at h; split at h; cases h; cases h; exact fun _ hd => hR.rule _ rfl hd (by simp [isFinderDefRule])
 private theorem convAll_map_def_fndOK {P : Fnd → Prop} (hR : RuleOK P) {ann : Std.HashSet Nat}
     {ft : FT} {line : Nat} {ua : Option Nat} {gep : Option Nat} {acc : Option (Ptr × Nat)}
     {ms : Array Monitor.Finding} {xs : Array Fnd} (hc : convAll ann ft line ms ua gep acc = .ok xs) (b : Bool) :
@@ -420,7 +418,7 @@ theorem tensorGo_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {ft : FT} {i
     ResOK P (tensorGo c ft ins ms fs) := by
   unfold tensorGo; cases ins.op with
   | ext _ _ _ =>
-    dsimp only; repeat' (first | apply ite_resOK (fun _ => fail_resOK hfs); intro _ | apply ite_resOK (fun _ => fence_resOK (ft := { ft with tens := true }) hfs hft); intro _ | apply ite_resOK (fun _ => fault_resOK (FndOK.of_array_push hfs (FndOK.of_rule hR rfl (by simp [isFinderDefRule]))) hft); intro _ | apply ite_resOK (fun _ => fault_resOK hfs hft); intro _)
+    dsimp only; repeat' (first | apply ite_resOK (fun _ => fail_resOK hfs); intro _ | apply ite_resOK (fun _ => fence_resOK (ft := { ft with tens := true }) hfs hft); intro _ | apply ite_resOK (fun _ => fault_resOK (FndOK.of_array_push hfs (fun _ hd => hR.rule _ rfl hd (by simp [isFinderDefRule]))) hft); intro _ | apply ite_resOK (fun _ => fault_resOK hfs hft); intro _)
     cases prioAt c ft.g.t ins.line with | none => exact fail_resOK hfs | some _ => exact ⟨hfs, hft, fun _ _ hft' => hft'⟩
   | _ => exact fail_resOK hfs
 
@@ -442,7 +440,7 @@ theorem fnextFaulted_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {go : FT
       cases ft.allocas.get? id with | none => exact fail_resOK hfs | some _ =>
       cases acc[0]? with | none => exact fail_resOK hfs | some _ =>
       apply ite_resOK (fun _ => fail_resOK hfs); intro _; apply ite_resOK (fun _ => fail_resOK hfs); intro _
-      exact hpush_zero w _ _ (FndOK.of_rule hR rfl (by simp [isFinderDefRule])))
+      exact hpush_zero w _ _ (fun _ hd => hR.rule _ rfl hd (by simp [isFinderDefRule])))
   | divByZero | divOverflow =>
     cases ins.op with
     | ibin _ _ ty _ _ => cases ty with
@@ -462,8 +460,8 @@ theorem fnextFaulted_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {go : FT
   | nullDeref w =>
     cases w with | true => cases ins.op <;> exact fail_resOK hfs | false =>
     cases ins.op with
-    | ext _ _ _ => dsimp only; apply ite_resOK (fun _ => done_resOK (FndOK.of_array_push hfs (FndOK.of_rule hR rfl (by simp [isFinderDefRule]))) hft); intro _
-                   apply ite_resOK (fun _ => done_resOK (FndOK.of_array_push hfs (FndOK.of_rule hR rfl (by simp [isFinderDefRule]))) hft); intro _; exact fail_resOK hfs
+    | ext _ _ _ => dsimp only; apply ite_resOK (fun _ => done_resOK (FndOK.of_array_push hfs (fun _ hd => hR.rule _ rfl hd (by simp [isFinderDefRule]))) hft); intro _
+                   apply ite_resOK (fun _ => done_resOK (FndOK.of_array_push hfs (fun _ hd => hR.rule _ rfl hd (by simp [isFinderDefRule]))) hft); intro _; exact fail_resOK hfs
     | _ => exact fail_resOK hfs
   | poisonUse _ => cases ins.op with | ext _ _ _ => exact ite_resOK (fun _ => hgo _ ms _ (hskip ft _ _ hft) (FndOK.of_array_push hfs (memcpyOverlapFnd_fndOK hR))) (fun _ => fail_resOK hfs) | _ => exact fail_resOK hfs
   | unsupported _ =>

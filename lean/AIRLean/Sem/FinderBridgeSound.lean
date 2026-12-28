@@ -410,7 +410,7 @@ theorem mstep_findings_prefix {σ : Type} (env : Env σ) (ops : Ops σ) (p : Pro
     (t : Thread) (m : σ) (ts : TSh) (ms : MemShs) (out : Array Finding) :
     out.toList <+: (mstep env ops p mp t m ts ms out).out.toList ∧
     ∀ f ∈ (mstep env ops p mp t m ts ms out).out, f.tier = .definite → f.basis.Holds ∧ BitsHolds f.basis := by
-  refine ⟨?_, fun f _ ht => ⟨finding_definite_holds f ht, finding_definite_bits f ht⟩⟩
+  refine ⟨?_, fun f _ ht => ⟨f.sound ht, holds_bits (f.sound ht)⟩⟩
   unfold mstep; dsimp only; split; exact List.prefix_refl _
   split; exact mfast_findings_prefix ..; split <;> exact mslow_findings_prefix ..
 
@@ -433,11 +433,11 @@ theorem mrun_findings_sound {σ : Type} (env : Env σ) (ops : Ops σ) (p : Prog)
     ∀ (fuel : Nat) (t : Thread) (m : σ) (ts : TSh) (ms : MemShs) (out : Array Finding),
       out.toList <+: (mrun env ops p mp fuel t m ts ms out).out.toList ∧
       ∀ f ∈ (mrun env ops p mp fuel t m ts ms out).out, f.tier = .definite → f.basis.Holds ∧ BitsHolds f.basis
-  | 0, _, _, _, _, _ => ⟨List.prefix_refl _, fun f _ ht => ⟨finding_definite_holds f ht, finding_definite_bits f ht⟩⟩
+  | 0, _, _, _, _, _ => ⟨List.prefix_refl _, fun f _ ht => ⟨f.sound ht, holds_bits (f.sound ht)⟩⟩
   | fuel + 1, t, m, ts, ms, out => by
     simp only [mrun]; have h1 := (mstep_findings_prefix env ops p mp t m ts ms out).1
     cases (mstep env ops p mp t m ts ms out).o with
-    | stop _ _ _ _ => exact ⟨h1, fun f _ ht => ⟨finding_definite_holds f ht, finding_definite_bits f ht⟩⟩
+    | stop _ _ _ _ => exact ⟨h1, fun f _ ht => ⟨f.sound ht, holds_bits (f.sound ht)⟩⟩
     | next t' m' u =>
       cases u; obtain ⟨h2, hs2⟩ := mrun_findings_sound env ops p mp fuel t' m' (mstep env ops p mp t m ts ms out).ts (mstep env ops p mp t m ts ms out).ms (mstep env ops p mp t m ts ms out).out
       exact ⟨h1.trans h2, hs2⟩

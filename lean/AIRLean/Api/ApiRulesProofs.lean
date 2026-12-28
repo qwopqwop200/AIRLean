@@ -198,10 +198,6 @@ theorem definite_sound {t : Trace} (hw : Wf t) {r : Release} {p : Pending} (hr :
 
 /-! ## The excluded cases -/
 
-theorem excluded_status {t : Trace} {r : Release} {p : Pending} (hr : r ∈ t.releases)
-    (hp : p ∈ r.pending) (hb : badStatus p.status = true) :
-    ∀ Q K g, Consistent t Q K g → g p.cb ≤ r.n := fun _ _ _ h => h.status r hr p hp hb
-
 theorem excluded_access {t : Trace} {r : Release} {p : Pending} (h : p.access = false) :
     ¬ UseAfterFree t r p := fun hu => by rw [hu.2.1] at h; cases h
 

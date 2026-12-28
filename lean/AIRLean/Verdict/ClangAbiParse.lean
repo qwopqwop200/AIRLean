@@ -268,7 +268,7 @@ theorem checkClangVsAirAbi_sound (dumpText : String) (air : AirStructLayout) (in
     | cons _ xs => cases xs <;> rw [hl] at h <;> cases h; exact checkStructAbi_sound hs air
   · cases h; exact checkStructAbi_sound hs air
 
-/-! ## JSON Serialization (`Cmd.WaveCheck` `abi_layout`) -/
+/-! ## JSON Serialization (`abi_layout`) -/
 
 def hostFieldToJson (f : HostField) : Json :=
   Json.mkObj [("name", .str f.name), ("offset", .num f.offset), ("size", .num f.size),

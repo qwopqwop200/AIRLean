@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| `1.x` | Yes |
-| `< 1.0` | No |
+| `2.x` | Yes |
+| `< 2.0` | No |
 
 ## Threat model
 
@@ -17,9 +17,8 @@ AIRLean runs locally and trusts recorded programs and recordings unless `--untru
 | Offline & telemetry | Core commands make zero network calls and send no telemetry ([docs/compat.md](../docs/compat.md#offline-operation-and-telemetry)). |
 | Recording payloads | Store kernels, launch args, and buffer data (weights, inputs, intermediates). Never share `out/`. |
 | Executable inputs | Analysis compiles Metal source, loads metallibs, and replays kernels. Run `export`/`report-fp` on trusted recordings only; use `analyze --untrusted` otherwise. |
-| Hardened runtime | `--resign-copy` copies the binary to a private temp file and ad-hoc signs it (`codesign --force --sign -`, `--deep` for `.app`) so `DYLD_INSERT_LIBRARIES` attaches; original is untouched. Use on trusted binaries only. |
 | Verdict sealing | Lean deciders seal every `CONFIRMED`/`DEFINITE` verdict into `AIRLEAN_SEAL_LOG`, verified by `verdictcheck` (`Verdict/Seal.lean`, `Rec/DeciderCert.lean`), failing closed (exit `4`) on unsealed findings. |
-| Redacted sharing | Never attach raw recordings. Share a public-API repro or `airlean report-fp REC.jsonl --fingerprint ID` (unused buffers become `file: null`; strips paths, usernames, `#line`; remaining source stays verbatim; review `bundle/` first). |
+| Redacted sharing | Never attach raw recordings. Share a public-API repro or `airlean report-fp REC.jsonl --seq N` (unused buffers become `file: null`; strips paths, usernames, `#line`; remaining source stays verbatim; review `bundle/` first). |
 
 ## Sandbox guarantees (`--untrusted`)
 
@@ -30,7 +29,7 @@ AIRLean runs locally and trusts recorded programs and recordings unless `--untru
 | Validation | Runs `airlean rec validate` first; corrupt recordings exit `4`. |
 | Toolchain sandbox | Runs `metal`, `metal-opt`, `metallib`, `metal-as` under deny-default `sandbox-exec`: read-only toolchain, SDK, `/System`, `/usr` (no `/usr/local`), `/dev/{null,urandom,random}`, input dir; write-only output dir and temp/module cache; no network/IPC; `env -i PATH=/usr/bin:/bin`; `120 s` cap. Local `#include` fails (`Operation not permitted`). |
 | Confinement & size cap | Metallibs load from `libs/` only (symlink `libs/` and dylibs refused); external `library_path`/`blobs_path` rejected; metallibs `> 256 MiB` fail closed in `lean/AIRLean/Rec/`. Lean deciders strip `DYLD_*`/`MTLREC_*`, set `LEAN_ABORT_ON_PANIC=1`, `120 s` timeout. |
-| GPU replay gating | Skips Stage A (`metal_host.m`), canaries, `--triage` GPU checks, and Stage D unless `--allow-gpu` is passed, blocking GPU hangs/faults. `--allow-gpu` uses Apple's compiler service outside AIRLean's sandbox (local `#include` returns file not found on macOS 27). |
+| GPU replay gating | Skips Stage A (`metal_host.m`), canaries, and Stage D unless `--allow-gpu` is passed, blocking GPU hangs/faults. `--allow-gpu` uses Apple's compiler service outside AIRLean's sandbox (local `#include` returns file not found on macOS 27). |
 
 ### Operational notes
 

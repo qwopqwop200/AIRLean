@@ -17,6 +17,14 @@ def Tier.ofString : String → Tier
   | "suspect"   | "SUSPECT"   => .suspect
   | s => .other s
 
+/-- Strict tier parser returning `none` for unknown tier strings (for CLI `--fail-on` validation). -/
+def Tier.parseStrict? (s : String) : Option Tier :=
+  match s.trimAscii.toString.toLower with
+  | "confirmed" => some .confirmed
+  | "definite" => some .definite
+  | "suspect" => some .suspect
+  | _ => none
+
 def Tier.toString : Tier → String
   | .confirmed => "confirmed" | .definite => "definite" | .suspect => "suspect" | .other s => s
 

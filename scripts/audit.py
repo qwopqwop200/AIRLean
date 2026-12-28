@@ -840,6 +840,19 @@ SEAL_DECIDER_ALLOWLIST: dict[str, frozenset[str]] = {
     "lean/Cmd/VerdictCheck.lean": frozenset({"verdictcheck"}),
 }
 
+# Exact owning declarations permitted to mint each `decider := "..."` literal inside `Pipeline.lean`.
+PIPELINE_DECIDER_OWNERS: dict[str, frozenset[str]] = {
+    "airlean-check": frozenset({"verifyStageBFindingsWithAirCheck"}),
+    "leaneval": frozenset({"verifyStageCFindingsWithSealsIO"}),
+    "verdictcheck": frozenset({
+        "lintModuleWithSeals",
+        "launchViolationToFindingWithSeal",
+        "runStageAReplayIO",
+        "runStageDDiffExecIO",
+    }),
+    "hazardcheck": frozenset({"launchViolationToFindingWithSeal", "gpuErrorToFindingWithSeal"}),
+}
+
 # Exact allowlist of proved fail-closed status decider definitions permitted to mention `.passed`
 # under `lean/AIRLean/Native/` and `lean/Cmd/`.
 ALLOWED_PASSED_DEFS: dict[str, frozenset[str]] = {
@@ -855,55 +868,54 @@ ALLOWED_PASSED_DEFS: dict[str, frozenset[str]] = {
     }),
 }
 
-# Frozen CLI flags declared in `CliArgs.lean` (primarily for `tests/api-v1.json` compatibility or
-# documented planned modes) that are not yet wired into Lean or Python handlers. Any new flag added
-# to `CliArgs.lean` must be wired (never silently dropped); once a flag below is wired, remove it
-# from this ratchet set.
-LEGACY_UNWIRED_CLI_FLAGS: frozenset[str] = frozenset({
-    "allow-gpu",
-    "batch",
-    "changed-since",
-    "compare-assumptions",
-    "compile-commands",
-    "conformance",
-    "cpu-ref-symbol",
-    "diffexec-time-limit",
-    "extra-shape",
-    "fail-on-match",
-    "force",
-    "from-histogram",
-    "gputrace",
-    "matrix-fast-math",
-    "matrix-lean-parse",
-    "matrix-verify",
-    "max-baseline-age",
-    "mlx-air",
-    "new-since",
-    "no-minimise",
-    "no-snapshot",
-    "older-than",
-    "once",
-    "poll-interval",
-    "probes",
-    "rebuild",
-    "report-bound",
-    "resign-copy",
-    "secret-buf",
-    "sem-time-limit",
-    "settle",
-    "target-line",
-    "watch-include",
-    "watch-interval",
-    "xcconfig",
-})
+# Frozen CLI flags declared in `CliArgs.lean` that are not yet wired into Lean or Python handlers.
+# Empty as of v2.0.0 core-only slimming: every declared CLI flag must be wired in runtime code.
+LEGACY_UNWIRED_CLI_FLAGS: frozenset[str] = frozenset()
 
-_DECIDER_LITERAL_RE = re.compile(r'\bdecider\s*:=\s*"([^"]+)"')
-_APPEND_RECORD_RE = re.compile(r"\b(?:AIRLean\.Verdict\.)?Seal\.appendRecord\b")
+_SEAL_DECIDER_NAMES = (
+    "airlean-check",
+    "leaneval",
+    "verdictcheck",
+    "fuzzcheck",
+    "symbcheck",
+    "overflowcheck",
+    "apicheck",
+    "hazardcheck",
+)
+_DECIDER_LITERAL_RE = re.compile(r'(?:\bdecider|«decider»)\s*:=\s*"([^"]+)"')
+_DECIDER_FIELD_RE = re.compile(r'(?:\bdecider|«decider»)\s*:=')
+_SEAL_RECORD_MK_RE = re.compile(
+    r"(?<![A-Za-z0-9_'])"
+    r"(?:(?:(?:AIRLean|«AIRLean»)\.)?(?:Verdict|«Verdict»)\.)?"
+    r"(?:Seal|«Seal»)\.(?:Record|«Record»)\.(?:mk|«mk»)"
+    r"(?![A-Za-z0-9_'])"
+)
+_SEAL_ANON_CTOR_RE = re.compile(
+    r"⟨\s*\"(" + "|".join(re.escape(n) for n in _SEAL_DECIDER_NAMES) + r")\"\s*,"
+)
+_APPEND_RECORD_RE = re.compile(
+    r"(?<![A-Za-z0-9_'])"
+    r"(?:(?:(?:AIRLean|«AIRLean»)\.)?(?:Verdict|«Verdict»)\.)?"
+    r"(?:Seal|«Seal»)\.(?:appendRecord|«appendRecord»)"
+    r"(?![A-Za-z0-9_'])"
+)
+_UNQUAL_APPEND_RECORD_RE = re.compile(r"(?<![A-Za-z0-9_'.])(?:appendRecord|«appendRecord»)(?![A-Za-z0-9_'])")
+_OPEN_SEAL_RE = re.compile(
+    r"\bopen\b[^\n]*?(?<![A-Za-z0-9_'])"
+    r"(?:(?:(?:AIRLean|«AIRLean»)\.)?(?:Verdict|«Verdict»)\.)?"
+    r"(?:Seal|«Seal»)(?![A-Za-z0-9_'.])"
+)
 _PARSE_EVAL_RE = re.compile(r"\bparseEvalFindings\b")
-_NOT_YET_IMPL_RE = re.compile(r'"[^"]*not yet implemented[^"]*"', re.I)
-_DOT_PASSED_RE = re.compile(r"(?<![A-Za-z0-9_'])\.passed\b")
-_TOP_DECL_RE = re.compile(
-    r"^(?:@\[[^\]]*\]\s+)*(?:(?:private|protected)\s+)?(?:def|theorem|lemma)\s+([A-Za-z0-9_.']+)",
+_SC = r'(?:[ \t]*"\s*\+\+\s*"[ \t]*|[ \t]+)'
+_NOT_YET_IMPL_RE = re.compile(r'"[^"]*\bnot' + _SC + r'yet' + _SC + r'implemented\b[^"]*"', re.I)
+_DOT_PASSED_RE = re.compile(r"(?:\bCheckStatus|(?<![A-Za-z0-9_']))\.(?:passed\b|«passed»)")
+_SCOPE_DECL_RE = re.compile(
+    r"(?:^|;)[ \t]*(?:"
+    r"(namespace)\s+([A-Za-z0-9_.']+)"
+    r"|(section)(?:[ \t]+([A-Za-z0-9_.']+))?(?![A-Za-z0-9_.'])"
+    r"|(end)(?:[ \t]+([A-Za-z0-9_.']+))?(?![A-Za-z0-9_.'])"
+    r"|(?:@\[[^\]]*\]\s+)*(?:(?:private|protected)\s+)?(?:def|theorem|lemma)\s+([A-Za-z0-9_.']+)"
+    r")",
     re.M,
 )
 _TAUT_DECL_RE = re.compile(
@@ -957,10 +969,43 @@ def _strip_lean_comments_only(text: str) -> str:
     return "".join(out)
 
 
-def _enclosing_decl_name(code: str, offset: int) -> str:
+def _module_ns_for_rel(rel: str | None) -> str | None:
+    if not rel or not rel.startswith("lean/") or not rel.endswith(".lean"):
+        return None
+    sub = rel[5:-5].replace("/", ".")
+    if sub.startswith(("Cmd.", "CmdTest.")):
+        return "AIRLean." + sub
+    return sub
+
+
+def _enclosing_decl_name(code: str, offset: int, rel: str | None = None) -> str:
+    scopes: list[tuple[str, str]] = []
     name = "<top-level>"
-    for m in _TOP_DECL_RE.finditer(code, 0, offset):
-        name = m.group(1)
+    file_ns = _module_ns_for_rel(rel)
+    for m in _SCOPE_DECL_RE.finditer(code, 0, offset):
+        if m.group(1):
+            scopes.append(("ns", m.group(2)))
+        elif m.group(3):
+            scopes.append(("sec", m.group(4) or ""))
+        elif m.group(5):
+            end_name = m.group(6) or ""
+            if not end_name:
+                if scopes:
+                    scopes.pop()
+            else:
+                for idx in range(len(scopes) - 1, -1, -1):
+                    if scopes[idx][1] == end_name:
+                        del scopes[idx:]
+                        break
+        elif m.group(7):
+            decl = m.group(7)
+            cur_ns = ".".join(s_name for kind, s_name in scopes if kind == "ns" and s_name)
+            if not cur_ns or (file_ns is not None and cur_ns == file_ns):
+                name = decl
+            elif file_ns is not None and cur_ns.startswith(file_ns + "."):
+                name = f"{cur_ns[len(file_ns) + 1:]}.{decl}"
+            else:
+                name = f"{cur_ns}.{decl}"
     return name
 
 
@@ -978,9 +1023,13 @@ def _check_seal_provenance(root: Path) -> list[str]:
         if rel.startswith("lean/CmdTest/"):
             continue
         raw = path.read_text(encoding="utf-8")
-        if not any(tok in raw for tok in ("decider", "appendRecord", "parseEvalFindings")):
+        if not any(
+            tok in raw
+            for tok in ("decider", "«decider»", "appendRecord", "parseEvalFindings", "Record.mk", "«mk»", "«Record»", "⟨")
+        ):
             continue
         no_cmt = _strip_lean_comments_only(raw)
+        opens_seal = rel != "lean/AIRLean/Verdict/Seal.lean" and _OPEN_SEAL_RE.search(no_cmt) is not None
         if rel != "lean/AIRLean/Native/Pipeline.lean":
             for m in _PARSE_EVAL_RE.finditer(no_cmt):
                 ln = no_cmt.count("\n", 0, m.start()) + 1
@@ -992,7 +1041,14 @@ def _check_seal_provenance(root: Path) -> list[str]:
             if re.search(r"^def\s+parseEvalFindings\b", no_cmt, re.M):
                 errors.append(f"{rel}: `parseEvalFindings` must remain `private def`")
             gate_body = _lean_def_body(no_cmt, "gateAndSealFindings")
-            if gate_body and (_DECIDER_LITERAL_RE.search(gate_body) or _APPEND_RECORD_RE.search(gate_body)):
+            if gate_body and (
+                _DECIDER_LITERAL_RE.search(gate_body)
+                or _DECIDER_FIELD_RE.search(gate_body)
+                or _SEAL_RECORD_MK_RE.search(gate_body)
+                or _SEAL_ANON_CTOR_RE.search(gate_body)
+                or _APPEND_RECORD_RE.search(gate_body)
+                or (opens_seal and _UNQUAL_APPEND_RECORD_RE.search(gate_body))
+            ):
                 errors.append(f"{rel}: `gateAndSealFindings` must never mint or append seals")
             vb_body = _lean_def_body(no_cmt, "verifyStageBFindingsWithAirCheck")
             if not vb_body or "replayStageBWitness" not in vb_body:
@@ -1008,17 +1064,51 @@ def _check_seal_provenance(root: Path) -> list[str]:
             ln = no_cmt.count("\n", 0, m.start()) + 1
             if allowed_deciders is None or dec not in allowed_deciders:
                 errors.append(f"{rel}:{ln}: unapproved seal stamp `decider := \"{dec}\"`")
-            elif rel == "lean/AIRLean/Native/Pipeline.lean" and dec == "airlean-check":
-                decl = _enclosing_decl_name(no_cmt, m.start())
-                if decl != "verifyStageBFindingsWithAirCheck":
+            elif rel == "lean/AIRLean/Native/Pipeline.lean":
+                owners = PIPELINE_DECIDER_OWNERS.get(dec)
+                decl = _enclosing_decl_name(no_cmt, m.start(), rel=rel)
+                if owners is None or decl not in owners:
+                    expected = ", ".join(sorted(owners)) if owners else "<none>"
                     errors.append(
-                        f"{rel}:{ln}: `decider := \"airlean-check\"` only permitted in "
-                        f"`verifyStageBFindingsWithAirCheck` (found in `{decl}`)"
+                        f"{rel}:{ln}: `decider := \"{dec}\"` only permitted in "
+                        f"{expected} (found in `{decl}`)"
                     )
+        for m in _DECIDER_FIELD_RE.finditer(no_cmt):
+            # Ignore `let decider := ...` local bindings and literal assignments already checked above.
+            if re.search(r"\blet\s+$", no_cmt[max(0, m.start() - 12):m.start()]):
+                continue
+            after = no_cmt[m.end():].lstrip()
+            if after.startswith('"'):
+                continue
+            if rel == "lean/AIRLean/Verdict/Seal.lean":
+                continue
+            ln = no_cmt.count("\n", 0, m.start()) + 1
+            decl = _enclosing_decl_name(no_cmt, m.start(), rel=rel)
+            if allowed_deciders is None or rel == "lean/AIRLean/Native/Pipeline.lean":
+                errors.append(f"{rel}:{ln}: unapproved non-literal `decider :=` stamp in `{decl}`")
+        for m in _SEAL_RECORD_MK_RE.finditer(no_cmt):
+            if rel != "lean/AIRLean/Verdict/Seal.lean":
+                ln = no_cmt.count("\n", 0, m.start()) + 1
+                decl = _enclosing_decl_name(no_cmt, m.start(), rel=rel)
+                errors.append(f"{rel}:{ln}: forbidden positional `Seal.Record.mk` constructor in `{decl}`")
+        for m in _SEAL_ANON_CTOR_RE.finditer(no_cmt):
+            if rel != "lean/AIRLean/Verdict/Seal.lean":
+                ln = no_cmt.count("\n", 0, m.start()) + 1
+                decl = _enclosing_decl_name(no_cmt, m.start(), rel=rel)
+                errors.append(
+                    f"{rel}:{ln}: forbidden anonymous seal constructor `⟨\"{m.group(1)}\", ...⟩` in `{decl}`"
+                )
         for m in _APPEND_RECORD_RE.finditer(no_cmt):
             if rel not in SEAL_DECIDER_ALLOWLIST:
                 ln = no_cmt.count("\n", 0, m.start()) + 1
                 errors.append(f"{rel}:{ln}: unapproved `Seal.appendRecord` outside allowlisted deciders")
+        if opens_seal and rel not in SEAL_DECIDER_ALLOWLIST:
+            qual_spans = {m.span() for m in _APPEND_RECORD_RE.finditer(no_cmt)}
+            for m in _UNQUAL_APPEND_RECORD_RE.finditer(no_cmt):
+                if any(qs <= m.start() and m.end() <= qe for qs, qe in qual_spans):
+                    continue
+                ln = no_cmt.count("\n", 0, m.start()) + 1
+                errors.append(f"{rel}:{ln}: unapproved unqualified `{m.group(0)}` (opened Seal) outside allowlisted deciders")
     return errors
 
 
@@ -1036,11 +1126,11 @@ def _check_pipeline_status_integrity(root: Path) -> list[str]:
             for m in _NOT_YET_IMPL_RE.finditer(no_cmt):
                 ln = no_cmt.count("\n", 0, m.start()) + 1
                 errors.append(f"{rel}:{ln}: forbidden CLI stub string `{m.group(0)}`")
-            if ".passed" in no_cmt:
+            if ".passed" in no_cmt or ".«passed»" in no_cmt:
                 allowed_defs = ALLOWED_PASSED_DEFS.get(rel, frozenset())
                 cleaned = strip(raw)
                 for m in _DOT_PASSED_RE.finditer(cleaned):
-                    decl = _enclosing_decl_name(cleaned, m.start())
+                    decl = _enclosing_decl_name(cleaned, m.start(), rel=rel)
                     if decl not in allowed_defs:
                         ln = cleaned.count("\n", 0, m.start()) + 1
                         errors.append(
@@ -1086,26 +1176,71 @@ def _check_no_tautology_theorems(root: Path) -> list[str]:
     return errors
 
 
+_CLI_WIRING_RUNTIME_FILES: tuple[str, ...] = (
+    "lean/Cmd/NativeCli.lean",
+    "lean/Cmd/NativeChecks.lean",
+    "lean/AIRLean/Native/Pipeline.lean",
+    "lean/AIRLean/Native/FuzzRunner.lean",
+    "lean/AIRLean/Native/MetalHost.lean",
+    "lean/Cmd/RecCmd.lean",
+    "airlean/__main__.py",
+    "airlean/analyze.py",
+    "airlean/recorder.py",
+)
+
+
+def _strip_python_comments_and_docstrings(text: str) -> str:
+    """Drop `#` comments and standalone module/class/function docstring literals from Python source."""
+    import tokenize
+
+    drop_spans: set[tuple[int, int]] = set()
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        tree = None
+    if tree is not None:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                body = node.body
+                if (
+                    body
+                    and isinstance(body[0], ast.Expr)
+                    and isinstance(body[0].value, ast.Constant)
+                    and isinstance(body[0].value.value, str)
+                ):
+                    drop_spans.add((body[0].lineno, body[0].col_offset))
+    out: list[str] = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.COMMENT:
+                continue
+            if tok.type == tokenize.STRING and tok.start in drop_spans:
+                continue
+            out.append(tok.string)
+    except tokenize.TokenError:
+        return "\n".join(ln.split("#", 1)[0] for ln in text.splitlines())
+    return " ".join(out)
+
+
 def _check_cli_flag_wiring(root: Path) -> list[str]:
-    """Ensure every `--flag` declared in `CliArgs.lean` is wired in Lean/Python or explicitly
-    tracked in the downward-ratcheted `LEGACY_UNWIRED_CLI_FLAGS` set."""
+    """Ensure every `--flag` declared in `CliArgs.lean` is wired in runtime CLI/pipeline files
+    (with comments/docstrings stripped) or explicitly tracked in `LEGACY_UNWIRED_CLI_FLAGS`."""
     errors: list[str] = []
     cli_path = root / "lean/AIRLean/Native/CliArgs.lean"
     if not cli_path.is_file():
         return errors
-    flags = sorted(set(re.findall(r'"--([a-z0-9][a-z0-9-]*)"', cli_path.read_text(encoding="utf-8"))))
+    cli_code = _strip_lean_comments_only(cli_path.read_text(encoding="utf-8"))
+    flags = sorted(set(re.findall(r'"--([a-z0-9][a-z0-9-]*)"', cli_code)))
     corpus_parts: list[str] = []
-    lean_root = root / "lean"
-    if lean_root.is_dir():
-        for p in _iter_lean_files(lean_root):
-            rel = p.relative_to(root).as_posix()
-            if rel == "lean/AIRLean/Native/CliArgs.lean" or rel.startswith("lean/CmdTest/"):
-                continue
-            corpus_parts.append(p.read_text(encoding="utf-8"))
-    py_root = root / "airlean"
-    if py_root.is_dir():
-        for p in sorted(py_root.rglob("*.py")):
-            corpus_parts.append(p.read_text(encoding="utf-8"))
+    for rel in _CLI_WIRING_RUNTIME_FILES:
+        p = root / rel
+        if not p.is_file():
+            continue
+        raw = p.read_text(encoding="utf-8")
+        if rel.endswith(".lean"):
+            corpus_parts.append(_strip_lean_comments_only(raw))
+        else:
+            corpus_parts.append(_strip_python_comments_and_docstrings(raw))
     corpus = "\n".join(corpus_parts)
 
     unwired: set[str] = set()
@@ -1121,13 +1256,15 @@ def _check_cli_flag_wiring(root: Path) -> list[str]:
 
 
 # Minimum-count ratchets preventing silent deletion of theorems, headline contracts, tests, or mutants.
-MIN_AXIOM_AUDIT_THEOREMS = 2117
-MIN_HEADLINE_STATEMENTS = 77
-MIN_TEST_FUNCTIONS = 41
-MIN_LEAN_MUTANTS = 50
+# Baseline updated for v2.0.0 core-only slimming and Round-2 fixes.
+MIN_AXIOM_AUDIT_THEOREMS = 1419
+MIN_HEADLINE_STATEMENTS = 56
+MIN_TEST_FUNCTIONS = 68
+MIN_LEAN_MUTANTS = 67
 
 # Exact allowlist of `(rel_path, enclosing_decl)` permitted to use `catch _ =>` for non-cleanup
-# best-effort probing (temp dir/file cleanup `removeDirAll`/`removeFile`/`createDirAll` is allowed).
+# best-effort probing (single-statement `try IO.FS.removeDirAll/removeFile ... catch _ => pure ()`
+# cleanup is allowed; `createDirAll` is NOT exempted).
 ALLOWED_CATCH_WILDCARD_DECLS: frozenset[tuple[str, str]] = frozenset({
     ("lean/AIRLean/Native/FuzzRunner.lean", "fuzzMetalKernelIO"),
     ("lean/AIRLean/Native/FuzzRunner.lean", "fuzzFrameworkIO"),
@@ -1140,12 +1277,36 @@ ALLOWED_CATCH_WILDCARD_DECLS: frozenset[tuple[str, str]] = frozenset({
     ("lean/Cmd/NativeChecks.lean", "locateRecorderDylib"),
     ("lean/Cmd/NativeChecks.lean", "readOptText"),
     ("lean/Cmd/NativeCli.lean", "locateMetalHost"),
-    ("lean/Cmd/ProveCheck.lean", "solve"),
     ("lean/Cmd/RecCmd.lean", "readOptionalSidecar"),
 })
 
-_CATCH_WILD_RE = re.compile(r"\bcatch\s+_\s*=>")
-_CLEANUP_FS_RE = re.compile(r"\bIO\.FS\.(?:removeDirAll|removeFile|createDirAll)\b")
+_SWALLOW_VALUE = (
+    r"(?:\s*(?:<\|)?\s*(?:\(\s*(?:none|Option\.none|false|\"\"|#\[\s*\]|\[\s*\]|0|Array\.empty|String\.empty|id\s*\(\s*\)|0\s*\+\s*0|\(\s*\))?\s*\)|\"\"|#\[\s*\]|\[\s*\])"
+    r"|(?:\s*<\|\s*|\s+)(?:(?:none|Option\.none|false|0|Array\.empty|String\.empty|0\s*\+\s*0)\b|id\s*\(\s*\)))"
+)
+_CATCH_WILD_RE = re.compile(
+    r"\bcatch\s+(?:_\s*(?::\s*[^=\n]+)?|\(\s*_\s*:\s*[^)\n]+\))\s*=>"
+    r"|\bcatch\s+(?:[A-Za-z_][A-Za-z0-9_']*\s*(?::\s*[^=\n]+)?|\(\s*[A-Za-z_][A-Za-z0-9_']*\s*:\s*[^)\n]+\))\s*=>\s*"
+    r"(?:do\s+)?(?:let\s+_\s*:=\s*[A-Za-z_][A-Za-z0-9_']*\s*[;\n]\s*)?"
+    r"(?:pure|return)" + _SWALLOW_VALUE
+)
+_CLEANUP_RM_SINGLE_RE = re.compile(
+    r"\btry\s+IO\.FS\.(?:removeDirAll|removeFile)\s+[^\n;]+?\s+catch\s+_\s*=>\s*pure\s*\(\s*\)"
+)
+_CLEANUP_RM_TRY_LINE_RE = re.compile(r"^\s*try\s+IO\.FS\.(?:removeDirAll|removeFile)\s+[^\n;]+$")
+_CLEANUP_RM_CATCH_LINE_RE = re.compile(r"^\s*catch\s+_\s*=>\s*pure\s*\(\s*\)\s*$")
+
+
+def _is_cleanup_remove_catch(lines: list[str], ln: int, match_text: str) -> bool:
+    """Only exempt genuine `try IO.FS.removeFile/removeDirAll <path> catch _ => pure ()` cleanup
+    (single-line or bare two-line form); NEVER exempt `createDirAll` or unrelated catches."""
+    line_txt = lines[ln - 1] if ln - 1 < len(lines) else ""
+    prev_txt = lines[ln - 2] if ln >= 2 else ""
+    if _CLEANUP_RM_SINGLE_RE.search(line_txt) and match_text.startswith("catch _"):
+        return True
+    if _CLEANUP_RM_TRY_LINE_RE.match(prev_txt) and _CLEANUP_RM_CATCH_LINE_RE.match(line_txt):
+        return True
+    return False
 
 
 def _check_no_swallowed_errors(root: Path) -> list[str]:
@@ -1164,22 +1325,130 @@ def _check_no_swallowed_errors(root: Path) -> list[str]:
             lines = no_cmt.splitlines()
             for m in _CATCH_WILD_RE.finditer(no_cmt):
                 ln = no_cmt.count("\n", 0, m.start()) + 1
-                line_txt = lines[ln - 1] if ln - 1 < len(lines) else ""
-                prev_txt = lines[ln - 2] if ln >= 2 else ""
-                if _CLEANUP_FS_RE.search(line_txt) or _CLEANUP_FS_RE.search(prev_txt):
+                if _is_cleanup_remove_catch(lines, ln, m.group(0)):
                     continue
-                decl = _enclosing_decl_name(no_cmt, m.start())
+                decl = _enclosing_decl_name(no_cmt, m.start(), rel=rel)
                 if (rel, decl) not in ALLOWED_CATCH_WILDCARD_DECLS:
+                    snippet = " ".join(m.group(0).split())
                     errors.append(
-                        f"{rel}:{ln}: unapproved `catch _ =>` error swallowing in `{decl}` "
+                        f"{rel}:{ln}: unapproved `{snippet}` error swallowing in `{decl}` "
                         "(propagate or handle the error explicitly)"
                     )
     return errors
 
 
+def _is_pytest_raises_with(node: ast.With, pytest_aliases: set[str] | None = None) -> bool:
+    aliases = pytest_aliases if pytest_aliases is not None else {"pytest"}
+    for item in node.items:
+        ctx = item.context_expr
+        if isinstance(ctx, ast.Call) and isinstance(ctx.func, ast.Attribute):
+            if isinstance(ctx.func.value, ast.Name) and ctx.func.value.id in aliases and ctx.func.attr == "raises":
+                return True
+    return False
+
+
+def _collect_pytest_raises_handlers(func: ast.AST, pytest_aliases: set[str] | None = None) -> set[ast.ExceptHandler]:
+    out: set[ast.ExceptHandler] = set()
+    for node in ast.walk(func):
+        if isinstance(node, ast.With) and _is_pytest_raises_with(node, pytest_aliases):
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.ExceptHandler):
+                    out.add(sub)
+    return out
+
+
+def _eval_const_cmp(op: ast.cmpop, a: object, b: object) -> bool | None:
+    try:
+        if isinstance(op, ast.Eq):
+            return bool(a == b)
+        if isinstance(op, ast.NotEq):
+            return bool(a != b)
+        if isinstance(op, ast.Lt):
+            return bool(a < b)  # type: ignore[operator]
+        if isinstance(op, ast.LtE):
+            return bool(a <= b)  # type: ignore[operator]
+        if isinstance(op, ast.Gt):
+            return bool(a > b)  # type: ignore[operator]
+        if isinstance(op, ast.GtE):
+            return bool(a >= b)  # type: ignore[operator]
+        if isinstance(op, ast.Is):
+            return a is b
+        if isinstance(op, ast.IsNot):
+            return a is not b
+    except TypeError:
+        return None
+    return None
+
+
+def _is_const_truthy_assert(expr: ast.AST) -> str | None:
+    if isinstance(expr, ast.Constant) and bool(expr.value) is True:
+        return f"assert {expr.value!r}"
+    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not) and isinstance(expr.operand, ast.Constant):
+        if bool(expr.operand.value) is False:
+            return f"assert not {expr.operand.value!r}"
+    if (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Name)
+        and expr.func.id == "bool"
+        and len(expr.args) == 1
+        and not expr.keywords
+        and _is_const_truthy_assert(expr.args[0]) is not None
+    ):
+        return f"assert {ast.unparse(expr)}"
+    if (
+        isinstance(expr, ast.Compare)
+        and isinstance(expr.left, ast.Constant)
+        and all(isinstance(c, ast.Constant) for c in expr.comparators)
+    ):
+        vals = [expr.left.value, *(c.value for c in expr.comparators)]  # type: ignore[attr-defined]
+        results = [_eval_const_cmp(op, vals[i], vals[i + 1]) for i, op in enumerate(expr.ops)]
+        if results and all(r is True for r in results):
+            return f"assert {ast.unparse(expr)}"
+    if isinstance(expr, ast.BoolOp) and expr.values:
+        if isinstance(expr.op, ast.And) and all(_is_const_truthy_assert(v) is not None for v in expr.values):
+            return f"assert {ast.unparse(expr)}"
+        if isinstance(expr.op, ast.Or) and any(_is_const_truthy_assert(v) is not None for v in expr.values):
+            return f"assert {ast.unparse(expr)}"
+    return None
+
+
+def _is_rc_expr(expr: ast.AST) -> bool:
+    return (
+        (isinstance(expr, ast.Attribute) and expr.attr == "returncode")
+        or (isinstance(expr, ast.Name) and expr.id in ("rc", "returncode", "exit_code"))
+    )
+
+
+def _is_noop_except_stmt(stmt: ast.stmt, exc_name: str | None, *, allow_flow_check: bool) -> str | None:
+    if isinstance(stmt, ast.Pass):
+        return "pass"
+    if isinstance(stmt, ast.Expr):
+        if isinstance(stmt.value, ast.Constant) and stmt.value.value in (Ellipsis, None):
+            return "..." if stmt.value.value is Ellipsis else "None"
+        if isinstance(stmt.value, ast.Tuple) and len(stmt.value.elts) == 0:
+            return "()"
+        if exc_name and isinstance(stmt.value, ast.Name) and stmt.value.id == exc_name:
+            return exc_name
+    if (
+        isinstance(stmt, ast.Assign)
+        and all(isinstance(t, ast.Name) and t.id == "_" for t in stmt.targets)
+        and exc_name
+        and isinstance(stmt.value, ast.Name)
+        and stmt.value.id == exc_name
+    ):
+        return f"_ = {exc_name}"
+    if allow_flow_check and isinstance(stmt, ast.Return) and stmt.value is None:
+        return "return"
+    if allow_flow_check and isinstance(stmt, ast.Continue):
+        return "continue"
+    return None
+
+
 def _check_test_integrity(root: Path) -> list[str]:
-    """AST-level anti-cheating lint over `tests/*.py`: rejects `assert True`, `except: pass`,
-    `pytest.skip`/`xfail`, and overly loose `returncode in (...)` assertions."""
+    """AST-level anti-cheating lint over `tests/*.py`: rejects constant-true assertions
+    (`assert True`, `assert not False`, `assert 1 == 1`), multi-statement no-op `except` bodies,
+    `except: return/continue` in test functions, `pytest.skip`/`xfail` (incl. `from pytest import`),
+    and overly loose `rc`/`returncode in (...)` assertions."""
     errors: list[str] = []
     tests_dir = root / "tests"
     if not tests_dir.is_dir():
@@ -1193,36 +1462,113 @@ def _check_test_integrity(root: Path) -> list[str]:
         except SyntaxError as exc:
             errors.append(f"{rel}:{exc.lineno}: syntax error: {exc.msg}")
             continue
+        pytest_aliases: set[str] = {"pytest"}
+        direct_skip_names: set[str] = set()
+        mark_names: set[str] = set()
         for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "pytest":
+                        pytest_aliases.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module == "pytest":
+                for alias in node.names:
+                    local_name = alias.asname or alias.name
+                    if alias.name in ("skip", "xfail"):
+                        direct_skip_names.add(local_name)
+                        errors.append(f"{rel}:{node.lineno}: forbidden `from pytest import {alias.name}` in test suite")
+                    elif alias.name == "mark":
+                        mark_names.add(local_name)
+                        errors.append(f"{rel}:{node.lineno}: forbidden `from pytest import mark` in test suite")
+        flagged_except: set[ast.ExceptHandler] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
+                in_raises = _collect_pytest_raises_handlers(node, pytest_aliases)
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.ExceptHandler) and sub not in in_raises and sub not in flagged_except:
+                        ln_src = lines[sub.lineno - 1] if sub.lineno - 1 < len(lines) else ""
+                        kinds = [
+                            _is_noop_except_stmt(s, sub.name, allow_flow_check=True)
+                            for s in sub.body
+                        ]
+                        if kinds and all(k is not None for k in kinds):
+                            has_flow = any(k in ("return", "continue") for k in kinds)
+                            if has_flow:
+                                body_lns = [lines[s.lineno - 1] if s.lineno - 1 < len(lines) else "" for s in sub.body]
+                                if "# allow-except-flow" in ln_src or any("# allow-except-flow" in bl for bl in body_lns):
+                                    continue
+                            flagged_except.add(sub)
+                            summary = "; ".join(k for k in kinds if k is not None)
+                            if len(kinds) == 1 and kinds[0] in ("return", "continue"):
+                                errors.append(
+                                    f"{rel}:{sub.lineno}: forbidden silent `except ...: {kinds[0]}` in test function "
+                                    f"`{node.name}` (or document `# allow-except-flow`)"
+                                )
+                            else:
+                                errors.append(
+                                    f"{rel}:{sub.lineno}: forbidden silent `except ...: {summary}` in test function "
+                                    f"`{node.name}`"
+                                )
             if isinstance(node, ast.Assert):
-                if isinstance(node.test, ast.Constant) and bool(node.test.value) is True:
-                    errors.append(f"{rel}:{node.lineno}: trivial constant truthy `assert {node.test.value!r}`")
+                if (const_desc := _is_const_truthy_assert(node.test)) is not None:
+                    errors.append(f"{rel}:{node.lineno}: trivial constant truthy `{const_desc}`")
                 if isinstance(node.test, ast.Compare) and len(node.test.ops) == 1 and isinstance(node.test.ops[0], ast.In):
                     left = node.test.left
                     right = node.test.comparators[0]
-                    if (
-                        isinstance(left, ast.Attribute)
-                        and left.attr == "returncode"
-                        and isinstance(right, (ast.Tuple, ast.List, ast.Set))
-                        and len(right.elts) >= 2
-                    ):
+                    if _is_rc_expr(left):
                         ln_src = lines[node.lineno - 1] if node.lineno - 1 < len(lines) else ""
-                        if "# allow-loose-rc" not in ln_src:
-                            errors.append(
-                                f"{rel}:{node.lineno}: loose `returncode in (...)` assertion; "
-                                "assert the exact expected exit code (or document `# allow-loose-rc`)"
+                        if isinstance(right, (ast.Tuple, ast.List, ast.Set)) and len(right.elts) >= 2:
+                            if "# allow-loose-rc" not in ln_src:
+                                errors.append(
+                                    f"{rel}:{node.lineno}: loose `returncode in (...)` assertion; "
+                                    "assert the exact expected exit code (or document `# allow-loose-rc`)"
+                                )
+                        elif isinstance(right, ast.Call) and isinstance(right.func, ast.Name) and right.func.id == "range":
+                            is_singleton = (
+                                (len(right.args) == 1 and isinstance(right.args[0], ast.Constant) and right.args[0].value == 1)
+                                or (
+                                    len(right.args) == 2
+                                    and isinstance(right.args[0], ast.Constant)
+                                    and isinstance(right.args[1], ast.Constant)
+                                    and isinstance(right.args[0].value, int)
+                                    and isinstance(right.args[1].value, int)
+                                    and right.args[1].value - right.args[0].value == 1
+                                )
                             )
-            elif isinstance(node, ast.ExceptHandler):
-                if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
-                    errors.append(f"{rel}:{node.lineno}: forbidden silent `except ...: pass` in test")
+                            if not is_singleton and "# allow-loose-rc" not in ln_src:
+                                errors.append(
+                                    f"{rel}:{node.lineno}: loose `returncode in range(...)` assertion; "
+                                    "assert the exact expected exit code (or document `# allow-loose-rc`)"
+                                )
+                elif (
+                    isinstance(node.test, ast.Compare)
+                    and len(node.test.ops) >= 2
+                    and all(isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in node.test.ops)
+                    and any(_is_rc_expr(x) for x in [node.test.left, *node.test.comparators])
+                ):
+                    ln_src = lines[node.lineno - 1] if node.lineno - 1 < len(lines) else ""
+                    if "# allow-loose-rc" not in ln_src:
+                        errors.append(
+                            f"{rel}:{node.lineno}: loose chained `returncode` comparison `{ast.unparse(node.test)}`; "
+                            "assert the exact expected exit code (or document `# allow-loose-rc`)"
+                        )
+            elif isinstance(node, ast.ExceptHandler) and node not in flagged_except:
+                kinds = [_is_noop_except_stmt(s, node.name, allow_flow_check=False) for s in node.body]
+                if kinds and all(k is not None for k in kinds):
+                    flagged_except.add(node)
+                    summary = "; ".join(k for k in kinds if k is not None)
+                    errors.append(f"{rel}:{node.lineno}: forbidden silent `except ...: {summary}` in test")
             elif isinstance(node, ast.Call):
                 fn = node.func
                 if isinstance(fn, ast.Attribute) and fn.attr in ("skip", "xfail"):
-                    if isinstance(fn.value, ast.Name) and fn.value.id == "pytest":
-                        errors.append(f"{rel}:{node.lineno}: forbidden `pytest.{fn.attr}(...)` in test suite")
+                    if isinstance(fn.value, ast.Name) and fn.value.id in pytest_aliases:
+                        errors.append(f"{rel}:{node.lineno}: forbidden `{fn.value.id}.{fn.attr}(...)` in test suite")
+                elif isinstance(fn, ast.Name) and fn.id in direct_skip_names:
+                    errors.append(f"{rel}:{node.lineno}: forbidden `{fn.id}(...)` in test suite")
             elif isinstance(node, ast.Attribute) and node.attr in ("skip", "skipif", "xfail"):
                 if isinstance(node.value, ast.Attribute) and node.value.attr == "mark":
                     errors.append(f"{rel}:{node.lineno}: forbidden `@pytest.mark.{node.attr}` in test suite")
+                elif isinstance(node.value, ast.Name) and node.value.id in mark_names:
+                    errors.append(f"{rel}:{node.lineno}: forbidden `@{node.value.id}.{node.attr}` in test suite")
     return errors
 
 

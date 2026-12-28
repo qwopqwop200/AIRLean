@@ -202,8 +202,11 @@ def untrustedAllowedPath (libs path : System.FilePath) : IO (Except String Syste
 /-- Under `AIRLEAN_UNTRUSTED`, whether shared blob store `bp` resolves to a regular file inside
 `rec`'s (non-symlink) parent directory. -/
 def untrustedAllowedBlobs (rec bp : String) : IO (Option System.FilePath) := do
+  if bp.isEmpty then return none
   let parent := (System.FilePath.mk rec).parent.getD (System.FilePath.mk ".")
-  match ← confinePath parent bp (allowEqual := false) with
+  let bpPath : System.FilePath := bp
+  let resolved := if bpPath.isAbsolute then bpPath else parent / bpPath
+  match ← confinePath parent resolved (allowEqual := false) with
   | .error _ => return none
   | .ok rpath =>
     let fmd ← try rpath.metadata catch _ => return none
@@ -217,18 +220,18 @@ def readBlobsPath (rec : String) (notes : IO.Ref (Array String)) : IO (Option St
     return if jStr? m "phase" == some "start" then (jStrNE? m "blobs_path").orElse fun () => acc else acc
 
 /-- Open `<rec>.blobs` or (when absent) shared `blobsPath`, enforcing `AIRLEAN_UNTRUSTED` confinement. -/
-def openSharedStore (rec : String) (blobsPath : Option String) (notes : IO.Ref (Array String)) :
-    IO (Option Store) := do
-  let untrusted := ((← IO.getEnv "AIRLEAN_UNTRUSTED").map (!·.isEmpty)).getD false
+def openSharedStore (rec : String) (blobsPath : Option String) (notes : IO.Ref (Array String))
+    (untrusted : Bool := false) : IO (Option Store) := do
+  let isUntrusted := untrusted || ((← IO.getEnv "AIRLEAN_UNTRUSTED").map (!·.isEmpty)).getD false
   let tryOpen (p : String) : IO (Option Store) := do
-    if untrusted then
+    if isUntrusted then
       match ← untrustedAllowedBlobs rec p with
       | some rp => some <$> Store.open rp.toString notes
       | none => pure none
     else if ← System.FilePath.pathExists p then some <$> Store.open p notes
     else pure none
   let bp := rec ++ ".blobs"
-  let bpExists ← if untrusted then (try let _ ← (System.FilePath.mk bp).symlinkMetadata; pure true catch _ => pure false)
+  let bpExists ← if isUntrusted then (try let _ ← (System.FilePath.mk bp).symlinkMetadata; pure true catch _ => pure false)
     else System.FilePath.pathExists bp
   if bpExists then return ← tryOpen bp
   match blobsPath with
@@ -243,22 +246,34 @@ def resolveLibraryPath (rawPath : String) (rec : String) : System.FilePath :=
 
 /-- Refuse a library file whose contents are not the recorded ones; missing files are noted. -/
 def checkLibrary (m : Json) (where_ : String) (notes : IO.Ref (Array String))
-    (rec : Option String := none) : IO Unit := do
+    (rec : Option String := none) (untrusted : Bool := false) : IO Unit := do
   let (path, size, want) ← lift (do
     return (← asStr where_ "path" (jGet m "path"), ← asNat where_ "size" (jGet m "size"),
       ← asStr where_ "sha256" (jGet m "sha256")) : Except String _)
   let resolved := rec.elim (System.FilePath.mk path) (resolveLibraryPath path)
-  let libs? := (← IO.getEnv "AIRLEAN_UNTRUSTED").filter (!·.isEmpty)
+  let envVal? := (← IO.getEnv "AIRLEAN_UNTRUSTED").filter (!·.isEmpty)
+  let envLibs? : Option String := match envVal? with
+    | some v => if isUntrustedBoolToken v then none else some v
+    | none => none
+  let isUntrusted := untrusted || envVal?.isSome
+  let libs? : Option String :=
+    if isUntrusted then
+      match envLibs? with
+      | some l => some l
+      | none => rec.map fun r => ((System.FilePath.mk r).parent.getD (System.FilePath.mk ".") / "libs").toString
+    else none
   let mut checkPath := resolved
   if let some libs := libs? then
     match ← untrustedAllowedPath libs resolved with
     | .error msg => notes.modify (·.push s!"{msg} ({where_})"); return
     | .ok rp => checkPath := rp
+  else if isUntrusted then
+    notes.modify (·.push s!"{path} refused under --untrusted without recording libs/ folder ({where_})"); return
   if !(← checkPath.pathExists) then
     notes.modify (·.push s!"{path}, a library of the recorded program, is gone ({where_})"); return
   let md ← checkPath.metadata
   if md.type != .file then throw (IO.userError s!"{path} is not a regular file ({where_})")
-  if libs?.isSome && md.byteSize.toNat > (256 * 1024 * 1024) then
+  if isUntrusted && md.byteSize.toNat > (256 * 1024 * 1024) then
     notes.modify (·.push s!"{path} has {md.byteSize.toNat} bytes, above the --untrusted cap ({where_})"); return
   unless md.byteSize.toNat == size && Sha256.hex (← fileSha256 checkPath.toString) == want do
     throw (IO.userError s!"{path} changed since it was recorded ({where_}): its kernels would be analysed in a version that did not run; record the program again")
@@ -309,9 +324,15 @@ def kernelCalls (marks : Array (Image × Nat × Json)) : HashMap Image (Array Ca
 def isUnrecordedFeature (s : String) : Bool :=
   (s.splitOn "not recorded").length > 1 || (s.splitOn "outside the hooked").length > 1
 
-def readMeta (rec : String) (notes : IO.Ref (Array String)) : IO Meta := do
+def readMeta (rec : String) (notes : IO.Ref (Array String)) (untrusted : Bool := false) : IO Meta := do
   let p := rec ++ ".meta.jsonl"
-  if !(← System.FilePath.pathExists p) then return {}
+  let isUntrusted := untrusted || ((← IO.getEnv "AIRLEAN_UNTRUSTED").map (!·.isEmpty)).getD false
+  if isUntrusted then
+    match ← checkUntrustedOptRecFile p "recording meta sidecar" with
+    | .ok false => return {}
+    | .ok true => pure ()
+    | .error e => throw (IO.userError e)
+  else if !(← System.FilePath.pathExists p) then return {}
   let (md, _) ← forLines p notes (({ hasMeta := true } : Meta), ({} : HashSet (String × String))) fun (md, libs) no _ _ m => do
     let w := s!"{p}:{no}"; let image ← lift (imageOf w m)
     let upd (md' : Meta) := pure (md', libs)
@@ -366,7 +387,7 @@ def readMeta (rec : String) (notes : IO.Ref (Array String)) : IO Meta := do
       upd { md with extents := md.extents.alter (image.1, image.2, e.1) fun l => some ((l.getD #[]).push e.2) }
     | some "library" =>
       let k := ((get? m "path").getD .null |>.compress, (get? m "sha256").getD .null |>.compress)
-      if libs.contains k then upd md else do checkLibrary m p notes (some rec); return (md, libs.insert k)
+      if libs.contains k then upd md else do checkLibrary m p notes (some rec) untrusted; return (md, libs.insert k)
     | some "mark" =>
       match jStr? m "label" with
       | some l =>
@@ -721,10 +742,17 @@ private def parseBlobRef (w : String) (g : Json) : Except String (Option (String
   | some v => do pure (some (← blobId w v, ← asNat w "len" (jGet g "len")))
 
 /-- Read the `icb_call` lines of `REC.gpu.jsonl`, skipped command keys, and `IcbCall` metadata. -/
-def readIcbCallDetails (rec : String) (store : Option Store) (notes : IO.Ref (Array String)) :
+def readIcbCallDetails (rec : String) (store : Option Store) (notes : IO.Ref (Array String))
+    (untrusted : Bool := false) :
     IO (IcbRanges × HashSet (Nat × Nat × Nat) × HashMap (Nat × Nat × Nat) IcbCall) := do
   let p := rec ++ ".gpu.jsonl"
-  if !(← System.FilePath.pathExists p) then return ({}, {}, {})
+  let isUntrusted := untrusted || ((← IO.getEnv "AIRLEAN_UNTRUSTED").map (!·.isEmpty)).getD false
+  if isUntrusted then
+    match ← checkUntrustedOptRecFile p "recording GPU sidecar" with
+    | .ok false => return ({}, {}, {})
+    | .ok true => pure ()
+    | .error e => throw (IO.userError e)
+  else if !(← System.FilePath.pathExists p) then return ({}, {}, {})
   let missingMsg := "the GPU copy of its range is missing (its command buffer did not complete)"
   let (out, gone, details, _) ← forLines p notes
       (({} : IcbRanges), ({} : HashSet (Nat × Nat × Nat)), ({} : HashMap (Nat × Nat × Nat) IcbCall), store)
@@ -760,7 +788,7 @@ def readIcbCallDetails (rec : String) (store : Option Store) (notes : IO.Ref (Ar
       let s ← match st with
         | some s => pure s
         | none =>
-          match ← openSharedStore rec (← readBlobsPath rec notes) notes with
+          match ← openSharedStore rec (← readBlobsPath rec notes) notes untrusted with
           | some s => pure s
           | none => corrupt s!"the range copy of call {call} is in the blob store, which is missing"
       let b ← s.read id 0 8
@@ -990,16 +1018,32 @@ def countLaunches (rec : String) (ranges : IcbRanges) : IO Launches := do
     return acc.alter k (some <| ·.getD 0 + 1)
 
 /-- Open recording `rec`: its meta file (format and library checks), blob store and GPU index. -/
-def Recording.open (rec : String) : IO Recording := do
+def Recording.open (rec : String) (untrusted : Bool := false) : IO Recording := do
+  let isUntrusted := untrusted || ((← IO.getEnv "AIRLEAN_UNTRUSTED").map (!·.isEmpty)).getD false
+  let gp := rec ++ ".gpu.jsonl"
+  let gpExists ←
+    if isUntrusted then
+      match ← checkUntrustedRecFile rec "recording" with
+      | .ok () => pure ()
+      | .error e => throw (IO.userError e)
+      match ← checkUntrustedOptRecFile (rec ++ ".meta.jsonl") "recording meta sidecar" with
+      | .ok _ => pure ()
+      | .error e => throw (IO.userError e)
+      match ← checkUntrustedOptRecFile (rec ++ ".events.jsonl") "recording events sidecar" with
+      | .ok _ => pure ()
+      | .error e => throw (IO.userError e)
+      match ← checkUntrustedOptRecFile gp "recording GPU sidecar" with
+      | .ok ex => pure ex
+      | .error e => throw (IO.userError e)
+    else System.FilePath.pathExists gp
   let notes ← IO.mkRef #[]
-  let md ← readMeta rec notes
-  let store ← openSharedStore rec md.blobsPath notes
-  let (ranges, gone, icbCalls) ← readIcbCallDetails rec store notes
+  let md ← readMeta rec notes isUntrusted
+  let store ← openSharedStore rec md.blobsPath notes isUntrusted
+  let (ranges, gone, icbCalls) ← readIcbCallDetails rec store notes isUntrusted
   -- commands that did not run ran unordered with no copy
   let copies := (← readCopies rec store notes).map fun (p, e, _) cs => if gone.isEmpty then cs else
     cs.map fun c => { c with unordered := c.unordered.filter fun q => q < 0 || !gone.contains (p, e, q.toNat) }
-  let gp := rec ++ ".gpu.jsonl"
-  let gpu ← if ← System.FilePath.pathExists gp then some <$> Reader.open gp else pure none
+  let gpu ← if gpExists then some <$> Reader.open gp else pure none
   return { path := rec, md, store, copies, gpu, notes, launches := ← IO.mkRef none, ranges, icbCalls }
 
 /-- The bytes a `Src` names. -/

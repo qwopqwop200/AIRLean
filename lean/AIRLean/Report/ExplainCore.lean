@@ -339,13 +339,22 @@ structure FindingInfo where
   line : Nat := 0
   src : String := ""
   message : String := ""
-  deriving Repr, BEq, DecidableEq
+  thread : Option Json := none
+  otherThread : Option Json := none
+  deriving Inhabited
+
+instance : BEq FindingInfo where
+  beq a b :=
+    a.fingerprint == b.fingerprint && a.kind == b.kind && a.tier == b.tier &&
+    a.line == b.line && a.src == b.src && a.message == b.message &&
+    a.thread.map Json.compress == b.thread.map Json.compress &&
+    a.otherThread.map Json.compress == b.otherThread.map Json.compress
 
 structure ExplainDoc where
   recording : String := ""
   seq : Int := 0
   kernel : String := ""
-  airleanVersion : String := "1.4.0"
+  airleanVersion : String := "2.0.0"
   finding : Option FindingInfo := none
   hit : Bool := true
   steps : List TraceStep := []
@@ -353,7 +362,14 @@ structure ExplainDoc where
   causalSliceSteps : List SlicedStep := []
   notes : List String := []
   airPath : String := ""
-  deriving Repr, BEq, DecidableEq
+  deriving Inhabited
+
+instance : BEq ExplainDoc where
+  beq a b :=
+    a.recording == b.recording && a.seq == b.seq && a.kernel == b.kernel &&
+    a.airleanVersion == b.airleanVersion && a.finding == b.finding && a.hit == b.hit &&
+    a.steps == b.steps && a.target == b.target && a.causalSliceSteps == b.causalSliceSteps &&
+    a.notes == b.notes && a.airPath == b.airPath
 
 private def stepJsonFields (s : TraceStep) (eff : Bool := false) : List (String × Json) := [
   ("pc", .num s.pc), ("line", .num s.line), ("op", .str s.op), ("instruction", .str s.instruction),
@@ -369,7 +385,8 @@ def SlicedStep.toJson (s : SlicedStep) : Json :=
 
 def FindingInfo.toJson (f : FindingInfo) : Json :=
   Json.mkObj [("fingerprint", .str f.fingerprint), ("kind", .str f.kind), ("tier", .str f.tier),
-              ("line", .num f.line), ("src", .str f.src), ("message", .str f.message)]
+              ("line", .num f.line), ("src", .str f.src), ("message", .str f.message),
+              ("thread", f.thread.getD .null), ("other_thread", f.otherThread.getD .null)]
 
 /-- Render `explain-v1` JSON document matching `docs/schema/explain-v1.json`. -/
 def renderExplainV1Json (doc : ExplainDoc) : Json :=
@@ -386,6 +403,7 @@ def renderExplainV1Json (doc : ExplainDoc) : Json :=
     ("seq", .num doc.seq), ("kernel", .str doc.kernel),
     ("finding", jOpt FindingInfo.toJson doc.finding), ("hit", .bool doc.hit),
     ("steps", .arr (doc.steps.map TraceStep.toJson).toArray), ("fault", faultJson),
+    ("partner", .null), ("advisory_patch", .null),
     ("notes", jStrArr doc.notes), ("air_path", .str doc.airPath),
     ("causal_slice", .arr (doc.causalSliceSteps.map SlicedStep.toJson).toArray)
   ]

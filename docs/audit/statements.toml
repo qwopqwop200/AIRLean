@@ -1,7 +1,7 @@
 # Curated headline soundness statement contracts for AIRLean.
 #
 # Checked mechanically by `lean/StatementsAudit.lean` (`cd lean && lake env lean StatementsAudit.lean`)
-# and cross-checked by `tests/lean/test_audit27_tcb_audit_seal.py`.
+# and cross-checked by `python3 scripts/audit.py --statements-toml`.
 #
 # Every theorem listed below must:
 #   1. Exist in the compiled `AIRLean` environment as a `.thmInfo` in `Prop`.
@@ -33,9 +33,6 @@ checker_internal_heads = [
   "AIRLean.CmdOrder.M4Ord",
   "AIRLean.CmdOrder.Plus",
   "AIRLean.Overflow.Found",
-  "AIRLean.Prove.Ensures",
-  "AIRLean.Prove.EquivComparedEq",
-  "AIRLean.Prove.RunIn",
   "AIRLean.Sem.Monitor.Basis.Holds",
   "AIRLean.Verdict.Lint.Holds",
 ]
@@ -60,7 +57,7 @@ type = "(AIRLean.Verdict.decide approx k caps full elems mis).fst = AIRLean.Verd
 name = "AIRLean.Verdict.violation_rule"
 module = "AIRLean.Verdict.Guards"
 category = "verdict"
-required_conclusion = "Every violation maps to a named verdict rule"
+required_conclusion = "For a strong non-Apple finding whose source maps to registered guard rule `r`, `violation f` equals `r f`"
 
 [[theorem.hypothesis]]
 name = "ht"
@@ -132,7 +129,7 @@ type = "f.tier = AIRLean.Verdict.CONFIRMED ∨ f.tier = AIRLean.Verdict.DEFINITE
 name = "AIRLean.Verdict.StageD.found_confirmed"
 module = "AIRLean.Verdict.StageD"
 category = "verdict"
-required_conclusion = "Stage D CONFIRMED finding witnesses an exact discrepancy"
+required_conclusion = "StageD.found returning CONFIRMED implies c.atomics = some false ∨ (ap = true ∧ mis = true)"
 
 [[theorem.hypothesis]]
 name = "h"
@@ -382,7 +379,7 @@ type = "AIRLean.Check.Replay.judgeNonResident c wit ths notes fin = AIRLean.Chec
 name = "AIRLean.Check.Replay.proveCycleReplay_confirmed"
 module = "AIRLean.Check.Replay"
 category = "replay"
-required_conclusion = "Confirmed infinite-loop replay witnesses a non-terminating cycle"
+required_conclusion = "Confirmed infinite-loop replay witnesses a non-empty guarded `CycleSteps` cycle (`k ≥ 1`) with matching `fn`, empty `stack`, matching `pc` and typed `replayValEq` register values, and disjointness of the exact accumulated private `loaded` and `stored` sets"
 
 [[theorem.hypothesis]]
 name = "h"
@@ -510,7 +507,7 @@ type = "(AIRLean.ApiRules.uafTier t (AIRLean.ApiRules.badReads t) r p).fst = AIR
 name = "AIRLean.ApiRules.concurrent_sound"
 module = "AIRLean.ApiRules"
 category = "api"
-required_conclusion = "Concurrent encoder race verdict implies unordered conflicting ops"
+required_conclusion = "Concurrent encoder step implies simultaneous encoder occupancy (∃ h', h' ≠ t ∧ s.holder = some h' ∧ s'.inside h' = true ∧ s'.inside t = true)"
 
 [[theorem.hypothesis]]
 name = "hr"
@@ -598,7 +595,7 @@ type = "f ∈ (AIRLean.Overflow.run p pick data fuel s t found).fst"
 name = "AIRLean.Overflow.definite_sound"
 module = "AIRLean.Overflow"
 category = "overflow"
-required_conclusion = "DEFINITE 32-bit index overflow witnesses a real wraparound"
+required_conclusion = "DEFINITE 32-bit index overflow witnesses Found p f (a reachable state s and access a where canonS 64 (a.ir s.regs) ≠ a.ex s.regs) along with f ∈ run p pick', 0 ≤ f.ex, f.ex + size ≤ cap, and flags = []"
 
 [[theorem.hypothesis]]
 name = "hp"
@@ -634,7 +631,7 @@ type = "AIRLean.Overflow.definiteWrap cap size flags f = Bool.true"
 name = "AIRLean.Overflow.definiteWrap_guarded_sound"
 module = "AIRLean.Overflow"
 category = "overflow"
-required_conclusion = "Guarded definite wrap downgrades under guard and remains sound"
+required_conclusion = "Guarded definiteWrap verdict implies gf.demandedReasons = [] and soundness of the underlying overflow finding (gf.finding ∈ run p pick', Found p gf.finding, 0 ≤ gf.finding.ex, gf.finding.ex + size ≤ cap, flags = []); downgrading is proved in definiteWrap_downgrades_on_guard"
 
 [[theorem.hypothesis]]
 name = "hp"
@@ -667,376 +664,6 @@ source = "decider: Boolean definite-wrap gate `definiteWrap` evaluated by the Le
 type = "AIRLean.Overflow.definiteWrap cap size flags gf.finding gf.demandedReasons = Bool.true"
 
 # ---------------------------------------------------------------------------
-# Prove.Sound & Prove.EquivSound
-# ---------------------------------------------------------------------------
-
-[[theorem]]
-name = "AIRLean.Prove.prove_sound"
-module = "AIRLean.Prove.Sound"
-category = "prove"
-required_conclusion = "Proved specification holds for concrete threadgroup execution"
-
-[[theorem.hypothesis]]
-name = "hs"
-category = "decider-output"
-source = "decider: Lean symbolic compiler `symGoal` succeeded with goal `s`"
-type = "AIRLean.Prove.symGoal c = Except.ok s"
-
-[[theorem.hypothesis]]
-name = "hok"
-category = "certificate-check"
-source = "certificate: Boolean LRAT proof & spec-typing check `proveOKSym` discharged by Lean"
-type = "AIRLean.Prove.proveOKSym s proof = Bool.true"
-
-[[theorem.hypothesis]]
-name = "hfix"
-category = "input-contract"
-source = "kernel contract: initial memory `m0` satisfies fixed-input bindings of context `c`"
-type = "c.Fixed m0"
-
-[[theorem.hypothesis]]
-name = "hreq"
-category = "input-contract"
-source = "caller contract: initial memory `m0` satisfies specification preconditions `Requires`"
-type = "AIRLean.Prove.Requires s m0"
-
-[[theorem.hypothesis]]
-name = "h0"
-category = "input-contract"
-source = "initial state: threadgroup memory sequence starts from `m0`"
-type = "ms 0 = m0"
-
-[[theorem.hypothesis]]
-name = "hrun"
-category = "environment"
-source = "operational semantics: concrete threadgroup execution runs to halt on each group"
-type = "∀ (g : Nat), g < c.groups.size → ∃ d, AIRLean.Phases.Star (AIRLean.Phases.PStep (c.kernelOf M g)) (c.start M g, ms g) d ∧ (∀ (j : Nat), j ∈ (c.kernelOf M g).ids → (c.kernelOf M g).step (d.fst j) = AIRLean.Phases.PAct.halt) ∧ d.snd = ms (g + 1)"
-
-[[theorem]]
-name = "AIRLean.Prove.prove_sound_sliced"
-module = "AIRLean.Prove.Sound"
-category = "prove"
-required_conclusion = "Sliced proof obligations imply full specification soundness"
-
-[[theorem.hypothesis]]
-name = "hs"
-category = "decider-output"
-source = "decider: Lean symbolic compiler `symGoal` succeeded with goal `s`"
-type = "AIRLean.Prove.symGoal c = Except.ok s"
-
-[[theorem.hypothesis]]
-name = "hok"
-category = "certificate-check"
-source = "certificate: Boolean sliced LRAT proof check `proveOKSliced` discharged by Lean"
-type = "AIRLean.Prove.proveOKSliced s proofs = Bool.true"
-
-[[theorem.hypothesis]]
-name = "hfix"
-category = "input-contract"
-source = "kernel contract: initial memory `m0` satisfies fixed-input bindings of context `c`"
-type = "c.Fixed m0"
-
-[[theorem.hypothesis]]
-name = "hreq"
-category = "input-contract"
-source = "caller contract: initial memory `m0` satisfies specification preconditions `Requires`"
-type = "AIRLean.Prove.Requires s m0"
-
-[[theorem.hypothesis]]
-name = "h0"
-category = "input-contract"
-source = "initial state: threadgroup memory sequence starts from `m0`"
-type = "ms 0 = m0"
-
-[[theorem.hypothesis]]
-name = "hrun"
-category = "environment"
-source = "operational semantics: concrete threadgroup execution runs to halt on each group"
-type = "∀ (g : Nat), g < c.groups.size → ∃ d, AIRLean.Phases.Star (AIRLean.Phases.PStep (c.kernelOf M g)) (c.start M g, ms g) d ∧ (∀ (j : Nat), j ∈ (c.kernelOf M g).ids → (c.kernelOf M g).step (d.fst j) = AIRLean.Phases.PAct.halt) ∧ d.snd = ms (g + 1)"
-
-[[theorem]]
-name = "AIRLean.Prove.prove_sound_order_indep"
-module = "AIRLean.Prove.Sound"
-category = "prove"
-required_conclusion = "Proved kernel specification holds independently of threadgroup order"
-
-[[theorem.hypothesis]]
-name = "hs"
-category = "decider-output"
-source = "decider: Lean symbolic compiler `symGoal` succeeded with goal `s`"
-type = "AIRLean.Prove.symGoal c = Except.ok s"
-
-[[theorem.hypothesis]]
-name = "hok"
-category = "decider-output"
-source = "certificate: Lean proof checker `proveOKSym` or `proveOKSliced` accepted proof(s)"
-type = "(∃ proof, AIRLean.Prove.proveOKSym s proof = Bool.true) ∨ ∃ proofs, AIRLean.Prove.proveOKSliced s proofs = Bool.true"
-
-[[theorem.hypothesis]]
-name = "hfix"
-category = "input-contract"
-source = "kernel contract: initial memory `m0` satisfies fixed-input bindings of context `c`"
-type = "c.Fixed m0"
-
-[[theorem.hypothesis]]
-name = "hreq"
-category = "input-contract"
-source = "caller contract: initial memory `m0` satisfies specification preconditions `Requires`"
-type = "AIRLean.Prove.Requires s m0"
-
-[[theorem.hypothesis]]
-name = "hnd1"
-category = "input-contract"
-source = "schedule contract: threadgroup execution order visits each group at most once"
-type = "order1.Nodup"
-
-[[theorem.hypothesis]]
-name = "hmem1"
-category = "input-contract"
-source = "schedule contract: threadgroup execution order covers every group in the grid"
-type = "∀ (g : Nat), g ∈ order1 ↔ g < c.groups.size"
-
-[[theorem.hypothesis]]
-name = "hnd2"
-category = "input-contract"
-source = "schedule contract: threadgroup execution order visits each group at most once"
-type = "order2.Nodup"
-
-[[theorem.hypothesis]]
-name = "hmem2"
-category = "input-contract"
-source = "schedule contract: threadgroup execution order covers every group in the grid"
-type = "∀ (g : Nat), g ∈ order2 ↔ g < c.groups.size"
-
-[[theorem.hypothesis]]
-name = "hex1"
-category = "environment"
-source = "operational semantics: concrete threadgroup execution in schedule order"
-type = "AIRLean.Prove.OrderExec c M order1 m0 mf1"
-
-[[theorem.hypothesis]]
-name = "hex2"
-category = "environment"
-source = "operational semantics: concrete threadgroup execution in schedule order"
-type = "AIRLean.Prove.OrderExec c M order2 m0 mf2"
-
-[[theorem]]
-name = "AIRLean.Prove.prove_sound_grid"
-module = "AIRLean.Prove.Sound"
-category = "prove"
-required_conclusion = "Grid-level proof soundness across all threadgroups"
-
-[[theorem.hypothesis]]
-name = "hs"
-category = "decider-output"
-source = "decider: Lean symbolic compiler `symGoal` succeeded with goal `s`"
-type = "AIRLean.Prove.symGoal c = Except.ok s"
-
-[[theorem.hypothesis]]
-name = "hok"
-category = "decider-output"
-source = "certificate: Lean proof checker `proveOKSym` or `proveOKSliced` accepted proof(s)"
-type = "(∃ proof, AIRLean.Prove.proveOKSym s proof = Bool.true) ∨ ∃ proofs, AIRLean.Prove.proveOKSliced s proofs = Bool.true"
-
-[[theorem.hypothesis]]
-name = "hfix"
-category = "input-contract"
-source = "kernel contract: initial memory `m0` satisfies fixed-input bindings of context `c`"
-type = "c.Fixed m0"
-
-[[theorem.hypothesis]]
-name = "hreq"
-category = "input-contract"
-source = "caller contract: initial memory `m0` satisfies specification preconditions `Requires`"
-type = "AIRLean.Prove.Requires s m0"
-
-[[theorem.hypothesis]]
-name = "hpos"
-category = "input-contract"
-source = "launch contract: every dispatched threadgroup has non-zero thread count"
-type = "∀ (g : Nat), g < c.groups.size → 0 < AIRLean.Prove.groupSize c.groups[g]!"
-
-[[theorem.hypothesis]]
-name = "hd"
-category = "environment"
-source = "operational semantics: concrete grid execution reaches state `d`"
-type = "AIRLean.Phases.Star (AIRLean.Grid.GStep (c.gridOf M)) (fun g => (c.start M g, tm0 g), fun a => m0 a.val) d"
-
-[[theorem.hypothesis]]
-name = "hdd"
-category = "environment"
-source = "operational semantics: all threadgroups have completed in final grid state `d`"
-type = "∀ (g : Nat), g < c.groups.size → AIRLean.Grid.TGDone (AIRLean.Prove.liftKernel c.isTg (c.kernelOf M g)) (d.fst g)"
-
-[[theorem]]
-name = "AIRLean.Prove.prove_sound_terminates_grid"
-module = "AIRLean.Prove.Sound"
-category = "prove"
-required_conclusion = "Grid-level proof soundness with termination guarantee"
-
-[[theorem.hypothesis]]
-name = "hs"
-category = "decider-output"
-source = "decider: Lean symbolic compiler `symGoal` succeeded with goal `s`"
-type = "AIRLean.Prove.symGoal c = Except.ok s"
-
-[[theorem.hypothesis]]
-name = "hok"
-category = "decider-output"
-source = "certificate: Lean proof checker `proveOKSym` or `proveOKSliced` accepted proof(s)"
-type = "(∃ proof, AIRLean.Prove.proveOKSym s proof = Bool.true) ∨ ∃ proofs, AIRLean.Prove.proveOKSliced s proofs = Bool.true"
-
-[[theorem.hypothesis]]
-name = "hfix"
-category = "input-contract"
-source = "kernel contract: initial memory `m0` satisfies fixed-input bindings of context `c`"
-type = "c.Fixed m0"
-
-[[theorem.hypothesis]]
-name = "hreq"
-category = "input-contract"
-source = "caller contract: initial memory `m0` satisfies specification preconditions `Requires`"
-type = "AIRLean.Prove.Requires s m0"
-
-[[theorem.hypothesis]]
-name = "hpos"
-category = "input-contract"
-source = "launch contract: every dispatched threadgroup has non-zero thread count"
-type = "∀ (g : Nat), g < c.groups.size → 0 < AIRLean.Prove.groupSize c.groups[g]!"
-
-[[theorem]]
-name = "AIRLean.Prove.proveEquiv_sound"
-module = "AIRLean.Prove.EquivSound"
-category = "prove_equiv"
-required_conclusion = "Kernel equivalence proof implies concrete output equality"
-
-[[theorem.hypothesis]]
-name = "hs"
-category = "decider-output"
-source = "decider: Lean equivalence symbolic compiler `symEquiv` succeeded with goal `s`"
-type = "AIRLean.Prove.symEquiv c1 c2 uncompared = Except.ok s"
-
-[[theorem.hypothesis]]
-name = "hok"
-category = "certificate-check"
-source = "certificate: Boolean equivalence LRAT check `proveEquivOKSym` discharged by Lean"
-type = "AIRLean.Prove.proveEquivOKSym s proof = Bool.true"
-
-[[theorem.hypothesis]]
-name = "hfix1"
-category = "input-contract"
-source = "kernel contract: initial memory `m0_1` satisfies fixed-input bindings of kernel 1"
-type = "c1.Fixed m0_1"
-
-[[theorem.hypothesis]]
-name = "hfix2"
-category = "input-contract"
-source = "kernel contract: initial memory `m0_2` satisfies fixed-input bindings of kernel 2"
-type = "c2.Fixed m0_2"
-
-[[theorem.hypothesis]]
-name = "hbuf"
-category = "input-contract"
-source = "caller contract: compared input buffers agree across both kernels"
-type = "AIRLean.Prove.EquivBufAgree c1 c2 m0_1 m0_2"
-
-[[theorem.hypothesis]]
-name = "hreq"
-category = "input-contract"
-source = "caller contract: initial memory satisfies equivalence preconditions"
-type = "AIRLean.Prove.EquivRequires c1 s m0_1"
-
-[[theorem.hypothesis]]
-name = "h01"
-category = "input-contract"
-source = "initial state: kernel 1 threadgroup memory sequence starts from `m0_1`"
-type = "ms1 0 = m0_1"
-
-[[theorem.hypothesis]]
-name = "h02"
-category = "input-contract"
-source = "initial state: kernel 2 threadgroup memory sequence starts from `m0_2`"
-type = "ms2 0 = m0_2"
-
-[[theorem.hypothesis]]
-name = "hrun1"
-category = "environment"
-source = "operational semantics: concrete threadgroup execution runs to halt on each group"
-type = "∀ (g : Nat), g < c1.groups.size → ∃ d, AIRLean.Phases.Star (AIRLean.Phases.PStep (c1.kernelOf M g)) (c1.start M g, ms1 g) d ∧ (∀ (j : Nat), j ∈ (c1.kernelOf M g).ids → (c1.kernelOf M g).step (d.fst j) = AIRLean.Phases.PAct.halt) ∧ d.snd = ms1 (g + 1)"
-
-[[theorem.hypothesis]]
-name = "hrun2"
-category = "environment"
-source = "operational semantics: concrete threadgroup execution runs to halt on each group"
-type = "∀ (g : Nat), g < c2.groups.size → ∃ d, AIRLean.Phases.Star (AIRLean.Phases.PStep (c2.kernelOf M g)) (c2.start M g, ms2 g) d ∧ (∀ (j : Nat), j ∈ (c2.kernelOf M g).ids → (c2.kernelOf M g).step (d.fst j) = AIRLean.Phases.PAct.halt) ∧ d.snd = ms2 (g + 1)"
-
-[[theorem]]
-name = "AIRLean.Prove.proveEquiv_sound_sliced"
-module = "AIRLean.Prove.EquivSound"
-category = "prove_equiv"
-required_conclusion = "Sliced kernel equivalence proof implies concrete output equality"
-
-[[theorem.hypothesis]]
-name = "hs"
-category = "decider-output"
-source = "decider: Lean equivalence symbolic compiler `symEquiv` succeeded with goal `s`"
-type = "AIRLean.Prove.symEquiv c1 c2 uncompared = Except.ok s"
-
-[[theorem.hypothesis]]
-name = "hok"
-category = "certificate-check"
-source = "certificate: Boolean sliced equivalence LRAT check `proveEquivOKSliced` discharged by Lean"
-type = "AIRLean.Prove.proveEquivOKSliced s proofs = Bool.true"
-
-[[theorem.hypothesis]]
-name = "hfix1"
-category = "input-contract"
-source = "kernel contract: initial memory `m0_1` satisfies fixed-input bindings of kernel 1"
-type = "c1.Fixed m0_1"
-
-[[theorem.hypothesis]]
-name = "hfix2"
-category = "input-contract"
-source = "kernel contract: initial memory `m0_2` satisfies fixed-input bindings of kernel 2"
-type = "c2.Fixed m0_2"
-
-[[theorem.hypothesis]]
-name = "hbuf"
-category = "input-contract"
-source = "caller contract: compared input buffers agree across both kernels"
-type = "AIRLean.Prove.EquivBufAgree c1 c2 m0_1 m0_2"
-
-[[theorem.hypothesis]]
-name = "hreq"
-category = "input-contract"
-source = "caller contract: initial memory satisfies equivalence preconditions"
-type = "AIRLean.Prove.EquivRequires c1 s m0_1"
-
-[[theorem.hypothesis]]
-name = "h01"
-category = "input-contract"
-source = "initial state: kernel 1 threadgroup memory sequence starts from `m0_1`"
-type = "ms1 0 = m0_1"
-
-[[theorem.hypothesis]]
-name = "h02"
-category = "input-contract"
-source = "initial state: kernel 2 threadgroup memory sequence starts from `m0_2`"
-type = "ms2 0 = m0_2"
-
-[[theorem.hypothesis]]
-name = "hrun1"
-category = "environment"
-source = "operational semantics: concrete threadgroup execution runs to halt on each group"
-type = "∀ (g : Nat), g < c1.groups.size → ∃ d, AIRLean.Phases.Star (AIRLean.Phases.PStep (c1.kernelOf M g)) (c1.start M g, ms1 g) d ∧ (∀ (j : Nat), j ∈ (c1.kernelOf M g).ids → (c1.kernelOf M g).step (d.fst j) = AIRLean.Phases.PAct.halt) ∧ d.snd = ms1 (g + 1)"
-
-[[theorem.hypothesis]]
-name = "hrun2"
-category = "environment"
-source = "operational semantics: concrete threadgroup execution runs to halt on each group"
-type = "∀ (g : Nat), g < c2.groups.size → ∃ d, AIRLean.Phases.Star (AIRLean.Phases.PStep (c2.kernelOf M g)) (c2.start M g, ms2 g) d ∧ (∀ (j : Nat), j ∈ (c2.kernelOf M g).ids → (c2.kernelOf M g).step (d.fst j) = AIRLean.Phases.PAct.halt) ∧ d.snd = ms2 (g + 1)"
-
-# ---------------------------------------------------------------------------
 # Rec.DeciderCert & Rec.Cert Soundness
 # ---------------------------------------------------------------------------
 
@@ -1044,7 +671,7 @@ type = "∀ (g : Nat), g < c2.groups.size → ∃ d, AIRLean.Phases.Star (AIRLea
 name = "AIRLean.Rec.DeciderCert.checkFuzz_verified"
 module = "AIRLean.Rec.DeciderCert"
 category = "decider_cert"
-required_conclusion = "Verified fuzz decider certificate satisfies fuzz soundness"
+required_conclusion = "Verified fuzz decider certificate carries `payload.request` whose `Fuzz.answerAll` output starts with `<id> confirmed`"
 
 [[theorem.hypothesis]]
 name = "h"
@@ -1056,7 +683,7 @@ type = "AIRLean.Rec.DeciderCert.checkFuzz payload = (AIRLean.Rec.DeciderCert.Sta
 name = "AIRLean.Rec.DeciderCert.checkFuzzWithSeal_sound"
 module = "AIRLean.Rec.DeciderCert"
 category = "decider_cert"
-required_conclusion = "Fuzz decider certificate seal is derived directly from verified Lean verdict"
+required_conclusion = "Fuzz decider certificate seal is derived directly from verified Lean verdict and binds `kernel = fuzzReqKernel payload` and `rule = \"fuzz\"`"
 
 [[theorem.hypothesis]]
 name = "h"
@@ -1068,7 +695,7 @@ type = "AIRLean.Rec.DeciderCert.checkFuzzWithSeal finding payload = ((AIRLean.Re
 name = "AIRLean.Rec.DeciderCert.checkObserved_verified"
 module = "AIRLean.Rec.DeciderCert"
 category = "decider_cert"
-required_conclusion = "Verified observed decider certificate satisfies observed verdict rules"
+required_conclusion = "Verified observed decider certificate satisfies non-Apple code on req and finding.details plus Observed.confirmed_all (with missing = [] and dispatches_in_call = 1 for non-empty kernel when path = \"fuzz\"), BuildFail.build_fail_definite_requires_non_apple_and_exit, KernelIdentity.definite_sound, or a strong (CONFIRMED/DEFINITE) finding with matching non-empty outer tier/kind passing violation_none_implies_rule_pass"
 
 [[theorem.hypothesis]]
 name = "h"
@@ -1080,7 +707,7 @@ type = "AIRLean.Rec.DeciderCert.checkObserved finding payload = (AIRLean.Rec.Dec
 name = "AIRLean.Rec.DeciderCert.checkApiPure_verified"
 module = "AIRLean.Rec.DeciderCert"
 category = "decider_cert"
-required_conclusion = "Verified API decider certificate satisfies API rules"
+required_conclusion = "Verified API decider certificate witnesses `uafRows_sound` (with `DEFINITE` `uafTier`), `concurrentTier` returning `.definite`, or `validationRows_sound`"
 
 [[theorem.hypothesis]]
 name = "h"
@@ -1092,7 +719,7 @@ type = "AIRLean.Rec.DeciderCert.checkApiPure src kind table trusted = (AIRLean.R
 name = "AIRLean.Rec.DeciderCert.checkHazard_verified"
 module = "AIRLean.Rec.DeciderCert"
 category = "decider_cert"
-required_conclusion = "Verified hazard decider certificate satisfies hazard rules"
+required_conclusion = "Verified hazard decider certificate witnesses launch-limit arithmetic, unwritten_definite, keysUniqueB and gpu_error_confirmed, trackedOk and keysUniqueB and raceTier returning .definite/.confirmed, or keysUniqueB, fence-word non-skip, and host_definite"
 
 [[theorem.hypothesis]]
 name = "h"
@@ -1104,7 +731,7 @@ type = "AIRLean.Rec.DeciderCert.checkHazard finding payload = (AIRLean.Rec.Decid
 name = "AIRLean.Rec.DeciderCert.checkOverflowPure_verified"
 module = "AIRLean.Rec.DeciderCert"
 category = "decider_cert"
-required_conclusion = "Verified overflow decider certificate satisfies overflow rules"
+required_conclusion = "Verified overflow decider certificate matches air_sha256, parses the AIR module, validates 3-element Nat tptg/tgpg/tpg arrays (defaulting to #[1, 1, 1] when absent/null), inlines calls and lowers payload.kernel for some ctx, runs Overflow.runGuarded with l.demandedGuards and accSliceRegs l producing Overflow.Found on an access matching finding.line (when set), and satisfies definiteWrap with capped min cap (2^36) and demandedReasons = [] when payload.recorded = true"
 
 [[theorem.hypothesis]]
 name = "h"
@@ -1156,7 +783,7 @@ type = "AIRLean.Rec.Cert.metallibBitcodeRequiredOk Bool.true \"metallib\" cert =
 name = "AIRLean.Verdict.Corollaries.confirmed_or_definite_has_authorized_seal"
 module = "AIRLean.Verdict.Corollaries"
 category = "corollaries"
-required_conclusion = "Every CONFIRMED or DEFINITE finding in a verified report has an authorized Lean seal"
+required_conclusion = "Every CONFIRMED or DEFINITE finding with a passing `decideTier` and verified seal-log membership passes the guard rule for `c.source`, is non-Apple, and matches an authorized seal record with `line`, `rule`, `observedMatches`, `nonce`, and `dispatchKey` invariants (seal-log membership, not external decider execution)"
 
 [[theorem.hypothesis]]
 name = "ht"
@@ -1175,6 +802,24 @@ name = "hct"
 category = "input-contract"
 source = "report consistency: seal claim `c` carries the same tier as finding `f`"
 type = "c.tier = f.tier"
+
+[[theorem.hypothesis]]
+name = "hck"
+category = "input-contract"
+source = "report consistency: seal claim `c` carries the same kind as finding `f`"
+type = "c.kind = f.kind"
+
+[[theorem.hypothesis]]
+name = "hckern"
+category = "input-contract"
+source = "report consistency: seal claim `c` carries the same kernel as finding `f`"
+type = "c.kernel = f.kernel"
+
+[[theorem.hypothesis]]
+name = "hcsrc"
+category = "input-contract"
+source = "report consistency: finding `f`'s source matches seal claim `c.source`"
+type = "AIRLean.Verdict.source f = Lean.Json.str c.source"
 
 [[theorem.hypothesis]]
 name = "hc"
@@ -1211,142 +856,6 @@ name = "hu"
 category = "environment"
 source = "hardware profile: target macOS build / Apple Silicon chip is not in tested profiles"
 type = "AIRLean.Verdict.buildTested fam mac bld chip = Bool.false"
-
-[[theorem]]
-name = "AIRLean.Verdict.Corollaries.proved_kernel_terminates_and_ensures"
-module = "AIRLean.Verdict.Corollaries"
-category = "corollaries"
-required_conclusion = "Proved kernel terminates cleanly and satisfies all postconditions across the grid"
-
-[[theorem.hypothesis]]
-name = "hs"
-category = "decider-output"
-source = "decider: Lean symbolic compiler `symGoal` succeeded with goal `s`"
-type = "AIRLean.Prove.symGoal c = Except.ok s"
-
-[[theorem.hypothesis]]
-name = "hok"
-category = "decider-output"
-source = "certificate: Lean proof checker `proveOKSym` or `proveOKSliced` accepted proof(s)"
-type = "(∃ proof, AIRLean.Prove.proveOKSym s proof = Bool.true) ∨ ∃ proofs, AIRLean.Prove.proveOKSliced s proofs = Bool.true"
-
-[[theorem.hypothesis]]
-name = "hfix"
-category = "input-contract"
-source = "kernel contract: initial memory `m0` satisfies fixed-input bindings of context `c`"
-type = "c.Fixed m0"
-
-[[theorem.hypothesis]]
-name = "hreq"
-category = "input-contract"
-source = "caller contract: initial memory `m0` satisfies specification preconditions `Requires`"
-type = "AIRLean.Prove.Requires s m0"
-
-[[theorem.hypothesis]]
-name = "hpos"
-category = "input-contract"
-source = "launch contract: every dispatched threadgroup has non-zero thread count"
-type = "∀ (g : Nat), g < c.groups.size → 0 < AIRLean.Prove.groupSize c.groups[g]!"
-
-[[theorem]]
-name = "AIRLean.Verdict.Corollaries.proved_equiv_terminates_and_agrees"
-module = "AIRLean.Verdict.Corollaries"
-category = "corollaries"
-required_conclusion = "Proved kernel equivalence terminates cleanly and agrees byte-for-byte on compared buffers"
-
-[[theorem.hypothesis]]
-name = "hs"
-category = "decider-output"
-source = "decider: Lean equivalence symbolic compiler `symEquiv` succeeded with goal `s`"
-type = "AIRLean.Prove.symEquiv c1 c2 uncompared = Except.ok s"
-
-[[theorem.hypothesis]]
-name = "hok"
-category = "decider-output"
-source = "certificate: Lean equivalence checker `proveEquivOKSym` or `proveEquivOKSliced` accepted proof(s)"
-type = "(∃ proof, AIRLean.Prove.proveEquivOKSym s proof = Bool.true) ∨ ∃ proofs, AIRLean.Prove.proveEquivOKSliced s proofs = Bool.true"
-
-[[theorem.hypothesis]]
-name = "hfix1"
-category = "input-contract"
-source = "kernel contract: initial memory `m0_1` satisfies fixed-input bindings of kernel 1"
-type = "c1.Fixed m0_1"
-
-[[theorem.hypothesis]]
-name = "hfix2"
-category = "input-contract"
-source = "kernel contract: initial memory `m0_2` satisfies fixed-input bindings of kernel 2"
-type = "c2.Fixed m0_2"
-
-[[theorem.hypothesis]]
-name = "hbuf"
-category = "input-contract"
-source = "caller contract: compared input buffers agree across both kernels"
-type = "AIRLean.Prove.EquivBufAgree c1 c2 m0_1 m0_2"
-
-[[theorem.hypothesis]]
-name = "hreq"
-category = "input-contract"
-source = "caller contract: initial memory satisfies equivalence preconditions"
-type = "AIRLean.Prove.EquivRequires c1 s m0_1"
-
-[[theorem]]
-name = "AIRLean.Verdict.OptGate.decide_accept_implies_safe"
-module = "AIRLean.Verdict.OptGate"
-category = "opt_gate"
-required_conclusion = "Accepted optimization candidate compiled cleanly with zero strong safety findings, zero diff mismatches, and non-refuted equivalence"
-
-[[theorem.hypothesis]]
-name = "h"
-category = "decider-output"
-source = "decider: Lean `OptGate.decide` returned `OptVerdict.accept`"
-type = "(AIRLean.Verdict.OptGate.decide req).verdict = AIRLean.Verdict.OptGate.OptVerdict.accept"
-
-[[theorem]]
-name = "AIRLean.Verdict.OptGate.decide_strict_accept_requires_proved"
-module = "AIRLean.Verdict.OptGate"
-category = "opt_gate"
-required_conclusion = "Strict-mode acceptance requires a Lean-proved equivalence verdict on an allowed tier"
-
-[[theorem.hypothesis]]
-name = "hstrict"
-category = "input-contract"
-source = "caller request: strict equivalence-proof mode enabled"
-type = "req.strict = Bool.true"
-
-[[theorem.hypothesis]]
-name = "h"
-category = "decider-output"
-source = "decider: Lean `OptGate.decide` returned `OptVerdict.accept`"
-type = "(AIRLean.Verdict.OptGate.decide req).verdict = AIRLean.Verdict.OptGate.OptVerdict.accept"
-
-[[theorem]]
-name = "AIRLean.Verdict.OptGate.decide_safety_bug_rejects"
-module = "AIRLean.Verdict.OptGate"
-category = "opt_gate"
-required_conclusion = "Any strong safety finding unconditionally rejects the optimization candidate"
-
-[[theorem.hypothesis]]
-name = "h"
-category = "input-contract"
-source = "gate input: safety analysis reported at least one strong safety finding"
-type = "req.strongSafety > 0"
-
-[[theorem]]
-name = "AIRLean.Verdict.OptGate.decide_equiv_refuted_rejects"
-module = "AIRLean.Verdict.OptGate"
-category = "opt_gate"
-required_conclusion = "Any Lean-refuted equivalence counterexample unconditionally rejects the optimization candidate"
-
-[[theorem.hypothesis]]
-name = "h"
-category = "input-contract"
-source = "gate input: equivalence prover refuted candidate equivalence"
-type = "req.equivStatus = AIRLean.Verdict.OptGate.EquivStatus.refuted"
-
-# ---------------------------------------------------------------------------
-# Hazard, CmdOrder, Symb, Monitor Headline Soundness
-# ---------------------------------------------------------------------------
 
 [[theorem]]
 name = "AIRLean.HazardRules.race_definite"
@@ -1469,234 +978,61 @@ source = "certificate: Boolean LRAT unsatisfiability proof check discharged by L
 type = "Std.Tactic.BVDecide.LRAT.check proof F.optProg.fst.cnfS = Bool.true"
 
 [[theorem]]
-name = "AIRLean.Sem.Monitor.finding_definite_holds"
-module = "AIRLean.Sem.Monitor"
+name = "AIRLean.Sem.FinderBridgeSound.mrun_findings_sound"
+module = "AIRLean.Sem.FinderBridgeSound"
 category = "monitor"
-required_conclusion = "DEFINITE taint monitor finding is independent of unknown/tainted values"
+required_conclusion = "Multi-step monitor execution `mrun` preserves the finding prefix and ensures every emitted `Tier.definite` finding satisfies `basis.Holds` and `BitsHolds`"
+
+[[theorem]]
+name = "AIRLean.Verdict.DiffCheck.decideDiffExit_added_strong_exits_one"
+module = "AIRLean.Verdict.DiffCheck"
+category = "verdict"
+required_conclusion = "Any newly added strong finding causes diff exit code 1."
+
+[[theorem.hypothesis]]
+name = "hMem"
+category = "input-contract"
+source = "diff output: finding entry `f` belongs to `diff.added`"
+type = "f ∈ diff.added"
+
+[[theorem.hypothesis]]
+name = "hUnsup"
+category = "input-contract"
+source = "diff output: finding entry `f` is not user-suppressed"
+type = "f.isUserSuppressed = Bool.false"
+
+[[theorem.hypothesis]]
+name = "hStrong"
+category = "input-contract"
+source = "diff output: finding entry `f` is at tier CONFIRMED or DEFINITE"
+type = "f.tier = AIRLean.Verdict.DiffCheck.Tier.confirmed ∨ f.tier = AIRLean.Verdict.DiffCheck.Tier.definite"
+
+[[theorem]]
+name = "AIRLean.IR.Metallib.parseMetallib_slices_in_bounds"
+module = "AIRLean.IR.Metallib"
+category = "ir"
+required_conclusion = "Parsed metallib function bitcode slices stay within input byte bounds."
 
 [[theorem.hypothesis]]
 name = "h"
 category = "decider-output"
-source = "decider: Lean taint monitor produced finding `f` at `Tier.definite`"
-type = "f.tier = AIRLean.Sem.Rules.Tier.definite"
+source = "parser: Lean `Metallib.parse` succeeded on input `bytes`"
+type = "AIRLean.IR.Metallib.parse bytes = Except.ok lib"
 
-[[theorem]]
-name = "AIRLean.Verdict.OptGate.decide_spec_digest_mismatch_rejects"
-module = "Verdict/OptGate.lean"
-category = "verdict"
-required_conclusion = "Spec SHA-256 mismatch unconditionally rejects candidate in OptGate."
-  [[theorem.hypothesis]]
-  name = "h"
-  category = "certificate-check"
-  source = "boolean decider/certificate check"
-  type = "req.specSha256Mismatch = Bool.true"
-
-[[theorem]]
-name = "AIRLean.Verdict.OptGate.badge_ok_implies_accepted_clean"
-module = "Verdict/OptGate.lean"
-category = "verdict"
-required_conclusion = "AssuranceBadge.ok requires strict bit-exact accepted verdict with no bypasses."
-  [[theorem.hypothesis]]
-  name = "h"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "AIRLean.Verdict.OptGate.classifyBadge req (AIRLean.Verdict.OptGate.decide req).verdict = AIRLean.Verdict.OptGate.AssuranceBadge.ok"
-
-[[theorem]]
-name = "AIRLean.Verdict.ReportLint.verifyOptReceipt_ok_badge_implies_clean"
-module = "Verdict/ReportLint.lean"
-category = "verdict"
-required_conclusion = "Verified receipt with [OK] badge implies accepted, untainted, exit 0."
-  [[theorem.hypothesis]]
-  name = "h"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "AIRLean.Verdict.ReportLint.verifyOptReceipt json = Except.ok rc"
-  [[theorem.hypothesis]]
-  name = "hBadge"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "rc.assuranceBadge = \"[OK]\""
-
-[[theorem]]
-name = "AIRLean.Verdict.DiffCheck.decideDiffExit_added_strong_exits_one"
-module = "Verdict/DiffCheck.lean"
-category = "verdict"
-required_conclusion = "Any newly added strong finding causes diff exit code 1."
-  [[theorem.hypothesis]]
-  name = "hMem"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "f ∈ diff.added"
-  [[theorem.hypothesis]]
-  name = "hUnsup"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "f.isUserSuppressed = Bool.false"
-  [[theorem.hypothesis]]
-  name = "hStrong"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "f.tier = AIRLean.Verdict.DiffCheck.Tier.confirmed ∨ f.tier = AIRLean.Verdict.DiffCheck.Tier.definite"
-
-[[theorem]]
-name = "AIRLean.IR.Metallib.parseMetallib_slices_in_bounds"
-module = "IR/Metallib.lean"
-category = "ir"
-required_conclusion = "Parsed metallib function bitcode slices stay within input byte bounds."
-  [[theorem.hypothesis]]
-  name = "h"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "AIRLean.IR.Metallib.parse bytes = Except.ok lib"
-  [[theorem.hypothesis]]
-  name = "a"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "fn ∈ lib.functions"
+[[theorem.hypothesis]]
+name = "a"
+category = "input-contract"
+source = "parser output: function record `fn` belongs to `lib.functions`"
+type = "fn ∈ lib.functions"
 
 [[theorem]]
 name = "AIRLean.IR.Bitcode.decodeBitcode_magic_ok"
-module = "IR/Bitcode.lean"
+module = "AIRLean.IR.Bitcode"
 category = "ir"
 required_conclusion = "Decoded bitcode module comes from valid raw or wrapped LLVM bitcode magic."
-  [[theorem.hypothesis]]
-  name = "h"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "AIRLean.IR.Bitcode.decode bytes = Except.ok m"
 
-[[theorem]]
-name = "AIRLean.Prove.FpCert.checkFpErrorCert_sound"
-module = "Prove/FpCert.lean"
-category = "prove"
-required_conclusion = "Checked FP error certificate bounds |evalOpt - evalRef| <= atol + rtol*|evalRef| on the input box."
-  [[theorem.hypothesis]]
-  name = "hchk"
-  category = "certificate-check"
-  source = "boolean decider/certificate check"
-  type = "AIRLean.Prove.FpCert.checkFpErrorCert cert = Bool.true"
-  [[theorem.hypothesis]]
-  name = "a"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "AIRLean.Prove.FpCert.InBox cert.inputs env"
-  [[theorem.hypothesis]]
-  name = "a"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "AIRLean.Prove.FpCert.EvalRef cert env vRef exactRef"
-  [[theorem.hypothesis]]
-  name = "a"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "AIRLean.Prove.FpCert.EvalExact cert.opt env exactOpt"
-  [[theorem.hypothesis]]
-  name = "a"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "AIRLean.Prove.FpCert.EvalRounded cert.config cert.opt env vOpt"
-
-[[theorem]]
-name = "AIRLean.Prove.RelSimCheck.checkParamNCert_sound"
-module = "Prove/RelSimCheck.lean"
-category = "prove"
-required_conclusion = "Checked arbitrary-N loop/tile/ping-pong certificate establishes ParamNSafe for all N."
-  [[theorem.hypothesis]]
-  name = "hchk"
-  category = "certificate-check"
-  source = "boolean decider/certificate check"
-  type = "AIRLean.Prove.RelSimCheck.checkParamNCert cert = Bool.true"
-
-[[theorem]]
-name = "AIRLean.Prove.UniversalSafety.checkUniversalSafetyB_sound"
-module = "Prove/UniversalSafety.lean"
-category = "prove"
-required_conclusion = "Checked universal safety certificate establishes OOB-freedom, DRF, and termination."
-  [[theorem.hypothesis]]
-  name = "h"
-  category = "certificate-check"
-  source = "boolean decider/certificate check"
-  type = "AIRLean.Prove.UniversalSafety.checkUniversalSafetyB cert = Bool.true"
-
-[[theorem]]
-name = "AIRLean.Prove.VerifiedRewrites.checkRewriteCertB_sound"
-module = "Prove/VerifiedRewrites.lean"
-category = "prove"
-required_conclusion = "Checked multi-step optimization rewrite chain preserves semantics within totalErrorBound."
-  [[theorem.hypothesis]]
-  name = "ho"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "o.Sound"
-  [[theorem.hypothesis]]
-  name = "hb"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "AIRLean.Prove.VerifiedRewrites.FpBoundsHold cert.fpBounds fpIn"
-  [[theorem.hypothesis]]
-  name = "hchk"
-  category = "certificate-check"
-  source = "boolean decider/certificate check"
-  type = "AIRLean.Prove.VerifiedRewrites.checkRewriteCertB cert = Bool.true"
-
-[[theorem]]
-name = "AIRLean.Prove.equiv_of_prefix_loopSummary_continuation"
-module = "Prove/EquivSound.lean"
-category = "prove"
-required_conclusion = "Composes prefix, LoopSummary region, and continuation into end-to-end kernel equivalence."
-  [[theorem.hypothesis]]
-  name = "law"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "AIRLean.Prove.LoopSummary.SemiringLaw ops"
-  [[theorem.hypothesis]]
-  name = "hsPre"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "AIRLean.Prove.symEquiv cPre1 cPre2 uncomparedPre = Except.ok sPre"
-  [[theorem.hypothesis]]
-  name = "hokPre"
-  category = "certificate-check"
-  source = "boolean decider/certificate check"
-  type = "AIRLean.Prove.proveEquivOKSym sPre proofPre = Bool.true"
-  [[theorem.hypothesis]]
-  name = "hsPost"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "AIRLean.Prove.symEquiv cPost1 cPost2 uncomparedPost = Except.ok sPost"
-  [[theorem.hypothesis]]
-  name = "hokPost"
-  category = "certificate-check"
-  source = "boolean decider/certificate check"
-  type = "AIRLean.Prove.proveEquivOKSym sPost proofPost = Bool.true"
-  [[theorem.hypothesis]]
-  name = "hfixPre1"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "cPre1.Fixed m0_1"
-  [[theorem.hypothesis]]
-  name = "hfixPre2"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "cPre2.Fixed m0_2"
-  [[theorem.hypothesis]]
-  name = "hbufPre"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "AIRLean.Prove.EquivBufAgree cPre1 cPre2 m0_1 m0_2"
-  [[theorem.hypothesis]]
-  name = "hreqPre"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "AIRLean.Prove.EquivRequires cPre1 sPre m0_1"
-  [[theorem.hypothesis]]
-  name = "hExtract"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "∀ (m1 m2 : AIRLean.Sem.Group.Loc → UInt8), AIRLean.Prove.EquivComparedEq cPre1 cPre2 uncomparedPre m1 m2 → extractAcc1 m1 = extractAcc2 m2"
-  [[theorem.hypothesis]]
-  name = "hBridge"
-  category = "input-contract"
-  source = "caller/model precondition"
-  type = "∀ (m1 m2 : AIRLean.Sem.Group.Loc → UInt8) (a1 a2 : α), AIRLean.Prove.EquivComparedEq cPre1 cPre2 uncomparedPre m1 m2 → a1 = a2 → cPost1.Fixed (commitAcc1 m1 a1) ∧ cPost2.Fixed (commitAcc2 m2 a2) ∧ AIRLean.Prove.EquivBufAgree cPost1 cPost2 (commitAcc1 m1 a1) (commitAcc2 m2 a2) ∧ AIRLean.Prove.EquivRequires cPost1 sPost (commitAcc1 m1 a1)"
+[[theorem.hypothesis]]
+name = "h"
+category = "decider-output"
+source = "decoder: Lean `Bitcode.decode` succeeded on input `bytes`"
+type = "AIRLean.IR.Bitcode.decode bytes = Except.ok m"

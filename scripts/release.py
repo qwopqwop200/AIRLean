@@ -6,10 +6,10 @@ Build AIRLean's macOS arm64 wheel, which carries the Lean executables
 
     python scripts/release.py wheel [OUT]         (default dist/)
 
-1. `lake build` of `airlean-bin` (multicall binary with 22 subcommand shims in
+1. `lake build` of `airlean-bin` (multicall binary with 20 subcommand shims in
    `airlean.lean.EXES`; needs elan);
 2. a copy of the committed files (git ls-files) with airlean/_lean/: `airlean-bin` (plus its
-   22 POSIX subcommand shims and `cadical`) in bin/, linked again from lake's objects
+   20 POSIX subcommand shims and `cadical`) in bin/, linked again from lake's objects
    (`airlean-bin.rsp`) against the toolchain's `libleanshared.dylib` in lib/ instead of Lean's
    static libraries, and the Lean sources they were built from in src/. Statically linked, the
    executable holds Lean's runtime and library (over 100 MB); relinked and stripped,
@@ -584,14 +584,18 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
             "description": "Lean 4 toolchain used to build bundled verdict and evaluator executables",
         })
 
-    if (recorder_src := repo / "airlean" / "interpose.m").is_file():
-        h = hashlib.sha256(recorder_src.read_bytes())
+    if (recorder_dir := repo / "airlean" / "interpose").is_dir() and (
+        recorder_files := sorted(recorder_dir.glob("*.[hm]"))
+    ):
+        h = hashlib.sha256()
+        for rf in recorder_files:
+            h.update(rf.name.encode("utf-8") + b"\0" + rf.read_bytes() + b"\0")
         if (recorder_build := repo / "airlean" / "recorder.py").is_file():
             h.update(recorder_build.read_bytes())
         components.append({
             "type": "library", "bom-ref": "native:libmtlrec.dylib", "name": "libmtlrec.dylib", "version": version,
             "scope": "required",
-            "description": "AIRLean Metal compute recorder interposer (source-built on first use from airlean/interpose.m)",
+            "description": "AIRLean Metal compute recorder interposer (built on first use from airlean/interpose/)",
             "hashes": [{"alg": "SHA-256", "content": h.hexdigest()}],
         })
 
@@ -672,7 +676,7 @@ def main_sbom(argv: list[str] | None = None) -> int:
         action="append",
         default=None,
         help=(
-            "Optional directory of built release artifacts (.whl, .tar.gz, .rb, .vsix) to record in SBOM "
+            "Optional directory of built release artifacts (.whl, .tar.gz) to record in SBOM "
             "(may be passed multiple times)"
         ),
     )

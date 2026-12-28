@@ -3,6 +3,9 @@ import AIRLean.Rec.Recording
 import AIRLean.Rec.Case
 import AIRLean.Rec.Cert
 import AIRLean.Rec.DeciderCert
+import AIRLean.Api.ApiRulesProofs
+import AIRLean.Hazard.HazardRulesProofs
+import AIRLean.Overflow.RunNIProofs
 import AIRLean.IR.ProofUtil
 
 /-!
@@ -346,53 +349,213 @@ private theorem checkDefiniteAnswer_verified {label src : String} {req : Json} {
 theorem checkObserved_verified {finding payload : Json} {msg : String}
     (h : checkObserved finding payload = (.verified, msg)) :
     let req := (field? payload "request").getD payload
-    (∃ p, field? req "path" = some (.str p) ∧ AIRLean.Verdict.Observed.missing p req = some []) ∨
-    field? (AIRLean.Verdict.BuildFail.answer req) "tier" = some (.str "definite") ∨
-    field? (AIRLean.Verdict.KernelIdentity.answer req) "tier" = some (.str "definite") ∨
+    (∃ p r, field? req "path" = some (.str p) ∧ r ∈ AIRLean.Verdict.Observed.rules ∧
+      r.1 = p ∧ (∀ c ∈ r.2 req, c.2 = true) ∧
+      jsonAppleCode req = false ∧ jsonAppleCode (jGet finding "details") = false ∧
+      (p = "fuzz" →
+        (match AIRLean.Verdict.get req "missing" with | .arr a => a.isEmpty | _ => false) = true ∧
+        ((strOf req "kernel").isEmpty = true ∨
+          AIRLean.Verdict.strictInt (AIRLean.Verdict.get req "dispatches_in_call") = some 1))) ∨
+    (jsonAppleCode req = false ∧ jsonAppleCode (jGet finding "details") = false ∧
+      field? (AIRLean.Verdict.BuildFail.answer req) "tier" = some (.str "definite") ∧
+      AIRLean.Verdict.BuildFail.isApple (jStr req "library_path") (jStr req "caller_image") = false ∧
+      (AIRLean.Verdict.strictInt (jGet req "exit_code")).getD 0 ≠ 0 ∧
+      AIRLean.Verdict.BuildFail.errorMatchesExit (jStr req "error") (jStr req "name") (jStr req "stderr_tail") = true) ∨
+    (jsonAppleCode req = false ∧ jsonAppleCode (jGet finding "details") = false ∧
+      field? (AIRLean.Verdict.KernelIdentity.answer req) "tier" = some (.str "definite") ∧
+      (jStr req "expected_source").isEmpty = false ∧
+      (jStr req "pipeline_source").isEmpty = false ∧
+      AIRLean.Verdict.KernelIdentity.matchesSource (jStr req "pipeline_source") (jStr req "expected_source") = false ∧
+      jBool req "apple" = false ∧ jBool req "lazy" = false ∧ jBool req "ambiguous" = false ∧
+      AIRLean.Verdict.KernelIdentity.natOf req "dispatches_in_call" = 1) ∨
     (∃ f, AIRLean.Verdict.Finding.ofJson ((field? payload "finding").getD finding) = .ok f ∧
-      AIRLean.Verdict.violation f = none) := by
+      (f.tier = AIRLean.Verdict.CONFIRMED ∨ f.tier = AIRLean.Verdict.DEFINITE) ∧
+      ((strOf finding "tier").isEmpty = true ∨ strOf finding "tier" = f.tier) ∧
+      ((strOf finding "kind").isEmpty = true ∨ strOf finding "kind" = f.kind) ∧
+      AIRLean.Verdict.violation f = none ∧
+      AIRLean.Verdict.appleCode f = false ∧
+      ∃ s r, AIRLean.Verdict.source f = .str s ∧
+        ((AIRLean.Verdict.rules.find? fun p => p.1 == s).map Prod.snd) = some r ∧ r f = none) := by
   unfold checkObserved at h; dsimp only at h ⊢
+  let req := (field? payload "request").getD payload
   split at h
   · split at h
-    · rename_i p hp; split at h
-      · rename_i miss hmiss; cases hv : observedVerdict miss <;> rw [hv] at h <;> try cases h
-        rw [(observedVerdict_verified_iff miss).mp hv] at hmiss; exact .inl ⟨p, hp, hmiss⟩
+    · rename_i p hp
+      split at h
       · cases h
+      · rename_i hf1
+        have hf1' : jsonAppleCode req = false ∧ jsonAppleCode (jGet finding "details") = false := by
+          simp only [Bool.or_eq_true, not_or] at hf1
+          exact ⟨Bool.eq_false_iff.mpr hf1.1, Bool.eq_false_iff.mpr hf1.2⟩
+        have hq_gen : ∀ (q : Bool),
+            (if (p == "fuzz" && !q) = true then (Status.refuted, "fuzz/op-cpu-check reported missing evidence")
+             else if (p == "fuzz" && !(strOf req "kernel").isEmpty &&
+                 AIRLean.Verdict.strictInt (AIRLean.Verdict.get req "dispatches_in_call") != some 1) = true then
+               (Status.refuted, "op-cpu-check requires dispatches_in_call = 1")
+             else match AIRLean.Verdict.Observed.missing p req with
+               | some miss =>
+                 match observedVerdict miss with
+                 | .verified => (.verified, s!"observed rule '{p}' holds (all conditions satisfied)")
+                 | .refuted => (.refuted, s!"observed rule '{p}' failed: {", ".intercalate miss}")
+                 | .cannotCheck => (.cannotCheck, s!"observed rule '{p}' could not be checked")
+               | none => (.cannotCheck, s!"unknown observed path '{p}'")) = (.verified, msg) →
+            ∃ r, r ∈ AIRLean.Verdict.Observed.rules ∧ r.1 = p ∧ (∀ c ∈ r.2 req, c.2 = true) ∧
+              (p = "fuzz" →
+                q = true ∧
+                ((strOf req "kernel").isEmpty = true ∨
+                  AIRLean.Verdict.strictInt (AIRLean.Verdict.get req "dispatches_in_call") = some 1)) := by
+          intro q hq
+          by_cases hf2 : (p == "fuzz" && !q) = true
+          · simp only [hf2, ↓reduceIte] at hq; cases hq
+          · simp only [hf2, Bool.false_eq_true, ↓reduceIte] at hq
+            by_cases hf3 : (p == "fuzz" && !(strOf req "kernel").isEmpty &&
+                AIRLean.Verdict.strictInt (AIRLean.Verdict.get req "dispatches_in_call") != some 1) = true
+            · simp only [hf3, ↓reduceIte] at hq; cases hq
+            · simp only [hf3, Bool.false_eq_true, ↓reduceIte] at hq
+              cases hmiss : AIRLean.Verdict.Observed.missing p req with
+              | none => rw [hmiss] at hq; cases hq
+              | some miss =>
+                rw [hmiss] at hq; dsimp only at hq
+                cases hv : observedVerdict miss <;> rw [hv] at hq <;> try cases hq
+                rw [(observedVerdict_verified_iff miss).mp hv] at hmiss
+                obtain ⟨r, hr, hrp, hall⟩ := AIRLean.Verdict.Observed.confirmed_all hmiss
+                refine ⟨r, hr, hrp, hall, fun hpf => ?_⟩
+                subst hpf
+                simp only [beq_self_eq_true, Bool.true_and, Bool.not_eq_true',
+                  Bool.and_eq_true, bne_iff_ne, not_and, Decidable.not_not] at hf2 hf3
+                refine ⟨by cases q <;> simp_all, ?_⟩
+                cases hk : (strOf req "kernel").isEmpty
+                · right; simp [hk] at hf3; exact hf3
+                · left; rfl
+        obtain ⟨r, hr, hrp, hall, hfz⟩ := hq_gen _ h
+        exact .inl ⟨p, r, hp, hr, hrp, hall, hf1'.1, hf1'.2, hfz⟩
     · cases h
-  · exact .inr (.inl (checkDefiniteAnswer_verified h))
-  · exact .inr (.inr (.inl (checkDefiniteAnswer_verified h)))
   · split at h
     · cases h
-    · rename_i f hf; split at h
-      · rename_i hv; exact .inr (.inr (.inr ⟨f, hf, hv⟩))
-      · cases h
+    · rename_i hna
+      have hna' : jsonAppleCode req = false ∧ jsonAppleCode (jGet finding "details") = false := by
+        simp only [Bool.or_eq_true, not_or] at hna
+        exact ⟨Bool.eq_false_iff.mpr hna.1, Bool.eq_false_iff.mpr hna.2⟩
+      have ht := checkDefiniteAnswer_verified h
+      have hget : ∀ v w a m, jGet? (Json.mkObj [("tier", v), ("why", w), ("apple", a), ("matched_exit", m)]) "tier" = some v :=
+        fun _ _ _ _ => rfl
+      have hd : (AIRLean.Verdict.BuildFail.decide (jStr req "library_path") (jStr req "caller_image")
+          (jStr req "error") (jStr req "name") (jStr req "stderr_tail")
+          ((AIRLean.Verdict.strictInt (jGet req "exit_code")).getD 0)).1 = AIRLean.Verdict.DEFINITE := by
+        unfold AIRLean.Verdict.BuildFail.answer field? at ht
+        rw [hget] at ht; exact Option.some.inj (Json.str.inj (Option.some.inj ht) ▸ rfl)
+      exact .inr (.inl ⟨hna'.1, hna'.2, ht, AIRLean.Verdict.BuildFail.build_fail_definite_requires_non_apple_and_exit hd⟩)
+  · split at h
+    · cases h
+    · rename_i hna
+      have hna' : jsonAppleCode req = false ∧ jsonAppleCode (jGet finding "details") = false := by
+        simp only [Bool.or_eq_true, not_or] at hna
+        exact ⟨Bool.eq_false_iff.mpr hna.1, Bool.eq_false_iff.mpr hna.2⟩
+      have ht := checkDefiniteAnswer_verified h
+      have hget : ∀ v m w, jGet? (Json.mkObj [("tier", v), ("matched", m), ("why", w)]) "tier" = some v :=
+        fun _ _ _ => rfl
+      have hd : AIRLean.Verdict.KernelIdentity.decide (jStr req "expected_source") (jStr req "pipeline_source")
+          (jBool req "lazy") (jBool req "ambiguous") (jBool req "apple")
+          (AIRLean.Verdict.KernelIdentity.natOf req "dispatches_in_call") = .definite := by
+        unfold AIRLean.Verdict.KernelIdentity.answer field? at ht
+        rw [hget] at ht
+        have hstr : (AIRLean.Verdict.KernelIdentity.decide (jStr req "expected_source") (jStr req "pipeline_source")
+            (jBool req "lazy") (jBool req "ambiguous") (jBool req "apple")
+            (AIRLean.Verdict.KernelIdentity.natOf req "dispatches_in_call")).name = "definite" :=
+          Json.str.inj (Option.some.inj ht)
+        cases ho : AIRLean.Verdict.KernelIdentity.decide (jStr req "expected_source") (jStr req "pipeline_source")
+            (jBool req "lazy") (jBool req "ambiguous") (jBool req "apple")
+            (AIRLean.Verdict.KernelIdentity.natOf req "dispatches_in_call") <;>
+          simp [ho, AIRLean.Verdict.KernelIdentity.Outcome.name] at hstr ⊢
+      exact .inr (.inr (.inl ⟨hna'.1, hna'.2, ht, AIRLean.Verdict.KernelIdentity.definite_sound hd⟩))
+  · split at h
+    · cases h
+    · rename_i f hf
+      by_cases hnotStrong : (f.tier != AIRLean.Verdict.CONFIRMED && f.tier != AIRLean.Verdict.DEFINITE) = true
+      · simp only [hnotStrong, ↓reduceIte] at h; cases h
+      · simp only [hnotStrong, Bool.false_eq_true, ↓reduceIte] at h
+        have hstrong : f.tier = AIRLean.Verdict.CONFIRMED ∨ f.tier = AIRLean.Verdict.DEFINITE := by
+          simp only [Bool.and_eq_true, bne_iff_ne, not_and, Decidable.not_not] at hnotStrong
+          by_cases hc : f.tier = AIRLean.Verdict.CONFIRMED
+          · exact .inl hc
+          · exact .inr (hnotStrong hc)
+        by_cases htierBad : (!(strOf finding "tier").isEmpty && strOf finding "tier" != f.tier) = true
+        · simp only [htierBad, ↓reduceIte] at h; cases h
+        · simp only [htierBad, Bool.false_eq_true, ↓reduceIte] at h
+          have htierOk : (strOf finding "tier").isEmpty = true ∨ strOf finding "tier" = f.tier := by
+            cases he : (strOf finding "tier").isEmpty
+            · right; simp [he] at htierBad; exact htierBad
+            · left; rfl
+          by_cases hkindBad : (!(strOf finding "kind").isEmpty && strOf finding "kind" != f.kind) = true
+          · simp only [hkindBad, ↓reduceIte] at h; cases h
+          · simp only [hkindBad, Bool.false_eq_true, ↓reduceIte] at h
+            have hkindOk : (strOf finding "kind").isEmpty = true ∨ strOf finding "kind" = f.kind := by
+              cases he : (strOf finding "kind").isEmpty
+              · right; simp [he] at hkindBad; exact hkindBad
+              · left; rfl
+            split at h
+            · rename_i hv
+              exact .inr (.inr (.inr ⟨f, hf, hstrong, htierOk, hkindOk, hv,
+                AIRLean.Verdict.violation_none_implies_rule_pass f hstrong hv⟩))
+            · cases h
   · cases h
 
 theorem checkApiPure_verified {src kind : String} {table : Json} {trusted : Bool} {msg : String}
     (h : checkApiPure src kind table trusted = (.verified, msg)) :
     (src = "api-lifetime" ∧ trusted = true ∧
       ∃ tr, parseApiTrace table = .ok tr ∧
-        ∃ row ∈ AIRLean.ApiRules.uafRows tr, row.2.2.1 = .definite) ∨
+        ∃ i j f r p,
+          (i, j, .definite, f) ∈ AIRLean.ApiRules.uafRows tr ∧
+          tr.releases[i]? = some r ∧ r.pending[j]? = some p ∧
+          (.definite, f) = AIRLean.ApiRules.uafTier tr (AIRLean.ApiRules.badReads tr) r p) ∨
     (src = "api-concurrent" ∧
       ∃ tiers, (do (← apiRows table "concurrent").mapM fun r => do
         pure (AIRLean.ApiRules.concurrentTier (← natAt r 0) (← natAt r 1)) : Except String _) = .ok tiers ∧
         .definite ∈ tiers) ∨
     (src = "api-validation" ∧
       ∃ msgs, (do (← apiRows table "validation").mapM Json.getStr? : Except String _) = .ok msgs ∧
-        ∃ row ∈ AIRLean.ApiRules.validationRows msgs, row.2 = kind) := by
+        ∃ (i : Nat) (m p : String), msgs[i]? = some m ∧ (p, kind) ∈ AIRLean.ApiRules.validation ∧
+          AIRLean.ApiRules.isInfix p.toList m.toList = true) := by
   unfold checkApiPure at h
-  repeat' (first | (cases h; done) | split at h | (dsimp only at h; split at h))
-  · rename_i htr _ tr hparse hne
-    have hnil : (AIRLean.ApiRules.uafRows tr).filter (fun x => x.2.2.1 == .definite) ≠ [] := by intro he; simp [he] at hne
-    obtain ⟨row, hmem⟩ := List.exists_mem_of_ne_nil _ hnil
-    obtain ⟨hm, hp⟩ := List.mem_filter.mp hmem
-    exact .inl ⟨rfl, by cases trusted <;> simp_all, tr, hparse, row, hm, by simpa using hp⟩
-  · rename_i _ tiers hparse hany
-    obtain ⟨t, ht, heq⟩ := List.any_eq_true.mp hany; rw [beq_iff_eq.mp heq] at ht
-    exact .inr (.inl ⟨rfl, tiers, hparse, ht⟩)
-  · rename_i _ msgs hparse hany
-    obtain ⟨row, hrow, heq⟩ := List.any_eq_true.mp hany
-    exact .inr (.inr ⟨rfl, msgs, hparse, row, hrow, beq_iff_eq.mp heq⟩)
+  split at h
+  · split at h; · cases h
+    cases hparse : parseApiTrace table with
+    | error _ => simp [hparse] at h
+    | ok tr =>
+      simp only [hparse] at h
+      split at h
+      · rename_i hne
+        have hnil : (AIRLean.ApiRules.uafRows tr).filter (fun x => x.2.2.1 == .definite) ≠ [] := by
+          intro he; simp [he] at hne
+        obtain ⟨⟨i, j, v, f⟩, hmem⟩ := List.exists_mem_of_ne_nil _ hnil
+        obtain ⟨hm, hp⟩ := List.mem_filter.mp hmem
+        have hv : v = .definite := by simpa using hp
+        subst hv
+        obtain ⟨r, p, hr, hpend, heq⟩ := AIRLean.ApiRules.uafRows_sound hm
+        exact .inl ⟨rfl, by cases trusted <;> simp_all, tr, rfl, i, j, f, r, p, hm, hr, hpend, heq⟩
+      · cases h
+  · split at h
+    · cases h
+    · rename_i tiers hparse
+      split at h
+      · rename_i hany
+        obtain ⟨t, ht, heq⟩ := List.any_eq_true.mp hany; rw [beq_iff_eq.mp heq] at ht
+        refine .inr (.inl ⟨rfl, tiers, ?_, ht⟩)
+        simpa [Functor.map, Except.map, bind, Except.bind, pure, Except.pure] using hparse
+      · cases h
+  · cases hparse : (do (← apiRows table "validation").mapM Json.getStr? : Except String _) with
+    | error _ => simp [hparse] at h
+    | ok msgs =>
+      simp only [hparse] at h
+      split at h
+      · rename_i hany
+        obtain ⟨⟨i, k⟩, hrow, heq⟩ := List.any_eq_true.mp hany
+        have hk : k = kind := beq_iff_eq.mp heq
+        subst hk
+        obtain ⟨m, hm, p, hp, hinf⟩ := AIRLean.ApiRules.validationRows_sound hrow
+        exact .inr (.inr ⟨rfl, msgs, rfl, i, m, p, hm, hp, hinf⟩)
+      · cases h
+  · cases h
 
 local macro "peel_except" h:ident : tactic =>
   `(tactic| (
@@ -401,45 +564,256 @@ local macro "peel_except" h:ident : tactic =>
 
 theorem checkHazard_verified {finding payload : Json} {msg : String}
     (h : checkHazard finding payload = (.verified, msg)) :
-    (∃ l : AIRLean.HazardRules.Launch, l.threadsTier = .definite ∨ l.tgTier = .definite) ∨
-    (∃ u : AIRLean.HazardRules.Unwritten, AIRLean.HazardRules.unwrittenTier u = .definite) ∨
+    (∃ l : AIRLean.HazardRules.Launch,
+      (l.grid = true ∧ l.limit < l.threads) ∨
+      (∃ d, l.dynamic = some d ∧ l.tgLimit < l.static + d)) ∨
+    (∃ u : AIRLean.HazardRules.Unwritten,
+      u.hold = true ∧ u.sees = some true ∧ u.generated = false ∧
+      u.saturated = false ∧ u.readerWrites = false ∧ u.clean = true) ∨
     (∃ (tr : AIRLean.CmdOrder.Trace) (g : AIRLean.HazardRules.CbError),
-      AIRLean.HazardRules.gpuErrorTier tr g = .confirmed) ∨
+      AIRLean.CmdOrder.keysUniqueB tr = true ∧
+      AIRLean.HazardRules.LaterUse tr g.cb ∧ g.domainOk = true ∧
+      ∃ c, g.code = some c ∧ c ∈ AIRLean.HazardRules.programCodes) ∨
     (∃ (tr : AIRLean.CmdOrder.Trace) (mw : AIRLean.CmdOrder.Op → Nat → Bool)
        (cx : AIRLean.HazardRules.Ctx) (ws : List AIRLean.HazardRules.Byte)
        (a b : AIRLean.CmdOrder.Op) (uid : Nat) (v : AIRLean.CmdOrder.Verdict)
        (rel : AIRLean.HazardRules.Rel) (t : AIRLean.HazardRules.Tier),
       let ix := AIRLean.CmdOrder.index tr
+      AIRLean.CmdOrder.trackedOk tr ix = true ∧
+      AIRLean.CmdOrder.keysUniqueB tr = true ∧
       AIRLean.HazardRules.raceTier tr ix (AIRLean.CmdOrder.graph tr mw ix true)
         (AIRLean.CmdOrder.graph tr mw ix false) cx ws a b uid = .ok (v, rel, t) ∧
       (t = .definite ∨ t = .confirmed)) ∨
     (∃ (tr : AIRLean.CmdOrder.Trace) (cx : AIRLean.HazardRules.Ctx) (tp : AIRLean.HazardRules.Trap),
-      AIRLean.HazardRules.hostTier tr cx tp = .definite) := by
+      AIRLean.CmdOrder.keysUniqueB tr = true ∧
+      (∃ fword uid, parseHzFenceOps payload = .ok fword ∧ fword[tp.op.n]? ≠ some uid) ∧
+      AIRLean.HazardRules.Racing tr tp ∧ AIRLean.HazardRules.Exact tp ∧
+      ¬ AIRLean.HazardRules.EventSync tr tp.cb ∧ tr.mlx = [] ∧ cx.efault = false) := by
   unfold checkHazard at h; dsimp only at h
   generalize hzMode finding payload = mode at h
   split at h; · cases h
   · split at h
     · repeat' (first | (cases h; done) | split at h)
-      rename_i l _ hd; simp only [Bool.or_eq_true, beq_iff_eq] at hd; exact .inl ⟨l, hd⟩
+      rename_i l _ hd; simp only [Bool.or_eq_true, beq_iff_eq] at hd
+      refine .inl ⟨l, ?_⟩
+      rcases hd with hth | htg
+      · exact .inl (AIRLean.HazardRules.Launch.threads_definite l (fun l => l.grid = true ∧ l.limit < l.threads) (fun _ hg hl => ⟨hg, hl⟩) hth)
+      · exact .inr (AIRLean.HazardRules.Launch.tgmem_definite l (fun l => ∃ d, l.dynamic = some d ∧ l.tgLimit < l.static + d) (fun _ d hd hl => ⟨d, hd, hl⟩) htg)
     · repeat' (first | (cases h; done) | split at h)
-      rename_i u _ hd; simp only [beq_iff_eq] at hd; exact .inr (.inl ⟨u, hd⟩)
+      rename_i u _ hd; simp only [beq_iff_eq] at hd
+      exact .inr (.inl ⟨u, AIRLean.HazardRules.unwritten_definite u hd⟩)
     · split at h; · cases h
-      · rename_i hge; peel_except hge; simp only [Except.ok.injEq] at hge; exact .inr (.inr (.inl ⟨_, _, hge⟩))
+      · rename_i hge; peel_except hge; simp only [Except.ok.injEq] at hge
+        exact .inr (.inr (.inl ⟨_, _, by grind, AIRLean.HazardRules.gpu_error_confirmed _ _ hge⟩))
       · cases h
     · split at h; · cases h
-      · rename_i v rel hrc; peel_except hrc; exact .inr (.inr (.inr (.inl ⟨_, _, _, _, _, _, _, v, rel, .definite, hrc, .inl rfl⟩)))
-      · rename_i v rel hrc; peel_except hrc; exact .inr (.inr (.inr (.inl ⟨_, _, _, _, _, _, _, v, rel, .confirmed, hrc, .inr rfl⟩)))
+      · rename_i v rel hrc; peel_except hrc
+        exact .inr (.inr (.inr (.inl ⟨_, _, _, _, _, _, _, v, rel, .definite, by grind, by grind, hrc, .inl rfl⟩)))
+      · rename_i v rel hrc; peel_except hrc
+        exact .inr (.inr (.inr (.inl ⟨_, _, _, _, _, _, _, v, rel, .confirmed, by grind, by grind, hrc, .inr rfl⟩)))
       · cases h
     · split at h; · cases h
-      · rename_i hho; peel_except hho; simp only [Except.ok.injEq] at hho; exact .inr (.inr (.inr (.inr ⟨_, _, _, hho⟩)))
+      · rename_i hho; peel_except hho
+        -- Finish peeling the nested `natAt`/`optAt`/`boolAt` after `uid?` matching.
+        (repeat' (split at hho <;> first | cases hho | skip))
+        all_goals (
+          simp only [Except.ok.injEq] at hho
+          unfold AIRLean.HazardPairs.hostTierW at hho
+          split at hho
+          · cases hho
+          · rename_i hfw
+            exact .inr (.inr (.inr (.inr ⟨_, _, _, by grind, ⟨_, _, by assumption, by simpa using hfw⟩,
+              AIRLean.HazardRules.host_definite _ _ _ hho⟩))))
       · cases h
     · cases h
+
+private theorem ovfInnerFold_spec {p : AIRLean.Overflow.Prog}
+    {r : AIRLean.Overflow.Result} {recorded : Bool} {cap : Int} {wantLine : Option Nat}
+    {found : List AIRLean.Overflow.GuardedFinding}
+    (hfound : ∀ gf ∈ found, AIRLean.Overflow.Found p gf.finding) :
+    ∀ (init : Bool × Bool × Option Nat),
+      let res := found.foldl (fun (wr, dw, dl) gf =>
+        let fnd := gf.finding
+        match r.accs.find? (·.info.id == fnd.id) with
+        | some v =>
+          if wantLine.isNone || wantLine == some v.info.line then
+            let isDef := recorded && AIRLean.Overflow.definiteWrap cap v.info.size v.flags fnd gf.demandedReasons
+            (true, dw || isDef, dl.orElse fun () => if isDef then some v.info.line else none)
+          else (wr, dw, dl)
+        | none => (wr, dw, dl)) init
+      (res.1 = true → init.1 = true ∨ ∃ gf v, gf ∈ found ∧ AIRLean.Overflow.Found p gf.finding ∧
+        v ∈ r.accs ∧ v.info.id = gf.finding.id ∧ (wantLine.isNone = true ∨ wantLine = some v.info.line)) ∧
+      (res.2.1 = true → init.2.1 = true ∨ (recorded = true ∧ ∃ gf v, gf ∈ found ∧
+        AIRLean.Overflow.Found p gf.finding ∧ v ∈ r.accs ∧ v.info.id = gf.finding.id ∧
+        (wantLine.isNone = true ∨ wantLine = some v.info.line) ∧
+        AIRLean.Overflow.definiteWrap cap v.info.size v.flags gf.finding gf.demandedReasons = true ∧
+        gf.demandedReasons = [])) := by
+  induction found with
+  | nil => intro init; exact ⟨.inl, .inl⟩
+  | cons gf rest ih =>
+    intro init; dsimp only [List.foldl_cons]
+    have hf := hfound gf (.head _)
+    have hrest : ∀ g ∈ rest, AIRLean.Overflow.Found p g.finding := fun g hm => hfound g (.tail _ hm)
+    cases hfind : r.accs.find? (·.info.id == gf.finding.id) with
+    | none =>
+      obtain ⟨h1, h2⟩ := ih hrest init
+      exact ⟨fun ht => (h1 ht).imp id fun ⟨g, v, hm, hfp, hv, hid, hl⟩ => ⟨g, v, .tail _ hm, hfp, hv, hid, hl⟩,
+             fun ht => (h2 ht).imp id fun ⟨hr, g, v, hm, hfp, hv, hid, hl, hd, hgr⟩ => ⟨hr, g, v, .tail _ hm, hfp, hv, hid, hl, hd, hgr⟩⟩
+    | some v =>
+      have ⟨hvmem, hvid⟩ : v ∈ r.accs ∧ v.info.id = gf.finding.id := by
+        have := Array.find?_eq_some_iff_append.mp hfind
+        obtain ⟨hp, as, bs, hEq, _⟩ := this
+        refine ⟨?_, beq_iff_eq.mp hp⟩
+        rw [← Array.mem_toList_iff, hEq]; simp
+      by_cases hln : (wantLine.isNone || wantLine == some v.info.line) = true
+      · simp only [hln, ↓reduceIte]
+        have hln' : wantLine.isNone = true ∨ wantLine = some v.info.line := by
+          simpa [Bool.or_eq_true, beq_iff_eq] using hln
+        obtain ⟨h1, h2⟩ := ih hrest (true, init.2.1 || (recorded && AIRLean.Overflow.definiteWrap cap v.info.size v.flags gf.finding gf.demandedReasons),
+          init.2.2.orElse fun () => if (recorded && AIRLean.Overflow.definiteWrap cap v.info.size v.flags gf.finding gf.demandedReasons) = true then some v.info.line else none)
+        constructor
+        · intro _; exact .inr ⟨gf, v, .head _, hf, hvmem, hvid, hln'⟩
+        · intro ht
+          rcases h2 ht with hinit | ⟨hr, g, v', hm, hfp, hv', hid', hl', hd', hgr'⟩
+          · simp only [Bool.or_eq_true, Bool.and_eq_true] at hinit
+            rcases hinit with h0 | ⟨hr, hd⟩
+            · exact .inl h0
+            · have hgr : gf.demandedReasons = [] := by
+                simp only [AIRLean.Overflow.definiteWrap, Bool.and_eq_true, List.isEmpty_iff] at hd; exact hd.2
+              exact .inr ⟨hr, gf, v, .head _, hf, hvmem, hvid, hln', hd, hgr⟩
+          · exact .inr ⟨hr, g, v', .tail _ hm, hfp, hv', hid', hl', hd', hgr'⟩
+      · simp only [hln, Bool.false_eq_true, ↓reduceIte]
+        obtain ⟨h1, h2⟩ := ih hrest init
+        exact ⟨fun ht => (h1 ht).imp id fun ⟨g, v', hm, hfp, hv', hid', hl'⟩ => ⟨g, v', .tail _ hm, hfp, hv', hid', hl'⟩,
+               fun ht => (h2 ht).imp id fun ⟨hr, g, v', hm, hfp, hv', hid', hl', hd', hgr'⟩ => ⟨hr, g, v', .tail _ hm, hfp, hv', hid', hl', hd', hgr'⟩⟩
+
+private theorem ovfOuterFold_sound {p : AIRLean.Overflow.Prog}
+    {r : AIRLean.Overflow.Result} {data : Nat → Bool}
+    {guards : Array AIRLean.Overflow.DemandedSite}
+    {accSlices : Std.HashMap Nat (Std.HashSet Nat)}
+    {recorded : Bool} {cap : Int} {fuel : Nat} {wantLine : Option Nat}
+    (pickOf : Std.HashMap String Int → Nat → Int)
+    (ws : List (Std.HashMap String Int)) :
+    ∀ (init : Bool × Bool × Option Nat),
+      let res := ws.foldl (fun (acc : Bool × Bool × Option Nat) w =>
+        let (found, _) := AIRLean.Overflow.runGuarded p (pickOf w) data guards accSlices fuel p.init
+          (Array.replicate p.nregs false) #[]
+        found.foldl (fun (wr, dw, dl) gf =>
+          let fnd := gf.finding
+          match r.accs.find? (·.info.id == fnd.id) with
+          | some v =>
+            if wantLine.isNone || wantLine == some v.info.line then
+              let isDef := recorded && AIRLean.Overflow.definiteWrap cap v.info.size v.flags fnd gf.demandedReasons
+              (true, dw || isDef, dl.orElse fun () => if isDef then some v.info.line else none)
+            else (wr, dw, dl)
+          | none => (wr, dw, dl)) acc) init
+      (res.1 = true → init.1 = true ∨
+        ∃ pick gf v,
+          gf ∈ (AIRLean.Overflow.runGuarded p pick data guards accSlices fuel p.init (Array.replicate p.nregs false) #[]).1 ∧
+          AIRLean.Overflow.Found p gf.finding ∧ v ∈ r.accs ∧ v.info.id = gf.finding.id ∧
+          (wantLine.isNone = true ∨ wantLine = some v.info.line)) ∧
+      (res.2.1 = true → init.2.1 = true ∨
+        (recorded = true ∧ ∃ pick gf v,
+          gf ∈ (AIRLean.Overflow.runGuarded p pick data guards accSlices fuel p.init (Array.replicate p.nregs false) #[]).1 ∧
+          AIRLean.Overflow.Found p gf.finding ∧ v ∈ r.accs ∧ v.info.id = gf.finding.id ∧
+          (wantLine.isNone = true ∨ wantLine = some v.info.line) ∧
+          AIRLean.Overflow.definiteWrap cap v.info.size v.flags gf.finding gf.demandedReasons = true ∧
+          gf.demandedReasons = [])) := by
+  induction ws with
+  | nil => intro init; exact ⟨.inl, .inl⟩
+  | cons w rest ih =>
+    intro init; dsimp only [List.foldl_cons]
+    let found := (AIRLean.Overflow.runGuarded p (pickOf w) data guards accSlices fuel p.init (Array.replicate p.nregs false) #[]).1
+    have hfound : ∀ gf ∈ found.toList, AIRLean.Overflow.Found p gf.finding := fun gf hm => by
+      have hmap := AIRLean.Overflow.runGuarded_findings_eq p (pickOf w) data guards accSlices fuel p.init (Array.replicate p.nregs false) #[]
+      simp only [Array.map_empty] at hmap
+      have hmem : gf.finding ∈ (AIRLean.Overflow.run p (pickOf w) data fuel p.init (Array.replicate p.nregs false) #[]).1 := by
+        rw [← hmap]; exact Array.mem_map.mpr ⟨gf, Array.mem_toList_iff.mp hm, rfl⟩
+      exact AIRLean.Overflow.run_sound p (pickOf w) data fuel p.init (Array.replicate p.nregs false) #[]
+        .init (fun _ he => by simp at he) gf.finding hmem
+    let mid := found.toList.foldl (fun (wr, dw, dl) gf =>
+      let fnd := gf.finding
+      match r.accs.find? (·.info.id == fnd.id) with
+      | some v =>
+        if wantLine.isNone || wantLine == some v.info.line then
+          let isDef := recorded && AIRLean.Overflow.definiteWrap cap v.info.size v.flags fnd gf.demandedReasons
+          (true, dw || isDef, dl.orElse fun () => if isDef then some v.info.line else none)
+        else (wr, dw, dl)
+      | none => (wr, dw, dl)) init
+    have hmid_eq : found.foldl (fun (wr, dw, dl) gf =>
+      let fnd := gf.finding
+      match r.accs.find? (·.info.id == fnd.id) with
+      | some v =>
+        if wantLine.isNone || wantLine == some v.info.line then
+          let isDef := recorded && AIRLean.Overflow.definiteWrap cap v.info.size v.flags fnd gf.demandedReasons
+          (true, dw || isDef, dl.orElse fun () => if isDef then some v.info.line else none)
+        else (wr, dw, dl)
+      | none => (wr, dw, dl)) init = mid := by rw [← Array.foldl_toList]
+    have ⟨hm1, hm2⟩ := ovfInnerFold_spec (p := p) (r := r) (recorded := recorded) (cap := cap) (wantLine := wantLine) hfound init
+    have ⟨ht1, ht2⟩ := ih mid
+    rw [hmid_eq]
+    constructor
+    · intro h1
+      rcases ht1 h1 with hmid' | htail
+      · rcases hm1 hmid' with h0 | ⟨gf, v, hfm, hfp, hv, hid, hl⟩
+        · exact .inl h0
+        · exact .inr ⟨pickOf w, gf, v, Array.mem_toList_iff.mp hfm, hfp, hv, hid, hl⟩
+      · exact .inr htail
+    · intro h2
+      rcases ht2 h2 with hmid' | htail
+      · rcases hm2 hmid' with h0 | ⟨hr, gf, v, hfm, hfp, hv, hid, hl, hd, hgr⟩
+        · exact .inl h0
+        · exact .inr ⟨hr, pickOf w, gf, v, Array.mem_toList_iff.mp hfm, hfp, hv, hid, hl, hd, hgr⟩
+      · exact .inr htail
+
+private theorem ovfOuterFold_eq_sound {p : AIRLean.Overflow.Prog}
+    {r : AIRLean.Overflow.Result} {data : Nat → Bool}
+    {guards : Array AIRLean.Overflow.DemandedSite}
+    {accSlices : Std.HashMap Nat (Std.HashSet Nat)}
+    {recorded : Bool} {cap : Int} {fuel : Nat} {wantLine : Option Nat}
+    {pickOf : Std.HashMap String Int → Nat → Int}
+    {ws : List (Std.HashMap String Int)} {init res : Bool × Bool × Option Nat}
+    (hres : ws.foldl (fun (acc : Bool × Bool × Option Nat) w =>
+      let (found, _) := AIRLean.Overflow.runGuarded p (pickOf w) data guards accSlices fuel p.init
+        (Array.replicate p.nregs false) #[]
+      found.foldl (fun (wr, dw, dl) gf =>
+        let fnd := gf.finding
+        match r.accs.find? (·.info.id == fnd.id) with
+        | some v =>
+          if wantLine.isNone || wantLine == some v.info.line then
+            let isDef := recorded && AIRLean.Overflow.definiteWrap cap v.info.size v.flags fnd gf.demandedReasons
+            (true, dw || isDef, dl.orElse fun () => if isDef then some v.info.line else none)
+          else (wr, dw, dl)
+        | none => (wr, dw, dl)) acc) init = res) :
+    (res.1 = true → init.1 = true ∨
+      ∃ pick gf v,
+        gf ∈ (AIRLean.Overflow.runGuarded p pick data guards accSlices fuel p.init (Array.replicate p.nregs false) #[]).1 ∧
+        AIRLean.Overflow.Found p gf.finding ∧ v ∈ r.accs ∧ v.info.id = gf.finding.id ∧
+        (wantLine.isNone = true ∨ wantLine = some v.info.line)) ∧
+    (res.2.1 = true → init.2.1 = true ∨
+      (recorded = true ∧ ∃ pick gf v,
+        gf ∈ (AIRLean.Overflow.runGuarded p pick data guards accSlices fuel p.init (Array.replicate p.nregs false) #[]).1 ∧
+        AIRLean.Overflow.Found p gf.finding ∧ v ∈ r.accs ∧ v.info.id = gf.finding.id ∧
+        (wantLine.isNone = true ∨ wantLine = some v.info.line) ∧
+        AIRLean.Overflow.definiteWrap cap v.info.size v.flags gf.finding gf.demandedReasons = true ∧
+        gf.demandedReasons = [])) := by
+  subst hres; exact ovfOuterFold_sound pickOf ws init
 
 theorem checkOverflowPure_verified {airBytes : ByteArray} {cert finding payload : Json} {msg : String}
     (h : checkOverflowPure airBytes cert finding payload = (.verified, msg)) :
     (∃ want, field? cert "air_sha256" = some (.str want) ∧ Sha256.hex (Sha256.hash airBytes) = want) ∧
     (∃ mod, AIRLean.IR.Parse.parseModule airBytes = .ok mod ∧
-      ∃ ctx l, AIRLean.Overflow.lowerKernel mod (strOf payload "kernel") ctx = .ok l) := by
+      ∃ ctx l, AIRLean.Overflow.lowerKernel (AIRLean.Overflow.inlineCalls mod (strOf payload "kernel")) (strOf payload "kernel") ctx = .ok l ∧
+        ∃ pick data gf v,
+          gf ∈ (AIRLean.Overflow.runGuarded l.prog pick data l.demandedGuards (AIRLean.Overflow.accSliceRegs l)
+            (jInt payload "fuel" 300000).toNat l.prog.init (Array.replicate l.prog.nregs false) #[]).1 ∧
+          AIRLean.Overflow.Found l.prog gf.finding ∧
+          v ∈ (AIRLean.Overflow.verdicts l).accs ∧ v.info.id = gf.finding.id ∧
+          ((jNat? finding "line").isNone = true ∨ jNat? finding "line" = some v.info.line) ∧
+          ((boolOf payload "recorded" false = true ∧
+            AIRLean.Overflow.definiteWrap (min (jInt payload "cap" (2 ^ 36)) (2 ^ 36)) v.info.size v.flags gf.finding gf.demandedReasons = true ∧
+            gf.demandedReasons = []) ∨
+           boolOf payload "recorded" false = false)) := by
   unfold checkOverflowPure evalOverflowPure at h
   split at h
   · rename_i want hsha; split at h
@@ -450,7 +824,33 @@ theorem checkOverflowPure_verified {airBytes : ByteArray} {cert finding payload 
       split at h; · cases h
       rename_i mod hmod
       split at h; · cases h
-      rename_i l hl; exact ⟨⟨want, hsha, hne⟩, ⟨mod, hmod, _, l, hl⟩⟩
+      rename_i tptg tgpg tpg hdims
+      split at h; · cases h
+      rename_i l hl
+      refine ⟨⟨want, hsha, hne⟩, ⟨mod, hmod, _, l, hl, ?_⟩⟩
+      let dataFn : Nat → Bool := fun d => (l.data.foldl (fun (a : Array Bool) d => a.setIfInBounds d true)
+        (Array.replicate l.prog.nregs false)).getD d false
+      generalize hres : ovfEvalWitnessesWithLine l (AIRLean.Overflow.verdicts l) dataFn
+        (boolOf payload "recorded" false) (min (jInt payload "cap" (2 ^ 36)) (2 ^ 36))
+        (jInt payload "fuel" 300000).toNat (jNat? finding "line") _ = res at h
+      rcases res with ⟨wrapped, defWrap, defLine⟩
+      unfold ovfEvalWitnessesWithLine at hres
+      have hspec := ovfOuterFold_eq_sound (p := l.prog) (r := AIRLean.Overflow.verdicts l)
+        (data := dataFn) (guards := l.demandedGuards) (accSlices := AIRLean.Overflow.accSliceRegs l)
+        (recorded := boolOf payload "recorded" false)
+        (cap := min (jInt payload "cap" (2 ^ 36)) (2 ^ 36)) (fuel := (jInt payload "fuel" 300000).toNat)
+        (wantLine := jNat? finding "line") hres
+      by_cases hd : defWrap = true
+      · rcases hspec.2 hd with hfalse | ⟨hr, pick, gf, v, hfm, hfp, hv, hid, hln, hdef, hgr⟩
+        · cases hfalse
+        · exact ⟨pick, dataFn, gf, v, hfm, hfp, hv, hid, hln, .inl ⟨hr, hdef, hgr⟩⟩
+      · simp only [hd, ↓reduceIte] at h
+        by_cases hnw : (!boolOf payload "recorded" false && wrapped) = true
+        · simp only [Bool.and_eq_true, Bool.not_eq_true'] at hnw
+          rcases hspec.1 hnw.2 with hfalse | ⟨pick, gf, v, hfm, hfp, hv, hid, hln⟩
+          · cases hfalse
+          · exact ⟨pick, dataFn, gf, v, hfm, hfp, hv, hid, hln, .inr hnw.1⟩
+        · simp only [hnw, ↓reduceIte] at h; cases h
   · cases h
 
 theorem checkWithSealGuard_some {label : String} {finding : Json} {expSrc? : Option String}
@@ -465,14 +865,22 @@ theorem checkWithSealGuard_some {label : String} {finding : Json} {expSrc? : Opt
 
 theorem checkFuzzWithSeal_sound {finding payload : Json} {msg : String} {rec : AIRLean.Verdict.Seal.Record}
     (h : checkFuzzWithSeal finding payload = ((.verified, msg), some rec)) :
-    rec.decider = "fuzzcheck" ∧ rec.source = "fuzz" ∧ rec.kind = "numeric" ∧ rec.tier = AIRLean.Verdict.Seal.CONFIRMED ∧
+    rec.decider = "fuzzcheck" ∧ rec.source = "fuzz" ∧ rec.kind = "numeric" ∧
+    rec.tier = AIRLean.Verdict.Seal.CONFIRMED ∧
+    rec.kernel = fuzzReqKernel payload ∧ rec.rule = "fuzz" ∧
     ∃ req id rest, field? payload "request" = some (.str req) ∧
       (AIRLean.Fuzz.answerAll req).splitOn " " = id :: "confirmed" :: rest := by
-  obtain ⟨_, rfl⟩ := checkWithSealGuard_some (congrArg Prod.snd h)
-  unfold checkFuzzWithSeal checkWithSealGuard at h; dsimp only at h
-  repeat' (first | (simp only [Prod.mk.injEq, Option.some.injEq] at h; cases h.1; done) |
-    (simp only [Prod.mk.injEq] at h; cases h.2; done) | split at h)
-  simp only [Prod.mk.injEq] at h; exact ⟨rfl, rfl, rfl, rfl, checkFuzz_verified h.1⟩
+  unfold checkFuzzWithSeal at h; dsimp only at h
+  split at h
+  · simp only [Prod.mk.injEq] at h; cases h.2
+  · obtain ⟨_, rfl⟩ := checkWithSealGuard_some (congrArg Prod.snd h)
+    unfold checkWithSealGuard at h; dsimp only at h
+    repeat' (first
+      | (simp only [Prod.mk.injEq, Option.some.injEq] at h
+         exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, checkFuzz_verified h.1⟩)
+      | (simp only [Prod.mk.injEq, Option.some.injEq] at h; cases h.1; done)
+      | (simp only [Prod.mk.injEq] at h; cases h.2; done)
+      | split at h)
 
 end AIRLean.Rec.DeciderCert
 
@@ -489,8 +897,7 @@ theorem checkOverflowPureWithSeal_rejects_unrecorded
     (DeciderCert.checkOverflowPureWithSeal airBytes cert finding payload).1.1 ≠ .verified ∧
     (DeciderCert.checkOverflowPureWithSeal airBytes cert finding payload).2 = none := by
   unfold DeciderCert.checkOverflowPureWithSeal; dsimp only
-  simp only [hrec, Bool.not_false, ↓reduceIte]
-  (repeat' split) <;> simp
+  (repeat' split) <;> simp_all
 
 /-- When `checkOverflowPureWithSeal` verifies and emits a seal, `payload.recorded` must be true,
 the seal has `decider = "overflowcheck"`, `source = "overflow"`, `tier = DEFINITE`, and the
@@ -507,18 +914,18 @@ theorem checkOverflowPureWithSeal_sound
     (∃ want, DeciderCert.field? cert "air_sha256" = some (.str want) ∧
       Sha256.hex (Sha256.hash airBytes) = want) ∧
     (∃ mod, AIRLean.IR.Parse.parseModule airBytes = .ok mod ∧
-      ∃ ctx l, AIRLean.Overflow.lowerKernel mod (DeciderCert.strOf payload "kernel") ctx = .ok l) := by
+      ∃ ctx l, AIRLean.Overflow.lowerKernel (AIRLean.Overflow.inlineCalls mod (DeciderCert.strOf payload "kernel")) (DeciderCert.strOf payload "kernel") ctx = .ok l) := by
   unfold DeciderCert.checkOverflowPureWithSeal at h; dsimp only at h
   (repeat' (first | (simp only [Prod.mk.injEq] at h; cases h.2; done) | split at h)) <;>
-    (rename_i _ _ _ hrec _ _
+    (rename_i hrec _ _
      have hrecT : DeciderCert.boolOf payload "recorded" false = true := by
        cases hb : DeciderCert.boolOf payload "recorded" false <;> simp_all
      simp only [Prod.mk.injEq, Option.some.injEq] at h
      rcases h with ⟨hev, rfl⟩
      have hcp : DeciderCert.checkOverflowPure airBytes cert finding payload = (.verified, msg) := by
        unfold DeciderCert.checkOverflowPure; exact hev
-     obtain ⟨hsha, hmod⟩ := DeciderCert.checkOverflowPure_verified hcp
-     exact ⟨hrecT, rfl, rfl, rfl, hsha, hmod⟩)
+     obtain ⟨hsha, mod, hmod, ctx, l, hl, _⟩ := DeciderCert.checkOverflowPure_verified hcp
+     exact ⟨hrecT, rfl, rfl, rfl, hsha, mod, hmod, ctx, l, hl⟩)
 
 /-- `checkFuzzWithSeal` is strictly `CONFIRMED`-only: any emitted seal has `tier = CONFIRMED`
 and never `DEFINITE`. -/
@@ -526,8 +933,11 @@ theorem checkFuzzWithSeal_never_definite {finding payload : Json}
     {rec : AIRLean.Verdict.Seal.Record}
     (h : (DeciderCert.checkFuzzWithSeal finding payload).2 = some rec) :
     rec.tier = AIRLean.Verdict.Seal.CONFIRMED ∧ rec.tier ≠ AIRLean.Verdict.Seal.DEFINITE := by
-  obtain ⟨_, rfl⟩ := DeciderCert.checkWithSealGuard_some h
-  exact ⟨rfl, by decide⟩
+  unfold DeciderCert.checkFuzzWithSeal at h; dsimp only at h
+  split at h
+  · cases h
+  · obtain ⟨_, rfl⟩ := DeciderCert.checkWithSealGuard_some h
+    exact ⟨rfl, show AIRLean.Verdict.Seal.CONFIRMED ≠ AIRLean.Verdict.Seal.DEFINITE by decide⟩
 
 /-- `checkObservedWithSeal` on `"observed"` (or absent `op`) is strictly `CONFIRMED`-only and
 never emits a `DEFINITE` seal. -/
@@ -558,8 +968,10 @@ theorem checkHazardWithSeal_gpuError_never_definite {finding payload : Json}
   simp only [hmode] at h
   split at h
   · cases h
-  · obtain ⟨_, rfl⟩ := DeciderCert.checkWithSealGuard_some h
-    exact ⟨rfl, by decide⟩
+  · split at h
+    · cases h
+    · obtain ⟨_, rfl⟩ := DeciderCert.checkWithSealGuard_some h
+      exact ⟨rfl, by decide⟩
 
 /-- `checkApiPureWithSeal` only seals the three verified API sources (`api-lifetime`,
 `api-concurrent`, `api-validation`) with `decider = "apicheck"` and `tier = DEFINITE`. -/
@@ -573,11 +985,13 @@ theorem checkApiPureWithSeal_sound {finding table : Json} {trusted : Bool}
   split at h
   · cases h
   · split at h
-    · obtain ⟨_, rfl⟩ := DeciderCert.checkWithSealGuard_some h; exact ⟨rfl, rfl, .inl rfl⟩
-    · obtain ⟨_, rfl⟩ := DeciderCert.checkWithSealGuard_some h; exact ⟨rfl, rfl, .inr (.inl rfl)⟩
-    · repeat' (first | (cases h; done) | split at h)
-      simp only [Option.some.injEq] at h; subst h; exact ⟨rfl, rfl, .inr (.inr rfl)⟩
     · cases h
+    · split at h
+      · obtain ⟨_, rfl⟩ := DeciderCert.checkWithSealGuard_some h; exact ⟨rfl, rfl, .inl rfl⟩
+      · obtain ⟨_, rfl⟩ := DeciderCert.checkWithSealGuard_some h; exact ⟨rfl, rfl, .inr (.inl rfl)⟩
+      · repeat' (first | (cases h; done) | split at h)
+        simp only [Option.some.injEq] at h; subst h; exact ⟨rfl, rfl, .inr (.inr rfl)⟩
+      · cases h
 
 /-- **Launch-limit certificate arithmetic soundness (`Cert.launchLimitFalse`)**: when
 `Cert.launchLimitFalse` accepts (`none`) a launch, the recorded dispatch has valid dispatch kind

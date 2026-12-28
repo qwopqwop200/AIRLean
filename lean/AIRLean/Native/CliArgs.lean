@@ -2,8 +2,8 @@
 # Pure Lean 4 CLI Argument Parser & Help Renderer (`AIRLean.Native.CliArgs`)
 
 100% pure, total Lean 4 CLI argument parser and argparse-compatible `--help` renderer
-covering every frozen CLI command and option flag in `tests/contracts/api-v1.json`,
-plus the native CLI commands (`lint-report`, `verify-receipt`, `metal-info`, `wavecheck`).
+covering every core CLI command and option flag in `tests/api-v1.json`,
+plus the native CLI utilities (`lint-report`, `metal-info`).
 
 TCB / proof invariants:
 - Zero `sorry`, zero `partial def`, zero `unsafe`/`extern`/`implemented_by`/`native_decide`.
@@ -18,16 +18,14 @@ namespace AIRLean.Native.CliArgs
 
 /-! ## Subcommand Registry -/
 
-/-- Every AIRLean CLI command (all 42 contract commands in `tests/contracts/api-v1.json`
-plus the 4 native CLI commands). -/
+/-- Every AIRLean CLI command (core Metal bug-finding commands plus native utilities). -/
 inductive Subcommand where
   | root | check | analyze | record | diagnose | perf | merge | stream | verify
   | kernel | exportCmd | setup | doctor | env | demo | selftest | clean
   | recCmd | recInfo | recValidate | recKernels | recRedact | recRotate | recPack | recUnpack
-  | report | diff | osv | osvExport | osvCheck | reportFp | nanOrigin
-  | prove | verifyOpt | explain | metallibAudit | hwLitmus | verifyDet
-  | webgpuGate | constTime | airReduce | checkBatchInvariant | completion | init | fuzz
-  | lintReport | verifyReceipt | metalInfo | wavecheck
+  | report | diff | reportFp | nanOrigin
+  | explain | metallibAudit | completion | init | fuzz
+  | lintReport | metalInfo
   deriving Repr, BEq, DecidableEq
 
 private structure CommandMeta where
@@ -47,8 +45,8 @@ private def commandTable : List CommandMeta := [
   { cmd := .perf, path := ["perf"], pos := "REC.jsonl [ARG ...]", minPos := 1, summary := "performance facts of a recording, or `perf diff OLD NEW`" },
   { cmd := .merge, path := ["merge"], pos := "SHARD.json [SHARD.json ...]", summary := "merge JSON reports from `airlean analyze --shard I/N --json`" },
   { cmd := .stream, path := ["stream"], pos := "DIR", minPos := 1, summary := "incrementally analyse rotated recording segments in a directory" },
-  { cmd := .verify, path := ["verify"], pos := "CERT.json [CERT.json ...]", summary := "re-check witness certificates written by --witness" },
-  { cmd := .kernel, path := ["kernel"], pos := "[FILE.metal|FILE.metallib]", summary := "check one Metal kernel or .metallib launch" },
+  { cmd := .verify, path := ["verify"], pos := "CERT.json [CERT.json ...]", minPos := 1, summary := "re-check witness certificates written by --witness" },
+  { cmd := .kernel, path := ["kernel"], pos := "[FILE.metal|FILE.metallib]", minPos := 1, summary := "check one Metal kernel or .metallib launch" },
   { cmd := .exportCmd, path := ["export"], pos := "REC.jsonl", minPos := 1, summary := "write a standalone, redacted repro bundle of one recorded launch" },
   { cmd := .setup, path := ["setup"], summary := "build the recorder, check the toolchain, build Lean binaries" },
   { cmd := .doctor, path := ["doctor"], summary := "check Metal toolchain, GPU, Lean executables, and recorder" },
@@ -66,28 +64,15 @@ private def commandTable : List CommandMeta := [
   { cmd := .recUnpack, path := ["rec", "unpack"], pos := "PACK.tar.gz", minPos := 1, summary := "safely extract a packed recording archive" },
   { cmd := .report, path := ["report"], pos := "FINDINGS.json", minPos := 1, summary := "convert a findings JSON document to other formats" },
   { cmd := .diff, path := ["diff"], pos := "A.json B.json", minPos := 2, summary := "compare two saved findings documents" },
-  { cmd := .osv, path := ["osv"], pos := "ACTION [args...]", summary := "public known-bug feed in OSV 1.6.0 schema and offline version check" },
-  { cmd := .osvExport, path := ["osv", "export"], summary := "export public known bugs in OSV 1.6.0 JSON format" },
-  { cmd := .osvCheck, path := ["osv", "check"], summary := "check library versions offline against public known bugs" },
   { cmd := .reportFp, path := ["report-fp"], pos := "REC.jsonl", minPos := 1, summary := "write an attachable false-positive report folder" },
-  { cmd := .nanOrigin, path := ["nan-origin"], pos := "[REC.jsonl | -- COMMAND ...]", summary := "find the first launch that made NaN or Inf from finite inputs" },
-  { cmd := .prove, path := ["prove"], pos := "FILE.metal SPEC", minPos := 2, summary := "prove that a kernel meets a specification within model bounds" },
-  { cmd := .verifyOpt, path := ["verify-opt"], pos := "BASELINE.metal CANDIDATE.metal", minPos := 2, summary := "verify an optimized candidate Metal/AIR kernel against a baseline" },
+  { cmd := .nanOrigin, path := ["nan-origin"], pos := "LAUNCHES.json", minPos := 1, summary := "find the first launch that made NaN or Inf from finite inputs (from prepared launches JSON)" },
   { cmd := .explain, path := ["explain"], pos := "REC.jsonl", minPos := 1, summary := "show the instructions a finding's witness thread ran" },
   { cmd := .metallibAudit, path := ["metallib-audit"], pos := "FILE.metallib", minPos := 1, summary := "whole-archive .metallib integrity & static AIR lint audit" },
-  { cmd := .hwLitmus, path := ["hw-litmus"], summary := "Apple Silicon Metal weak-memory litmus suite" },
-  { cmd := .verifyDet, path := ["verify-det"], pos := "FILE.ll", minPos := 1, summary := "verify bit-exact or bounded-drift float-atomic kernel determinism" },
-  { cmd := .webgpuGate, path := ["webgpu-gate"], pos := "FILE.ll", minPos := 1, summary := "WebGPU / Vulkan translated-AIR robustness & termination gate" },
-  { cmd := .constTime, path := ["const-time"], pos := "FILE.ll", minPos := 1, summary := "check constant-time secret non-interference" },
-  { cmd := .airReduce, path := ["air-reduce"], pos := "FILE.ll", minPos := 1, summary := "minimize an AIR .ll kernel around a target line" },
-  { cmd := .checkBatchInvariant, path := ["check-batch-invariant"], pos := "B1.jsonl BK.jsonl", minPos := 2, summary := "check batch-size invariance across B=1 and B=K recordings" },
   { cmd := .completion, path := ["completion"], pos := "{bash,zsh,fish}", minPos := 1, summary := "print shell completion script for bash, zsh, or fish" },
   { cmd := .init, path := ["init"], summary := "detect project type and generate .airlean.toml" },
   { cmd := .fuzz, path := ["fuzz"], pos := "[FILE.metal|FILE.metallib]", summary := "differential fuzzer for Metal kernels or PyTorch MPS / MLX ops (Lean fuzzcheck)" },
   { cmd := .lintReport, path := ["lint-report"], pos := "FINDINGS.json REPORT.md", minPos := 2, summary := "lint a Markdown report against findings-v1 ground truth", aliases := [["report-lint"]] },
-  { cmd := .verifyReceipt, path := ["verify-receipt"], pos := "RECEIPT.json", minPos := 1, summary := "verify structural and digest integrity of a verify-opt receipt" },
-  { cmd := .metalInfo, path := ["metal-info"], summary := "query native Metal GPU device properties via airlean-metal-host" },
-  { cmd := .wavecheck, path := ["wavecheck"], pos := "OP [JSON_FILE]", summary := "run a Lean Wave 1-9 checker op directly" }
+  { cmd := .metalInfo, path := ["metal-info"], summary := "query native Metal GPU device properties via airlean-metal-host" }
 ]
 
 private def metaOf (sc : Subcommand) : CommandMeta :=
@@ -106,12 +91,12 @@ def Subcommand.progName (sc : Subcommand) : String :=
 def Subcommand.ofPath? (p : List String) : Option Subcommand :=
   (commandTable.find? fun m => m.path == p || m.aliases.contains p).map (·.cmd)
 
-/-- All registered CLI commands (the 42 contract commands in `api-v1.json` plus nativecli extras). -/
+/-- All registered CLI commands (36 commands total, including native utilities). -/
 def allContractCommands : List Subcommand := commandTable.map (·.cmd)
 
-/-- Whether a top-level command takes a nested subcommand (`rec` or `osv`). -/
+/-- Whether a top-level command takes a nested subcommand (`rec`). -/
 def Subcommand.hasNestedSubcommands : Subcommand → Bool
-  | .recCmd | .osv => true
+  | .recCmd => true
   | _ => false
 
 def Subcommand.positionalUsage (sc : Subcommand) : String := (metaOf sc).pos
@@ -121,7 +106,7 @@ private def Subcommand.minPositionals (sc : Subcommand) : Nat := (metaOf sc).min
 /-! ## Option / Flag Specifications -/
 
 inductive FlagKind where
-  | boolFlag | valueFlag | optValueFlag (defaultVal : String) | multiValueFlag
+  | boolFlag | valueFlag | optValueFlag (defaultVal : String) | eqOrBoolFlag (defaultVal : String) | multiValueFlag
   deriving Repr, BEq, DecidableEq
 
 structure FlagSpec where
@@ -145,59 +130,46 @@ private def flMulti (c metavar help : String) (names : List String := [c]) : Fla
   { canonical := c, names, kind := .multiValueFlag, metavar, help }
 
 private def flJson (help : String) : FlagSpec := flOpt "--json" "-" "FILE" help
+private def flJsonBool (help : String) : FlagSpec :=
+  { canonical := "--json", names := ["--json"], kind := .eqOrBoolFlag "-", metavar := "FILE", help }
 
-/-! ### Reusable Flag Groups (matching `tests/contracts/api-v1.json`) -/
+/-! ### Reusable Flag Groups -/
 
 private def helpAndDiagFlags : List FlagSpec := [
-  flBool "--help" "show this help message and exit" ["-h", "--help"],
-  flBool "--debug" "print diagnostic details on an AIRLean error"
-]
-
-private def configFlags : List FlagSpec := [
-  flVal "--config" "FILE" "configuration file instead of auto-discovering .airlean.toml",
-  flBool "--no-config" "ignore .airlean.toml / airlean.toml / pyproject.toml configuration"
+  flBool "--help" "show this help message and exit" ["-h", "--help"]
 ]
 
 private def commonStageFlags : List FlagSpec := [
   flBool "--no-gpu" "skip stage A (GPU validation replay)",
   flBool "--no-sem" "skip stage B (the Lean evaluator)",
   flVal "--repeats" "N" "identical GPU replays used to detect nondeterminism (default 3)",
-  flVal "--workers" "N" "parallel stage B processes (default 8)"
-]
-
-private def incrementalFlags : List FlagSpec := [
-  flBool "--no-cache" "analyse every launch again instead of using the result cache",
-  flVal "--changed-since" "REF" "analyse only launches of kernels whose code is not in baseline REF",
-  flVal "--new-since" "REF" "report findings already in baseline REF as suppressed"
+  flVal "--workers" "N" "parallel stage B processes (default 4)"
 ]
 
 private def stageExtraFlags : List FlagSpec := [
   flBool "--symbolic" "also run the symbolic all-threads stage (LeanEval.symb)",
   flBool "--no-hazard" "skip the inter-dispatch checks (AIRLean.Hazard)",
-  flBool "--triage" "auto-triage SUSPECT findings",
   flBool "--apple-air" "also disassemble and analyse Apple code under /System/"
 ]
 
 private def timeBudgetFlags : List FlagSpec := [
-  flVal "--sem-time-limit" "S" "stage B time limit per launch signature in seconds",
-  flVal "--budget" "DURATION" "whole-run wall-clock budget (e.g. 30s, 10m, 1h)",
   flVal "--max-per-kernel" "N" "run stage B on at most N launch signatures per kernel",
-  flVal "--threadgroups" "{all,auto}" "threadgroup coverage policy: all or auto",
-  flBool "--quick" "faster partial run (--sem-time-limit 10 --max-per-kernel 2)"
+  flVal "--max-steps" "N" "per-thread step budget in stage B",
+  flVal "--seed" "N" "deterministic PRNG seed",
+  flVal "--cadical" "PATH" "path to CaDiCaL SAT solver binary for stage C",
+  flVal "--host-bin" "PATH" "path to airlean-metal-host binary",
+  flBool "--quick" "faster partial run (--max-per-kernel 2, fewer threadgroups)"
 ]
 
 private def filterFlags : List FlagSpec := [
   flMulti "--kernel" "GLOB" "validate and report only launches of kernels matching GLOB (repeatable)",
-  flMulti "--skip-kernel" "GLOB" "leave out launches of kernels matching GLOB (repeatable)",
-  flVal "--after-mark" "LABEL" "only launches after mtlrec_mark(LABEL)",
-  flVal "--before-mark" "LABEL" "only launches before mtlrec_mark(LABEL)"
+  flMulti "--skip-kernel" "GLOB" "leave out launches of kernels matching GLOB (repeatable)"
 ]
 
 private def diffexecFlags : List FlagSpec := [
   flBool "--diffexec" "run stage D differential execution (GPU vs AIR interpreter)",
-  flBool "--no-diffexec" "disable the default budget-limited stage D sample",
-  flVal "--diffexec-max" "N" "launches compared by stage D with --diffexec (default 50)",
-  flVal "--diffexec-time-limit" "S" "interpreter time limit per launch in stage D"
+  flBool "--no-diffexec" "disable stage D differential execution",
+  flVal "--diffexec-max" "N" "launches compared by stage D with --diffexec (default 50)"
 ]
 
 private def previewFlag : FlagSpec :=
@@ -207,7 +179,7 @@ private def formatFlag : FlagSpec :=
   flMulti "--format" "FMT[:FILE]" "write findings as sarif, junit, github, suppress, markdown, html, or xcode (repeatable)"
 
 private def targetProfileFlag : FlagSpec :=
-  flVal "--target-profile" "SLUG" "check cross-GPU portability via Lean wavecheck against SLUG or 'all'"
+  flVal "--target-profile" "SLUG" "target Apple Silicon hardware profile slug (e.g. apple-m4-pro-macos-27.2-26b123)"
 
 private def reportFlags : List FlagSpec := [
   flBool "--allow-empty" "a recording without launches is not an error (exit 0, not 3)",
@@ -215,61 +187,40 @@ private def reportFlags : List FlagSpec := [
   flVal "--report" "FILE.md" "write a Markdown report",
   flJson "write the findings JSON document to FILE (or stdout when omitted or '-')",
   flBool "--all" "also print SUSPECT findings",
-  flVal "--witness" "DIR" "write witness certificates into DIR",
   formatFlag,
   flVal "--suppress" "FILE" "suppression file (.airlean-suppress.toml)",
   flVal "--require-coverage" "FRACTION" "exit 3 when fewer than FRACTION launches have full coverage",
-  flBool "--strict-complete" "exit 3 whenever any active analysis stage is incomplete or not_run",
-  flVal "--compare-assumptions" "BASELINE.json" "compare trust assumption footprints against BASELINE.json"
+  flBool "--strict-complete" "exit 3 whenever any active analysis stage is incomplete or not_run"
 ]
 
 private def untrustedFlags : List FlagSpec := [
-  flBool "--untrusted" "validate recording, sandbox Metal toolchain, disable GPU execution",
+  flBool "--untrusted" "validate recording, disable GPU execution unless --allow-gpu",
   flBool "--allow-gpu" "with --untrusted, still run stage A on this Mac's GPU"
 ]
 
 private def quietFlag : FlagSpec := flBool "--quiet" "do not show the recorded program's stdout/stderr" ["-q", "--quiet"]
 private def timeoutFlag : FlagSpec := flVal "--timeout" "SECONDS" "stop the program after SECONDS"
 private def codeFlag : FlagSpec := flVal "--code" "CODE" "Python code to run" ["-c", "--code"]
-private def recordExecFlags : List FlagSpec := [
-  flBool "--no-torch-mode" "disable the recorder's PyTorch dispatch mode",
-  flBool "--resign-copy" "copy hardened-runtime binary to temp folder and ad-hoc re-sign",
-  timeoutFlag
-]
-private def pidFlag : FlagSpec := flVal "--pid" "PID" "the launch's process ID"
-private def airFlag : FlagSpec := flVal "--air" "FILE.ll" "the kernel's AIR instead of the recorded code"
-private def noMinFlag : FlagSpec := flBool "--no-minimise" "keep the recorded grid"
 private def seqFlag : FlagSpec := flVal "--seq" "N" "the launch's sequence number"
-private def fcMultiFlag : FlagSpec := flMulti "--fc" "INDEX=TYPE:VAL" "Metal function constant value (repeatable)"
-private def maxUnrollFlag : FlagSpec := flVal "--max-unroll" "K" "symbolic loop unroll bound"
 
 private def extraFlagsOf : Subcommand → List FlagSpec
-  | .root => [flBool "--version" "show program's version number and exit"] ++ configFlags
+  | .root => [flBool "--version" "show program's version number and exit"]
   | .record => [codeFlag, flVal "--out" "OUT.jsonl" "where to write the recording (alternative to positional OUT.jsonl)",
-      quietFlag, flBool "--no-snapshot" "do not record buffer contents"] ++ recordExecFlags ++
-      [flBool "--allow-empty" "a recording without launches is not an error"]
+      quietFlag, flBool "--no-snapshot" "do not record buffer contents", timeoutFlag,
+      flBool "--allow-empty" "a recording without launches is not an error"]
   | .analyze =>
-    configFlags ++ commonStageFlags ++ stageExtraFlags ++ diffexecFlags ++ [
-      flBool "--precision" "run shadow-precision mode on launches with exact inputs",
-      flBool "--perf" "also run the performance channel",
-      flBool "--diagnostics" "also run non-tiered operational diagnostics",
+    commonStageFlags ++ stageExtraFlags ++ diffexecFlags ++ [
       targetProfileFlag
-    ] ++ incrementalFlags ++ timeBudgetFlags ++ [
-      flOpt "--resume" "true" "JOURNAL.jsonl" "write/resume per-run incremental journal",
+    ] ++ timeBudgetFlags ++ [
       flVal "--shard" "I/N" "analyse deterministic shard I of N (1-based, e.g. 1/4)"
     ] ++ filterFlags ++ [previewFlag] ++ reportFlags ++ untrustedFlags
   | .diagnose => [flVal "--compare" "REC2.jsonl" "second recording to compare kernel selection against", flJson "emit JSON output to FILE (or stdout)"]
-  | .perf => [flBool "--no-gpu" "no timing replay on the GPU", flJson "emit JSON output to FILE (or stdout)"]
+  | .perf => [flJsonBool "emit JSON output (or --json=FILE)"]
   | .merge => [flVal "--out" "MERGED.json" "write merged JSON report to file (default: stdout)" ["-o", "--out", "--output"],
       flVal "--fail-on" "TIERS" "exit 1 when a non-suppressed finding has one of these tiers"]
   | .stream =>
-    configFlags ++ [
-      flVal "--pattern" "GLOB" "segment filename glob (default: *.jsonl)",
+    [
       flVal "--max-pending" "N" "max queued closed segments before dropping oldest (default: 8)",
-      flVal "--settle" "SEC" "seconds an open segment must be idle before analysis",
-      flVal "--poll-interval" "SEC" "seconds between directory polls (default: 0.1)",
-      flVal "--duration" "SEC" "stop polling after N seconds",
-      flBool "--once" "analyse currently present segments and exit",
       flJson "write JSON summary to FILE (or stdout)",
       flVal "--fail-on" "TIERS" "exit 1 when a finding has one of these tiers"
     ] ++ commonStageFlags ++ stageExtraFlags ++ timeBudgetFlags
@@ -279,72 +230,65 @@ private def extraFlagsOf : Subcommand → List FlagSpec
       flVal "--max-steps" "N" "override per-thread step budget",
       flVal "--max-moves" "N" "override threadgroup move budget",
       flVal "--max-trace" "N" "override race trace event cap",
-      flVal "--max-releases" "N" "override spin-wait release threadgroup cap"
+      flVal "--max-releases" "N" "override spin-wait release threadgroup cap",
+      flJsonBool "write verification result JSON (or --json=FILE)"
     ]
   | .check =>
-    configFlags ++ [codeFlag, flVal "--out" "REC.jsonl" "where to write the recording",
-      flBool "--keep" "keep the recording after analysis", quietFlag] ++ recordExecFlags ++
+    [codeFlag, flVal "--out" "REC.jsonl" "where to write the recording",
+      flBool "--keep" "keep the recording after analysis", quietFlag,
+      flBool "--no-snapshot" "do not record buffer contents", timeoutFlag] ++
     commonStageFlags ++ stageExtraFlags ++ diffexecFlags ++ [
-      flBool "--live-validation" "run program under Metal shader and API validation",
       targetProfileFlag
-    ] ++ incrementalFlags ++ timeBudgetFlags ++ filterFlags ++ [previewFlag] ++ reportFlags
+    ] ++ timeBudgetFlags ++ filterFlags ++ [previewFlag] ++ reportFlags
   | .kernel =>
-    configFlags ++ [
-      flVal "--spec" "LAUNCH.json" "JSON launch-spec file",
+    [
       flBool "--auto" "synthesize grid, threadgroup, and buffers from AIR ABI",
-      flVal "--abi-schema" "FILE" "host struct ABI schema (.json or C/C++ header)",
+      flVal "--abi-schema" "FILE" "host struct ABI schema (.json)",
       flBool "--tg-sweep" "sweep legal threadgroup sizes in Stage B",
-      flVal "--batch" "SPECS.jsonl" "check a JSONL stream of launch specs in one run",
-      flBool "--findings-v1" "with --batch, emit a standard findings-v1 JSON document",
       flBool "--list-kernels" "list compute kernels and argument slots and exit",
       flVal "--kernel" "NAME" "the kernel function",
       flVal "--grid" "X[,Y,Z]" "threads in the grid (or threadgroups with --dispatch-kind threadgroups)",
       flVal "--threadgroup" "X[,Y,Z]" "threads per threadgroup",
       flVal "--dispatch-kind" "{threads,threadgroups}" "whether --grid counts threads or threadgroups",
-      flMulti "--buf" "NAME=SHAPE:DTYPE[:FILL]" "buffer argument descriptor (repeatable)",
       flMulti "--fc" "INDEX=TYPE:VALUE" "function constant binding (repeatable)",
       flMulti "--tgmem" "INDEX=BYTES" "threadgroup memory binding length in bytes (repeatable)",
-      flMulti "--tex" "INDEX=WxH[xD][:FMT[:TYPE]]" "texture argument descriptor (repeatable)",
-      flBool "--msl-matrix" "compile FILE.metal across local MSL standards/fast-math targets",
+      flBool "--msl-matrix" "compile FILE.metal across local MSL standards",
       flVal "--matrix-stds" "STD,..." "comma-separated MSL standards for --msl-matrix",
-      flBool "--matrix-fast-math" "compile both strict and fast-math cells in --msl-matrix",
-      flBool "--matrix-verify" "run AIR IR verification on each --msl-matrix cell",
-      flBool "--matrix-lean-parse" "check Lean AIR parsing on each --msl-matrix cell",
       flMulti "--include" "DIR" "header search directory for #include (repeatable)" ["-I", "--include"],
       flMulti "--define" "NAME[=VALUE]" "preprocessor macro definition (repeatable)" ["-D", "--define"],
       flVal "--std" "VER" "Metal language version, e.g. metal3.2 or 4.0",
       flVal "--math-mode" "{safe,relaxed,fast}" "Metal math mode",
       flVal "--fp32-math" "{fast,precise}" "Metal fp32 math function precision",
       flMulti "--compile-flag" "FLAG" "extra flag passed to the Metal compiler (repeatable)",
-      flVal "--compile-commands" "FILE|DIR" "path to compile_commands.json",
-      flMulti "--xcconfig" "FILE.xcconfig" "Xcode .xcconfig file (repeatable)",
-      flBool "--watch" "re-run whenever shader or headers change",
-      flVal "--watch-interval" "SEC" "poll interval in seconds for --watch",
-      flMulti "--watch-include" "PATH" "extra path to watch with --watch (repeatable)"
-    ] ++ commonStageFlags ++ diffexecFlags ++ timeBudgetFlags ++ [previewFlag] ++ reportFlags
+      flBool "--no-gpu" "skip stage A (GPU validation replay)",
+      flBool "--no-sem" "skip stage B (the Lean evaluator)",
+      flVal "--repeats" "N" "identical GPU replays used to detect nondeterminism (default 3)",
+      flBool "--symbolic" "also run the symbolic all-threads stage (LeanEval.symb)",
+      flBool "--diffexec" "run stage D differential execution (GPU vs AIR interpreter)",
+      flBool "--no-diffexec" "disable stage D differential execution",
+      flVal "--max-steps" "N" "per-thread step budget in stage B",
+      flVal "--seed" "N" "deterministic PRNG seed",
+      flVal "--cadical" "PATH" "path to CaDiCaL SAT solver binary for stage C",
+      flVal "--host-bin" "PATH" "path to airlean-metal-host binary",
+      flBool "--quick" "faster partial run (fewer threadgroups)",
+      previewFlag, targetProfileFlag,
+      flVal "--fail-on" "TIERS" "exit 1 when a finding has one of these comma-separated tiers",
+      flJsonBool "write the findings JSON document (or --json=FILE)",
+      flBool "--strict-complete" "exit 3 whenever any active analysis stage is incomplete or not_run"
+    ]
   | .exportCmd => [
-      seqFlag, flVal "--seq-b" "M" "second launch sequence number for a 2-launch repro bundle",
-      flVal "--relation" "{concurrent-encoder,same-encoder,cross-cb}" "encoder relation for --seq-b pair bundles",
-      flVal "--fingerprint" "ID" "select the launch by a finding's fingerprint",
-      pidFlag, flVal "--out" "DIR" "bundle output folder", airFlag, noMinFlag,
-      flBool "--gputrace" "replay inside a Metal GPU capture and write .gputrace"
+      seqFlag, flVal "--out" "DIR" "bundle output folder"
     ]
   | .setup => [
-      flMulti "--mlx-air" "VERSION" "fetch and compile MLX kernel sources (repeatable)",
       flBool "--lean" "build the Lean executables and proofs",
       flMulti "--python" "PY" "check that this interpreter can be recorded (repeatable)",
-      flBool "--rebuild" "rebuild the recorder dylib",
-      flBool "--force" "recompile MLX AIR even if present",
-      flVal "--jobs" "N" "parallel compiler processes"
+      flBool "--force" "rebuild even if present"
     ]
-  | .doctor => [flBool "--probes" "also run per-run GPU validation and ordering canaries", flJson "write doctor check results as JSON"]
+  | .doctor => [flBool "--probes" "also run per-run GPU validation and demo self-check", flJson "write doctor check results as JSON"]
   | .env => [flVal "--out" "REC.jsonl" "recording path"]
-  | .selftest => [flBool "--full" "run all gate cases", flBool "--share" "print a path-free summary for platform reports",
-      flBool "--conformance" "run the MSL/WGSL conformance suite",
-      flBool "--no-gpu" "with --conformance, run Lean evaluator checks without GPU replay"]
+  | .selftest => [flBool "--no-gpu" "skip GPU metal-info probe during selftest"]
   | .clean => [flBool "--recordings" "raw recordings (out/recordings)", flBool "--cache" "derived caches (out/cache)",
-      flBool "--results" "findings and reports (out/results)",
-      flVal "--older-than" "DAYS" "only entries not modified for DAYS days", flBool "--yes" "really delete"]
+      flBool "--results" "findings and reports (out/results)", flBool "--yes" "really delete"]
   | .recKernels => [flVal "--top-n" "N" "limit kernel census to the top N kernels"]
   | .recRedact => [flBool "--redact-payloads" "strip large buffer snapshots"]
   | .recRotate => [flVal "--recording" "BASE.jsonl" "the server's initial MTLREC_OUT path",
@@ -353,114 +297,26 @@ private def extraFlagsOf : Subcommand → List FlagSpec
       flBool "--redact-weights" "strip large buffer snapshots and mark them inexact",
       flVal "--weight-min-bytes" "BYTES" "minimum buffer size redacted by --redact-weights"]
   | .recUnpack => [flVal "--out" "DIR" "destination folder"]
-  | .report => [flVal "--diagnostics" "DIAG.json|REC.jsonl" "attach operational diagnostics to markdown/html reports",
-      flVal "--perf" "REC.perf.jsonl" "attach performance facts to markdown/html reports", formatFlag]
+  | .report => [formatFlag]
   | .diff => [
       flVal "--fail-on" "TIERS" "exit 1 when added findings or upward tier moves land in TIERS",
       flBool "--fail-on-coverage-drop" "exit 3 when coverage drops or new gaps appear",
       flBool "--include-suppressed" "include suppressed findings in comparison",
       flVal "--format" "{text,markdown}" "stdout format: text or markdown",
       flVal "--markdown" "FILE" "also write PR-comment Markdown summary to FILE",
-      flVal "--max-baseline-age" "DAYS" "warn when baseline is older than DAYS days",
       flJson "write the diff as JSON to FILE (or stdout)"
     ]
-  | .osvExport => [flVal "--out" "PATH" "output file or directory (with --dir)" ["-o", "--out"],
-      flBool "--dir" "write one <ID>.json advisory file per bug into --out"]
-  | .osvCheck => [flMulti "--version" "LIB=VER" "library version to check (repeatable)",
-      flJson "write check results as JSON", flBool "--fail-on-match" "exit 1 when any checked version matches a known bug"]
-  | .reportFp => [seqFlag, flVal "--fingerprint" "ID" "select the launch by finding fingerprint",
-      pidFlag, flVal "--out" "DIR" "output folder", airFlag, noMinFlag,
+  | .reportFp => [seqFlag, flVal "--out" "DIR" "output folder",
       flOpt "--archive" "true" "FILE" "pack bundle and report into a .tar.gz or .zip archive"]
-  | .nanOrigin => [codeFlag, flBool "--instr" "run origin launch in interpreter and name NaN/Inf instructions",
-      flBool "--keep" "keep the recording of a program", quietFlag, timeoutFlag]
-  | .prove => [
-      flMulti "--define" "NAME[=VAL]" "preprocessor macro for compiling .metal (repeatable)" ["-D", "--define"],
-      fcMultiFlag, flVal "--jobs" "N" "parallel CaDiCaL workers for sliced goals",
-      flBool "--slice" "force per-goal sliced solving", flBool "--no-slice" "disable per-goal slicing",
-      flBool "--no-cache" "disable the local LRAT proof cache",
-      flVal "--cert" "DIR" "save checked certificate into DIR",
-      flVal "--check-cert" "DIR" "check a saved certificate instead of solving",
-      flBool "--gpu" "replay a counterexample on the GPU",
-      flVal "--timeout" "S" "SAT time limit in seconds (default 60)",
-      flVal "--conflicts" "N" "CaDiCaL conflict limit per goal/slice",
-      flMulti "--only" "PATTERN" "check only slices matching PATTERN (repeatable)",
-      maxUnrollFlag, flVal "--equiv" "FILE2.metal" "prove equivalence against a second kernel",
-      flVal "--equiv-tier" "{bit-exact,ideal-real}" "equivalence tier for --equiv",
-      flVal "--kernel2" "NAME" "kernel entry point name in --equiv",
-      flMulti "--uncompared" "NAME" "buffer excluded from --equiv output comparison (repeatable)",
-      flVal "--samples" "N" "random inputs run before solving (default 16)",
-      flVal "--seed" "N" "seed of the random inputs",
-      flJson "write the result as JSON to FILE (or stdout)"
-    ]
-  | .verifyOpt => [
-      flVal "--kernel" "NAME" "baseline kernel entry point name",
-      flVal "--kernel2" "NAME" "candidate kernel entry point name",
-      flVal "--grid" "X[,Y[,Z]]" "grid dimensions (threads)",
-      flVal "--threadgroup" "X[,Y[,Z]]" "threadgroup dimensions",
-      flMulti "--buf" "NAME=SHAPE:DTYPE[:FILL]" "buffer binding specification (repeatable)",
-      flMulti "--extra-shape" "GRID/THREADGROUP" "additional edge/tail launch shape (repeatable)",
-      flMulti "--uncompared" "NAME" "scratch buffer excluded from comparison (repeatable)",
-      flVal "--spec" "FILE" "optional explicit .spec file",
-      flVal "--spec-sha256" "HEX" "pin expected effective spec SHA-256 hex digest",
-      flVal "--mode" "{strict,fast}" "verification mode (default: strict)",
-      flVal "--equiv-tier" "{bit-exact,ideal-real,bounded-error}" "equivalence tier",
-      flMulti "--define" "NAME[=VAL]" "preprocessor macro for baseline (repeatable)" ["-D", "--define"],
-      flMulti "--define2" "NAME[=VAL]" "preprocessor macro for candidate only (repeatable)",
-      fcMultiFlag, flMulti "--tgmem" "INDEX=BYTES" "threadgroup memory size in bytes (repeatable)",
-      flMulti "--include" "DIR" "include directory for .metal compilation (repeatable)" ["-I", "--include"],
-      flBool "--no-fast-math" "compile with -fno-fast-math",
-      flVal "--timeout" "S" "per-stage timeout in seconds (default 60)",
-      flVal "--samples" "N" "random pre-SAT samples (default 16)",
-      flVal "--seed" "N" "random seed (default 1)", maxUnrollFlag,
-      flBool "--reject-suspect" "also reject on SUSPECT safety findings",
-      flBool "--reject-precision-risk" "also reject on PrecisionLint risks",
-      flBool "--allow-noop" "allow kernels with no output writes in prove spec",
-      flBool "--skip-prove" "skip Tier 3 formal proof",
-      flVal "--atol" "FLOAT" "absolute tolerance for non-bit-exact diff",
-      flVal "--rtol" "FLOAT" "relative tolerance for non-bit-exact diff",
-      flBool "--report-bound" "emit tightest observed float error bound",
-      flVal "--trace" "DIR" "validate candidate harness trace via Lean opt_trace_gate",
-      flVal "--cpu-ref" "PATH" "sandboxed CPU reference CLI or .dylib",
-      flVal "--cpu-ref-symbol" "SYM" "exported C symbol name for --cpu-ref .dylib",
-      flBool "--dual-ad" "check forward/adjoint derivative consistency via wavecheck dual_ad",
-      flVal "--fp-cert" "FILE" "optional explicit FP error certificate",
-      flJson "write structured JSON verdict to FILE (or stdout)"
-    ]
+  | .nanOrigin => []
   | .explain => [
       flVal "--seq" "N" "the launch sequence number in the recording",
-      flVal "--fingerprint" "ID" "select finding by fingerprint or unique hex prefix",
-      flVal "--pid" "PID" "process ID when recording holds several",
-      flVal "--finding" "K" "the K-th interpreter finding of the launch (default 1)",
-      flVal "--last" "N" "instructions shown (default 30)",
-      flBool "--patch" "also try an advisory AIR patch",
-      flBool "--causal-slice" "highlight minimal backward SSA/sync causal chain",
       flJson "write explanation as JSON", previewFlag
     ]
-  | .metallibAudit => [flVal "--kernel" "REGEX" "regex filter on function names" ["-k", "--kernel"],
+  | .metallibAudit => [flVal "--kernel" "NAME" "filter on function name" ["-k", "--kernel"],
       flMulti "--kind" "KIND" "filter by shader kind (kernel, vertex, fragment, mesh, ...)",
       flBool "--no-lints" "skip static AIR lints (container integrity only)",
-      flJson "write findings-v1 JSON to FILE (or stdout)"]
-  | .hwLitmus => [
-      flVal "--from-histogram" "FILE" "evaluate recorded JSON litmus histogram(s) without GPU",
-      flVal "--profile" "SLUG" "hardware profile slug (default: auto-detect host)",
-      flVal "--iterations" "N" "litmus trials per GPU dispatch (default: 4096)" ["--iterations", "--trials"],
-      flVal "--runs" "N" "independent GPU runs (default: 3)",
-      flVal "--kinds" "LIST" "comma-separated litmus kinds", flVal "--scopes" "LIST" "comma-separated memory scopes",
-      flVal "--orders" "LIST" "comma-separated memory orders", flVal "--fences" "LIST" "comma-separated fence kinds",
-      flBool "--no-cache-thrash" "disable cache-line thrashing scratchpad",
-      flJson "write JSON verdicts to FILE (or stdout)"
-    ]
-  | .verifyDet => [flVal "--mode" "{strict,bounded}" "strict (bit-exact DRF) or bounded (bounded-drift float atomics)",
-      flJson "write JSON report to FILE (or stdout)"]
-  | .webgpuGate => [flJson "write JSON verdict to FILE (or stdout)"]
-  | .constTime => [flMulti "--secret-buf" "NAME" "secret buffer name or index (repeatable)",
-      flJson "write JSON findings to FILE (or stdout)"]
-  | .airReduce => [flVal "--target-line" "N" "1-based target instruction line to preserve",
-      flVal "--out" "OUT.ll" "write reduced AIR to OUT.ll" ["-o", "--out"],
-      flVal "--function" "NAME" "target function name in FILE.ll",
-      flJson "write reduction summary JSON to FILE (or stdout)"]
-  | .checkBatchInvariant => [flVal "--batch-size" "K" "batch size K (default: 4)",
-      flJson "write JSON diff to FILE (or stdout)"]
+      flJson "write metallib audit JSON to FILE (or stdout)"]
   | .init => [flBool "--ci" "also generate .github/workflows/airlean.yml",
       flBool "--force" "overwrite existing .airlean.toml or workflow",
       flVal "--dir" "DIR" "target project directory (default: current directory)"]
@@ -476,14 +332,13 @@ private def extraFlagsOf : Subcommand → List FlagSpec
       flBool "--no-gpu" "skip GPU replay during kernel fuzzing",
       flBool "--no-diffexec" "skip Stage D GPU-vs-interpreter output comparison",
       flVal "--python" "PY" "Python interpreter for --target torch|mlx",
+      flVal "--host-bin" "PATH" "path to airlean-metal-host binary",
       targetProfileFlag, previewFlag, flBool "--all" "also print SUSPECT findings",
-      flJson "write fuzz results as JSON to FILE (or stdout)"
+      flJsonBool "write fuzz results as JSON (or --json=FILE)"
     ]
   | .lintReport => [flJson "write lint report JSON to FILE (or stdout)"]
-  | .verifyReceipt => [flJson "write receipt verification JSON to FILE (or stdout)"]
   | .metalInfo => [flVal "--host-bin" "PATH" "path to airlean-metal-host binary",
       flJson "write Metal host info JSON to FILE (or stdout)"]
-  | .wavecheck => [flJson "write wavecheck JSON result to FILE (or stdout)"]
   | _ => []
 
 /-- Complete flag specification table for every subcommand. -/
@@ -503,7 +358,7 @@ private def formatFlagSpec (spec : FlagSpec) : String :=
   let withMeta :=
     if spec.metavar.isEmpty then namesStr
     else match spec.kind with
-      | .optValueFlag _ => s!"{namesStr} [{spec.metavar}]"
+      | .optValueFlag _ | .eqOrBoolFlag _ => s!"{namesStr} [{spec.metavar}]"
       | _ => s!"{namesStr} {spec.metavar}"
   s!"  {withMeta}{padRight 28 withMeta}{spec.help}"
 
@@ -527,7 +382,7 @@ private def renderHelpBody (cmdPath : List String) : String :=
     let usageTail := if pos.isEmpty then s!"{sc.progName} [options]" else s!"{sc.progName} [options] {pos}"
     let extraSection := match sc with
       | .root => "" :: topLevelCommandsHelp
-      | .recCmd | .osv => "" :: nestedSubcommandsHelp sc
+      | .recCmd => "" :: nestedSubcommandsHelp sc
       | _ => []
     let optLines := "options:" :: (flagSpecsOf sc).map formatFlagSpec
     String.intercalate "\n" ([usageTail, "", sc.summary] ++ extraSection ++ [""] ++ optLines)
@@ -620,7 +475,6 @@ private def matchAttachedShort (specs : List FlagSpec) (tok : String) : Option (
 /-- Resolve the best-effort `cmdPath` from tokens before `"--"` when `--help` is present. -/
 private def inferHelpCmdPath : List String → List String
   | [] => []
-  | "--config" :: _ :: rest => inferHelpCmdPath rest
   | tok :: rest =>
     if tok.startsWith "-" then inferHelpCmdPath rest
     else match Subcommand.ofPath? [tok] with
@@ -635,25 +489,19 @@ private def inferHelpCmdPath : List String → List String
 private def parseRootPrefix (flags : List (String × String)) :
     List String → Except String (Option Subcommand × List (String × String) × List String × Bool)
   | [] => .ok (none, flags, [], false)
-  | "--version" :: _ => .ok (none, flags, [], true)
-  | "--debug" :: rest => parseRootPrefix (upsertFlag "--debug" "true" flags) rest
-  | "--no-config" :: rest => parseRootPrefix (upsertFlag "--no-config" "true" flags) rest
-  | "--config" :: val :: rest => parseRootPrefix (upsertFlag "--config" val flags) rest
-  | "--config" :: [] => .error "option '--config' requires a value"
+  | ["--version"] => .ok (none, flags, [], true)
+  | "--version" :: tok :: _ => .error s!"unrecognized option '{tok}' after '--version'"
   | tok :: rest =>
-    if tok.startsWith "--config=" then
-      parseRootPrefix (upsertFlag "--config" (tok.drop 9).toString flags) rest
-    else if tok.startsWith "-" && tok != "-" then
+    if tok.startsWith "-" && tok != "-" then
       .error s!"unrecognized option '{tok}' for 'airlean'"
     else match Subcommand.ofPath? [tok] with
       | some sc => .ok (some sc, flags, rest, false)
       | none => .error s!"unknown command '{tok}' (run 'airlean --help' for usage)"
 
-/-- Parse nested subcommand (`rec <action>` or `osv <action>`), collecting any intermediate `--debug`. -/
+/-- Parse nested subcommand (`rec <action>`). -/
 private def resolveNested (parent : Subcommand) (flags : List (String × String)) :
     List String → Except String (Subcommand × List (String × String) × List String)
   | [] => .ok (parent, flags, [])
-  | "--debug" :: rest => resolveNested parent (upsertFlag "--debug" "true" flags) rest
   | tok :: rest =>
     if tok.startsWith "-" && tok != "-" then
       .error s!"unrecognized option '{tok}' for '{parent.progName}'"
@@ -675,6 +523,22 @@ private def tryAttachedShort (sc : Subcommand) (specs : List FlagSpec) (tok errN
   | some (spec, attachedVal) => .ok (recordFlag spec attachedVal flags multiFlags)
   | none => .error s!"unrecognized option '{errName}' for '{sc.progName}'"
 
+private def countRemainingPos (specs : List FlagSpec) : List String → Nat
+  | [] => 0
+  | t :: ts =>
+    if t == "-" || !t.startsWith "-" then 1 + countRemainingPos specs ts
+    else if (splitEquals t).isSome || (matchAttachedShort specs t).isSome then
+      countRemainingPos specs ts
+    else match findSpecByName t specs with
+      | some spec =>
+        match spec.kind with
+        | .valueFlag | .multiValueFlag =>
+          match ts with
+          | [] => 0
+          | _ :: ts' => countRemainingPos specs ts'
+        | _ => countRemainingPos specs ts
+      | none => countRemainingPos specs ts
+
 /-- Parse flags and positional arguments for a resolved `Subcommand` (structural recursion on `tokens`). -/
 private def parseSubcommandArgs (sc : Subcommand) (specs : List FlagSpec)
     (positionals : List String) (flags : List (String × String))
@@ -689,6 +553,9 @@ private def parseSubcommandArgs (sc : Subcommand) (specs : List FlagSpec)
         match findSpecByName flagName specs with
         | some spec =>
           if spec.kind == .boolFlag then .error s!"option '{flagName}' does not take a value"
+          else if spec.canonical == "--json" &&
+              (let fv := flagVal.trimAscii.toString.toLower; fv.isEmpty || fv == "false" || fv == "true") then
+            .error s!"option '{flagName}' does not accept '{flagVal}' (omit --json to disable, or pass --json=FILE)"
           else
             let (f, m) := recordFlag spec flagVal flags multiFlags
             parseSubcommandArgs sc specs positionals f m rest
@@ -707,17 +574,32 @@ private def parseSubcommandArgs (sc : Subcommand) (specs : List FlagSpec)
             | val :: rest' =>
               let (f, m) := recordFlag spec val flags multiFlags
               parseSubcommandArgs sc specs positionals f m rest'
+          | .eqOrBoolFlag defaultVal =>
+            match rest with
+            | val :: _ =>
+              if spec.canonical == "--json" &&
+                  (let vl := val.trimAscii.toString.toLower; vl == "false" || vl == "true") then
+                .error s!"option '{tok}' does not accept '{val}' (omit --json to disable, or pass --json=FILE)"
+              else
+                parseSubcommandArgs sc specs positionals (upsertFlag spec.canonical defaultVal flags) multiFlags rest
+            | [] =>
+              parseSubcommandArgs sc specs positionals (upsertFlag spec.canonical defaultVal flags) multiFlags rest
           | .optValueFlag defaultVal =>
             match rest with
             | [] =>
               parseSubcommandArgs sc specs positionals (upsertFlag spec.canonical defaultVal flags) multiFlags []
             | val :: rest' =>
-              let wouldStealRequiredPos :=
-                val != "-" && !val.startsWith "-" && positionals.length + rest'.length < sc.minPositionals
-              if !wouldStealRequiredPos && (val == "-" || !val.startsWith "-") then
-                parseSubcommandArgs sc specs positionals (upsertFlag spec.canonical val flags) multiFlags rest'
+              if spec.canonical == "--json" &&
+                  (let vl := val.trimAscii.toString.toLower; vl == "false" || vl == "true") then
+                .error s!"option '{tok}' does not accept '{val}' (omit --json to disable, or pass --json=FILE)"
               else
-                parseSubcommandArgs sc specs positionals (upsertFlag spec.canonical defaultVal flags) multiFlags (val :: rest')
+                let remainingPos := countRemainingPos specs rest'
+                let wouldStealRequiredPos :=
+                  val != "-" && !val.startsWith "-" && positionals.length + remainingPos < sc.minPositionals
+                if !wouldStealRequiredPos && (val == "-" || !val.startsWith "-") then
+                  parseSubcommandArgs sc specs positionals (upsertFlag spec.canonical val flags) multiFlags rest'
+                else
+                  parseSubcommandArgs sc specs positionals (upsertFlag spec.canonical defaultVal flags) multiFlags (val :: rest')
         | none => do
           let (f, m) ← tryAttachedShort sc specs tok tok flags multiFlags
           parseSubcommandArgs sc specs positionals f m rest
@@ -732,7 +614,9 @@ def parseCliArgs (args : List String) : Except String ParsedCmd :=
       .ok { cmdPath := inferHelpCmdPath beforeDash, passthrough, showHelp := true }
     else do
       match ← parseRootPrefix [] beforeDash with
-      | (_, flags, _, true) => .ok { flags, passthrough, showVersion := true }
+      | (_, flags, _, true) =>
+        if !passthrough.isEmpty then .error "unrecognized arguments after '--version'"
+        else .ok { flags, passthrough, showVersion := true }
       | (none, flags, _, false) => .ok { flags, passthrough, showHelp := true }
       | (some sc0, flags0, rest0, false) =>
         let (sc, flags1, rest1) ←

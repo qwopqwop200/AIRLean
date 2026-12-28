@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -19,8 +20,8 @@ PROD_BIN, TEST_BIN, SHARED = "airlean-bin", "airlean-test", "libleanshared.dylib
 LAKE_FILES = ("lakefile.toml", "lake-manifest.json", "lean-toolchain")
 PROD_SUBCMDS = (
     "verdictcheck", "coveragecheck", "hazardcheck", "nancheck", "apicheck", "symbcheck",
-    "fuzzcheck", "overflowcheck", "airlean-check", "monitorcheck", "leaneval", "proveCheck",
-    "metallibparse", "wavecheck", "reportcmd", "enginecmd", "reccmd", "hazardextcmd",
+    "fuzzcheck", "overflowcheck", "airlean-check", "monitorcheck", "leaneval",
+    "metallibparse", "reportcmd", "enginecmd", "reccmd", "hazardextcmd",
     "explainperfcmd", "utilcmd", "nativecli", "cli",
 )
 TEST_SUBCMDS = (
@@ -113,6 +114,16 @@ def ensure_shims(bin_dir: Path = BIN, names: tuple[str, ...] = ALL_SUBCMDS) -> N
             shim.write_text(body, encoding="utf-8")
         if not os.access(shim, os.X_OK):
             shim.chmod(0o755)
+    valid = set(ALL_SUBCMDS)
+    for entry in bin_dir.iterdir():
+        if entry.name in valid or entry.name in (PROD_BIN, TEST_BIN) or not entry.is_file() or entry.is_symlink():
+            continue
+        with suppress(OSError):
+            if entry.stat().st_size > 256:
+                continue
+            txt = entry.read_text(encoding="utf-8", errors="replace")
+            if any(txt == f'#!/bin/sh\nexec "$(dirname "$0")/{h}" {entry.name} "$@"\n' for h in (PROD_BIN, TEST_BIN)):
+                entry.unlink(missing_ok=True)
 
 
 def stale(name: str) -> str:
@@ -156,21 +167,24 @@ def build_metal_host() -> subprocess.CompletedProcess[str] | None:
             if stamp.read_text(encoding="utf-8") == _metal_host_stamp(src, dst):
                 return subprocess.CompletedProcess([], 0, "", "")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
-    r = subprocess.run(
-        [
-            "clang", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror",
-            "-framework", "Foundation", "-framework", "Metal", str(src), "-o", str(tmp),
-        ],
-        cwd=REPO, capture_output=True, text=True,
-    )
-    if r.returncode == 0:
-        tmp.replace(dst)
-        stamp.write_text(_metal_host_stamp(src, dst), encoding="utf-8")
-    else:
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=dst.parent)
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        r = subprocess.run(
+            [
+                "clang", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror",
+                "-framework", "Foundation", "-framework", "Metal", str(src), "-o", str(tmp),
+            ],
+            cwd=REPO, capture_output=True, text=True,
+        )
+        if r.returncode == 0:
+            tmp.replace(dst)
+            stamp.write_text(_metal_host_stamp(src, dst), encoding="utf-8")
+        return r
+    finally:
         with suppress(OSError):
             tmp.unlink()
-    return r
 
 
 def build(names: tuple[str, ...] = (PROD_BIN, TEST_BIN)) -> subprocess.CompletedProcess[str]:

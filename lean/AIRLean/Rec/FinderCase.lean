@@ -167,10 +167,14 @@ def finderOf (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (s
       Json.arr #[toJson h, toJson p, toJson t, toJson toff]))]
   let texs : List (String × Json) ← if s.texs.isEmpty then pure [] else pure [("texture_args", ← textureArgs s)]
   let c := caseEnvelope mod kname d o s run (slots ++ texs) allocs
+  let hasGenerated :=
+    s.notes.any (·.startsWith "function constant ") ||
+    s.allocs.any (·.kind == "absent") ||
+    s.stores.any fun st => st.sp.isNone && st.state.data.any (· == 2)
   let info := Json.mkObj [("allocs", Json.arr table),
     ("bindings", Json.arr (s.views.map fun v => Json.arr #[toJson v.idx, toJson v.alloc, toJson v.start, toJson s.wflags[v.wflag]!])),
     ("non_resident", Json.arr (s.nonres.map fun (lo, hi, bid) => Json.arr #[toJson lo, toJson hi, toJson bid])),
-    ("notes", toJson s.notes), ("generated", toJson s.generated),
+    ("notes", toJson s.notes), ("generated", toJson hasGenerated),
     ("paged", toJson (s.stores.any (·.sp.isSome))), ("views", toJson (vw.any (·.isSome)))]
   return (c, files, info)
 

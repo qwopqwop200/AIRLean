@@ -184,41 +184,61 @@ print(f"skips ok for {sys.argv[1]}: 0 skipped")
 fi
 
 run_recorder_sanitizers() {
-  local src="$ROOT/airlean/interpose.m"
+  local src_dir="$ROOT/airlean/interpose"
+  local srcs=("$src_dir"/*.m)
   local host_src="$ROOT/lean/ffi/metal_host.m"
   RECORDER_TMP="$(mktemp -d)"
   local tmp="$RECORDER_TMP"
   local out="$tmp/libmtlrec-asan.dylib"
   local tsan_dylib="$tmp/libmtlrec-tsan.dylib"
   local host_asan="$tmp/airlean-metal-host-asan"
+  local host_rel="$tmp/airlean-metal-host"
 
-  clang -dynamiclib -fobjc-arc -O1 -g -Wall -Wno-unused-variable -fsanitize=address,undefined \
-    -framework Metal -framework Foundation -lz -lcompression -o "$out" "$src" &
+  clang -dynamiclib -fobjc-arc -fvisibility=hidden -O1 -g -Wall -Wno-unused-variable -fsanitize=address,undefined \
+    -I"$src_dir" -framework Metal -framework Foundation -lz -lcompression -o "$out" "${srcs[@]}" &
   local pid_asan=$!
-  clang --analyze -fobjc-arc -o /dev/null "$src" 2>"$tmp/analyze.txt" &
-  local pid_analyze=$!
+  local analyze_names=()
+  local analyze_pids=()
+  local f base
+  for f in "${srcs[@]}"; do
+    base="$(basename "$f")"
+    analyze_names+=("$base")
+    clang --analyze -fobjc-arc -I"$src_dir" -o /dev/null "$f" 2>"$tmp/analyze-$base.txt" &
+    analyze_pids+=("$!")
+    bg_pids+=("$!")
+  done
   clang -fobjc-arc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -framework Metal -framework Foundation -o "$host_asan" "$host_src" &
   local pid_host_asan=$!
+  clang -fobjc-arc -O2 -Wall -Wextra -Werror \
+    -framework Metal -framework Foundation -o "$host_rel" "$host_src" &
+  local pid_host_rel=$!
   clang --analyze -fobjc-arc -o /dev/null "$host_src" 2>"$tmp/host_analyze.txt" &
   local pid_host_analyze=$!
-  clang -dynamiclib -fobjc-arc -O1 -g -Wall -Wno-unused-variable -fsanitize=thread \
-    -framework Metal -framework Foundation -lz -lcompression -o "$tsan_dylib" "$src" &
+  clang -dynamiclib -fobjc-arc -fvisibility=hidden -O1 -g -Wall -Wno-unused-variable -fsanitize=thread \
+    -I"$src_dir" -framework Metal -framework Foundation -lz -lcompression -o "$tsan_dylib" "${srcs[@]}" &
   local pid_tsan_lib=$!
   clang -fobjc-arc -O1 -g -fsanitize=thread -framework Metal -framework Foundation \
     "$ROOT/scripts/tsan_stress.m" -o "$tmp/tsan_stress" &
   local pid_tsan_bin=$!
-  bg_pids+=("$pid_asan" "$pid_analyze" "$pid_host_asan" "$pid_host_analyze" "$pid_tsan_lib" "$pid_tsan_bin")
+  bg_pids+=("$pid_asan" "$pid_host_asan" "$pid_host_rel" "$pid_host_analyze" "$pid_tsan_lib" "$pid_tsan_bin")
 
   local rc=0
   wait "$pid_asan" || rc=1
-  if ! wait "$pid_analyze"; then
-    cat "$tmp/analyze.txt" >&2; echo "clang --analyze failed on interpose.m" >&2; rc=1
-  elif grep -q "warning:" "$tmp/analyze.txt"; then
-    cat "$tmp/analyze.txt" >&2
-    echo "clang --analyze: $(grep -c "warning:" "$tmp/analyze.txt") warning(s) in interpose.m" >&2; rc=1
-  fi
+  local i apid aname alog
+  for i in "${!analyze_pids[@]}"; do
+    apid="${analyze_pids[$i]}"
+    aname="${analyze_names[$i]}"
+    alog="$tmp/analyze-$aname.txt"
+    if ! wait "$apid"; then
+      cat "$alog" >&2; echo "clang --analyze failed on interpose/$aname" >&2; rc=1
+    elif grep -q "warning:" "$alog"; then
+      cat "$alog" >&2
+      echo "clang --analyze: $(grep -c "warning:" "$alog") warning(s) in interpose/$aname" >&2; rc=1
+    fi
+  done
   wait "$pid_host_asan" || rc=1
+  wait "$pid_host_rel" || rc=1
   if ! wait "$pid_host_analyze"; then
     cat "$tmp/host_analyze.txt" >&2; echo "clang --analyze failed on metal_host.m" >&2; rc=1
   elif grep -q "warning:" "$tmp/host_analyze.txt"; then
@@ -236,6 +256,15 @@ run_recorder_sanitizers() {
       local hrc=$?
       if [ "$hrc" -ne 1 ]; then rc=$hrc; fi
     }
+  local rec_json=""
+  local rec_rc=0
+  rec_json="$(ASAN_OPTIONS="detect_leaks=0:halt_on_error=1" UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" \
+    "$host_asan" --record "$tmp/rec.jsonl" --dylib "$out" --quiet --timeout 10 -- /usr/bin/true)" || rec_rc=$?
+  # `/usr/bin/true` is SIP-protected on macOS, so `--record` must fail closed with exit 1 and JSON `ok:false` (never crash >= 128 or 66).
+  if [ "$rec_rc" -ne 1 ] || ! printf '%s' "$rec_json" | grep -q '"ok":false'; then
+    echo "airlean-metal-host --record ASan/UBSan check failed (rc=$rec_rc): $rec_json" >&2
+    rc=1
+  fi
   MTLREC_OUT="$tmp/tsan.jsonl" MTLREC_SNAPSHOT=1 MTLREC_EVENTS=1 MTLREC_GPU_SNAPSHOT=1 MTLREC_AFTER=1 \
     TSAN_OPTIONS="halt_on_error=1:exitcode=66" \
     DYLD_INSERT_LIBRARIES="$tsan_dylib" "$tmp/tsan_stress" || rc=$?

@@ -1,29 +1,105 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/qwopqwop200/AIRLean/blob/main/docs/schema/diagnostics-v1.json",
-  "title": "AIRLean non-tiered diagnostics document, schema version 1",
-  "description": "What `airlean diagnose REC --json` writes: non-tiered operational diagnostics (GPU timeouts, resource growth, kernel-selection nondeterminism, zero-work dispatches, threadgroup underutilization, command buffer fragmentation). Never carries bug tiers or changes analysis exit status.",
+  "title": "AIRLean diagnose document, schema version 1",
+  "description": "What `airlean diagnose REC --json` writes in v2.0.0: recording validation summary, gap/error counts, recording census info, and optional `--compare` diff. (The internal `reportcmd` `diagnose_recording` JSON-RPC handler retains the legacy `airlean-diagnostics` shape.)",
   "type": "object",
-  "required": ["schema", "schema_version", "tiered", "diagnostics"],
+  "required": [
+    "ok",
+    "recording",
+    "valid",
+    "record_count",
+    "gap_count",
+    "error_count",
+    "info",
+    "unique_kernels",
+    "text"
+  ],
   "properties": {
-    "schema": {"const": "airlean-diagnostics"},
-    "schema_version": {"const": 1},
-    "tiered": {"const": false},
-    "diagnostics": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["channel", "tiered", "summary", "details"],
-        "properties": {
-          "channel": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Diagnostic channel identifier (known in 1.0: gpu-timeout, resource-growth, kernel-selection-nondeterminism, zero-work-dispatch, threadgroup-underutilization, command-buffer-fragmentation; new channels may be added compatibly in 1.x)."
-          },
-          "tiered": {"const": false},
-          "summary": {"type": "string"},
-          "details": {"type": "object"}
-        }
+    "ok": {"type": "boolean"},
+    "recording": {"type": "string"},
+    "valid": {"type": "boolean"},
+    "record_count": {"type": "integer", "minimum": 0},
+    "gap_count": {"type": "integer", "minimum": 0},
+    "error_count": {"type": "integer", "minimum": 0},
+    "unique_kernels": {"type": "integer", "minimum": 0},
+    "text": {"type": "string"},
+    "info": {
+      "type": "object",
+      "required": [
+        "pids",
+        "process_count",
+        "images",
+        "image_count",
+        "launch_count",
+        "unique_kernels",
+        "kernels",
+        "event_count",
+        "event_kinds",
+        "gap_count",
+        "gaps",
+        "min_timestamp_ns",
+        "max_timestamp_ns",
+        "time_span_ns",
+        "total_bytes"
+      ],
+      "properties": {
+        "pids": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+        "process_count": {"type": "integer", "minimum": 0},
+        "images": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["pid", "epoch", "dispatches"],
+            "properties": {
+              "pid": {"type": "integer", "minimum": 0},
+              "epoch": {"type": "integer", "minimum": 0},
+              "dispatches": {"type": "integer", "minimum": 0}
+            }
+          }
+        },
+        "image_count": {"type": "integer", "minimum": 0},
+        "launch_count": {"type": "integer", "minimum": 0},
+        "unique_kernels": {"type": "integer", "minimum": 0},
+        "kernels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kernel", "count"],
+            "properties": {
+              "kernel": {"type": "string"},
+              "count": {"type": "integer", "minimum": 0}
+            }
+          }
+        },
+        "event_count": {"type": "integer", "minimum": 0},
+        "event_kinds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["ev", "count"],
+            "properties": {
+              "ev": {"type": "string"},
+              "count": {"type": "integer", "minimum": 0}
+            }
+          }
+        },
+        "gap_count": {"type": "integer", "minimum": 0},
+        "gaps": {"type": "array", "items": {"type": "string"}},
+        "min_timestamp_ns": {"type": ["integer", "null"], "minimum": 0},
+        "max_timestamp_ns": {"type": ["integer", "null"], "minimum": 0},
+        "time_span_ns": {"type": "integer", "minimum": 0},
+        "total_bytes": {"type": "integer", "minimum": 0}
+      }
+    },
+    "compare": {
+      "type": "object",
+      "required": ["compare_path", "only_in_primary", "only_in_compare", "shared_kernels"],
+      "properties": {
+        "compare_path": {"type": "string"},
+        "only_in_primary": {"type": "array", "items": {"type": "string"}},
+        "only_in_compare": {"type": "array", "items": {"type": "string"}},
+        "shared_kernels": {"type": "integer", "minimum": 0}
       }
     }
   }

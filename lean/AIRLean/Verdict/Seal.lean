@@ -59,15 +59,12 @@ def allowed (c : Claim) : List (String × String) :=
     else if c.tier == DEFINITE then [("leaneval", "symb"), ("symbcheck", "symb")] else []
   | "lint" | "launch" | "gpu-validation" | "gpu-nondeterminism" | "diffexec"
   | "live-validation" | "non-interference" | "layout-replay" | "build-fail"
-  | "op-cpu-check" | "kernel-identity" | "opt_gate" => [("verdictcheck", c.source)]
+  | "op-cpu-check" | "kernel-identity" => [("verdictcheck", c.source)]
   | "api-lifetime" | "api-concurrent" | "api-validation" => [("apicheck", c.source)]
   | "hazard" | "hazard-launch" | "hazard-gpu-error" | "hazard-host"
   | "hazard-unwritten" => [("hazardcheck", c.source)]
   | "fuzz" => [("fuzzcheck", "fuzz"), ("verdictcheck", "observed")]
   | "overflow" => [("overflowcheck", "overflow")]
-  | "prove" => [("proveCheck", "prove")]
-  | "wavecheck" => [("wavecheck", "wavecheck")]
-  | "litmus_gate" => [("verdictcheck", "litmus_gate"), ("wavecheck", "litmus_gate")]
   | "observed" | "gpu-error" | "worker-crash" | "metamorphic" | "boundary-rows"
   | "large-stride" | "large-tensor" | "ggml" | "harness" | "call-order"
   | "random-invariant" | "ggml-exact" | "fused-dag" | "cross-framework" => [("verdictcheck", "observed")]
@@ -77,8 +74,7 @@ def kernelOptional (source : String) : Bool :=
   ["api-lifetime", "api-concurrent", "hazard", "hazard-launch", "hazard-gpu-error",
    "hazard-host", "hazard-unwritten", "fuzz", "observed", "gpu-error", "worker-crash",
    "metamorphic", "boundary-rows", "large-stride", "large-tensor", "ggml", "harness",
-   "call-order", "random-invariant", "ggml-exact", "fused-dag", "cross-framework",
-   "wavecheck", "opt_gate", "litmus_gate"].contains source
+   "call-order", "random-invariant", "ggml-exact", "fused-dag", "cross-framework"].contains source
 
 def lineRequired (decider source : String) : Bool :=
   decider == "airlean-check" || decider == "overflowcheck" || decider == "leaneval" ||
@@ -98,8 +94,11 @@ def Record.matches (r : Record) (c : Claim) : Bool :=
   r.kind == c.kind &&
   isStrong r.tier &&
   decide (tierRank r.tier ≤ tierRank c.tier) &&
+  (kernelOptional c.source || !r.kernel.isEmpty) &&
   (r.kernel == c.kernel || (r.kernel.isEmpty && kernelOptional c.source)) &&
+  (!lineRequired r.decider r.source || r.line.isSome) &&
   (r.line == c.line || (r.line.isNone && !lineRequired r.decider r.source)) &&
+  (!ruleRequired r.decider r.source || !r.rule.isEmpty) &&
   (r.rule == c.rule || (r.rule.isEmpty && !ruleRequired r.decider r.source)) &&
   observedMatches r c &&
   (c.nonce.isNone || r.nonce == c.nonce) &&
@@ -125,14 +124,46 @@ def verifySeals (records : List Record) (claims : List Claim) : List Claim :=
 
 theorem record_matches_spec {r : Record} {c : Claim} (h : r.matches c = true) :
     (r.decider, r.source) ∈ allowed c ∧ r.kind = c.kind ∧ isStrong r.tier = true ∧
-    tierRank r.tier ≤ tierRank c.tier ∧ (r.kernel = "" ∨ r.kernel = c.kernel) ∧
-    (r.line = none ∨ r.line = c.line) ∧ (r.rule = "" ∨ r.rule = c.rule) ∧
+    tierRank r.tier ≤ tierRank c.tier ∧
+    ((r.kernel = "" ∧ kernelOptional c.source = true) ∨ (r.kernel ≠ "" ∧ r.kernel = c.kernel)) ∧
+    ((r.line = none ∧ lineRequired r.decider r.source = false) ∨ (r.line.isSome = true ∧ r.line = c.line)) ∧
+    ((r.rule = "" ∧ ruleRequired r.decider r.source = false) ∨ (r.rule ≠ "" ∧ r.rule = c.rule)) ∧
     observedMatches r c = true ∧ (c.nonce.isSome = true → r.nonce = c.nonce) ∧
     (c.dispatchKey.isSome = true → r.dispatchKey = c.dispatchKey) := by
   unfold Record.matches at h
   simp only [Bool.and_eq_true, List.contains_eq_mem, decide_eq_true_eq, Bool.or_eq_true,
-    beq_iff_eq, String.isEmpty_iff, Option.isNone_iff_eq_none] at h
-  grind
+    Bool.not_eq_true', beq_iff_eq, Option.isNone_iff_eq_none, Option.isSome_iff_ne_none] at h
+  simp only [Option.isSome_iff_ne_none]
+  rcases h with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hall, hkind⟩, hstrong⟩, hrank⟩, hk1⟩, hk2⟩, hl1⟩, hl2⟩, hr1⟩, hr2⟩, hobs⟩, hnonce⟩, hdk⟩
+  have hneOf : ∀ s : String, s.isEmpty = false → s ≠ "" := fun s hf he => by simp [he] at hf
+  refine ⟨hall, hkind, hstrong, hrank, ?_, ?_, ?_, hobs, ?_, ?_⟩
+  · rcases hk2 with heq | ⟨hem, hopt⟩
+    · rcases hk1 with hopt | hne
+      · by_cases he : r.kernel = ""
+        · exact .inl ⟨he, hopt⟩
+        · exact .inr ⟨he, heq⟩
+      · exact .inr ⟨hneOf _ hne, heq⟩
+    · exact .inl ⟨String.isEmpty_iff.mp hem, hopt⟩
+  · rcases hl2 with heq | ⟨hnone, hreq⟩
+    · rcases hl1 with hreq | hne
+      · by_cases hn : r.line = none
+        · exact .inl ⟨hn, hreq⟩
+        · exact .inr ⟨hn, heq⟩
+      · exact .inr ⟨hne, heq⟩
+    · exact .inl ⟨hnone, hreq⟩
+  · rcases hr2 with heq | ⟨hem, hreq⟩
+    · rcases hr1 with hreq | hne
+      · by_cases he : r.rule = ""
+        · exact .inl ⟨he, hreq⟩
+        · exact .inr ⟨he, heq⟩
+      · exact .inr ⟨hneOf _ hne, heq⟩
+    · exact .inl ⟨String.isEmpty_iff.mp hem, hreq⟩
+  · intro hs; rcases hnonce with hn | heq
+    · exact absurd hn hs
+    · exact heq
+  · intro hs; rcases hdk with hn | heq
+    · exact absurd hn hs
+    · exact heq
 
 theorem record_mismatch_nonce_rejected {r : Record} {c : Claim} {n : String}
     (hc : c.nonce = some n) (hne : r.nonce ≠ some n) : r.matches c = false := by
@@ -177,8 +208,10 @@ theorem verifySeals_ok {records : List Record} {claims : List Claim} (h : verify
     ∀ c ∈ claims, isStrong c.tier = true →
       ∃ r ∈ records, (r.decider, r.source) ∈ allowed c ∧ r.kind = c.kind ∧
         isStrong r.tier = true ∧ tierRank r.tier ≤ tierRank c.tier ∧
-        (r.kernel = "" ∨ r.kernel = c.kernel) ∧ (r.line = none ∨ r.line = c.line) ∧
-        (r.rule = "" ∨ r.rule = c.rule) ∧ observedMatches r c = true ∧
+        ((r.kernel = "" ∧ kernelOptional c.source = true) ∨ (r.kernel ≠ "" ∧ r.kernel = c.kernel)) ∧
+        ((r.line = none ∧ lineRequired r.decider r.source = false) ∨ (r.line.isSome = true ∧ r.line = c.line)) ∧
+        ((r.rule = "" ∧ ruleRequired r.decider r.source = false) ∨ (r.rule ≠ "" ∧ r.rule = c.rule)) ∧
+        observedMatches r c = true ∧
         (c.nonce.isSome = true → r.nonce = c.nonce) ∧
         (c.dispatchKey.isSome = true → r.dispatchKey = c.dispatchKey) := fun c hc hs => by
   obtain ⟨r, hr, hm⟩ := verifySealsAux_ok h c hc hs; exact ⟨r, hr, record_matches_spec hm⟩
@@ -186,9 +219,6 @@ theorem verifySeals_ok {records : List Record} {claims : List Claim} (h : verify
 theorem verifySeals_empty_rejects {claims : List Claim} {c : Claim}
     (hc : c ∈ claims) (hs : isStrong c.tier = true) : verifySeals [] claims ≠ [] := fun h => by
   obtain ⟨_, hr, _⟩ := verifySeals_ok h c hc hs; cases hr
-
-theorem allowed_prove {c : Claim} (h : c.source = "prove") :
-    allowed c = [("proveCheck", "prove")] := by simp [allowed, h]
 
 theorem verifySeals_confirmed_needs_confirmed {records : List Record} {claims : List Claim}
     (h : verifySeals records claims = []) {c : Claim} (hc : c ∈ claims) (ht : c.tier = CONFIRMED) :
@@ -240,19 +270,39 @@ def appendRecord (r : Record) : IO Unit := do
   unless isStrong r.tier do return
   let some path ← envNonEmpty "AIRLEAN_SEAL_LOG" | return
   let r ← if r.nonce.isSome then pure r else pure { r with nonce := ← envNonEmpty "AIRLEAN_SEAL_NONCE" }
+  if let some p := (System.FilePath.mk path).parent then
+    if !p.toString.isEmpty then IO.FS.createDirAll p
   let h ← IO.FS.Handle.mk path .append
   h.write (r.toJson.compress ++ "\n").toUTF8
   h.flush
 
-def readLog (path : String) : IO (List Record) := do
-  if path.isEmpty then return []
-  let text ← try IO.FS.readFile path catch _ => return []
-  return (text.splitOn "\n").filterMap fun line =>
+def readLogChecked (path : String) : IO (Except String (List Record)) := do
+  if path.isEmpty then return .ok []
+  let fp := System.FilePath.mk path
+  let exists? ← try fp.pathExists catch e => return .error s!"seal log stat failed for '{path}': {e}"
+  if !exists? then return .ok []
+  let text ← try IO.FS.readFile fp catch e => return .error s!"seal log read failed for '{path}': {e}"
+  let mut records : List Record := []
+  let mut idx : Nat := 1
+  for line in text.splitOn "\n" do
     let t := line.trimAscii.toString
-    if t.isEmpty then none else (Json.parse t).toOption.bind Record.ofJson?
+    if !t.isEmpty then
+      match Json.parse t with
+      | .error e => return .error s!"corrupt seal log line {idx}: invalid JSON ({e})"
+      | .ok j =>
+        match Record.ofJson? j with
+        | none => return .error s!"corrupt seal log line {idx}: malformed seal record"
+        | some r => records := r :: records
+    idx := idx + 1
+  return .ok records.reverse
 
 def answer (j : Json) : IO Json := do
-  let records ← readLog ((← IO.getEnv "AIRLEAN_SEAL_LOG").getD (jStr j "seal_log"))
+  let path := (← IO.getEnv "AIRLEAN_SEAL_LOG").getD (jStr j "seal_log")
+  let records ← match ← readLogChecked path with
+    | .ok rs => pure rs
+    | .error e =>
+      return Json.mkObj [("ok", .bool false), ("error", .str e), ("records", .num 0),
+        ("unsealed", .arr ((jArr j "findings").map fun f => (Claim.ofJson f).toJson).toArray)]
   let envNonce ← envNonEmpty "AIRLEAN_SEAL_NONCE"; let reqNonce := jStrNE? j "nonce"
   let claims := (jArr j "findings").map fun f =>
     let c := Claim.ofJson f

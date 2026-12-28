@@ -1,4 +1,4 @@
-"""DYLD_INSERT_LIBRARIES Metal dispatch recorder launcher (`airlean/interpose.m` + `airlean/pyhook/`)."""
+"""DYLD_INSERT_LIBRARIES Metal dispatch recorder launcher (`airlean/interpose/` + `airlean/pyhook/`)."""
 from __future__ import annotations
 
 import hashlib
@@ -18,9 +18,11 @@ from airlean.analyze import Dispatch, load_jsonl
 from airlean.lean import RECORDER_DIR
 
 HERE = Path(__file__).resolve().parent
-PYHOOK, SRC = HERE / "pyhook", HERE / "interpose.m"
+PYHOOK, SRC_DIR = HERE / "pyhook", HERE / "interpose"
+SRCS = tuple(sorted(SRC_DIR.glob("*.m")))
+HEADERS = tuple(sorted(SRC_DIR.glob("*.h")))
 _BUILD_FLAGS = (
-    "-dynamiclib", "-fobjc-arc", "-O1", "-g", "-Wall", "-Wno-unused-variable",
+    "-dynamiclib", "-fobjc-arc", "-fvisibility=hidden", "-O1", "-g", "-Wall", "-Wno-unused-variable",
     "-framework", "Metal", "-framework", "Foundation", "-lz", "-lcompression",
 )
 DEFAULT_MAX_BYTES = 1 << 30
@@ -54,12 +56,24 @@ class ProgramStatus:
 
 def files(out_path: str | Path) -> tuple[Path, ...]:
     p = Path(out_path)
-    return (p, *(p.with_name(p.name + s) for s in (".meta.jsonl", ".after.jsonl", ".gpu.jsonl", ".blobs", ".events.jsonl")))
+    return (
+        p,
+        *(
+            p.with_name(p.name + s)
+            for s in (
+                ".meta.jsonl", ".after.jsonl", ".gpu.jsonl", ".blobs",
+                ".events.jsonl", ".rotate-target", ".perf.jsonl",
+            )
+        ),
+    )
 
 
 def dylib_path() -> Path:
-    src = SRC.read_bytes() + b"\0" + " ".join(_BUILD_FLAGS).encode() + b"\0install_name=@rpath"
-    return RECORDER_DIR / f"libmtlrec-{hashlib.sha256(src).hexdigest()[:12]}.dylib"
+    h = hashlib.sha256()
+    for p in sorted(SRC_DIR.glob("*.[hm]")):
+        h.update(p.name.encode("utf-8") + b"\0" + p.read_bytes() + b"\0")
+    h.update(" ".join(_BUILD_FLAGS).encode() + b"\0install_name=@rpath")
+    return RECORDER_DIR / f"libmtlrec-{h.hexdigest()[:12]}.dylib"
 
 
 def ensure_built() -> Path:
@@ -73,7 +87,10 @@ def ensure_built() -> Path:
         os.close(fd)
         tmp = Path(tmp_name)
         try:
-            cmd = ["clang", *_BUILD_FLAGS, f"-Wl,-install_name,@rpath/{dylib.name}", "-o", str(tmp), str(SRC)]
+            cmd = [
+                "clang", *_BUILD_FLAGS, f"-I{SRC_DIR}", f"-Wl,-install_name,@rpath/{dylib.name}",
+                "-o", str(tmp), *(str(p) for p in SRCS),
+            ]
             if (r := subprocess.run(cmd, capture_output=True, text=True)).returncode != 0 or not tmp.is_file():
                 raise RecorderError(f"failed to build recorder dylib:\n{r.stderr[-2000:]}")
             os.replace(tmp, dylib)
@@ -223,7 +240,8 @@ def record(
     blob_level: int | None = None,
 ) -> list[Dispatch]:
     """Run `cmd` under `DYLD_INSERT_LIBRARIES=libmtlrec.dylib` and return recorded `Dispatch`es."""
-    del resign_copy
+    if resign_copy:
+        raise ValueError("resign_copy=True is not supported in AIRLean v2.0.0")
     out = Path(out_path).resolve()
     out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     for p in files(out):

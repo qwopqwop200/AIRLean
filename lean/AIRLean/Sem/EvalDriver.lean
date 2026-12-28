@@ -2086,7 +2086,7 @@ def symbReload (dir : System.FilePath) (cadical : String) (rcp? : Option ByteArr
 
 /-- `--symb` / `--symb-debug`: Stage C all-threads or symbolic-size check. -/
 def symb (dir : System.FilePath) (cadical : String) (debug : Bool) (rcp? : Option ByteArray)
-    (math? : Option MathTab.Tab) : E Json := do
+    (math? : Option MathTab.Tab) (emitSeal : Bool := true) : E Json := do
   let c ← load dir rcp? math?
   let inp ← symbInput dir c cadical
   let key := (c.case.getObjVal? "symb").toOption.getD (Json.mkObj [])
@@ -2098,10 +2098,10 @@ def symb (dir : System.FilePath) (cadical : String) (debug : Bool) (rcp? : Optio
       budgetS := if (key.getObjVal? "budget_s").isOk then o.budgetS else 120
       conflicts := if (key.getObjVal? "conflicts").isOk then o.conflicts else 2 * AIRLean.Symb.Search.CONFLICTS }
     let tmps ← IO.mkRef #[]
-    let r ← (AIRLean.Symb.Search.checkSymbolicSizes inp o so (symbReload dir cadical rcp? math? tmps)).toBaseIO
+    let r ← (AIRLean.Symb.Search.checkSymbolicSizes inp o so (symbReload dir cadical rcp? math? tmps) emitSeal).toBaseIO
     for t in ← tmps.get do try IO.FS.removeDirAll t catch _ => pure ()
     pure (withSetup c (← (show IO Json from IO.ofExcept r)))
-  | .error _ => pure (withSetup c (← AIRLean.Symb.Search.checkAllThreads inp o debug))
+  | .error _ => pure (withSetup c (← AIRLean.Symb.Search.checkAllThreads inp o debug emitSeal))
 
 /-- Locate `cadical`: `AIRLEAN_CADICAL`, sibling binary, `$LEAN_SYSROOT/bin/cadical`, `elan which`, else `"cadical"`. -/
 def cadicalPath : IO String := do

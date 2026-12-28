@@ -4,7 +4,7 @@ Measured Apple Silicon GPU behaviour beyond the Metal Shading Language (MSL) spe
 (`lean/AIRLean/Sem/`, `Sem/ApproxRules.lean`) built on those measurements, cross-generation chip differences (M1, M2, M4
 Pro, M5 Pro, M6), and the historical benchmark and kernel coverage ledger.
 
-The 25 canonical trust assumptions (`A-MEM`, `A-SIMD`, `A-CMD`, `A-MEASURED`, etc.) are registered in
+The 22 canonical trust assumptions (`A-MEM`, `A-SIMD`, `A-CMD`, `A-MEASURED`, etc.) are registered in
 [Assumptions.lean](../lean/AIRLean/Verdict/Assumptions.lean). Per-chip profiles live in `lean/profiles/*.json` (synced
 into `Verdict/HwProfiles.lean` by `scripts/sync_hw_profiles.py`): full 9/9 profiles on Apple M4 Pro (`Apple9`) and M6
 (`Apple11`) on macOS 27.2 (`26B123`), and M5 Pro (`Apple10`) on macOS 27.3 (`26C62`, `26C91`); partial 7/9 profiles
@@ -257,21 +257,15 @@ live via `diffexec` (44/44 cases, 0 mismatches). Both M5 Pro profiles enable `na
 `nax_conv2d_layout_verified`; M6 (`apple-m6-macos-27.2-26b123.json`) keeps both `false` until measured
 (`LayoutMode.unmeasuredNax` -> `APPROX`).
 
-```bash
-.venv/bin/python eval/research/probes/tensor.py --nax -o /tmp/nax_tensor_probe.json
-```
+> Archived v1.x measurement: `eval/research/probes/tensor.py` was retired in v2.0.0. The M5 Pro
+> NAX numbers below record the historical probe output used to populate `lean/profiles/` and
+> `lean/AIRLean/Sem/Tensor.lean`.
 
-Probe flags: `--dry-run`, `--only coop|conv2d`, `--full-dump`, `--force` (non-NAX chips exit `0` with
-`"status": "skipped_non_nax"`). Output JSON (`schema_version: 1`, `probe: "nax_tensor_layout"`) records `host`,
-`cooperative_tensor` (27 shapes `16x16`..`128x64`, `nsg in {1,2,4,8}`, `summary.all_invariants_ok`,
-`base_tile_16x16_f16`, `deduced_sg_grids_16x16`, `lean_table_ready`), `convolution2d` (10 aligned/ragged/multi-batch
-cases), and `profile_hooks_recommendation`.
+To promote new Apple10/Apple11 hardware in v2.x:
 
-Promotion checklist for new Apple10/Apple11 hardware:
-
-1. Run `.venv/bin/python eval/research/probes/tensor.py --nax --full-dump -o /tmp/nax_tensor_probe.json` and verify
-   `status == "ok"`, `cooperative_tensor.summary.all_invariants_ok == true`, and
-   `convolution2d.summary.all_invariants_ok == true`.
+1. Run `airlean doctor --probes` and `airlean selftest` on the target chip, and verify any new
+   NAX `cooperative_tensor` / `convolution2d` mappings with an external Metal probe before enabling
+   them.
 2. Encode verified `base_tile_16x16_f16`, `deduced_sg_grids_16x16`, and `convolution2d` mappings in
    `lean/AIRLean/Sem/Tensor.lean` gated by NAX-verified profile flags so unverified shapes/chips stay `APPROX`.
 3. Run `airlean-test native-suite`, `tests/test_airlean.py`, and live GPU checks on target hardware with 0 mismatches
@@ -321,10 +315,11 @@ Compute-relevant Mesa KosmicKrisp workarounds audited on Apple M4 Pro / macOS 27
 
 ## Re-detection benchmark and kernel coverage
 
-> Historical Python benchmark, fuzzer, and harness runners (`airlean/dev/`, `airlean/targets/`, `airlean/fuzz/`,
-> `eval/`) were retired during the Lean-native migration. Empirical tables below preserve those M4 Pro (20 GPU cores, 48
-> GB, macOS 27.2 `26B123`, Python 3.12.7) snapshots; active verification runs via `lake exe airlean-test native-suite`
-> (37 compiled suites) and `tests/test_airlean.py`.
+> Archived v1.x empirical benchmark tables: the historical Python benchmark, fuzzer, and harness
+> runners (`airlean/dev/`, `airlean/targets/`, `airlean/fuzz/`, `eval/`) were retired prior to
+> v2.0.0. Tables below preserve those M4 Pro (20 GPU cores, 48 GB, macOS 27.2 `26B123`, Python
+> 3.12.7) snapshots; active verification runs via `lake exe airlean-test native-suite` (16 compiled
+> suites) and `tests/test_airlean.py`.
 
 Frozen baseline snapshots (format 1, read by `airlean selftest`, [compat.md](compat.md)) pinned the 55-case GPU gate (25
 bugs, 30 controls) and 4-workload inference ledger (tiny Llama in MLX and PyTorch MPS, PyTorch CNN, llama.cpp

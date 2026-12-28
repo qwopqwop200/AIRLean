@@ -25,6 +25,14 @@ instance : ToString Tier := ⟨Tier.toString⟩
 def Tier.ofString (s : String) : Tier :=
   match s.toLower with | "confirmed" => .confirmed | "definite" => .definite | _ => .suspect
 
+/-- Strict tier parser returning `none` for unknown tier strings (for CLI `--fail-on` validation). -/
+def Tier.parseStrict? (s : String) : Option Tier :=
+  match s.trimAscii.toString.toLower with
+  | "confirmed" => some .confirmed
+  | "definite" => some .definite
+  | "suspect" => some .suspect
+  | _ => none
+
 theorem Tier.rank_le_zero_eq_confirmed {t : Tier} (h : t.rank ≤ 0) : t = .confirmed := by
   cases t <;> simp [Tier.rank] at h ⊢
 
@@ -61,17 +69,31 @@ def ShardFinding.canonicalKey (f : ShardFinding) : FindingKey :=
   { kind := f.kind, kernel := f.kernel, line := f.line, message := f.message, rule := f.rule, code := f.code }
 
 def preferFinding (cur cand : ShardFinding) : ShardFinding :=
-  if cand.tier.rank < cur.tier.rank then cand
-  else if cand.tier.rank == cur.tier.rank && cur.suppressed && !cand.suppressed then cand
+  if cur.suppressed && !cand.suppressed then cand
+  else if !cur.suppressed && cand.suppressed then cur
+  else if cand.tier.rank < cur.tier.rank then cand
   else cur
 
-theorem preferFinding_rank_le_left (cur cand : ShardFinding) :
-    (preferFinding cur cand).tier.rank ≤ cur.tier.rank := by
-  unfold preferFinding; (split <;> try split); all_goals grind
+theorem preferFinding_unsuppressed_wins (cur cand : ShardFinding)
+    (hs : cur.suppressed = true ∧ cand.suppressed = false) :
+    preferFinding cur cand = cand := by
+  simp [preferFinding, hs.1, hs.2]
 
-theorem preferFinding_rank_le_right (cur cand : ShardFinding) :
+theorem preferFinding_rank_le_left (cur cand : ShardFinding)
+    (hs : cur.suppressed = false ∨ cand.suppressed = true) :
+    (preferFinding cur cand).tier.rank ≤ cur.tier.rank := by
+  unfold preferFinding
+  rcases hs with h | h <;> cases hcu : cur.suppressed <;> cases hca : cand.suppressed <;> simp_all
+  · by_cases hlt : cand.tier.rank < cur.tier.rank <;> simp [hlt, Nat.le_of_lt]
+  · by_cases hlt : cand.tier.rank < cur.tier.rank <;> simp [hlt, Nat.le_of_lt]
+
+theorem preferFinding_rank_le_right (cur cand : ShardFinding)
+    (hs : cand.suppressed = false ∨ cur.suppressed = true) :
     (preferFinding cur cand).tier.rank ≤ cand.tier.rank := by
-  unfold preferFinding; (split <;> try split); all_goals grind
+  unfold preferFinding
+  rcases hs with h | h <;> cases hcu : cur.suppressed <;> cases hca : cand.suppressed <;> simp_all
+  · by_cases hlt : cand.tier.rank < cur.tier.rank <;> simp [hlt, Nat.le_of_not_lt]
+  · by_cases hlt : cand.tier.rank < cur.tier.rank <;> simp [hlt, Nat.le_of_not_lt]
 
 theorem preferFinding_key (cur cand : ShardFinding) (hk : cur.canonicalKey = cand.canonicalKey) :
     (preferFinding cur cand).canonicalKey = cur.canonicalKey := by
@@ -228,66 +250,98 @@ def mergeShards (reports : List ShardReport) (failOn : List Tier := [.confirmed,
     "a shard report exited with tool failure (exit 4)"
   let baseUntrusted := mergeWithFallback (·.untrusted) (fun r => r.exitCode == 3 && r.untrusted.isEmpty && !r.interrupted)
     "a shard report exited with untrusted status (exit 3)"
+  let isUnknownExit (c : Nat) : Bool := c != 0 && c != 1 && c != 2 && c != 3 && c != 4
+  let unknownExit? := (reports.map (·.exitCode)).find? isUnknownExit
+  let baseNotes := reports.foldl (fun acc r =>
+    let a := mergeUniqueStrings acc r.notes
+    if r.exitCode == 2 && r.toolFailures.isEmpty then mergeUniqueStrings a ["a shard report exited with usage error (exit 2)"]
+    else if isUnknownExit r.exitCode then mergeUniqueStrings a [s!"a shard report exited with status {r.exitCode}"]
+    else a) []
   let bad := outOfRangeShards declaredTotal indices
   let untrusted1 :=
-    if reports.isEmpty then baseUntrusted
+    if reports.isEmpty then mergeUniqueStrings baseUntrusted ["no shard reports to merge"]
     else if totals.length != 1 then mergeUniqueStrings baseUntrusted ["merged shards have mismatched totals"]
     else [(dups.isEmpty, s!"duplicate shard index(es): {dups}"),
           (bad.isEmpty, s!"out-of-range shard index(es) {bad} for total {declaredTotal}"),
           (missing.isEmpty, s!"missing shard(s) {missing} of {declaredTotal}")].foldl
       (fun acc (skip, msg) => if skip then acc else mergeUniqueStrings acc [msg]) baseUntrusted
   let interrupted := reports.any (·.interrupted)
-  let countTier t := (grouped.filter (·.tier == t)).length
+  let countTier t := (grouped.filter fun f => !f.suppressed && f.tier == t).length
+  let baseExit := computeExitCode grouped baseTool untrusted1 interrupted failOn
+  let exitCode :=
+    if reports.isEmpty then 2
+    else if baseExit == 0 then
+      if reports.any (·.exitCode == 4) then 4
+      else if reports.any (·.exitCode == 3) then 3
+      else if reports.any (·.exitCode == 2) then 2
+      else if reports.any (·.exitCode == 1) then 1
+      else match unknownExit? with | some c => c | none => 0
+    else baseExit
   { findings := grouped, coverage := sumCoverage (reports.map (·.coverage)),
     stopReasons := reports.foldl (fun acc r => mergeCountList acc r.stopReasons) [],
     shardTotal := declaredTotal, shardIndices := indices,
     shardsComplete := totals.length == 1 && shardComplete declaredTotal indices,
     missingShardIndices := missing, duplicateShardIndices := dups,
-    notes := mergeUniqueStrings (mergeUniqueStrings [] baseTool) (mergeUniqueStrings untrusted1 (reports.flatMap (·.notes))),
+    notes := mergeUniqueStrings (mergeUniqueStrings [] baseTool) (mergeUniqueStrings untrusted1 baseNotes),
     toolFailures := baseTool, untrusted := untrusted1, interrupted,
-    exitCode := computeExitCode grouped baseTool untrusted1 interrupted failOn,
+    exitCode,
     confirmedCount := countTier .confirmed, definiteCount := countTier .definite, suspectCount := countTier .suspect }
 
 /-! ## Proved theorems -/
 
+private theorem preferFinding_unsup_preserved (cur cand : ShardFinding)
+    {g : ShardFinding} (hg : g = cur ∨ g = cand) (hu : g.suppressed = false) :
+    (preferFinding cur cand).suppressed = false ∧ (preferFinding cur cand).tier.rank ≤ g.tier.rank := by
+  unfold preferFinding
+  rcases hg with rfl | rfl
+  · cases hca : cand.suppressed
+    · by_cases hlt : cand.tier.rank < g.tier.rank <;> simp [hu, hca, hlt, Nat.le_of_lt]
+    · simp [hu, hca]
+  · cases hcu : cur.suppressed
+    · by_cases hlt : g.tier.rank < cur.tier.rank <;> simp [hcu, hu, hlt, Nat.le_of_not_lt]
+    · simp [hcu, hu]
+
 private theorem insertFinding_step (cand : ShardFinding) (acc : List ShardFinding)
-    {g : ShardFinding} (hg : g ∈ cand :: acc) :
-    ∃ g' ∈ insertFinding cand acc, g'.canonicalKey = g.canonicalKey ∧ g'.tier.rank ≤ g.tier.rank := by
+    {g : ShardFinding} (hg : g ∈ cand :: acc) (hu : g.suppressed = false) :
+    ∃ g' ∈ insertFinding cand acc, g'.canonicalKey = g.canonicalKey ∧ g'.suppressed = false ∧ g'.tier.rank ≤ g.tier.rank := by
   induction acc with
-  | nil => rcases List.mem_cons.mp hg with rfl | h; exact ⟨g, .head _, rfl, Nat.le_refl _⟩; cases h
+  | nil => rcases List.mem_cons.mp hg with rfl | h; exact ⟨g, .head _, rfl, hu, Nat.le_refl _⟩; cases h
   | cons cur rest ih =>
     simp only [insertFinding]
     by_cases hkey : (cur.canonicalKey == cand.canonicalKey) = true
     · have hkeq := eq_of_beq hkey
       simp only [hkey, ↓reduceIte]
       rcases List.mem_cons.mp hg with rfl | hacc
-      · exact ⟨preferFinding cur g, .head _, (preferFinding_key cur g hkeq).trans hkeq, preferFinding_rank_le_right cur g⟩
+      · obtain ⟨hs, hr⟩ := preferFinding_unsup_preserved cur g (.inr rfl) hu
+        exact ⟨preferFinding cur g, .head _, (preferFinding_key cur g hkeq).trans hkeq, hs, hr⟩
       · rcases List.mem_cons.mp hacc with rfl | hmem
-        · exact ⟨preferFinding g cand, .head _, preferFinding_key g cand hkeq, preferFinding_rank_le_left g cand⟩
-        · exact ⟨g, .tail _ hmem, rfl, Nat.le_refl _⟩
+        · obtain ⟨hs, hr⟩ := preferFinding_unsup_preserved g cand (.inl rfl) hu
+          exact ⟨preferFinding g cand, .head _, preferFinding_key g cand hkeq, hs, hr⟩
+        · exact ⟨g, .tail _ hmem, rfl, hu, Nat.le_refl _⟩
     · simp only [hkey, Bool.false_eq_true, ↓reduceIte]
       rcases List.mem_cons.mp hg with rfl | hacc
-      · obtain ⟨g', hm, hk, hr⟩ := ih (.head _); exact ⟨g', .tail _ hm, hk, hr⟩
+      · obtain ⟨g', hm, hk, hs, hr⟩ := ih (.head _); exact ⟨g', .tail _ hm, hk, hs, hr⟩
       · rcases List.mem_cons.mp hacc with rfl | hmem
-        · exact ⟨g, .head _, rfl, Nat.le_refl _⟩
-        · obtain ⟨g', hm, hk, hr⟩ := ih (.tail _ hmem); exact ⟨g', .tail _ hm, hk, hr⟩
+        · exact ⟨g, .head _, rfl, hu, Nat.le_refl _⟩
+        · obtain ⟨g', hm, hk, hs, hr⟩ := ih (.tail _ hmem); exact ⟨g', .tail _ hm, hk, hs, hr⟩
 
-private theorem foldl_insertFinding_step (fs acc : List ShardFinding) {g : ShardFinding} (hg : g ∈ acc ∨ g ∈ fs) :
+private theorem foldl_insertFinding_step (fs acc : List ShardFinding) {g : ShardFinding}
+    (hg : g ∈ acc ∨ g ∈ fs) (hu : g.suppressed = false) :
     ∃ g' ∈ fs.foldl (fun a f => insertFinding f a) acc,
-      g'.canonicalKey = g.canonicalKey ∧ g'.tier.rank ≤ g.tier.rank := by
+      g'.canonicalKey = g.canonicalKey ∧ g'.suppressed = false ∧ g'.tier.rank ≤ g.tier.rank := by
   induction fs generalizing acc g with
-  | nil => rcases hg with h | h; exact ⟨g, h, rfl, Nat.le_refl _⟩; cases h
+  | nil => rcases hg with h | h; exact ⟨g, h, rfl, hu, Nat.le_refl _⟩; cases h
   | cons x xs ih =>
     simp only [List.foldl_cons]
     have step (hm : g ∈ x :: acc) :
         ∃ g' ∈ xs.foldl (fun a f => insertFinding f a) (insertFinding x acc),
-          g'.canonicalKey = g.canonicalKey ∧ g'.tier.rank ≤ g.tier.rank := by
-      obtain ⟨g1, hm1, hk1, hr1⟩ := insertFinding_step x acc hm
-      obtain ⟨g2, hm2, hk2, hr2⟩ := ih (insertFinding x acc) (.inl hm1)
-      exact ⟨g2, hm2, hk2.trans hk1, Nat.le_trans hr2 hr1⟩
+          g'.canonicalKey = g.canonicalKey ∧ g'.suppressed = false ∧ g'.tier.rank ≤ g.tier.rank := by
+      obtain ⟨g1, hm1, hk1, hs1, hr1⟩ := insertFinding_step x acc hm hu
+      obtain ⟨g2, hm2, hk2, hs2, hr2⟩ := ih (insertFinding x acc) (.inl hm1) hs1
+      exact ⟨g2, hm2, hk2.trans hk1, hs2, Nat.le_trans hr2 hr1⟩
     rcases hg with hacc | hfs
     · exact step (.tail _ hacc)
-    · rcases List.mem_cons.mp hfs with rfl | hxs; exact step (.head _); exact ih _ (.inr hxs)
+    · rcases List.mem_cons.mp hfs with rfl | hxs; exact step (.head _); exact ih _ (.inr hxs) hu
 
 private theorem mem_insertSortedFinding {x y : ShardFinding} {ys : List ShardFinding}
     (h : y ∈ x :: ys) : y ∈ insertSortedFinding x ys := by
@@ -309,20 +363,21 @@ private theorem mem_sortShardFindings {f : ShardFinding} {fs : List ShardFinding
     rcases List.mem_cons.mp h with rfl | hm; exact mem_insertSortedFinding (.head _); exact mem_insertSortedFinding (.tail _ (ih hm))
 
 private theorem mem_assignGroups {f : ShardFinding} {fs : List ShardFinding} (h : f ∈ fs) :
-    ∃ g ∈ assignGroups fs, g.canonicalKey = f.canonicalKey ∧ g.tier = f.tier := by
+    ∃ g ∈ assignGroups fs, g.canonicalKey = f.canonicalKey ∧ g.tier = f.tier ∧ g.suppressed = f.suppressed := by
   obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp h
-  exact ⟨{ fs[i] with group := i + 1 }, List.mem_mapIdx.mpr ⟨i, hi, rfl⟩, rfl, rfl⟩
+  exact ⟨{ fs[i] with group := i + 1 }, List.mem_mapIdx.mpr ⟨i, hi, rfl⟩, rfl, rfl, rfl⟩
 
 theorem shardMerge_tier_monotone (reports : List ShardReport) (failOn : List Tier)
-    {r : ShardReport} (hr : r ∈ reports) {f : ShardFinding} (hf : f ∈ r.findings) :
+    {r : ShardReport} (hr : r ∈ reports) {f : ShardFinding} (hf : f ∈ r.findings)
+    (hunsup : f.suppressed = false) :
     ∃ f' ∈ (mergeShards reports failOn).findings,
-      f'.canonicalKey = f.canonicalKey ∧ f'.tier.rank ≤ f.tier.rank ∧
+      f'.canonicalKey = f.canonicalKey ∧ f'.suppressed = false ∧ f'.tier.rank ≤ f.tier.rank ∧
       (f.tier = .confirmed → f'.tier = .confirmed) ∧
       (f.tier = .definite → f'.tier = .confirmed ∨ f'.tier = .definite) := by
-  obtain ⟨g1, hg1mem, hg1k, hg1r⟩ :=
-    foldl_insertFinding_step (reports.flatMap (·.findings)) [] (.inr (List.mem_flatMap.mpr ⟨r, hr, hf⟩))
-  obtain ⟨f', hf'mem, hf'k, hf't⟩ := mem_assignGroups (mem_sortShardFindings hg1mem)
-  refine ⟨f', hf'mem, hf'k.trans hg1k, hf't ▸ hg1r,
+  obtain ⟨g1, hg1mem, hg1k, hg1s, hg1r⟩ :=
+    foldl_insertFinding_step (reports.flatMap (·.findings)) [] (.inr (List.mem_flatMap.mpr ⟨r, hr, hf⟩)) hunsup
+  obtain ⟨f', hf'mem, hf'k, hf't, hf's⟩ := mem_assignGroups (mem_sortShardFindings hg1mem)
+  refine ⟨f', hf'mem, hf'k.trans hg1k, hf's.trans hg1s, hf't ▸ hg1r,
     fun h => Tier.rank_le_zero_eq_confirmed (by rw [hf't]; rw [h] at hg1r; exact hg1r),
     fun h => Tier.rank_le_one_strong (by rw [hf't]; rw [h] at hg1r; exact hg1r)⟩
 
@@ -347,8 +402,11 @@ theorem shardComplete_range {total : Nat} (hpos : 0 < total) : shardComplete tot
 
 def ShardFinding.fromJson (j : Json) : ShardFinding :=
   let det := jGet j "details"
-  let sup := jBool j "suppressed" || match jGet det "suppressed" with
+  let topSup := match jGet j "suppressed" with
     | .bool true => true | .str s => !s.isEmpty | _ => false
+  let detSup := match jGet det "suppressed" with
+    | .bool true => true | .str s => !s.isEmpty | _ => false
+  let sup := topSup || jBool j "suppressed_bool" || detSup
   { kind := jStr j "kind" "unknown", tier := Tier.ofString (jStr j "tier" "suspect"),
     kernel := jStr j "kernel", line := jNat j "line", message := jStr j "message",
     rule := jStr j "rule" (jStr det "rule"), code := jStr j "code" (jStr det "code"),
@@ -378,16 +436,94 @@ def CoverageCounters.toJson (c : CoverageCounters) : Json :=
 private def parseCountObj (j : Json) : List (String × Nat) :=
   (jObjEntries j).map fun (k, v) => (k, (asNat? v).getD 0)
 
-def ShardReport.fromJson (j : Json) : ShardReport :=
-  let (shardObj, covObj, statusObj) := (jGet j "shard", jGet j "coverage", jGet j "status")
-  { shardIndex := jNat shardObj "index" (jNat j "shard_index"),
-    shardTotal := jNat shardObj "total" (jNat j "shard_total" 1),
-    findings := (jArr j "findings").map ShardFinding.fromJson,
+/-- Strict shard report parser rejecting empty `{}` or malformed shard JSON objects.
+    Converts 1-based `findings-v1` `shard.index` (`schema == "airlean-findings"`) into internal
+    0-based `shardIndex` while keeping legacy 0-based shard payloads working. -/
+def ShardReport.fromJsonChecked (j : Json) : Except String ShardReport := do
+  match j with
+  | .obj kv =>
+    if kv.isEmpty then throw "ShardReport: empty JSON object"
+  | _ => throw "ShardReport: expected JSON object"
+  let findingsJson ← match jGet? j "findings" with
+    | some (.arr a) =>
+      if a.toList.all (fun | .obj _ => true | _ => false) then .ok a.toList
+      else throw "ShardReport: every element of 'findings' must be an object"
+    | some _ => throw "ShardReport: 'findings' must be an array"
+    | none => throw "ShardReport: missing required field 'findings'"
+  let covObj ← match jGet? j "coverage" with
+    | some c@(.obj _) => .ok c
+    | some _ => throw "ShardReport: 'coverage' must be an object"
+    | none => throw "ShardReport: missing required field 'coverage'"
+  let shardField := jGet? j "shard"
+  let shardIdxField := jGet? j "shard_index"
+  let hasShard := match shardField with | some .null | none => false | some _ => true
+  let hasShardIdx := match shardIdxField with | some .null | none => false | some _ => true
+  let (shardObj, statusObj) := (jGet j "shard", jGet j "status")
+  let isV1 := jStr j "schema" == "airlean-findings"
+  let rawIdx ← match jNat? shardObj "index" <|> jNat? j "shard_index" with
+    | some i => .ok i
+    | none =>
+      if hasShard || hasShardIdx then
+        throw "ShardReport: invalid shard index"
+      else .ok 0
+  let shardTotal ← match jGet? shardObj "total" with
+    | some .null => .ok 1
+    | some v =>
+      match asNat? v with
+      | some n => .ok n
+      | none => throw "ShardReport: 'shard.total' must be a non-negative integer"
+    | none =>
+      match jGet? j "shard_total" with
+      | none | some .null => .ok 1
+      | some v =>
+        match asNat? v with
+        | some n => .ok n
+        | none => throw "ShardReport: 'shard_total' must be a non-negative integer"
+  let shardIndex ←
+    if isV1 && (hasShard || hasShardIdx) then
+      if rawIdx == 0 then throw "ShardReport: findings-v1 shard.index must be >= 1"
+      else .ok (rawIdx - 1)
+    else .ok rawIdx
+  let exitCode ← match jGet? j "exit_code" with
+    | none | some .null => .ok 0
+    | some v =>
+      match asInt? v with
+      | some i =>
+        if i < 0 then throw "ShardReport: 'exit_code' must be a non-negative integer"
+        else .ok i.toNat
+      | none => throw "ShardReport: 'exit_code' must be an integer"
+  let statusIsObj := match statusObj with | .obj _ => true | _ => false
+  let toolFailures := if statusIsObj then jStrList statusObj "tool_failures" else jStrList j "tool_failures"
+  let untrusted := if statusIsObj then jStrList statusObj "untrusted" else jStrList j "untrusted"
+  let interrupted := if statusIsObj then jBool statusObj "interrupted" || jBool j "interrupted" else jBool j "interrupted"
+  .ok {
+    shardIndex, shardTotal,
+    findings := findingsJson.map ShardFinding.fromJson,
     coverage := CoverageCounters.fromJson covObj,
     stopReasons := mergeCountList (parseCountObj (jGet j "stop_reasons")) (parseCountObj (jGet covObj "not_analysed")),
-    notes := jStrList j "notes", toolFailures := jStrList statusObj "tool_failures",
-    untrusted := jStrList statusObj "untrusted", interrupted := jBool statusObj "interrupted",
-    exitCode := jNat j "exit_code" }
+    notes := jStrList j "notes", toolFailures, untrusted, interrupted,
+    exitCode
+  }
+
+def ShardReport.fromJson (j : Json) : ShardReport :=
+  match ShardReport.fromJsonChecked j with
+  | .ok r => r
+  | .error _ =>
+    let (shardObj, covObj, statusObj) := (jGet j "shard", jGet j "coverage", jGet j "status")
+    let isV1 := jStr j "schema" == "airlean-findings"
+    let rawIdx := jNat shardObj "index" (jNat j "shard_index")
+    let shardIndex := if isV1 && rawIdx ≥ 1 then rawIdx - 1 else rawIdx
+    let statusIsObj := match statusObj with | .obj _ => true | _ => false
+    let toolFailures := if statusIsObj then jStrList statusObj "tool_failures" else jStrList j "tool_failures"
+    let untrusted := if statusIsObj then jStrList statusObj "untrusted" else jStrList j "untrusted"
+    let interrupted := if statusIsObj then jBool statusObj "interrupted" || jBool j "interrupted" else jBool j "interrupted"
+    { shardIndex,
+      shardTotal := jNat shardObj "total" (jNat j "shard_total" 1),
+      findings := (jArr j "findings").map ShardFinding.fromJson,
+      coverage := CoverageCounters.fromJson covObj,
+      stopReasons := mergeCountList (parseCountObj (jGet j "stop_reasons")) (parseCountObj (jGet covObj "not_analysed")),
+      notes := jStrList j "notes", toolFailures, untrusted, interrupted,
+      exitCode := jNat j "exit_code" }
 
 def MergedReport.toJson (m : MergedReport) : Json :=
   Json.mkObj [("schema", .str "airlean-findings"), ("schema_version", .num 1), ("exit_code", .num m.exitCode),

@@ -53,26 +53,39 @@ def isCmdConst (env : Environment) (isCmdMod : Array Bool) (n : Name) : Bool :=
 /-- True iff constant `n` belongs to `IO`/`EIO`/`BaseIO`/`IO.RealWorld`. -/
 def isIoConst (n : Name) : Bool :=
   n == ``IO || n == ``EIO || n == ``BaseIO || n == ``IO.RealWorld ||
-  (`IO).isPrefixOf n
+  (`IO).isPrefixOf n || (`EIO).isPrefixOf n || (`BaseIO).isPrefixOf n
 
 /-- True iff constant `n` belongs to `IO`/`EIO`/`BaseIO`/`IO.RealWorld` or a `Cmd.*`/`AirleanBin`
 module (forbidden inside the transitive closure of any `AIRLean.*` core theorem). -/
 def isUntrustedRuntimeConst (env : Environment) (isCmdMod : Array Bool) (n : Name) : Bool :=
   isCmdConst env isCmdMod n || isIoConst n
 
-/-- True iff `n` is a Lean compiler-generated auxiliary lemma on a runtime I/O driver struct or
-definition (`*.mk.inj`, `*.mk.injEq`, `*.mk.sizeOf_spec`, `*._proof_*`). These are still checked
-against `Cmd.*`/`AirleanBin`, while all user-written theorems and all `#audit_statements` /
-`Trust.citedTheorems` entries are additionally checked against `IO`. -/
-def isCompilerAuxTheorem (n : Name) : Bool :=
-  match n with
-  | .str (.str _ "mk") "inj"
-  | .str (.str _ "mk") "injEq"
-  | .str (.str _ "mk") "sizeOf_spec" => true
-  | .str _ s => s.startsWith "_proof_"
+/-- True iff `n` is a compiler-generated struct `mk.inj`/`mk.injEq`/`mk.sizeOf_spec` lemma. -/
+def isStructMkAuxTheorem (env : Environment) : Name → Bool
+  | .str (.str sName "mk") "inj"
+  | .str (.str sName "mk") "injEq"
+  | .str (.str sName "mk") "sizeOf_spec" => Lean.isStructure env sName
   | _ => false
 
-/-- Convert a dotted constant string (e.g. `"AIRLean.Prove.prove_sound"`) to a `Lean.Name`. -/
+/-- True iff `n` is a Lean compiler-generated auxiliary lemma on a runtime I/O driver struct or
+definition (structure `*.mk.inj`, `*.mk.injEq`, `*.mk.sizeOf_spec`, or internal numeric
+`_proof_<digits>` / `_simp_<digits>`). Only `isStructMkAuxTheorem` and `isAllowedInitCacheProof`
+are exempted from `IO`/`EIO`/`BaseIO` in `TrustedClosure`, and zero theorems are exempted from
+`Cmd.*`/`AirleanBin`. -/
+def isCompilerAuxTheorem (env : Environment) (n : Name) : Bool :=
+  isStructMkAuxTheorem env n ||
+    match n with
+    | .str _ s =>
+      n.isInternalDetail &&
+        ((s.startsWith "_proof_" &&
+            let tail := s.drop 7
+            !tail.isEmpty && tail.all (fun c => c.isDigit || c == '_')) ||
+         (s.startsWith "_simp_" &&
+            let tail := s.drop 6
+            !tail.isEmpty && tail.all (fun c => c.isDigit || c == '_')))
+    | _ => false
+
+/-- Convert a dotted constant string (e.g. `"AIRLean.Verdict.Seal.verifySeals_ok"`) to a `Lean.Name`. -/
 def parseDottedName (s : String) : Name :=
   (s.splitOn ".").foldl (fun acc part => Name.str acc part) Name.anonymous
 
@@ -81,23 +94,28 @@ structure ClosureState where
   bad : Std.HashMap Name Name := {}
   visiting : Std.HashSet Name := {}
 
-/-- One-way `TrustedClosure` DFS: returns `some badConst` iff `n` transitively references a
-`Cmd.*`/`AirleanBin` or `IO` constant, else `none` (memoized across the environment using native
-`Expr.getUsedConstants` without RBTree allocations). -/
+private def mergeNameSets (a b : NameSet) : NameSet :=
+  b.foldl (fun acc x => acc.insert x) a
+
+/-- One-way `TrustedClosure` DFS: returns `(some badConst, _)` iff `n` transitively references a
+`Cmd.*`/`AirleanBin` or `IO`/`EIO`/`BaseIO` constant, else `(none, unresolvedCycleAncestors)`.
+A node is inserted into `st.clean` ONLY when no unresolved ancestor in `st.visiting` remains in
+its cycle dependency set, preventing cycle-dependent false-clean memoization. -/
 private partial def findUntrustedDep (env : Environment) (isCmdMod : Array Bool) (n : Name) :
-    StateM ClosureState (Option Name) := do
+    StateM ClosureState (Option Name × NameSet) := do
   if isUntrustedRuntimeConst env isCmdMod n then
-    return some n
+    return (some n, NameSet.empty)
   let st ← get
   if st.clean.contains n then
-    return none
+    return (none, NameSet.empty)
   if let some b := st.bad[n]? then
-    return some b
+    return (some b, NameSet.empty)
   if st.visiting.contains n then
-    return none
+    return (none, NameSet.empty.insert n)
   set { st with visiting := st.visiting.insert n }
-  let checkExpr (e : Expr) : StateM ClosureState (Option Name) := do
+  let checkExpr (e : Expr) (hit0 : NameSet) : StateM ClosureState (Option Name × NameSet) := do
     let mut found : Option Name := none
+    let mut hit := hit0
     for m in e.getUsedConstants do
       let st ← get
       if st.clean.contains m then
@@ -108,52 +126,68 @@ private partial def findUntrustedDep (env : Environment) (isCmdMod : Array Bool)
       if isUntrustedRuntimeConst env isCmdMod m then
         found := some m
         break
-      if let some b ← findUntrustedDep env isCmdMod m then
+      let (res, mHit) ← findUntrustedDep env isCmdMod m
+      hit := mergeNameSets hit mHit
+      if let some b := res then
         found := some b
         break
-    return found
-  let found : Option Name ← match env.find? n with
-    | some (.axiomInfo _) => pure none
+    return (found, hit)
+  let (found, hit) ← match env.find? n with
+    | some (.axiomInfo _) => pure (none, NameSet.empty)
     | some (.defnInfo v) => do
-      match ← checkExpr v.type with
-      | some b => pure (some b)
-      | none => checkExpr v.value
+      let (r1, h1) ← checkExpr v.type NameSet.empty
+      match r1 with
+      | some b => pure (some b, h1)
+      | none => checkExpr v.value h1
     | some (.thmInfo v) => do
-      match ← checkExpr v.type with
-      | some b => pure (some b)
-      | none => checkExpr v.value
+      let (r1, h1) ← checkExpr v.type NameSet.empty
+      match r1 with
+      | some b => pure (some b, h1)
+      | none => checkExpr v.value h1
     | some (.opaqueInfo v) => do
-      match ← checkExpr v.type with
-      | some b => pure (some b)
-      | none => checkExpr v.value
+      let (r1, h1) ← checkExpr v.type NameSet.empty
+      match r1 with
+      | some b => pure (some b, h1)
+      | none => checkExpr v.value h1
     | some (.inductInfo v) => do
-      match ← checkExpr v.type with
-      | some b => pure (some b)
+      let (r1, h1) ← checkExpr v.type NameSet.empty
+      match r1 with
+      | some b => pure (some b, h1)
       | none =>
         let mut res : Option Name := none
+        let mut hit := h1
         for c in v.ctors do
-          if let some b ← findUntrustedDep env isCmdMod c then
+          let (rc, hc) ← findUntrustedDep env isCmdMod c
+          hit := mergeNameSets hit hc
+          if let some b := rc then
             res := some b
             break
-        pure res
+        pure (res, hit)
     | some (.recInfo rv) => do
-      match ← checkExpr rv.type with
-      | some b => pure (some b)
+      let (r1, h1) ← checkExpr rv.type NameSet.empty
+      match r1 with
+      | some b => pure (some b, h1)
       | none =>
         let mut res : Option Name := none
+        let mut hit := h1
         for r in rv.rules do
-          if let some b ← checkExpr r.rhs then
+          let (rr, hr) ← checkExpr r.rhs hit
+          hit := hr
+          if let some b := rr then
             res := some b
             break
-        pure res
-    | some ci => checkExpr ci.type
-    | none => pure none
+        pure (res, hit)
+    | some ci => checkExpr ci.type NameSet.empty
+    | none => pure (none, NameSet.empty)
+  let hit' := hit.erase n
   modify fun st =>
     let st' := { st with visiting := st.visiting.erase n }
     match found with
-    | none => { st' with clean := st'.clean.insert n }
     | some b => { st' with bad := st'.bad.insert n b }
-  return found
+    | none =>
+      if hit'.isEmpty then { st' with clean := st'.clean.insert n }
+      else st'
+  return (found, hit')
 
 /-- True iff `n` is the compiler-generated `_unsafe_rec` helper paired with a `partial def`
 constant `base` in `env`. -/
@@ -176,10 +210,12 @@ def splitConjuncts (fuel : Nat) (e : Expr) : List Expr :=
     | some (a, b) => splitConjuncts fuel a ++ splitConjuncts fuel b
     | none => [e]
 
-/-- Unwrap `Not p` or `p → False` to `some p`. -/
+/-- Unwrap `Not p`, `a ≠ b` (to `a = b`), or `p → False` to `some p`. -/
 def negatedOf? (e : Expr) : Option Expr :=
   if e.isAppOfArity ``Not 1 then
     some e.appArg!
+  else if let some (ty, l, r) := e.ne? then
+    some (mkApp3 (mkConst ``Eq e.getAppFn.constLevels!) ty l r)
   else
     match e with
     | .forallE _ dom body _ =>
@@ -207,51 +243,233 @@ def isReflexiveNe (e : Expr) : Bool :=
   | some (_, l, r) => l == r
   | none => false
 
-/-- True when `body` is an equality `lhs = rhs` that becomes syntactically identical (`lhs' == rhs'`)
-solely by substituting free-variable equality hypotheses `x = y` from `xs` without unfolding any
-definitions (i.e., a pure congruence tautology provable for any function via `congrArg` / `subst; rfl`). -/
+/-- Structural congruence modulo explicit term equalities `eqs` (bounded recursion). -/
+private def congrEqual (fuel : Nat) (eqs : List (Expr × Expr)) (l r : Expr) : Bool :=
+  if l == r then true
+  else if eqs.any (fun (a, b) => (a == l && b == r) || (a == r && b == l)) then true
+  else match fuel with
+  | 0 => false
+  | fuel + 1 =>
+    match l, r with
+    | .mdata _ l', _ => congrEqual fuel eqs l' r
+    | _, .mdata _ r' => congrEqual fuel eqs l r'
+    | .app .., .app .. =>
+      let lf := l.getAppFn; let rf := r.getAppFn
+      let la := l.getAppArgs; let ra := r.getAppArgs
+      lf == rf && la.size == ra.size &&
+        (la.zip ra).all (fun (x, y) => congrEqual fuel eqs x y)
+    | _, _ => false
+
+/-- Check whether a single equality expression `eqExpr` is provable solely from `fvarEqs`
+substitution and structural congruence over `termEqs`. -/
+private def isEqPureCongruence (fvarEqs : Array (FVarId × Expr)) (termEqs : List (Expr × Expr))
+    (eqExpr : Expr) : Bool :=
+  match eqExpr.eq? with
+  | none => false
+  | some (_, lhs0, rhs0) =>
+    if lhs0 == rhs0 then true
+    else
+      let step (e : Expr) : Expr :=
+        fvarEqs.foldl (fun acc (fid, repl) =>
+          acc.replace fun sub => if sub.isFVar && sub.fvarId! == fid then some repl else none) e
+      let (lhs, rhs) := (List.range 16).foldl (fun (l, r) _ =>
+        if l == r then (l, r)
+        else
+          let l' := step l; let r' := step r
+          if l' == l && r' == r then (l, r) else (l', r')) (lhs0, rhs0)
+      lhs == rhs || (!termEqs.isEmpty && congrEqual 8 termEqs lhs rhs)
+
+/-- True when every non-`True` top-level conjunct of `body` is an equality `lhs = rhs` provable
+solely by substituting equality hypotheses (including top-level conjuncts such as `a = b ∧ P`)
+and applying structural congruence (`congrArg` / `subst; rfl`) without unfolding any definitions. -/
 def isPureCongruenceTautology (xs : Array Expr) (body : Expr) : MetaM Bool := do
-  let some (_, lhs0, rhs0) := body.eq? | return false
-  if lhs0 == rhs0 then return true
-  let mut eqs : Array (FVarId × Expr) := #[]
+  let nonTrue := (splitConjuncts 32 body).filter (!·.isConstOf ``True)
+  if nonTrue.isEmpty then return false
+  let mut fvarEqs : Array (FVarId × Expr) := #[]
+  let mut termEqs : List (Expr × Expr) := []
   for x in xs do
     let d ← x.fvarId!.getDecl
-    if let some (_, a, b) := d.type.eq? then
-      if a.isFVar && b.isFVar then
-        let fa := a.fvarId!; let fb := b.fvarId!
-        if fa != fb then
-          if fa.name.quickLt fb.name then eqs := eqs.push (fb, a)
-          else eqs := eqs.push (fa, b)
-      else if a.isFVar && !b.containsFVar a.fvarId! then
-        eqs := eqs.push (a.fvarId!, b)
-      else if b.isFVar && !a.containsFVar b.fvarId! then
-        eqs := eqs.push (b.fvarId!, a)
-  if eqs.isEmpty then return false
-  let step (e : Expr) : Expr :=
-    eqs.foldl (fun acc (fid, repl) =>
-      acc.replace fun sub => if sub.isFVar && sub.fvarId! == fid then some repl else none) e
-  let mut lhs := lhs0
-  let mut rhs := rhs0
-  for _ in [:16] do
-    let lhs' := step lhs
-    let rhs' := step rhs
-    if lhs' == rhs' then return true
-    if lhs' == lhs && rhs' == rhs then break
-    lhs := lhs'; rhs := rhs'
-  return lhs == rhs
+    for c in splitConjuncts 16 d.type do
+      if let some (_, a, b) := c.eq? then
+        if a.isFVar && b.isFVar then
+          let fa := a.fvarId!; let fb := b.fvarId!
+          if fa != fb then
+            if fa.name.quickLt fb.name then fvarEqs := fvarEqs.push (fb, a)
+            else fvarEqs := fvarEqs.push (fa, b)
+        else if a.isFVar && !b.containsFVar a.fvarId! then
+          fvarEqs := fvarEqs.push (a.fvarId!, b)
+        else if b.isFVar && !a.containsFVar b.fvarId! then
+          fvarEqs := fvarEqs.push (b.fvarId!, a)
+        else if a != b then
+          termEqs := (a, b) :: termEqs
+  if fvarEqs.isEmpty && termEqs.isEmpty then return false
+  return nonTrue.all (isEqPureCongruence fvarEqs termEqs)
+
+/-- Structurally strip metadata and explicit transparent wrappers
+(`id`, `Eq.mp`, `Eq.mpr`, `Eq.symm`, `Iff.mp`, `Iff.mpr`, `cast`, `congrArg`). -/
+private def stripTransparent : Expr → Expr
+  | .mdata _ b => stripTransparent b
+  | .app f a =>
+    if (Expr.app f a).isAppOfArity ``id 2 ||
+       (Expr.app f a).isAppOfArity ``Eq.mp 4 ||
+       (Expr.app f a).isAppOfArity ``Eq.mpr 4 ||
+       (Expr.app f a).isAppOfArity ``Eq.symm 4 ||
+       (Expr.app f a).isAppOfArity ``Iff.mp 4 ||
+       (Expr.app f a).isAppOfArity ``Iff.mpr 4 ||
+       (Expr.app f a).isAppOfArity ``cast 4 ||
+       (Expr.app f a).isAppOfArity ``congrArg 6 then stripTransparent a
+    else .app f a
+  | e => e
+
+/-- Peel arbitrary lambdas, let-bindings, metadata, transparent wrappers, single-fvar let aliases,
+beta-redexes `(fun .. => ..) args`, and let-bound function calls `f args`, with cycle and depth
+guards, running `k` inside the resulting local context so telescope free variables stay in scope. -/
+private partial def withPeeled {α : Type} (seen : Std.HashSet FVarId) (e : Expr)
+    (k : Expr → MetaM α) (fuel : Nat := 64) : MetaM α := do
+  if fuel == 0 then return ← k e
+  let e' := stripTransparent e
+  match e' with
+  | .lam .. | .letE .. =>
+    lambdaLetTelescope e' fun _ body => withPeeled seen body k (fuel - 1)
+  | .fvar fid =>
+    if seen.contains fid then k e'
+    else
+      let d ← fid.getDecl
+      match d.value? with
+      | some v => withPeeled (seen.insert fid) v k (fuel - 1)
+      | none => k e'
+  | .app .. =>
+    let fn := e'.getAppFn
+    let args := e'.getAppArgs
+    match fn with
+    | .lam .. => withPeeled seen (fn.beta args) k (fuel - 1)
+    | .letE n t v b nd =>
+      withLetDecl n t v (fun fv => withPeeled seen (mkAppN (b.instantiate1 fv) args) k (fuel - 1)) nd
+    | .fvar fid =>
+      if seen.contains fid then k e'
+      else
+        let d ← fid.getDecl
+        match d.value? with
+        | some v => withPeeled (seen.insert fid) (mkAppN v args) k (fuel - 1)
+        | none => k e'
+    | _ => k e'
+  | _ => k e'
+
+private def isBareProjExpr (env : Environment) (e' : Expr) : Bool :=
+  let fn := e'.getAppFn
+  let args := e'.getAppArgs
+  (match fn with
+   | .proj _ _ s => s.isFVar
+   | .const c _ => env.isProjectionFn c
+   | _ => false) && args.all (·.isFVar)
+
+private def isPropProjOnBinder (env : Environment) (e : Expr) : MetaM Bool :=
+  withPeeled {} e fun e' => do
+    if !isBareProjExpr env e' then return false
+    try isProp (← inferType e') catch _ => pure false
+
+/-- True when a proof term (after peeling arbitrarily deep lambdas, let-bindings, metadata,
+transparent wrappers `id`/`Eq.mp`/`Eq.mpr`/`congrArg`, and let aliases) is merely a bare
+structure projection applied only to local variables, or a 1-wrapper delegation whose `Prop`
+arguments are exclusively `Prop`-valued struct field projections on binders. -/
+def isTrivialStructProjProof (env : Environment) (proof : Expr) : MetaM Bool :=
+  withPeeled {} proof fun body => do
+    if isBareProjExpr env body then return true
+    let fn := body.getAppFn
+    let args := body.getAppArgs
+    unless fn.isConst && !args.isEmpty do return false
+    let allSimple ← args.allM fun a =>
+      withPeeled {} a fun a' => pure (a'.isFVar || isBareProjExpr env a')
+    unless allSimple do return false
+    let mut propArgs : Array Expr := #[]
+    for a in args do
+      let ty ← try inferType a catch _ => continue
+      if ← try isProp ty catch _ => pure false then
+        propArgs := propArgs.push a
+    if propArgs.isEmpty then return false
+    propArgs.allM (isPropProjOnBinder env)
+
+/-- Extract a literal natural number value from raw `.lit`, `OfNat.ofNat`, `Nat.zero`, or `Nat.succ`. -/
+private def natLitVal? : Expr → Option Nat
+  | .lit (.natVal n) => some n
+  | .app (.app (.app (.const ``OfNat.ofNat _) _) (.lit (.natVal n))) _ => some n
+  | .const ``Nat.zero _ => some 0
+  | .app (.const ``Nat.succ _) a => (natLitVal? a).map (· + 1)
+  | _ => none
+
+/-- True when `e` is a reflexive `Iff` (`a ↔ a`). -/
+private def isReflexiveIff (e : Expr) : Bool :=
+  match e.iff? with
+  | some (l, r) => l == r
+  | none => false
+
+/-- True when `e` is a reflexive `LE` (`x ≤ x`). -/
+private def isReflexiveLe (e : Expr) : Bool :=
+  let args := e.getAppArgs
+  (e.isAppOfArity ``LE.le 4 && args[2]! == args[3]!) ||
+  ((e.isAppOfArity ``Nat.le 2 || e.isAppOfArity ``Int.le 2) && args[0]! == args[1]!)
+
+/-- True when `e` is a trivial conclusion (`True`, reflexive `x = x`, `a ↔ a`, `x ≤ x`,
+conjunctions of trivial conclusions, or disjunctions containing a trivial conclusion such as
+`True ∨ P` / `P ∨ True`). -/
+private partial def isTrivialConclusion (e : Expr) : Bool :=
+  match e with
+  | .mdata _ b => isTrivialConclusion b
+  | _ =>
+    if e.isConstOf ``True || isReflexiveEq e || isReflexiveIff e || isReflexiveLe e then true
+    else if let some (a, b) := e.and? then
+      isTrivialConclusion a && isTrivialConclusion b
+    else if e.isAppOfArity ``Or 2 then
+      let args := e.getAppArgs
+      isTrivialConclusion args[0]! || isTrivialConclusion args[1]!
+    else false
+
+/-- True when `e` is an `Option.none = Option.some _` or `Option.some _ = Option.none` equality. -/
+private def isNoneSomeEq (e : Expr) : Bool :=
+  match e.eq? with
+  | some (_, l, r) =>
+    (l.isAppOfArity ``Option.none 1 && r.isAppOfArity ``Option.some 2) ||
+    (l.isAppOfArity ``Option.some 2 && r.isAppOfArity ``Option.none 1)
+  | none => false
+
+/-- Return an error label when hypothesis `e` is obviously vacuous/contradictory
+(`False`, `¬ True`, `true = false`, `x ≠ x`, `0 = 1`, `none = some _`, `False ∧ P`, `P ∧ False`,
+`∃ _, False`, etc.). -/
+private partial def findVacuousHypReason (e : Expr) : Option String :=
+  match e with
+  | .mdata _ b => findVacuousHypReason b
+  | _ =>
+    if e.isConstOf ``False then some "contradictory hypothesis `False`"
+    else if (negatedOf? e).any (·.isConstOf ``True) then some "contradictory hypothesis `¬ True`"
+    else if isContradictoryBoolEq e then some "contradictory Bool equality hypothesis"
+    else if isReflexiveNe e then some "contradictory reflexive disequality hypothesis"
+    else if isNoneSomeEq e then some "contradictory `Option.none = Option.some` hypothesis"
+    else if let some (a, b) := e.and? then
+      (findVacuousHypReason a).orElse fun _ => findVacuousHypReason b
+    else if e.isAppOfArity ``Exists 2 then
+      match e.appArg! with
+      | .lam _ _ body _ => findVacuousHypReason body
+      | _ => none
+    else match e.eq? with
+      | some (_, l, r) =>
+        match natLitVal? l, natLitVal? r with
+        | some n1, some n2 => if n1 != n2 then some s!"contradictory Nat equality hypothesis ({n1} = {n2})" else none
+        | _, _ => none
+      | none => none
 
 /-- Lightweight structural non-vacuity and non-tautology check run across EVERY user-written
 `AIRLean.*` and `Cmd.*` theorem in the environment (catches `congrArg`/`subst; rfl` determinism
-tautologies, `True` conclusions, reflexive `x = x` conclusions, and contradictory hypotheses). -/
+tautologies, `True` and compound trivial conclusions, reflexive `x = x` conclusions, 1-step struct
+projection bodies, and contradictory/vacuous hypotheses). -/
 def checkUserTheoremNonVacuous (n : Name) : MetaM (List String) := do
   let env ← getEnv
   let some (.thmInfo ci) := env.find? n | return []
   forallTelescope ci.type fun xs body => do
     let mut errs : List String := []
-    if body.isConstOf ``True then
-      errs := errs ++ [s!"{n}: trivial conclusion `True`"]
-    if isReflexiveEq body then
-      errs := errs ++ [s!"{n}: reflexive conclusion `x = x`"]
+    if !env.isProjectionFn n && (← isTrivialStructProjProof env ci.value) then
+      errs := errs ++ [s!"{n}: trivial 1-step structure projection proof"]
+    if isTrivialConclusion body then
+      errs := errs ++ [s!"{n}: trivial conclusion `{body}`"]
     if ← isPureCongruenceTautology xs body then
       errs := errs ++ [s!"{n}: pure congruence tautology (provable for any function via congrArg/subst)"]
     let mut propHyps : Array Expr := #[]
@@ -260,15 +478,8 @@ def checkUserTheoremNonVacuous (n : Name) : MetaM (List String) := do
       let ty := d.type
       if ← isProp ty then
         propHyps := propHyps.push ty
-        if ty.isConstOf ``False then
-          errs := errs ++ [s!"{n}: contradictory hypothesis `False`"]
-        if let some inner := negatedOf? ty then
-          if inner.isConstOf ``True then
-            errs := errs ++ [s!"{n}: contradictory hypothesis `¬ True`"]
-        if isContradictoryBoolEq ty then
-          errs := errs ++ [s!"{n}: contradictory Bool equality hypothesis"]
-        if isReflexiveNe ty then
-          errs := errs ++ [s!"{n}: contradictory reflexive disequality hypothesis"]
+        if let some why := findVacuousHypReason ty then
+          errs := errs ++ [s!"{n}: {why}"]
         if ty == body then
           errs := errs ++ [s!"{n}: conclusion trivially restates a hypothesis"]
     for h1 in propHyps do
@@ -286,6 +497,15 @@ def allowedRuntimeInitCaches : NameSet :=
     |>.insert `LeanEval.airCache
     |>.insert `LeanEval.prepCache
     |>.insert `AIRLean.Verdict.AirInfo.cache
+
+/-- True iff `n` is the compiler-generated `_proof_<digits>` lemma of one of the 4 approved
+runtime `IO.Ref` caches in `allowedRuntimeInitCaches`. -/
+def isAllowedInitCacheProof : Name → Bool
+  | .str parent s =>
+    allowedRuntimeInitCaches.contains parent && s.startsWith "_proof_" &&
+      let tail := s.drop 7
+      !tail.isEmpty && tail.all (fun c => c.isDigit || c == '_')
+  | _ => false
 
 /-- Audit the 6 Lean 4 codegen-hook `PersistentEnvExtension`s across all modules matching `modPred`:
 `exportAttr.ext`, `regularInitAttr.ext`, `builtinInitAttr.ext`, `Compiler.LCNF.passManagerExt`,
@@ -333,9 +553,6 @@ def checkerInternalHeadNames : List String :=
   , "AIRLean.CmdOrder.M4Ord"
   , "AIRLean.CmdOrder.Plus"
   , "AIRLean.Overflow.Found"
-  , "AIRLean.Prove.Ensures"
-  , "AIRLean.Prove.EquivComparedEq"
-  , "AIRLean.Prove.RunIn"
   , "AIRLean.Sem.Monitor.Basis.Holds"
   , "AIRLean.Verdict.Lint.Holds"
   ]
@@ -393,23 +610,60 @@ def describeStatement (n : Name) : MetaM Json := do
       , ("conjuncts", Json.arr (conjs.map toJson).toArray)
       ]
 
+/-- Recurse through `And`, `Or`, `Eq`, `Iff`, `Not`, `Exists`, `Subtype`, `PSigma`, `Nonempty`,
+`let`, and `∀` (checking binder types and non-dependent / trivial-binder `∀` bodies without
+false-flagging genuine loop invariants such as `∀ f, f ∈ found → Found p f`). -/
+private partial def findCheckerInternalHead (ty : Expr) : Option Name :=
+  match ty with
+  | .mdata _ b => findCheckerInternalHead b
+  | .letE _ t v b _ =>
+    (findCheckerInternalHead t).orElse fun _ =>
+      (findCheckerInternalHead v).orElse fun _ => findCheckerInternalHead b
+  | .forallE _ dom body _ =>
+    (findCheckerInternalHead dom).orElse fun _ =>
+      if !body.hasLooseBVars then
+        findCheckerInternalHead body
+      else none
+  | _ =>
+    if let some (a, b) := ty.and? then
+      (findCheckerInternalHead a).orElse fun _ => findCheckerInternalHead b
+    else if ty.isAppOfArity ``Or 2 then
+      let args := ty.getAppArgs
+      (findCheckerInternalHead args[0]!).orElse fun _ => findCheckerInternalHead args[1]!
+    else if let some (_, a, b) := ty.eq? then
+      (findCheckerInternalHead a).orElse fun _ => findCheckerInternalHead b
+    else if let some (a, b) := ty.iff? then
+      (findCheckerInternalHead a).orElse fun _ => findCheckerInternalHead b
+    else if let some a := negatedOf? ty then
+      findCheckerInternalHead a
+    else if ty.isAppOfArity ``Exists 2 || ty.isAppOfArity ``Subtype 2 || ty.isAppOfArity ``PSigma 2 then
+      match ty.appArg! with
+      | .lam _ _ body _ => findCheckerInternalHead body
+      | _ => none
+    else if ty.isAppOfArity ``Nonempty 1 then
+      findCheckerInternalHead ty.appArg!
+    else
+      match ty.getAppFn.constName? with
+      | some head => if checkerInternalHeads.contains head then some head else none
+      | none => none
+
 /-- Inspect the elaborated `Prop` statement of headline theorem `n` for non-vacuity,
 non-triviality, checker-internal head denylist, and single-conjunct passthrough using
 `forallTelescope`. Returns a list of audit errors (empty = clean). -/
 def checkStatement (n : Name) : MetaM (List String) := do
   let env ← getEnv
   let some ci := env.find? n | return [s!"{n}: missing constant"]
-  let .thmInfo _ := ci | return [s!"{n}: expected a theorem declaration"]
+  let .thmInfo ci := ci | return [s!"{n}: expected a theorem declaration"]
   unless ← isProp ci.type do
     return [s!"{n}: statement is not a Prop"]
   forallTelescope ci.type fun xs body => do
     let mut errs : List String := []
+    if !env.isProjectionFn n && (← isTrivialStructProjProof env ci.value) then
+      errs := errs ++ [s!"{n}: trivial 1-step structure projection proof"]
     if xs.isEmpty then
       errs := errs ++ [s!"{n}: headline soundness theorem has zero binders/hypotheses"]
-    if body.isConstOf ``True then
-      errs := errs ++ [s!"{n}: trivial conclusion `True`"]
-    if isReflexiveEq body then
-      errs := errs ++ [s!"{n}: reflexive conclusion `x = x`"]
+    if isTrivialConclusion body then
+      errs := errs ++ [s!"{n}: trivial conclusion `{body}`"]
     if ← isPureCongruenceTautology xs body then
       errs := errs ++ [s!"{n}: pure congruence tautology (provable for any function via congrArg/subst)"]
     let conjs := splitConjuncts 32 body
@@ -420,18 +674,10 @@ def checkStatement (n : Name) : MetaM (List String) := do
       let hypName := d.userName.eraseMacroScopes.toString
       if ← isProp ty then
         propHyps := propHyps.push ty
-        if ty.isConstOf ``False then
-          errs := errs ++ [s!"{n}: contradictory hypothesis `False` ({hypName})"]
-        if let some inner := negatedOf? ty then
-          if inner.isConstOf ``True then
-            errs := errs ++ [s!"{n}: contradictory hypothesis `¬ True` ({hypName})"]
-        if isContradictoryBoolEq ty then
-          errs := errs ++ [s!"{n}: contradictory Bool equality hypothesis ({hypName})"]
-        if isReflexiveNe ty then
-          errs := errs ++ [s!"{n}: contradictory reflexive disequality hypothesis ({hypName})"]
-        if let some head := ty.getAppFn.constName? then
-          if checkerInternalHeads.contains head then
-            errs := errs ++ [s!"{n}: hypothesis `{hypName}` is headed by checker-internal constant `{head}`"]
+        if let some why := findVacuousHypReason ty then
+          errs := errs ++ [s!"{n}: {why} ({hypName})"]
+        if let some head := findCheckerInternalHead ty then
+          errs := errs ++ [s!"{n}: hypothesis `{hypName}` contains checker-internal constant `{head}`"]
         if ty == body then
           errs := errs ++ [s!"{n}: conclusion trivially restates hypothesis `{hypName}`"]
         else if conjs.length > 1 && conjs.any (· == ty) then
@@ -518,13 +764,14 @@ elab "#audit_statements " ids:ident* : command => do
     let isCore := isCoreMod[idx.toNat]!
     let isCmd := isCmdMod[idx.toNat]!
     if isCore then
-      let (bad?, closureSt') := (findUntrustedDep env isCmdMod n).run closureSt
+      let ((bad?, _), closureSt') := (findUntrustedDep env isCmdMod n).run closureSt
       closureSt := closureSt'
       coreTheoremsChecked := coreTheoremsChecked + 1
       if let some bad := bad? then
-        if isCmdConst env isCmdMod bad || !isCompilerAuxTheorem n then
+        if isCmdConst env isCmdMod bad ||
+            !(isStructMkAuxTheorem env n || isAllowedInitCacheProof n) then
           errs := errs.push s!"{n}: TrustedClosure violation — core theorem transitively depends on `{bad}`"
-    if (isCore || isCmd) && !isCompilerAuxTheorem n then
+    if (isCore || isCmd) && !isCompilerAuxTheorem env n then
       userTheoremsVacuityChecked := userTheoremsVacuityChecked + 1
       let vErrs ← liftTermElabM (checkUserTheoremNonVacuous n)
       for e in vErrs do
@@ -547,10 +794,13 @@ elab "#audit_statements " ids:ident* : command => do
       let bad := badAxiomsArr axs
       if !bad.isEmpty then
         errs := errs.push s!"Trust.citedTheorems: `{thmStr}` depends on forbidden axioms {bad}"
-      let (bad?, closureSt') := (findUntrustedDep env isCmdMod n).run closureSt
+      let ((bad?, _), closureSt') := (findUntrustedDep env isCmdMod n).run closureSt
       closureSt := closureSt'
       if let some bad := bad? then
         errs := errs.push s!"Trust.citedTheorems: `{thmStr}` violates TrustedClosure via `{bad}`"
+      let stmtErrs ← liftTermElabM (checkStatement n)
+      for e in stmtErrs do
+        errs := errs.push s!"Trust.citedTheorems: {e}"
     | some _ =>
       errs := errs.push s!"Trust.citedTheorems: `{thmStr}` is not a theorem declaration"
   if cmdChecked == 0 then
@@ -606,14 +856,6 @@ end StatementsAudit
   AIRLean.Overflow.run_sound
   AIRLean.Overflow.definite_sound
   AIRLean.Overflow.definiteWrap_guarded_sound
-  -- Prove.Sound & Prove.EquivSound
-  AIRLean.Prove.prove_sound
-  AIRLean.Prove.prove_sound_sliced
-  AIRLean.Prove.prove_sound_order_indep
-  AIRLean.Prove.prove_sound_grid
-  AIRLean.Prove.prove_sound_terminates_grid
-  AIRLean.Prove.proveEquiv_sound
-  AIRLean.Prove.proveEquiv_sound_sliced
   -- Rec.DeciderCert & Rec.Cert soundness
   AIRLean.Rec.DeciderCert.checkFuzz_verified
   AIRLean.Rec.DeciderCert.checkFuzzWithSeal_sound
@@ -628,25 +870,11 @@ end StatementsAudit
   AIRLean.Verdict.Corollaries.confirmed_or_definite_has_authorized_seal
   AIRLean.Verdict.Corollaries.violated_assumption_never_strong
   AIRLean.Verdict.Corollaries.untested_hw_caps_measured_only
-  AIRLean.Verdict.Corollaries.proved_kernel_terminates_and_ensures
-  AIRLean.Verdict.Corollaries.proved_equiv_terminates_and_agrees
-  AIRLean.Verdict.OptGate.decide_accept_implies_safe
-  AIRLean.Verdict.OptGate.decide_strict_accept_requires_proved
-  AIRLean.Verdict.OptGate.decide_safety_bug_rejects
-  AIRLean.Verdict.OptGate.decide_equiv_refuted_rejects
-  AIRLean.Verdict.OptGate.decide_spec_digest_mismatch_rejects
-  AIRLean.Verdict.OptGate.badge_ok_implies_accepted_clean
-  AIRLean.Verdict.ReportLint.verifyOptReceipt_ok_badge_implies_clean
   AIRLean.Verdict.DiffCheck.decideDiffExit_added_strong_exits_one
   AIRLean.IR.Metallib.parseMetallib_slices_in_bounds
   AIRLean.IR.Bitcode.decodeBitcode_magic_ok
-  AIRLean.Prove.FpCert.checkFpErrorCert_sound
-  AIRLean.Prove.RelSimCheck.checkParamNCert_sound
-  AIRLean.Prove.UniversalSafety.checkUniversalSafetyB_sound
-  AIRLean.Prove.VerifiedRewrites.checkRewriteCertB_sound
-  AIRLean.Prove.equiv_of_prefix_loopSummary_continuation
   -- Hazard, CmdOrder, Symb, Monitor headline soundness
   AIRLean.HazardRules.race_definite
   AIRLean.CmdOrder.definite_sound
   AIRLean.Symb.SymEval.concrete_sound_of_check_opt
-  AIRLean.Sem.Monitor.finding_definite_holds
+  AIRLean.Sem.FinderBridgeSound.mrun_findings_sound

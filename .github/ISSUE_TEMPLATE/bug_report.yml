@@ -48,7 +48,7 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Chip, macOS version, Python version, library versions. The summary of `airlean selftest --share` gives most of these.
+      description: Chip, macOS version, Python version, library versions. The output of `airlean doctor --json` gives most of these.
       render: text
     validations:
       required: true

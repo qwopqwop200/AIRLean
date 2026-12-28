@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="240" viewBox="0 0 960 240" role="img" aria-labelledby="t d">
   <title id="t">AIRLean Verdict Tiers</title>
-  <desc id="d">Fail-closed three-tier verdict system: CONFIRMED (real GPU observation + Lean gate), DEFINITE (Lean exact witness or verified rule), and SUSPECT (inexact, preview, or unprofiled hardware).</desc>
+  <desc id="d">Fail-closed three-tier verdict system: CONFIRMED (real GPU observation + Lean gate), DEFINITE (independent Lean witness replay or verified rule), and SUSPECT (inexact, preview, or unprofiled hardware).</desc>
   <defs>
     <style>
       .sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Helvetica, Arial, sans-serif; }
@@ -26,7 +26,7 @@
     <text x="14" y="76" class="sans body">· Metal Shader Validation fault (exact inputs)</text>
     <text x="14" y="96" class="sans body">· Repeated-run nondeterminism race</text>
     <text x="14" y="116" class="sans body">· Differential fuzzer / diffexec mismatch</text>
-    <text x="14" y="136" class="sans body">· Hardware weak-memory litmus (&gt;=2 runs)</text>
+    <text x="14" y="136" class="sans body">· GPU error reused by a later dispatch</text>
     <text x="14" y="156" class="mono muted">Sealed by StageA / StageD / FuzzGate</text>
   </g>
 
@@ -41,8 +41,8 @@
     <text x="14" y="76" class="sans body">· Stage B exact thread &amp; AIR line witness</text>
     <text x="14" y="96" class="sans body">· Stage C LRAT-verified symbolic witness</text>
     <text x="14" y="116" class="sans body">· Launch limits, float-CAS lint, hazards</text>
-    <text x="14" y="136" class="sans body">· Zero guessed values on the witness path</text>
-    <text x="14" y="156" class="mono muted">Sealed by LeanEval / Guards / HwProfiles</text>
+    <text x="14" y="136" class="sans body">· Independently replayed via airlean-check</text>
+    <text x="14" y="156" class="mono muted">Sealed by Verdict.Seal / Guards / HwProfiles</text>
   </g>
 
   <!-- SUSPECT -->

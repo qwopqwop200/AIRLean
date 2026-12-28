@@ -47,6 +47,8 @@ jobs:
           lake env leanchecker --fresh AIRLean.Verdict.Seal
           lake env leanchecker --fresh AIRLean.Verdict.Guards
           lake env leanchecker --fresh AIRLean.Native.Pipeline
+          lake env leanchecker --fresh AIRLean.Check.Replay
+          lake env leanchecker --fresh AIRLean.Sem.MonitorSound
       - name: Statement contract lockfile & interpreter cross-check
         run: |
           python3 scripts/audit.py --statements-toml

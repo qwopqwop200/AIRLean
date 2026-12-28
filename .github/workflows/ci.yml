@@ -18,13 +18,13 @@ concurrency:
 
 # Unified CI workflow (single macOS runner budget on PRs):
 # - `route` (`ubuntu-latest`, ~5 s): classifies PR diffs. Docs/release-only PRs route `checks` to
-#   `ubuntu-latest` (~1 min); code/Lean/recorder PRs route `checks` to one `macos-15` VM.
+#   `ubuntu-latest` (~1 min); code/Lean/recorder PRs route `checks` to one `macos-26` VM.
 # - `checks` (`Checks, recorder & fuzzer (no GPU)`): single required status check running preflight
 #   checks, `airlean-test native-suite`, `metal_host.m`, conditional recorder sanitizers, and the
 #   fast Python 3.13 test suite in-runner in parallel.
 # - `lean-proofs` (`ubuntu-latest`): runs in parallel with `checks` whenever Lean sources/tooling
 #   change (or on `workflow_dispatch`): `audit.py --forbidden`, full `lake build`, `AxiomAudit`,
-#   `StatementsAudit`, `leanchecker`, `native-suite`, `lean_verify.py crosscheck`, and the 8-mutant
+#   `StatementsAudit`, `leanchecker`, `native-suite`, `lean_verify.py crosscheck`, and the 11-mutant
 #   `lean_verify.py mutants --proof-only` subset.
 # - `.github/workflows/retry-macos-queue.yml` retries 0-step macOS queue-acquisition timeouts.
 jobs:
@@ -65,7 +65,7 @@ jobs:
               lean_changed: bool,
               note: str,
           ) -> None:
-              runner = "ubuntu-latest" if linux_ok else "macos-15"
+              runner = "ubuntu-latest" if linux_ok else "macos-26"
               vals = {
                   "runner": runner,
                   "linux_ok": "true" if linux_ok else "false",
@@ -96,12 +96,12 @@ jobs:
               text=True,
           )
           if r.returncode != 0:
-              emit(False, False, True, True, "git diff failed; routing to macos-15")
+              emit(False, False, True, True, "git diff failed; routing to macos-26")
               raise SystemExit(0)
 
           files = [line.strip() for line in r.stdout.splitlines() if line.strip()]
           if not files:
-              emit(False, False, True, True, "empty diff; routing to macos-15")
+              emit(False, False, True, True, "empty diff; routing to macos-26")
               raise SystemExit(0)
 
           NEVER_DOCS_PREFIXES = ("scripts/", "airlean/", "lean/", "tests/", ".github/", "docs/schema/")
@@ -111,10 +111,8 @@ jobs:
               "scripts/release.py",
               ".github/workflows/release.yml",
               ".github/workflows/retry-macos-queue.yml",
-              "tests/test_airlean.py",
           }
           RECORDER_PATHS = {
-              "airlean/interpose.m",
               "lean/ffi/metal_host.m",
               "scripts/tsan_stress.m",
               "scripts/preflight.sh",
@@ -138,7 +136,7 @@ jobs:
 
           docs_only = all(is_docs_only_file(p) for p in files)
           linux_ok = all(is_linux_ok_file(p) for p in files)
-          recorder_changed = any(p in RECORDER_PATHS for p in files)
+          recorder_changed = any(p.startswith("airlean/interpose/") or p in RECORDER_PATHS for p in files)
           lean_changed = any(p.startswith("lean/") or p in LEAN_PATHS for p in files)
           emit(linux_ok, docs_only, recorder_changed, lean_changed, f"{len(files)} changed file(s)")
           PY
@@ -163,7 +161,6 @@ jobs:
           key: lean-bins-macos15-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
           restore-keys: |
             lean-bins-macos15-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
-            lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
             lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
       - name: Install Lean toolchain
         if: needs.route.outputs.linux_ok != 'true'
@@ -259,7 +256,7 @@ jobs:
           uv venv -q --python 3.13 .venv-docs
           uv pip install -q --python .venv-docs/bin/python -e ".[test]"
           .venv-docs/bin/python -m pytest -q -m "not gpu and not corpus and not slow" \
-            tests/test_airlean.py -k "markdown or audit or pyproject"
+            tests/test_airlean.py -k "markdown or audit or pyproject or release"
           rm -rf .venv-docs
       - name: Pre-flight fast suite
         if: needs.route.outputs.linux_ok != 'true'

@@ -56,15 +56,26 @@ def findBitcodeRange (data : ByteArray) (kernel : String) : Except String (Nat �
 private def maxUntrustedLibrary : Nat := 256 * 1024 * 1024
 
 private def checkMetallibPath (metallibPath : String) : IO (Except String System.FilePath) := do
-  let libs? := (← IO.getEnv "AIRLEAN_UNTRUSTED").filter (!·.isEmpty)
+  let envVal? := (← IO.getEnv "AIRLEAN_UNTRUSTED").filter (!·.isEmpty)
+  let isUntrusted := envVal?.isSome
   let mut p : System.FilePath := metallibPath
-  if let some libs := libs? then
-    match ← confineLibsPath libs p metallibPath with
-    | .ok rp => p := rp
-    | .error e => return .error e
+  match envVal? with
+  | some v =>
+    if isUntrustedBoolToken v then
+      let md ← try p.symlinkMetadata catch e => return .error s!"cannot stat metallib {metallibPath}: {e}"
+      if md.type != .file then
+        return .error s!"metallib {metallibPath} is not a regular file (or is a symlink)"
+      if md.byteSize.toNat > maxUntrustedLibrary then
+        return .error s!"metallib {metallibPath} has {md.byteSize.toNat} bytes, above the --untrusted cap"
+      return .ok p
+    else
+      match ← confineLibsPath v p metallibPath with
+      | .ok rp => p := rp
+      | .error e => return .error e
+  | none => pure ()
   let md ← try p.metadata catch e => return .error s!"cannot stat metallib {metallibPath}: {e}"
   if md.type != .file then return .error s!"metallib {metallibPath} is not a regular file"
-  if libs?.isSome && md.byteSize.toNat > maxUntrustedLibrary then
+  if isUntrusted && md.byteSize.toNat > maxUntrustedLibrary then
     return .error s!"metallib {metallibPath} has {md.byteSize.toNat} bytes, above the --untrusted cap"
   return .ok p
 
@@ -114,6 +125,7 @@ private def sandboxProfile (tools : System.FilePath) : String :=
     "(version 1)", "(deny default)",
     s!"(allow process-exec (subpath {quoteSB ts}))",
     "(allow process-fork)", "(allow sysctl-read)",
+    "(allow file-map-executable)",
     s!"(allow file-read-metadata {ancMeta})",
     s!"(allow file-read* (literal \"/\") (subpath \"/System\") (subpath \"/usr\") (literal \"/dev/null\") (literal \"/dev/urandom\") (literal \"/dev/random\") (subpath {quoteSB ts}))",
     "(allow file-write* (literal \"/dev/null\"))",
@@ -168,10 +180,10 @@ private def waitWithTimeout {cfg} (child : IO.Process.Child cfg) (timeoutMs : Na
 
 /-- Disassemble wrapped/raw AIR bitcode `bc` to textual `.ll` using Apple's `metal-opt -S`
 (part of the trust base, `docs/lean.md` "Trust base"). Runs with a scrubbed environment and a
-120s timeout; under `AIRLEAN_UNTRUSTED`, runs inside a deny-default `sandbox-exec` profile. -/
-def disassembleBitcode (bc : ByteArray) : IO (Except String ByteArray) := do
-  let untrusted := ((← IO.getEnv "AIRLEAN_UNTRUSTED").map (!·.isEmpty)).getD false
-  let (cmd, args) ← if untrusted then do
+120s timeout; under `untrusted` or `AIRLEAN_UNTRUSTED`, runs inside a deny-default `sandbox-exec` profile. -/
+def disassembleBitcode (bc : ByteArray) (untrusted : Bool := false) : IO (Except String ByteArray) := do
+  let isUntrusted := untrusted || ((← IO.getEnv "AIRLEAN_UNTRUSTED").map (!·.isEmpty)).getD false
+  let (cmd, args) ← if isUntrusted then do
       let exe ← match ← resolveMetalOpt with | .ok p => pure p | .error e => return .error e
       let root ← try IO.FS.realPath (toolchainRoot exe) catch _ => pure (toolchainRoot exe)
       pure ("/usr/bin/env", #["-i", "PATH=/usr/bin:/bin", "/usr/bin/sandbox-exec", "-p", sandboxProfile root, exe.toString, "-S", "-o", "-"])

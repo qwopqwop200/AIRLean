@@ -22,18 +22,49 @@ open AIRLean.JsonUtil
 /-- Optional Metal source compilation options forwarded to `MTLCompileOptions`. -/
 structure CompileOptionsSpec where
   fastMath : Option Bool := none
+  mathMode : Option Nat := none
+  mathFloatingPointFunctions : Option Nat := none
+  optimizationLevel : Option Nat := none
   languageVersion : Option String := none
-  deriving Repr, BEq, DecidableEq, Inhabited
+  preprocessorMacros : List (String × Json) := []
+  preserveInvariance : Option Bool := none
+  deriving Inhabited
+
+instance : Repr CompileOptionsSpec where
+  reprPrec c _ :=
+    let macros := c.preprocessorMacros.map fun (k, v) => s!"({repr k}, {repr v.compress})"
+    s!"\{ fastMath := {repr c.fastMath}, mathMode := {repr c.mathMode}, mathFloatingPointFunctions := {repr c.mathFloatingPointFunctions}, optimizationLevel := {repr c.optimizationLevel}, languageVersion := {repr c.languageVersion}, preprocessorMacros := [{String.intercalate ", " macros}], preserveInvariance := {repr c.preserveInvariance} }"
+
+instance : BEq CompileOptionsSpec where
+  beq a b :=
+    a.fastMath == b.fastMath &&
+    a.mathMode == b.mathMode &&
+    a.mathFloatingPointFunctions == b.mathFloatingPointFunctions &&
+    a.optimizationLevel == b.optimizationLevel &&
+    a.languageVersion == b.languageVersion &&
+    a.preserveInvariance == b.preserveInvariance &&
+    a.preprocessorMacros.map (fun (k, v) => (k, v.compress)) ==
+      b.preprocessorMacros.map (fun (k, v) => (k, v.compress))
 
 /-- Function constant value bound via `MTLFunctionConstantValues`. -/
 inductive FunctionConstantSpec where
   | bool (value : Bool)
+  | char (value : Int)
+  | uchar (value : Nat)
+  | short (value : Int)
+  | ushort (value : Nat)
   | int (value : Int)
   | uint (value : Nat)
+  | long (value : Int)
+  | ulong (value : Nat)
   | float (value : JsonNumber)
+  | half (value : JsonNumber)
+  | bfloat (value : JsonNumber)
+  | specialFloat (ty : String) (value : String)
+  | raw (ty : String) (dataB64 : String)
   deriving Repr, BEq, Inhabited
 
-/-- Buffer binding specification for `--replay` and `--litmus`. -/
+/-- Buffer binding specification for `--replay`. -/
 structure ReplayBufferSpec where
   index : Nat
   length : Nat := 0
@@ -46,7 +77,7 @@ structure ReplayBufferSpec where
   dumpPath : Option String := none
   deriving Repr, BEq, DecidableEq, Inhabited
 
-/-- Inline `setBytes` argument binding for `--replay` and `--litmus`. -/
+/-- Inline `setBytes` argument binding for `--replay`. -/
 structure ReplayBytesSpec where
   index : Nat
   dataB64 : String
@@ -117,34 +148,6 @@ structure MetalDeviceInfo where
   error : Option String := none
   deriving Repr, BEq, DecidableEq, Inhabited
 
-/-- Litmus test execution specification consumed by `airlean-metal-host --litmus`. -/
-structure LitmusRunSpec where
-  source : String
-  kernel : String
-  compileOptions : Option CompileOptionsSpec := none
-  dispatchKind : String := "threadgroups"
-  grid : Nat × Nat × Nat := (1, 1, 1)
-  threadgroup : Nat × Nat × Nat := (32, 1, 1)
-  buffers : List ReplayBufferSpec := []
-  bytesArgs : List ReplayBytesSpec := []
-  histogramBufferIndex : Option Nat := none
-  trials : Nat := 1024
-  runs : Nat := 1
-  deriving Repr, BEq, DecidableEq, Inhabited
-
-/-- Structured result returned by `airlean-metal-host --litmus`. -/
-structure LitmusRunResult where
-  ok : Bool
-  histogram : List Nat := []
-  device : String := ""
-  gpuFamily : String := ""
-  kernel : String := ""
-  runs : Nat := 0
-  trials : Nat := 0
-  elapsedNs : Nat := 0
-  error : Option String := none
-  deriving Repr, BEq, DecidableEq, Inhabited
-
 /-! ### Pure JSON helpers -/
 
 private def size3ToJson (sz : Nat × Nat × Nat) : Json :=
@@ -194,28 +197,352 @@ private def parseNatMapField {α : Type} (ctx k keyLabel : String)
 
 /-! ### Pure JSON encoders & decoders -/
 
+private def supportedFcTypes : List String := [
+  "bool", "char", "uchar", "short", "ushort", "int", "uint", "long", "ulong", "float", "half", "bfloat",
+  "bool2", "bool3", "bool4",
+  "char2", "char3", "char4",
+  "uchar2", "uchar3", "uchar4",
+  "short2", "short3", "short4",
+  "ushort2", "ushort3", "ushort4",
+  "int2", "int3", "int4",
+  "uint2", "uint3", "uint4",
+  "long2", "long3", "long4",
+  "ulong2", "ulong3", "ulong4",
+  "half2", "half3", "half4",
+  "bfloat2", "bfloat3", "bfloat4",
+  "float2", "float3", "float4"
+]
+
+private def isSpecialFloatToken (s : String) : Bool :=
+  let t := s.trimAscii.toString.toLower
+  ["nan", "+nan", "-nan", "inf", "+inf", "infinity", "+infinity", "-inf", "-infinity"].contains t
+
+/-- Strict C/MSL preprocessor macro identifier check: `[A-Za-z_][A-Za-z0-9_]*` (no leading digit). -/
+def isValidMacroName (s : String) : Bool :=
+  match s.toList with
+  | [] => false
+  | c0 :: rest =>
+    let isStart := ('A' ≤ c0 && c0 ≤ 'Z') || ('a' ≤ c0 && c0 ≤ 'z') || c0 == '_'
+    let isCont (c : Char) := ('A' ≤ c && c ≤ 'Z') || ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && c ≤ '9') || c == '_'
+    isStart && rest.all isCont
+
+/-- Reject control characters (including CR, LF, NUL, DEL) in preprocessor macro string values. -/
+def isValidMacroValStr (s : String) : Bool :=
+  s.toList.all fun c => 32 ≤ c.toNat && c.toNat != 127
+
+private def parseStrictDigits? (s : String) : Option Nat :=
+  if s.isEmpty || !s.toList.all (fun c => '0' ≤ c && c ≤ '9') then none
+  else match s.toList with
+    | '0' :: _ :: _ => none
+    | _ => s.toNat?
+
+/-- Normalize a Metal language version string (`"2.4"`, `"3.1"`, `"metal3.1"`, `"macos-metal2.4"`)
+    to `"macos-metalX.Y"` for Metal 1.x/2.x and `"metalX.Y"` for Metal 3.x+ when valid (`1 ≤ maj ≤ 10`, `min ≤ 20`).
+    Rejects leading zeros (e.g. `"02.04"`), `"ios-metal*"`, and invalid formats. -/
+def normalizeLanguageVersion? (raw : String) : Option String :=
+  let s0 := raw.trimAscii.toString.toLower
+  if s0.startsWith "ios-metal" then none
+  else
+    let s :=
+      if s0.startsWith "macos-metal" then (s0.drop 11).toString
+      else if s0.startsWith "metal" then (s0.drop 5).toString
+      else s0
+    match s.splitOn "." with
+    | [majS, minS] =>
+      match parseStrictDigits? majS, parseStrictDigits? minS with
+      | some maj, some min =>
+        if 1 ≤ maj && maj ≤ 10 && min ≤ 20 then
+          some (if maj < 3 then s!"macos-metal{maj}.{min}" else s!"metal{maj}.{min}")
+        else none
+      | _, _ => none
+    | _ => none
+
+/-- Convert a numeric `MTLLanguageVersion` (`(maj <<< 16) ||| min`, e.g. `0x30001` = `196609`)
+    to `"macos-metalX.Y"` for Metal 1.x/2.x and `"metalX.Y"` for Metal 3.x+ when valid (`1 ≤ maj ≤ 10`, `min ≤ 20`). -/
+def languageVersionOfNat? (n : Nat) : Option String :=
+  let maj := n >>> 16
+  let min := n &&& 0xffff
+  if 1 ≤ maj && maj ≤ 10 && min ≤ 20 then
+    some (if maj < 3 then s!"macos-metal{maj}.{min}" else s!"metal{maj}.{min}")
+  else none
+
+private def isValidMacroVal : Json → Bool
+  | .str s => isValidMacroValStr s
+  | .bool _ | .num _ => true
+  | _ => false
+
+private def jBoolPair? (j : Json) (snake camel : String) : Except String (Option Bool) :=
+  match jGet? j snake, jGet? j camel with
+  | some (.bool a), some (.bool b) =>
+    if a == b then .ok (some a)
+    else .error s!"CompileOptionsSpec: conflicting {snake} and {camel}"
+  | some (.bool a), none | some (.bool a), some .null => .ok (some a)
+  | none, some (.bool b) | some .null, some (.bool b) => .ok (some b)
+  | none, none | some .null, none | none, some .null | some .null, some .null => .ok none
+  | some _, _ => .error s!"CompileOptionsSpec: {snake} must be a boolean"
+  | _, some _ => .error s!"CompileOptionsSpec: {camel} must be a boolean"
+
+private def parseLangVersionFromObj (j : Json) : Except String (Option String) := do
+  let strOpt (k : String) : Except String (Option String) :=
+    match jGet? j k with
+    | none | some .null => .ok none
+    | some (.str s) =>
+      if s.trimAscii.toString.isEmpty then .ok none
+      else match normalizeLanguageVersion? s with
+        | some norm => .ok (some norm)
+        | none => .error s!"CompileOptionsSpec: invalid {k} '{s}'"
+    | some _ => .error s!"CompileOptionsSpec: {k} must be a string"
+  let lvSnake ← strOpt "language_version"
+  let lvCamelStr ← strOpt "languageVersionStr"
+  let lvCamel ← match jGet? j "languageVersion" with
+    | none | some .null => .ok none
+    | some (.str s) =>
+      if s.trimAscii.toString.isEmpty then .ok none
+      else match normalizeLanguageVersion? s with
+        | some norm => .ok (some norm)
+        | none => .error s!"CompileOptionsSpec: invalid languageVersion '{s}'"
+    | some (.num n) =>
+      match asNat? (.num n) with
+      | some v =>
+        match languageVersionOfNat? v with
+        | some norm => .ok (some norm)
+        | none => .error s!"CompileOptionsSpec: invalid numeric languageVersion {v}"
+      | none => .error "CompileOptionsSpec: languageVersion must be non-negative integer"
+    | some _ => .error "CompileOptionsSpec: languageVersion must be a string or integer"
+  let vals := [lvSnake, lvCamelStr, lvCamel].filterMap id
+  match vals.eraseDups with
+  | [] => .ok none
+  | [v] => .ok (some v)
+  | _ => .error "CompileOptionsSpec: conflicting language version fields"
+
+private def parseMathModeField? (j : Json) : Except String (Option Nat) :=
+  let parseOne (label : String) (v : Json) : Except String Nat :=
+    match asNat? v with
+    | some n => if n ≤ 2 then .ok n else .error s!"CompileOptionsSpec: invalid {label} {n}"
+    | none =>
+      match asStr? v with
+      | some s =>
+        match s.trimAscii.toString.toLower with
+        | "safe" => .ok 0
+        | "relaxed" => .ok 1
+        | "fast" => .ok 2
+        | _ => .error s!"CompileOptionsSpec: invalid {label} '{s}'"
+      | none => .error s!"CompileOptionsSpec: {label} must be an integer or string"
+  match jGet? j "mathMode", jGet? j "math_mode" with
+  | none, none | some .null, none | none, some .null | some .null, some .null => .ok none
+  | some v1, none | some v1, some .null => some <$> parseOne "mathMode" v1
+  | none, some v2 | some .null, some v2 => some <$> parseOne "math_mode" v2
+  | some v1, some v2 => do
+    let a ← parseOne "mathMode" v1
+    let b ← parseOne "math_mode" v2
+    if a == b then .ok (some a) else .error "CompileOptionsSpec: conflicting mathMode and math_mode"
+
+private def parseMathFpFuncsField? (j : Json) : Except String (Option Nat) :=
+  let parseOne (v : Json) : Except String Nat :=
+    match asNat? v with
+    | some n => if n ≤ 1 then .ok n else .error s!"CompileOptionsSpec: invalid mathFloatingPointFunctions {n}"
+    | none =>
+      match asStr? v with
+      | some s =>
+        match s.trimAscii.toString.toLower with
+        | "fast" => .ok 0
+        | "precise" => .ok 1
+        | _ => .error s!"CompileOptionsSpec: invalid mathFloatingPointFunctions '{s}'"
+      | none => .error "CompileOptionsSpec: mathFloatingPointFunctions must be an integer or string"
+  match jGet? j "mathFloatingPointFunctions", jGet? j "math_floating_point_functions" with
+  | none, none | some .null, none | none, some .null | some .null, some .null => .ok none
+  | some v1, none | some v1, some .null => some <$> parseOne v1
+  | none, some v2 | some .null, some v2 => some <$> parseOne v2
+  | some v1, some v2 => do
+    let a ← parseOne v1; let b ← parseOne v2
+    if a == b then .ok (some a) else .error "CompileOptionsSpec: conflicting mathFloatingPointFunctions fields"
+
+private def parseOptLevelField? (j : Json) : Except String (Option Nat) :=
+  let parseOne (v : Json) : Except String Nat :=
+    match asNat? v with
+    | some n => if n ≤ 1 then .ok n else .error s!"CompileOptionsSpec: invalid optimizationLevel {n}"
+    | none =>
+      match asStr? v with
+      | some s =>
+        match s.trimAscii.toString.toLower with
+        | "default" => .ok 0
+        | "size" => .ok 1
+        | _ => .error s!"CompileOptionsSpec: invalid optimizationLevel '{s}'"
+      | none => .error "CompileOptionsSpec: optimizationLevel must be an integer or string"
+  match jGet? j "optimizationLevel", jGet? j "optimization_level" with
+  | none, none | some .null, none | none, some .null | some .null, some .null => .ok none
+  | some v1, none | some v1, some .null => some <$> parseOne v1
+  | none, some v2 | some .null, some v2 => some <$> parseOne v2
+  | some v1, some v2 => do
+    let a ← parseOne v1; let b ← parseOne v2
+    if a == b then .ok (some a) else .error "CompileOptionsSpec: conflicting optimizationLevel fields"
+
 def CompileOptionsSpec.toJson (c : CompileOptionsSpec) : Json :=
-  Json.mkObj [("fast_math", jOptBool c.fastMath), ("language_version", jOptStr c.languageVersion)]
+  Json.mkObj ([("fast_math", jOptBool c.fastMath), ("language_version", jOptStr c.languageVersion)] ++
+    jOptField "mathMode" (fun n => Json.num n) c.mathMode ++
+    jOptField "mathFloatingPointFunctions" (fun n => Json.num n) c.mathFloatingPointFunctions ++
+    jOptField "optimizationLevel" (fun n => Json.num n) c.optimizationLevel ++
+    jOptField "preserve_invariance" .bool c.preserveInvariance ++
+    (if c.preprocessorMacros.isEmpty then [] else [("preprocessor_macros", Json.mkObj c.preprocessorMacros)]))
 
 def CompileOptionsSpec.fromJson : Json → Except String CompileOptionsSpec
-  | j@(.obj _) => .ok { fastMath := jBool? j "fast_math", languageVersion := jStrNE? j "language_version" }
+  | j@(.obj _) => do
+    let parseOptBool (k : String) : Except String (Option Bool) :=
+      match jGet? j k with
+      | none | some .null => .ok none
+      | some (.bool b) => .ok (some b)
+      | some _ => .error s!"CompileOptionsSpec: {k} must be a boolean"
+    let fmSnake ← parseOptBool "fast_math"
+    let fmCamel ← parseOptBool "fastMathEnabled"
+    let fmBase ← match fmSnake, fmCamel with
+      | some a, some b =>
+        if a == b then .ok (some a)
+        else throw "CompileOptionsSpec: conflicting fast_math and fastMathEnabled"
+      | some a, none => .ok (some a)
+      | none, some b => .ok (some b)
+      | none, none => .ok none
+    let mathFast ← parseOptBool "mathFast"
+    let mathSafe ← parseOptBool "mathSafe"
+    if mathFast == some true && mathSafe == some true then
+      throw "CompileOptionsSpec: conflicting mathFast and mathSafe"
+    let mathMode ← parseMathModeField? j
+    let mathFloatingPointFunctions ← parseMathFpFuncsField? j
+    let optimizationLevel ← parseOptLevelField? j
+    -- On macOS 15+, interpose.m records explicit mathMode: 0 (safe) alongside deprecated
+    -- fastMathEnabled: true. Only allow that specific override; reject explicit conflicts.
+    let fastMath ← match mathMode with
+      | some 0 =>
+        if fmSnake == some true then
+          throw "CompileOptionsSpec: conflicting mathMode=0 and fast_math=true"
+        if mathFast == some true then
+          throw "CompileOptionsSpec: conflicting mathMode=0 and mathFast=true"
+        pure (some false)
+      | some 2 =>
+        if fmSnake == some false then
+          throw "CompileOptionsSpec: conflicting mathMode=2 and fast_math=false"
+        if fmCamel == some false then
+          throw "CompileOptionsSpec: conflicting mathMode=2 and fastMathEnabled=false"
+        if mathSafe == some true then
+          throw "CompileOptionsSpec: conflicting mathMode=2 and mathSafe=true"
+        pure (some true)
+      | some _ =>
+        if fmSnake.isSome then
+          throw "CompileOptionsSpec: conflicting relaxed mathMode and fast_math"
+        if mathFast == some true || mathSafe == some true then
+          throw "CompileOptionsSpec: conflicting relaxed mathMode and mathFast/mathSafe"
+        pure none
+      | none =>
+        match fmBase with
+        | some true =>
+          if mathSafe == some true then
+            throw "CompileOptionsSpec: conflicting fast_math=true and mathSafe=true"
+          pure (some true)
+        | some false =>
+          if mathFast == some true then
+            throw "CompileOptionsSpec: conflicting fast_math=false and mathFast=true"
+          pure (some false)
+        | none =>
+          if mathFast == some true then pure (some true)
+          else if mathSafe == some true then pure (some false)
+          else pure none
+    let languageVersion ← parseLangVersionFromObj j
+    let preserveInvariance ← jBoolPair? j "preserve_invariance" "preserveInvariance"
+    let parseMacros (k : String) : Except String (Option (List (String × Json))) :=
+      match jGet? j k with
+      | none | some .null => .ok none
+      | some (.obj kv) => do
+        let parsed ← kv.toList.mapM fun (mKey, mVal) => do
+          if !isValidMacroName mKey then
+            throw s!"CompileOptionsSpec: invalid preprocessor macro name '{mKey}'"
+          if !isValidMacroVal mVal then
+            throw s!"CompileOptionsSpec: invalid preprocessor macro value for '{mKey}'"
+          pure (mKey, mVal)
+        pure (some parsed)
+      | some _ => .error s!"CompileOptionsSpec: {k} must be an object"
+    let mSnake ← parseMacros "preprocessor_macros"
+    let mCamel ← parseMacros "preprocessorMacros"
+    let macrosEq (a b : List (String × Json)) : Bool :=
+      a.length == b.length && a.all fun (k, v) =>
+        match b.lookup k with
+        | some v' => v.compress == v'.compress
+        | none => false
+    let macros ← match mSnake, mCamel with
+      | none, none => pure []
+      | some a, none => pure a
+      | none, some b => pure b
+      | some a, some b =>
+        if macrosEq a b then pure a
+        else throw "CompileOptionsSpec: conflicting preprocessor_macros and preprocessorMacros"
+    .ok { fastMath, mathMode, mathFloatingPointFunctions, optimizationLevel, languageVersion,
+          preprocessorMacros := macros, preserveInvariance }
   | _ => .error "CompileOptionsSpec: expected JSON object"
+
+private def parseSignedRange (ty : String) (v : Json) (lo hi : Int) (ctor : Int → FunctionConstantSpec) :
+    Except String FunctionConstantSpec :=
+  match asInt? v with
+  | some i =>
+    if lo ≤ i && i ≤ hi then .ok (ctor i)
+    else .error s!"FunctionConstantSpec: value {i} out of range for {ty}"
+  | none => .error s!"FunctionConstantSpec: expected integer for {ty}, got {v.compress}"
+
+private def parseUnsignedRange (ty : String) (v : Json) (hi : Nat) (ctor : Nat → FunctionConstantSpec) :
+    Except String FunctionConstantSpec :=
+  match asNat? v with
+  | some n =>
+    if n ≤ hi then .ok (ctor n)
+    else .error s!"FunctionConstantSpec: value {n} out of range for {ty}"
+  | none => .error s!"FunctionConstantSpec: expected unsigned integer for {ty}, got {v.compress}"
+
+private def parseFloatFc (ty : String) (v : Json) (ctor : JsonNumber → FunctionConstantSpec) :
+    Except String FunctionConstantSpec :=
+  match v with
+  | .num f => .ok (ctor f)
+  | .str s =>
+    if isSpecialFloatToken s then .ok (.specialFloat ty s.trimAscii.toString.toLower)
+    else .error s!"FunctionConstantSpec: invalid {ty} string value '{s}'"
+  | _ => .error s!"FunctionConstantSpec: expected numeric or special-float {ty} value"
 
 def FunctionConstantSpec.toJson : FunctionConstantSpec → Json
   | .bool b => Json.mkObj [("type", .str "bool"), ("value", .bool b)]
+  | .char i => Json.mkObj [("type", .str "char"), ("value", .num (JsonNumber.fromInt i))]
+  | .uchar n => Json.mkObj [("type", .str "uchar"), ("value", .num n)]
+  | .short i => Json.mkObj [("type", .str "short"), ("value", .num (JsonNumber.fromInt i))]
+  | .ushort n => Json.mkObj [("type", .str "ushort"), ("value", .num n)]
   | .int i => Json.mkObj [("type", .str "int"), ("value", .num (JsonNumber.fromInt i))]
   | .uint n => Json.mkObj [("type", .str "uint"), ("value", .num n)]
+  | .long i => Json.mkObj [("type", .str "long"), ("value", .num (JsonNumber.fromInt i))]
+  | .ulong n => Json.mkObj [("type", .str "ulong"), ("value", .num n)]
   | .float f => Json.mkObj [("type", .str "float"), ("value", .num f)]
+  | .half f => Json.mkObj [("type", .str "half"), ("value", .num f)]
+  | .bfloat f => Json.mkObj [("type", .str "bfloat"), ("value", .num f)]
+  | .specialFloat ty s => Json.mkObj [("type", .str ty), ("value", .str s)]
+  | .raw ty b64 => Json.mkObj [("type", .str ty), ("raw", .str b64)]
 
 def FunctionConstantSpec.fromJson (j : Json) : Except String FunctionConstantSpec := do
-  let ty ← reqStr j "type"
-  let v ← reqField j "value"
-  match ty with
-  | "bool" => (asBool? v).elim (.error "FunctionConstantSpec: expected bool value") (.ok ∘ .bool)
-  | "int" => (asInt? v).elim (.error s!"expected integer, got {v.compress}") (.ok ∘ .int)
-  | "uint" => .uint <$> asNatE v
-  | "float" => match v with | .num f => .ok (.float f) | _ => .error "FunctionConstantSpec: expected numeric float value"
-  | other => .error s!"FunctionConstantSpec: unsupported type '{other}'"
+  let ty := (← reqStr j "type").trimAscii.toString.toLower
+  if !supportedFcTypes.contains ty then
+    throw s!"FunctionConstantSpec: unsupported type '{ty}'"
+  match jGet? j "raw" with
+  | some .null | none =>
+    let v ← reqField j "value"
+    match ty with
+    | "bool" => (asBool? v).elim (.error "FunctionConstantSpec: expected bool value") (.ok ∘ .bool)
+    | "char" => parseSignedRange "char" v (-128) 127 .char
+    | "uchar" => parseUnsignedRange "uchar" v 255 .uchar
+    | "short" => parseSignedRange "short" v (-32768) 32767 .short
+    | "ushort" => parseUnsignedRange "ushort" v 65535 .ushort
+    | "int" => parseSignedRange "int" v (-2147483648) 2147483647 .int
+    | "uint" => parseUnsignedRange "uint" v 4294967295 .uint
+    | "long" => parseSignedRange "long" v (-9223372036854775808) 9223372036854775807 .long
+    | "ulong" => parseUnsignedRange "ulong" v 18446744073709551615 .ulong
+    | "float" => parseFloatFc "float" v .float
+    | "half" => parseFloatFc "half" v .half
+    | "bfloat" => parseFloatFc "bfloat" v .bfloat
+    | other => .error s!"FunctionConstantSpec: vector type '{other}' requires 'raw' base64"
+  | some (.str b64) =>
+    if b64.isEmpty then .error "FunctionConstantSpec: 'raw' must be non-empty base64"
+    else .ok (.raw ty b64)
+  | some _ => .error "FunctionConstantSpec: 'raw' must be a string"
 
 def ReplayBufferSpec.toJson (b : ReplayBufferSpec) : Json :=
   Json.mkObj ([
@@ -366,43 +693,6 @@ def MetalDeviceInfo.fromJson (j : Json) : Except String MetalDeviceInfo := do
     maxBufferLength := jNat j "max_buffer_length" 0, error := jStrNE? j "error"
   }
 
-def LitmusRunSpec.toJson (s : LitmusRunSpec) : Json :=
-  Json.mkObj ([("source", .str s.source), ("kernel", .str s.kernel)] ++
-    commonDispatchFields s.compileOptions s.dispatchKind s.grid s.threadgroup s.buffers s.bytesArgs ++ [
-    ("histogram_buffer_index", jOptNat s.histogramBufferIndex),
-    ("trials", .num s.trials), ("runs", .num s.runs)
-  ])
-
-def LitmusRunSpec.fromJson (j : Json) : Except String LitmusRunSpec := do
-  .ok {
-    source := ← reqStr j "source", kernel := ← reqStr j "kernel",
-    compileOptions := ← parseOptObj "compile_options" CompileOptionsSpec.fromJson j,
-    dispatchKind := jStr j "dispatch_kind" "threadgroups",
-    grid := ← parseSize3Field j "grid" (1, 1, 1),
-    threadgroup := ← parseSize3Field j "threadgroup" (32, 1, 1),
-    buffers := ← parseArrField "LitmusRunSpec" "buffers" ReplayBufferSpec.fromJson j,
-    bytesArgs := ← parseArrField "LitmusRunSpec" "bytes_args" ReplayBytesSpec.fromJson j,
-    histogramBufferIndex := jNat? j "histogram_buffer_index",
-    trials := jNat j "trials" 1024, runs := jNat j "runs" 1
-  }
-
-def LitmusRunResult.toJson (r : LitmusRunResult) : Json :=
-  Json.mkObj [
-    ("ok", .bool r.ok), ("histogram", jNatArr r.histogram), ("device", .str r.device),
-    ("gpu_family", .str r.gpuFamily), ("kernel", .str r.kernel),
-    ("runs", .num r.runs), ("trials", .num r.trials),
-    ("elapsed_ns", .num r.elapsedNs), ("error", jOptStr r.error)
-  ]
-
-def LitmusRunResult.fromJson (j : Json) : Except String LitmusRunResult := do
-  .ok {
-    ok := ← reqBool j "ok",
-    histogram := ← parseArrField "LitmusRunResult" "histogram" asNatE j,
-    device := jStr j "device", gpuFamily := jStr j "gpu_family", kernel := jStr j "kernel",
-    runs := jNat j "runs" 0, trials := jNat j "trials" 0,
-    elapsedNs := jNat j "elapsed_ns" 0, error := jStrNE? j "error"
-  }
-
 /-! ### Metal Shader Validation stderr diagnostic extraction -/
 
 /-- Canonical Apple Metal Shader / API Validation diagnostic markers. -/
@@ -497,10 +787,6 @@ theorem parseShaderValidationDiagnostics_sound (stderr l : String)
 theorem parseShaderValidationDiagnostics_empty :
     parseShaderValidationDiagnostics "" = [] := rfl
 
-/-- Every serialized `LitmusRunSpec` preserves its `"kernel"` field verbatim. -/
-theorem LitmusRunSpec.toJson_has_kernel (spec : LitmusRunSpec) :
-    spec.toJson.getObjVal? "kernel" = .ok (.str spec.kernel) := rfl
-
 /-- Every serialized `MetalDeviceInfo` preserves its `"available"` field verbatim. -/
 theorem MetalDeviceInfo.toJson_available (info : MetalDeviceInfo) :
     info.toJson.getObjVal? "available" = .ok (.bool info.available) := rfl
@@ -570,25 +856,104 @@ def runHostJson (explicitBin? : Option String) (args : Array String)
     catch e =>
       pure (.error s!"failed to execute airlean-metal-host{label}: {e}")
 
-/-- Parse a `{"0": {"type": "bool", "value": true}, ...}` JSON object into `FunctionConstantSpec` pairs. -/
-def functionConstantsOfJsonMap (j : Json) : List (Nat × FunctionConstantSpec) :=
-  match j with
-  | .obj kv =>
-    kv.toList.filterMap fun (k, v) =>
-      match k.toNat?, FunctionConstantSpec.fromJson v with
-      | some idx, .ok fc => some (idx, fc)
-      | _, _ => none
-  | _ => []
+private def knownCompileOptionKeys : List String := [
+  "fast_math", "fastMathEnabled",
+  "language_version", "languageVersion", "languageVersionStr",
+  "preserve_invariance", "preserveInvariance",
+  "preprocessor_macros", "preprocessorMacros",
+  "mathMode", "math_mode", "mathFast", "mathSafe",
+  "mathFloatingPointFunctions", "math_floating_point_functions",
+  "optimizationLevel", "optimization_level",
+  "libraryType", "enableLogging", "maxTotalThreadsPerThreadgroup",
+  "allowReferencingUndefinedSymbols", "libraries", "error"
+]
 
-/-- Parse a `{"0": 128, ...}` JSON object into `(index, bytes)` threadgroup-memory pairs. -/
-def tgMemOfJsonMap (j : Json) : List (Nat × Nat) :=
+private def benignMetadataExact (j : Json) : Bool :=
+  let libTypeOk := match jGet? j "libraryType" with
+    | none | some .null => true
+    | some v => asNat? v == some 0 || (asStr? v).any (fun s => s.trimAscii.toString.toLower == "executable")
+  let loggingOk := match jGet? j "enableLogging" with
+    | none | some .null | some (.bool _) => true
+    | _ => false
+  let maxTgsOk := match jGet? j "maxTotalThreadsPerThreadgroup" with
+    | none | some .null => true
+    | some v => asNat? v == some 0
+  let undefOk := match jGet? j "allowReferencingUndefinedSymbols" with
+    | none | some .null | some (.bool false) => true
+    | _ => false
+  let libsOk := match jGet? j "libraries" with
+    | none | some .null => true
+    | some (.arr a) => a.isEmpty
+    | _ => false
+  let errOk := match jGet? j "error" with
+    | none | some .null => true
+    | some (.str s) => s.isEmpty
+    | _ => false
+  libTypeOk && loggingOk && maxTgsOk && undefOk && libsOk && errOk
+
+/-- Parse a recorded `compile_options` JSON object into `(Option CompileOptionsSpec, allExact)`.
+    Accepts both snake_case and camelCase keys emitted by `interpose.m` (including benign macOS 15+
+    metadata keys). `allExact` is `false` when any unmodeled compile option key, non-default
+    metadata value, relaxed math mode, non-default optimization level, mismatched fp math setting,
+    or malformed option value is present. -/
+def compileOptionsOfJsonMap (j : Json) : Option CompileOptionsSpec × Bool :=
   match j with
+  | .null => (none, true)
   | .obj kv =>
-    kv.toList.filterMap fun (k, v) =>
+    let hasUnknown := kv.toList.any fun (k, _) => !knownCompileOptionKeys.contains k
+    let mmExact := match jGet? j "mathMode" <|> jGet? j "math_mode" with
+      | none | some .null => true
+      | some v =>
+        match asNat? v with
+        | some 0 | some 2 => true
+        | _ =>
+          match asStr? v with
+          | some s => let t := s.trimAscii.toString.toLower; t == "safe" || t == "fast"
+          | none => false
+    let optExact := match jGet? j "optimizationLevel" <|> jGet? j "optimization_level" with
+      | none | some .null => true
+      | some v => asNat? v == some 0 || (asStr? v).any (fun s => s.trimAscii.toString.toLower == "default")
+    let fpFuncsOk (fm? : Option Bool) := match jGet? j "mathFloatingPointFunctions" <|> jGet? j "math_floating_point_functions" with
+      | none | some .null => true
+      | some v =>
+        match asNat? v, fm? with
+        | some 0, some true => true
+        | some 1, some false => true
+        | _, _ =>
+          match asStr? v, fm? with
+          | some s, some true => s.trimAscii.toString.toLower == "fast"
+          | some s, some false => s.trimAscii.toString.toLower == "precise"
+          | _, _ => false
+    match CompileOptionsSpec.fromJson j with
+    | .ok spec =>
+      let exact := !hasUnknown && benignMetadataExact j && mmExact && optExact && fpFuncsOk spec.fastMath
+      (some spec, exact)
+    | .error _ => (none, false)
+  | _ => (none, false)
+
+/-- Parse a `{"0": {"type": "bool", "value": true}, ...}` JSON object into `(entries, allConverted)`.
+    `allConverted` is `true` iff every entry in the JSON map converted cleanly with zero drops. -/
+def functionConstantsOfJsonMap (j : Json) : List (Nat × FunctionConstantSpec) × Bool :=
+  match j with
+  | .null => ([], true)
+  | .obj kv =>
+    kv.toList.foldl (fun (acc, ok) (k, v) =>
+      match k.toNat?, FunctionConstantSpec.fromJson v with
+      | some idx, .ok fc => (acc ++ [(idx, fc)], ok)
+      | _, _ => (acc, false)) ([], true)
+  | _ => ([], false)
+
+/-- Parse a `{"0": 128, ...}` JSON object into `(entries, allConverted)`.
+    `allConverted` is `true` iff every entry in the JSON map converted cleanly with zero drops. -/
+def tgMemOfJsonMap (j : Json) : List (Nat × Nat) × Bool :=
+  match j with
+  | .null => ([], true)
+  | .obj kv =>
+    kv.toList.foldl (fun (acc, ok) (k, v) =>
       match k.toNat?, asNat? v with
-      | some idx, some sz => some (idx, sz)
-      | _, _ => none
-  | _ => []
+      | some idx, some sz => (acc ++ [(idx, sz)], ok)
+      | _, _ => (acc, false)) ([], true)
+  | _ => ([], false)
 
 /-- Execute a Metal compute dispatch on the GPU via `airlean-metal-host --replay <spec.json>`. -/
 def runReplay (spec : ReplaySpec) (explicitBin? : Option String := none)
@@ -615,27 +980,19 @@ def runReplay (spec : ReplaySpec) (explicitBin? : Option String := none)
   finally
     try IO.FS.removeDirAll tmpDir catch _ => pure ()
 
-/-- Execute an inline MSL weak-memory litmus kernel via `airlean-metal-host --litmus <spec.json>`. -/
-def runLitmus (spec : LitmusRunSpec) (explicitBin? : Option String := none) :
-    IO (Except String LitmusRunResult) := do
-  let tmpDir ← IO.FS.createTempDir
-  let specPath := tmpDir / "litmus_spec.json"
-  try
-    IO.FS.writeFile specPath (spec.toJson.compress ++ "\n")
-    match ← runHostJson explicitBin? #["--litmus", specPath.toString] " --litmus" with
-    | .error e => pure (.error e)
-    | .ok (j, _, _) => pure (LitmusRunResult.fromJson j)
-  catch e =>
-    pure (.error s!"failed to execute airlean-metal-host --litmus: {e}")
-  finally
-    try IO.FS.removeDirAll tmpDir catch _ => pure ()
-
 /-- Launch a workload under the interpose recorder via `airlean-metal-host --record`. -/
 def runRecord (outPath : String) (dylib? : Option String) (cmd : List String)
-    (explicitBin? : Option String := none) : IO (Except String Json) := do
+    (explicitBin? : Option String := none)
+    (quiet : Bool := false) (noSnapshot : Bool := false)
+    (timeoutSec? : Option Nat := none) : IO (Except String Json) := do
   if cmd.isEmpty then return .error "runRecord: command must be non-empty"
+  if timeoutSec? == some 0 then return .error "runRecord: --timeout must be positive"
   let dylibArgs : List String := dylib?.elim [] (fun d => ["--dylib", d])
-  let args : Array String := (["--record", outPath] ++ dylibArgs ++ ["--"] ++ cmd).toArray
+  let quietArgs : List String := if quiet then ["--quiet"] else []
+  let snapArgs : List String := if noSnapshot then ["--no-snapshot"] else []
+  let timeoutArgs : List String := timeoutSec?.elim [] (fun t => ["--timeout", toString t])
+  let args : Array String :=
+    (["--record", outPath] ++ dylibArgs ++ quietArgs ++ snapArgs ++ timeoutArgs ++ ["--"] ++ cmd).toArray
   match ← runHostJson explicitBin? args with
   | .error e => pure (.error e)
   | .ok (j, stderr, exitCode) =>

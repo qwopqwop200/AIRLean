@@ -215,7 +215,8 @@ def findingKey (f : Json) : String × Nat :=
 def preSha256 (pre : Option String) : Option String :=
   pre.map fun text => AIRLean.Rec.Sha256.hex (AIRLean.Rec.Sha256.hash text.toUTF8)
 
-def checkSymbolicSizes (inp : Input) (o : SOpts) (so : SizeOpts) (reload : Reload) : IO Json := do
+def checkSymbolicSizes (inp : Input) (o : SOpts) (so : SizeOpts) (reload : Reload)
+    (emitSeal : Bool := true) : IO Json := do
   let t0 ← IO.monoMsNow
   let preDigestJson := match preSha256 so.pre with | some h => Json.str h | none => Json.null
   let (V, r0) := ({ tab := {}, cadical := inp.cadical } : SizeRun).tm (so.sym.mapM fun (n, _) => var n 64); let mut r := r0
@@ -248,7 +249,7 @@ def checkSymbolicSizes (inp : Input) (o : SOpts) (so : SizeOpts) (reload : Reloa
       let (w, nc, st) := (← work, (← get).cands.size, (← get).stats)
       if !o.confirm || (← get).cands.isEmpty then return (w, nc, st, #[])
       modify fun e => { e with cands := e.cands.filter fun (k, _) => !seen'.contains k }
-      return (w, nc, st, ← confirm o.attempts confRef (some reload))
+      return (w, nc, st, ← confirm o.attempts confRef (some reload) emitSeal)
     let (res, e) ← (act.run ctx).run.run eng
     let (w, nc, est, fs) ← match res with
       | .ok x => pure x

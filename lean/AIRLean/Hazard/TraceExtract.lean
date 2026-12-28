@@ -757,8 +757,16 @@ def checkLaunchLimits (spec : LaunchCheckInput) : List LaunchViolation :=
   let vTg := match l.tgTier, spec.dynamicTg with
     | .none, _ | _, none => []
     | t, some d => [mkV "launch-tg-memory" "threadgroup-memory" t (spec.staticTg + d) spec.tgLimit (some HazardRules.tgApi)]
-  let maxGridAxis := max spec.grid.1 (max spec.grid.2.1 spec.grid.2.2)
-  let vGrid := if spec.dispatchKind == "threads" && maxGridAxis ≥ gridAxisWrap then
+  let dimsPositive := spec.grid.1 > 0 && spec.grid.2.1 > 0 && spec.grid.2.2 > 0 &&
+    spec.tpt.1 > 0 && spec.tpt.2.1 > 0 && spec.tpt.2.2 > 0
+  let maxGridAxis :=
+    if spec.dispatchKind == "threads" then
+      max spec.grid.1 (max spec.grid.2.1 spec.grid.2.2)
+    else if spec.dispatchKind == "threadgroups" then
+      max (spec.grid.1 * spec.tpt.1) (max (spec.grid.2.1 * spec.tpt.2.1) (spec.grid.2.2 * spec.tpt.2.2))
+    else 0
+  let vGrid := if dimsPositive && (spec.dispatchKind == "threads" || spec.dispatchKind == "threadgroups") &&
+      maxGridAxis ≥ gridAxisWrap then
     [mkV "grid-axis-wrap" "grid-axis-wrap" .definite maxGridAxis gridAxisWrap] else []
   vThreads ++ vTg ++ vGrid
 

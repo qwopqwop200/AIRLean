@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "airlean"
-version = "1.4.0"
+version = "2.0.0"
 description = "Apple Metal GPU bug finder and formal verifier in Lean 4: GPU replay, compiled AIR evaluation, and fail-closed verdicts"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -51,16 +51,16 @@ Changelog = "https://github.com/qwopqwop200/AIRLean/releases"
 airlean = "airlean.__main__:main"
 
 [project.entry-points.pytest11]
-airlean = "airlean.pytest_plugin"     # inert unless --airlean or @pytest.mark.airlean (docs/api.md)
+airlean = "airlean.pytest_plugin"     # inert unless --airlean or @pytest.mark.airlean (docs/usage.md)
 
 [tool.setuptools.packages.find]
 include = ["airlean*"]
 
 [tool.setuptools.package-data]
-# the recorder is built on first use from interpose.m; pyhook/ goes on recorded Python programs'
+# the recorder is built on first use from interpose/; pyhook/ goes on recorded Python programs'
 # PYTHONPATH; the Lean executables and their sources (_lean/, only in the macOS arm64 wheel:
 # scripts/release.py wheel)
-"airlean" = ["py.typed", "interpose.m", "pyhook/*.py", "_lean/**/*"]
+"airlean" = ["py.typed", "interpose/*.m", "interpose/*.h", "pyhook/*.py", "_lean/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -94,8 +94,6 @@ def Finding.use? (line : Nat) (p : Path) (s : Sh) (u : Use) : Option Finding :=
 @[inline] abbrev pushUse (out : Array Finding) (line : Nat) (pa : Path) (s : Sh) (u : Use) : Array Finding :=
   match Finding.use? line pa s u with | some f => out.push f | none => out
 
-theorem finding_definite_holds (f : Finding) (h : f.tier = .definite) : f.basis.Holds := f.sound h
-
 /-! ## Scalar shadows -/
 
 def markNew1 (line : Nat) (x : Sh) (v : Val) : Sh :=
