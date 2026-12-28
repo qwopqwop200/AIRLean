@@ -328,11 +328,6 @@ theorem stripHostAttrs_idempotent (s : String) :
     fun c hc => by obtain ⟨orig, _, rfl⟩ := List.mem_map.mp (stripHostFix_sub _ _ c hc); exact normalizeWsChar_no_tab_cr orig
   rw [normalizeWs_of_clean _ hclean, stripHostFix_of_fixed _ (stripHostFix_fixed _ _ (Nat.le_refl _))]
 
-theorem normalizeCpuIr_deterministic (ir1 ir2 : String) (p1 p2 e1 e2 : Bool)
-    (hIr : ir1 = ir2) (hp : p1 = p2) (he : e1 = e2) :
-    normalizeCpuIr ir1 p1 e1 = normalizeCpuIr ir2 p2 e2 := by
-  subst hIr; subst hp; subst he; rfl
-
 theorem typedPtr_zero (elemTy : String) :
     typedPtr elemTy 0 = s!"{elemTy.trimAscii.toString}*" := by
   simp [typedPtr]

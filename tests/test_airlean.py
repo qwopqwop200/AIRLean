@@ -1168,3 +1168,178 @@ def test_section_c_stage_a_offset_stale_snapshot_and_pointer_fixups(tmp_path: Pa
     assert r_ptr.returncode == 0, f"Stage A pointer_fixups replay must succeed cleanly:\n{r_ptr.stdout}\n{r_ptr.stderr}"
     j_ptr = json.loads(r_ptr.stdout)
     assert j_ptr["checks"]["stage_a"] == "passed" and j_ptr["findings"] == [], j_ptr
+
+
+def test_audit_guards_catch_forged_seal_fake_passed_stub_tautology_and_unwired_flag(tmp_path: Path) -> None:
+    """Negative tests proving `scripts/audit.py`'s automated structural guards reject every
+    trust-boundary, fake-passed, CLI-stub, tautology-theorem, and unwired-CLI-flag regression."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("airlean_audit_mod", ROOT / "scripts" / "audit.py")
+    assert spec and spec.loader
+    audit_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(audit_mod)
+
+    # 1. Forged `airlean-check` seal in Pipeline.lean outside verifyStageBFindingsWithAirCheck
+    t1 = tmp_path / "t_forged_seal"
+    p_pipe = t1 / "lean" / "AIRLean" / "Native" / "Pipeline.lean"
+    p_pipe.parent.mkdir(parents=True)
+    p_pipe.write_text(
+        'def parseEvalFindings : Unit := ()\n'
+        'def gateAndSealFindings : Unit := let _ := { decider := "airlean-check" }; ()\n'
+        'def verifyStageBFindingsWithAirCheck : Unit := ()\n',
+        encoding="utf-8",
+    )
+    e1 = audit_mod._check_seal_provenance(t1)
+    assert any("parseEvalFindings" in e for e in e1), e1
+    assert any("gateAndSealFindings" in e for e in e1), e1
+    assert any("replayStageBWitness" in e for e in e1), e1
+    assert any('decider := "airlean-check"' in e for e in e1), e1
+
+    # 2. Raw `parseEvalFindings` call or unapproved `Seal.appendRecord` outside Pipeline.lean
+    p_chk = t1 / "lean" / "Cmd" / "BadHandler.lean"
+    p_chk.parent.mkdir(parents=True)
+    p_chk.write_text(
+        'def bad := parseEvalFindings\n'
+        'def badSeal := AIRLean.Verdict.Seal.appendRecord x\n',
+        encoding="utf-8",
+    )
+    e2 = audit_mod._check_seal_provenance(t1)
+    assert any("BadHandler.lean" in e and "parseEvalFindings" in e for e in e2), e2
+    assert any("BadHandler.lean" in e and "Seal.appendRecord" in e for e in e2), e2
+
+    # 3. Direct fake `.passed` and `"not yet implemented"` CLI stub
+    t2 = tmp_path / "t_status"
+    p_nc = t2 / "lean" / "Cmd" / "NativeChecks.lean"
+    p_nc.parent.mkdir(parents=True)
+    p_nc.write_text(
+        'def badStub : String := "not yet implemented"\n'
+        'def badChecks := { stageA := .passed }\n',
+        encoding="utf-8",
+    )
+    e3 = audit_mod._check_pipeline_status_integrity(t2)
+    assert any("not yet implemented" in e for e in e3), e3
+    assert any(".passed" in e for e in e3), e3
+
+    # 4. Tautology theorems (congrArg, subst; rfl, `: True`)
+    t3 = tmp_path / "t_taut"
+    p_taut = t3 / "lean" / "AIRLean" / "BadProofs.lean"
+    p_taut.parent.mkdir(parents=True)
+    p_taut.write_text(
+        "theorem bad_congr (a b : Nat) (h : a = b) : Nat.succ a = Nat.succ b := congrArg Nat.succ h\n"
+        "theorem bad_subst (a b : Nat) (h : a = b) : a = b := by subst h; rfl\n"
+        "theorem bad_true : True := trivial\n",
+        encoding="utf-8",
+    )
+    e4 = audit_mod._check_no_tautology_theorems(t3)
+    assert any("bad_congr" in e for e in e4), e4
+    assert any("bad_subst" in e for e in e4), e4
+    assert any("bad_true" in e for e in e4), e4
+
+    # 5. Unwired CLI flag in CliArgs.lean
+    t4 = tmp_path / "t_cli"
+    p_cli = t4 / "lean" / "AIRLean" / "Native" / "CliArgs.lean"
+    p_cli.parent.mkdir(parents=True)
+    p_cli.write_text('def f := "--bogus-unwired-flag"\n', encoding="utf-8")
+    e5 = audit_mod._check_cli_flag_wiring(t4)
+    assert any("--bogus-unwired-flag" in e for e in e5), e5
+
+
+@pytest.mark.toolchain
+def test_honest_inter_dispatch_require_coverage_verify_opt_seal_and_fuzz_unsupported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End-to-end regressions for fixed logical/wiring defects:
+    1. `inter_dispatch` reports `not_run` without `.events.jsonl`, `passed` for a 1-op trace, and
+       `incomplete` for a multi-op trace whose pair ordering did not run.
+    2. `--require-coverage 100%` is wired into `analyze` and exits 3 when coverage is 0/1.
+    3. `verify-opt` verifies Stage B safety bugs via independent `airlean-check` (logs real seal).
+    4. `fuzz --target torch --ops bogus_op` marks unknown ops unsupported (never fake `clean`)."""
+    import base64
+
+    ok_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void k_ok(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid] = int(gid);\n"
+        "}\n"
+    )
+    oob_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void k_ok(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid + 64] = int(gid);\n"
+        "}\n"
+    )
+    rec = tmp_path / "rec.jsonl"
+    rec.write_text(
+        json.dumps({
+            "seq": 1, "pid": 1, "epoch": 0, "kernel": "k_ok", "source": ok_src,
+            "dispatch_kind": "threads", "grid": [4, 1, 1], "threads_per_threadgroup": [4, 1, 1],
+            "threadgroups_per_grid": [1, 1, 1],
+            "buffers": [{"index": 0, "length": 16, "offset": 0, "data_valid": True,
+                         "data": base64.b64encode(bytes(16)).decode()}],
+        }) + "\n",
+        encoding="utf-8",
+    )
+
+    # 1a. No `.events.jsonl` -> inter_dispatch MUST be `not_run`, never `passed`
+    r_no_ev = _run_cli("analyze", str(rec), "--no-gpu", "--json")
+    assert r_no_ev.returncode == 0, f"{r_no_ev.stdout}\n{r_no_ev.stderr}"
+    j_no_ev = json.loads(r_no_ev.stdout)
+    assert j_no_ev["checks"]["inter_dispatch"] == "not_run", j_no_ev
+
+    # 1b. Single-op `.events.jsonl` -> zero inter-dispatch pairs -> `passed`
+    ev_path = Path(str(rec) + ".events.jsonl")
+    ev_path.write_text(
+        json.dumps({"ev": "dispatch", "n": 1, "cb": 1, "enc": 1, "seq": 1, "kernel": "k_ok"}) + "\n",
+        encoding="utf-8",
+    )
+    r_1op = _run_cli("analyze", str(rec), "--no-gpu", "--json")
+    assert r_1op.returncode == 0, f"{r_1op.stdout}\n{r_1op.stderr}"
+    assert json.loads(r_1op.stdout)["checks"]["inter_dispatch"] == "passed"
+
+    # 1c. Two-op `.events.jsonl` -> multi-op ordering not run -> `incomplete` (never fake `passed`)
+    ev_path.write_text(
+        json.dumps({"ev": "dispatch", "n": 1, "cb": 1, "enc": 1, "seq": 1, "kernel": "k_ok"}) + "\n"
+        + json.dumps({"ev": "dispatch", "n": 2, "cb": 1, "enc": 1, "seq": 2, "kernel": "k_ok"}) + "\n",
+        encoding="utf-8",
+    )
+    r_2op = _run_cli("analyze", str(rec), "--no-gpu", "--json")
+    assert r_2op.returncode == 0, f"{r_2op.stdout}\n{r_2op.stderr}"
+    assert json.loads(r_2op.stdout)["checks"]["inter_dispatch"] == "incomplete"
+
+    # 2. `--require-coverage 100%` exits 3 (`untrusted`) when Stage B is skipped (0/1 full)
+    r_cov = _run_cli("analyze", str(rec), "--no-gpu", "--no-sem", "--no-hazard", "--require-coverage", "100%", "--json")
+    assert r_cov.returncode == 3, f"expected exit 3 on coverage shortfall:\n{r_cov.stdout}\n{r_cov.stderr}"
+    j_cov = json.loads(r_cov.stdout)
+    assert any("below required 100/100" in u for u in j_cov["untrusted"]), j_cov
+
+    # 3. `verify-opt` runs real `airlean-check` witness replay and logs `airlean-check` seal
+    ref_m = tmp_path / "ref.metal"
+    opt_m = tmp_path / "opt.metal"
+    ref_m.write_text(ok_src, encoding="utf-8")
+    opt_m.write_text(oob_src, encoding="utf-8")
+    seal_log = tmp_path / "verify_opt_seals.jsonl"
+    monkeypatch.setenv("AIRLEAN_SEAL_LOG", str(seal_log))
+    r_vo = _run_cli("verify-opt", str(ref_m), str(opt_m), "--kernel", "k_ok", "--json")
+    assert r_vo.returncode == 1, f"expected verify-opt reject rc=1:\n{r_vo.stdout}\n{r_vo.stderr}"
+    seals = [json.loads(ln) for ln in seal_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert any(s.get("decider") == "airlean-check" and s.get("kind") == "oob-write" for s in seals), seals
+
+    # 4. Real `frameworkProbePy` in `fuzz --target torch --ops bogus_op` emits `unsupported`, never fake `clean`
+    fake_site = tmp_path / "fake_site"
+    (fake_site / "torch").mkdir(parents=True)
+    (fake_site / "torch" / "__init__.py").write_text(
+        "class _Mps:\n    @staticmethod\n    def is_available(): return True\n"
+        "class backends:\n    mps = _Mps()\n"
+        "float32 = float16 = bfloat16 = int32 = 'dt'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(fake_site))
+    r_fz = _run_cli(
+        "fuzz", "--target", "torch", "--ops", "bogus_op", "--trials", "1",
+        "--python", sys.executable, "--json",
+    )
+    assert r_fz.returncode == 0, f"{r_fz.stdout}\n{r_fz.stderr}"
+    j_fz = json.loads(r_fz.stdout)
+    assert j_fz["ops_checked"] == 0, j_fz
+    assert any("unsupported op skipped" in n for n in j_fz["notes"]), j_fz

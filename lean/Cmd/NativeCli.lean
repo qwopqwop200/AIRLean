@@ -219,15 +219,51 @@ private def emitCheckResult (asJson : Bool) (jsonPath? : Option String) (code : 
     | some txt => IO.println txt | none => emitJson j
   pure code
 
+private def parseRequireCoverageArg (raw : Option String) : Option (Nat × Nat) :=
+  raw.bind fun s0 =>
+    let s := s0.trimAscii.toString
+    if s.endsWith "%" then
+      ((s.dropEnd 1).toString.trimAscii.toString.toNat?).map fun p => (min p 100, 100)
+    else match s.splitOn "/" with
+      | [a, b] =>
+        match a.trimAscii.toString.toNat?, b.trimAscii.toString.toNat? with
+        | some num, some den => if den > 0 then some (num, den) else none
+        | _, _ => none
+      | _ => match s.splitOn "." with
+        | [w, frac] =>
+          match w.trimAscii.toString.toNat?, frac.trimAscii.toString.toNat? with
+          | some wn, some fn =>
+            let scale := Nat.pow 10 frac.trimAscii.toString.length
+            some (wn * scale + fn, scale)
+          | _, _ => none
+        | _ => s.toNat?.map fun n => if n ≤ 1 then (n, 1) else (min n 100, 100)
+
+private def parseShardArg (raw : Option String) : Option (Nat × Nat) :=
+  raw.bind fun s0 =>
+    match s0.trimAscii.toString.splitOn "/" with
+    | [a, b] =>
+      match a.trimAscii.toString.toNat?, b.trimAscii.toString.toNat? with
+      | some i, some n => if n > 0 && i ≥ 1 && i ≤ n then some (i, n) else none
+      | _, _ => none
+    | _ => none
+
 private def buildPipelineOpts (cmd : AIRLean.Native.CliArgs.ParsedCmd) (fmt : String)
     (suppressions : List AIRLean.Engine.FindingsCore.SuppressionRule) : AIRLean.Native.Pipeline.PipelineOpts :=
   { gpu := !cmd.hasFlag "no-gpu", sem := !cmd.hasFlag "no-sem", symbolic := cmd.hasFlag "symbolic",
     noHazard := cmd.hasFlag "no-hazard", failOn := parseFailOnArg (cmd.getFlag? "fail-on"),
     format := fmt, kernelFilter := cmd.getMultiFlag "kernel", skipKernel := cmd.getMultiFlag "skip-kernel",
     maxPerKernel := cmd.getFlagNat? "max-per-kernel", maxTgs := if cmd.hasFlag "quick" then 4 else 16,
+    maxStepsPerThread := (cmd.getFlagNat? "max-steps").getD 100000,
+    seed := (cmd.getFlagNat? "seed").getD 1,
+    hostBin := cmd.getFlag? "host-bin", cadical := cmd.getFlag? "cadical",
+    requireCoverage := parseRequireCoverageArg (cmd.getFlag? "require-coverage"),
     strictComplete := cmd.hasFlag "strict-complete", suppressions,
     showAll := cmd.hasFlag "all", preview := cmd.hasFlag "preview",
-    diffexec := cmd.hasFlag "diffexec", repeats := (cmd.getFlagNat? "repeats").getD 1,
+    diffexec := cmd.hasFlag "diffexec", diffexecMax := cmd.getFlagNat? "diffexec-max",
+    repeats := (cmd.getFlagNat? "repeats").getD 1,
+    workers := (cmd.getFlagNat? "workers").getD 4,
+    allowEmpty := cmd.hasFlag "allow-empty", appleAir := cmd.hasFlag "apple-air",
+    shard := parseShardArg (cmd.getFlag? "shard"),
     targetProfile := cmd.getFlag? "target-profile" }
 
 private def simpleChecks : List (String × (Json → IO (UInt32 × Json))) := [
@@ -242,9 +278,9 @@ private def simpleChecks : List (String × (Json → IO (UInt32 × Json))) := [
   ("explain", AIRLean.Cmd.NativeChecks.runExplainIO),
   ("merge", AIRLean.Cmd.NativeChecks.runMergeIO),
   ("init", AIRLean.Cmd.NativeChecks.runInitIO),
-  ("doctor", fun _ => AIRLean.Cmd.NativeChecks.runDoctorIO),
+  ("doctor", fun j => AIRLean.Cmd.NativeChecks.runDoctorIO j),
   ("clean", AIRLean.Cmd.NativeChecks.runCleanIO),
-  ("setup", fun _ => AIRLean.Cmd.NativeChecks.runSetupIO),
+  ("setup", fun j => AIRLean.Cmd.NativeChecks.runSetupIO j),
   ("nan-origin", AIRLean.Cmd.NativeChecks.runNanOriginIO),
   ("diagnose", AIRLean.Cmd.NativeChecks.runDiagnoseIO),
   ("perf", AIRLean.Cmd.NativeChecks.runPerfIO),
@@ -343,7 +379,7 @@ def mainCli (args : List String) : IO UInt32 := do
       let (code, script) ← AIRLean.Cmd.NativeChecks.runCompletionIO (cmd.positionals.head?.getD "zsh"); IO.println script; pure code
     | ["verify"] =>
       withOnePos "airlean verify: missing certificate path" fun certPath =>
-        emit (AIRLean.Cmd.NativeChecks.runVerifyCertIO certPath (cmd.getFlag? "recording"))
+        emit (AIRLean.Cmd.NativeChecks.runVerifyCertIO certPath (cmd.getFlag? "recording") (parsedFlagsToJson cmd))
     | ["lint-report"] | ["report-lint"] =>
       withTwoPos "airlean lint-report: requires <findings.json> <report.md>" runReportLint
     | ["verify-receipt"] =>

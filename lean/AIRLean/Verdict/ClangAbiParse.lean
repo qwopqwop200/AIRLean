@@ -247,10 +247,6 @@ def parseClangLayout (dumpText : String) (inBits : Bool := true) : List HostStru
   let lines := dumpText.splitOn "\n"
   parseClangLinesGo (lines.length + 1) lines inBits []
 
-theorem parseClangLayout_deterministic (s1 s2 : String) (inBits : Bool) (h : s1 = s2) :
-    parseClangLayout s1 inBits = parseClangLayout s2 inBits :=
-  congrArg (fun s => parseClangLayout s inBits) h
-
 def checkClangVsAirAbi (dumpText : String) (air : AirStructLayout) (inBits : Bool := true) :
     Except String (HostStruct × List AbiMismatch) :=
   let structs := parseClangLayout dumpText inBits

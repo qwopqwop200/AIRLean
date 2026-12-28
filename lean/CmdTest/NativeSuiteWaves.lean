@@ -642,6 +642,17 @@ private def checkNativeCli (_ : Unit) : Bool :=
     decideReplayStageStatus true false 1 1 1 == .incomplete &&
     decideReplayStageStatus true false 1 1 0 == .passed &&
     decideReplayStageStatus true true 1 1 0 == .failed &&
+    decideEvalStageStatus false false false false == .notRequested &&
+    decideEvalStageStatus true false false false == .notRun &&
+    decideEvalStageStatus true false true true == .incomplete &&
+    decideEvalStageStatus true false true false == .passed &&
+    decideEvalStageStatus true true true false == .failed &&
+    decideInterDispatchStatus false false false false false == .notRequested &&
+    decideInterDispatchStatus true false false true true == .notRun &&
+    decideInterDispatchStatus true false true false true == .incomplete &&
+    decideInterDispatchStatus true false true true false == .incomplete &&
+    decideInterDispatchStatus true false true true true == .passed &&
+    decideInterDispatchStatus true true false false false == .failed &&
     (txtHidden.splitOn "[SUSPECT]").length == 1 && (txtHidden.splitOn "suspect finding(s) hidden").length >= 2 &&
     (txtShown.splitOn "[SUSPECT]").length >= 2
   let hostJsonOk :=
