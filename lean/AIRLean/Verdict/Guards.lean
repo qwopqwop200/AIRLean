@@ -3,6 +3,7 @@ import AIRLean.Verdict.Py
 import AIRLean.Verdict.RuleIds
 import AIRLean.Verdict.HwProfiles
 import AIRLean.Verdict.Assumptions
+import AIRLean.Verdict.FuzzGate
 import AIRLean.Api.ApiRules
 
 /-! # Tier guards, the preview gate and known-bug labels (`AIRLean.Verdict.Guards`) -/
@@ -245,7 +246,7 @@ def gpuNondeterminismRule (f : Finding) : Option String := firstFail [
   (isTrue (f.d "inputs_exact") && truthy (f.d "buffers"), "no differing buffer across replays on exact inputs")]
 
 def sigCapPrefixes : List String :=
-  ["interpreter findings", "atomics", "pointer fixups", "tensor operations"]
+  ["interpreter findings", "atomics", "pointer fixups", "tensor operations", "inexact replay inputs"]
 def sigCaps (caps : List String) : List String := caps.filter fun c => sigCapPrefixes.any (startsWith c)
 
 def sigConfirms (approx : Bool) (sigs : List Bool) (caps : List String) : Bool :=
@@ -340,10 +341,26 @@ private def tkHdr (tier kind prefix_ : String) (f : Finding) : Bool × String :=
 
 private def msgConst (s : String) : Finding → String := fun _ => s
 
+def appleCode (f : Finding) : Bool :=
+  let code := pyStr ((get? f.details "code").getD (.str ""))
+  truthy (get f.details "apple_code") || startsWith code "lib:/System/" || startsWith code "lib:/usr/lib/"
+
+def fuzzRule (f : Finding) : Option String :=
+  simpleRule (tkHdr CONFIRMED "numeric" "the differential fuzzer gives no")
+    [(.pred (fun f => !appleCode f), msgConst "Apple code is capped at SUSPECT"),
+     (.pred (fun f => FuzzGate.hard f.details), msgConst "not a hard numeric discrepancy"),
+     (.pred (fun f => FuzzGate.reps3 f.details), msgConst "not reproduced 3/3 on GPU"),
+     (.pred (fun f => FuzzGate.cpuOk f.details), msgConst "CPU reference did not pass"),
+     (.eqStr "fresh" "REPRODUCED", msgConst "not reproduced in a fresh process"),
+     (.pred (fun f => FuzzGate.leanElement f.details),
+       msgConst "GPU value not confirmed by fuzzcheck"),
+     (.pred (fun f => match f.d "missing" with | .arr a => a.isEmpty | _ => false),
+       msgConst "fuzzcheck reported missing evidence")] f
+
 def rules : List (String × (Finding → Option String)) :=
   [("sem", semRule), ("tensor-op", tensorOpRule), ("symb", symbRule), ("lint", lintRule),
    ("launch", launchRule), ("hazard", hazardRule), ("hazard-sem", semRule),
-   ("hazard-launch", hazardLaunchRule),
+   ("hazard-launch", hazardLaunchRule), ("fuzz", fuzzRule),
    ("hazard-gpu-error", simpleRule
      (fun f => (f.kind == "gpu-error" && f.tier == CONFIRMED, s!"no rule gives {f.tier} {f.kind} from a failed command buffer"))
      [(.pred (fun f => inInts (f.d "error_code") programErrorCodes), fun f => s!"error code {pyStr (f.d "error_code")} is not one the program causes"),
@@ -390,9 +407,6 @@ def rules : List (String × (Finding → Option String)) :=
       (.eqInt "dispatches_in_call" 1, msgConst "call did not bracket a single dispatch")])]
 
 def source (f : Finding) : Json := (get? f.details "source").getD (.str "sem")
-
-def appleCode (f : Finding) : Bool :=
-  truthy (get f.details "apple_code") || startsWith (pyStr ((get? f.details "code").getD (.str ""))) "lib:/System/"
 
 def violation (f : Finding) : Option String :=
   if f.tier != CONFIRMED && f.tier != DEFINITE then none
@@ -883,6 +897,50 @@ theorem hwGate_unmeasured (f : Finding) (fam mac bld chip : String)
 
 theorem assumptionGate_rank (f : Finding) (states : List (String × Assumptions.TriggerState)) :
     rank f.tier ≤ rank (assumptionGate f states).2 := capIf_rank _ f
+
+theorem fuzzRule_pass {f : Finding} (h : fuzzRule f = none) :
+    f.tier = CONFIRMED ∧ f.kind = "numeric" ∧ appleCode f = false ∧
+      f.d "missing" = .arr #[] ∧ ∀ c ∈ FuzzGate.rule f.details, c.2 = true := by
+  have hall := firstFail_eq_none h
+  simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq,
+    List.map_cons, List.map_nil, tkHdr, GuardCheck.eval, Bool.and_eq_true,
+    Bool.not_eq_true', beq_iff_eq] at hall
+  rcases hall with ⟨⟨ht, hk⟩, hna, hhard, hreps, hcpu, hfresh, hlean, hmiss⟩
+  have hmissEq : f.d "missing" = .arr #[] := by
+    cases hm : f.d "missing" <;> simp [hm] at hmiss
+    exact congrArg Json.arr hmiss
+  refine ⟨ht, hk, hna, hmissEq, ?_⟩
+  simp only [FuzzGate.rule, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq]
+  exact ⟨hhard, hreps, hcpu, hfresh, hlean⟩
+
+theorem decideTier_unknown_source_suspect (f : Finding)
+    (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE)
+    (h : ∀ s, source f = .str s → ∀ p ∈ rules, p.1 ≠ s) : decideTier f = SUSPECT := by
+  unfold decideTier
+  cases hv : violation f with
+  | none => have := violation_unknown_source f ht h; simp [hv] at this
+  | some _ => rfl
+
+theorem violation_none_implies_rule_pass (f : Finding)
+    (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) (h : violation f = none) :
+    appleCode f = false ∧
+      ∃ s r, source f = .str s ∧
+        ((rules.find? fun p => p.1 == s).map Prod.snd) = some r ∧ r f = none := by
+  have hna : appleCode f = false := by
+    cases ha : appleCode f
+    · rfl
+    · have := violation_apple f ht ha; simp [h] at this
+  refine ⟨hna, ?_⟩
+  simp only [violation, not_strong_false ht, hna, Bool.false_eq_true, ite_false] at h
+  cases hs : source f with
+  | str s =>
+    simp only [hs] at h
+    cases hf : rules.find? (fun p => p.1 == s) with
+    | none => simp [hf] at h
+    | some p =>
+      simp only [hf, Option.map_some] at h
+      exact ⟨s, p.2, rfl, by simp [hf], h⟩
+  | _ => simp [hs] at h
 
 theorem assumptionGate_violated_blocks_strong (f : Finding)
     (states : List (String × Assumptions.TriggerState)) (id : String)

@@ -1,7 +1,7 @@
 # Developer workflow, testing, and releasing
 
 AIRLean's pipeline lives in compiled Lean 4 (`lean/`). Python (`airlean/`, `11` `.py` files,
-`3,391` lines, stdlib-only) is restricted to the CLI/SDK launcher, `pytest --airlean`,
+`3,588` lines, stdlib-only) is restricted to the CLI/SDK launcher, `pytest --airlean`,
 `interpose.m` launcher, and `pyhook/`. See [usage.md](usage.md) for CLI usage,
 [architecture.md](architecture.md) for pipeline internals, and
 [.github/CONTRIBUTING.md](../.github/CONTRIBUTING.md) / [AGENTS.md](../AGENTS.md) for contributor
@@ -9,33 +9,33 @@ invariants.
 
 ## Lean binaries and subcommands
 
-`lean/lakefile.toml` builds three libraries (`AIRLean`, `Cmd`, and `CmdTest` with `-O0` for fast C
-compilation) and two multicall binaries:
+`lean/lakefile.toml` (`version = "2.0.0"`) builds three libraries (`AIRLean`, `Cmd`, and `CmdTest`
+with `-O0` for fast C compilation) and two multicall binaries:
 
-- `airlean-bin` (`lean/AirleanBin.lean`, `defaultTargets`, `321` reachable files / `96,562` lines):
-  dispatches `22` subcommands (`airlean.lean.PROD_SUBCMDS`): `cli`, `nativecli`, `verdictcheck`,
+- `airlean-bin` (`lean/AirleanBin.lean`, `defaultTargets`, `239` reachable files / `82,703` lines):
+  dispatches `20` subcommands (`airlean.lean.PROD_SUBCMDS`): `cli`, `nativecli`, `verdictcheck`,
   `coveragecheck`, `hazardcheck`, `nancheck`, `apicheck`, `symbcheck`, `fuzzcheck`,
-  `overflowcheck`, `airlean-check`, `monitorcheck`, `leaneval`, `proveCheck`, `metallibparse`,
-  `wavecheck`, `reportcmd`, `enginecmd`, `reccmd`, `hazardextcmd`, `explainperfcmd`, `utilcmd`.
+  `overflowcheck`, `airlean-check`, `monitorcheck`, `leaneval`, `metallibparse`, `reportcmd`,
+  `enginecmd`, `reccmd`, `hazardextcmd`, `explainperfcmd`, `utilcmd`.
 - `airlean-test` (`lean/AirleanTest.lean`, outside `defaultTargets`): dispatches `13`
   test/generator subcommands (`accesscheck`, `evaltest`, `memcheck`, `recread`, `intcheck`,
   `boundsgen`, `airparse`, `grouptest`, `floatcheck`, `shadowcheck`, `symbenum`, `drtest`, and
-  `native-suite` running `37` suites in `lean/CmdTest/NativeSuite*.lean` in ~0.24 s).
+  `native-suite` running `16` suites in `lean/CmdTest/NativeSuite*.lean`).
 
 ```bash
 cd lean && lake build                              # AIRLean proofs + airlean-bin
 cd lean && lake build airlean-test                 # airlean-test (including native-suite)
-cd lean && lake exe airlean-test native-suite      # 37 compiled native Lean suites
-cd lean && lake env lean AxiomAudit.lean           # 2,113 theorems, 106,409 constants (~1.4 s)
-cd lean && lake env lean StatementsAudit.lean      # 77 headlines, 57 cited, 43,138 core, 1,752 Cmd (~5.2 s)
-python3 scripts/audit.py --forbidden lean          # scans all 546 .lean files + lakefile.toml
+cd lean && lake exe airlean-test native-suite      # 16 compiled native Lean suites
+cd lean && lake env lean AxiomAudit.lean           # 1,419 theorems, 72,447 constants
+cd lean && lake env lean StatementsAudit.lean      # 56 headlines, 52 cited, 27,208 core, 16,917 user, 1,119 Cmd
+python3 scripts/audit.py --forbidden lean          # scans all 390 .lean files + lakefile.toml
 ```
 
 Set `AIRLEAN_DUMP_STATEMENT_CONTRACTS=1` with `StatementsAudit.lean` to emit
 `STATEMENT_CONTRACT_JSON` and `STATEMENT_POLICY_JSON`. `airlean/lean.py` manages POSIX shims under
 `lean/.lake/build/bin/` and validates `.airlean` SHA-256 stamps (Lean sources, binary,
-`libleanshared.dylib`). Build the standalone Metal host (`lean/ffi/metal_host.m`, outside Lean's
-TCB) with:
+`libleanshared.dylib`). Build the standalone Metal host (`lean/ffi/metal_host.m`, `2,747` lines,
+outside Lean's TCB) with:
 
 ```bash
 clang -fobjc-arc -O2 -Wall -Wextra -Werror \
@@ -49,10 +49,10 @@ Five scripts under `scripts/` (plus `scripts/tsan_stress.m`):
 
 | Script | Purpose |
 |---|---|
-| `scripts/preflight.sh` | Pre-merge gate (`--only checks,tests,recorder`, `--py`, `--paths`); `recorder` runs ASan/UBSan, TSan (`scripts/tsan_stress.m`), and `clang --analyze` on `airlean/interpose.m` |
-| `scripts/audit.py` | Hygiene audit (`--git-ref`, `--fail-on-leads`, `dist`), Lean lint (`MAX_PARTIAL_DEFS = 0`, `0` `register_simp_attr` in `lean/AIRLean/`, closed classifiers, fail-closed `Verdict/Seal.lean`), and `--forbidden lean` across all `546` `.lean` files |
-| `scripts/lean_verify.py` | `crosscheck` (`28` golden cases across 10 compiled deciders vs `lake env lean --run`) and `mutants` (`67` decider mutants; `--proof-only` 8-mutant CI subset) |
-| `scripts/release.py` | `wheel` builds reproducible `macosx_15_0_arm64` wheel (stripped `airlean-bin`, `libleanshared.dylib`, Lean sources, `cadical`); `sbom` emits CycloneDX 1.5 SBOM + `SHA256SUMS.txt` |
+| `scripts/preflight.sh` | Pre-merge gate (`--only checks,tests,recorder`, `--py`, `--paths`); `recorder` runs ASan/UBSan, TSan (`scripts/tsan_stress.m`), and `clang --analyze` on `airlean/interpose.m` and ASan/UBSan, release build, and `clang --analyze` on `lean/ffi/metal_host.m` |
+| `scripts/audit.py` | Hygiene audit (`--git-ref`, `--fail-on-leads`, `dist`), Lean lint (`MAX_PARTIAL_DEFS = 0` in `lean/AIRLean/`, `6` `partial def`s in `lean/Cmd/`, closed classifiers, fail-closed `Verdict/Seal.lean`, ratchets), `--statements-toml`, and `--forbidden lean` across all `390` `.lean` files |
+| `scripts/lean_verify.py` | `crosscheck` (`27` JSON-RPC golden cases across `9` deciders plus `symbcheck`, `airlean-check`, and `verify_seals` vs `lake env lean --run`) and `mutants` (`67` decider mutants; `11`-mutant `--proof-only` CI subset) |
+| `scripts/release.py` | `wheel` builds reproducible `macosx_15_0_arm64` wheel (stripped `airlean-bin`, `libleanshared.dylib`, Lean sources, `cadical`, `airlean-metal-host`); `sbom` emits CycloneDX 1.5 SBOM + `SHA256SUMS.txt` |
 | `scripts/sync_hw_profiles.py` | Regenerates or `--check`s `lean/AIRLean/Verdict/HwProfiles.lean` and [compat.md](compat.md#tested-hardware-profiles) from `lean/profiles/*.json` |
 
 ## Pre-flight and CI
@@ -63,41 +63,45 @@ Five scripts under `scripts/` (plus `scripts/tsan_stress.m`):
 `out/preflight/` with `AIRLEAN_REQUIRE_TOOLCHAIN=1`, `--durations=25`, zero-skip enforcement), and
 `recorder` (ASan/UBSan, TSan via `tsan_stress.m`, `clang --analyze`).
 
-CI workflows under `.github/workflows/`:
+CI workflows under `.github/workflows/` (GitHub-hosted `ubuntu-latest` and `macos-15` only; never
+`self-hosted`):
 
-- `ci.yml`: `route` (`ubuntu-latest`) classifies changed paths; non-Metal PRs run `Checks, recorder
-  & fuzzer (no GPU)` on `ubuntu-latest`, while code/Lean/recorder/schema/CI PRs route to one
-  `macos-26` VM (`AIRLEAN_SKIP_AXIOM_AUDIT=1`, `native-suite`, `metal_host.m`, conditional
+- `ci.yml`: `route` (`ubuntu-latest`) classifies changed paths; docs/release-only PRs run `Checks,
+  recorder & fuzzer (no GPU)` on `ubuntu-latest`, while code/Lean/recorder/schema/CI PRs route to
+  one `macos-15` VM (`AIRLEAN_SKIP_AXIOM_AUDIT=1`, `native-suite`, `metal_host.m`, conditional
   `Recorder sanitizers`, Python 3.13 fast tests). `Lean proofs` (`ubuntu-latest`) runs in parallel
   on Lean/audit/verifier changes: `audit.py --forbidden lean`, `lake build`, `AxiomAudit.lean`,
   `StatementsAudit.lean`, `leanchecker AIRLean`, `leanchecker Cmd`, `native-suite`,
-  `lean_verify.py crosscheck`, and `lean_verify.py mutants --proof-only`.
-- `retry-macos-queue.yml`: retries `macos-26` jobs cancelled by 0-step queue timeouts up to 3 times.
+  `lean_verify.py crosscheck`, and the `11`-mutant `lean_verify.py mutants --proof-only` subset.
+- `retry-macos-queue.yml`: retries `macos-15` jobs cancelled by 0-step queue timeouts up to 3 times.
+- `external-kernel-verify.yml`: weekly `ubuntu-latest` job running `leanchecker --fresh`, Rust
+  `nanoda_lib` external kernel check (when `lean4export` builds on the pinned toolchain), and full
+  `lean_verify.py mutants --proof-only`.
 - `release.yml`: builds and verifies the reproducible wheel (`release.py wheel` + `sbom`) on
-  `macos-26`, then publishes to PyPI and GitHub Releases with provenance and SBOM attestations.
+  `macos-15`, then publishes to PyPI and GitHub Releases with provenance and SBOM attestations.
 
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"  # 32 fast tests, 0 skipped
+.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"  # fast pytest suite
 .venv/bin/python -m pytest -m gpu                                     # Apple Silicon GPU tests
-cd lean && lake exe airlean-test native-suite                         # 37 compiled Lean suites
+cd lean && lake exe airlean-test native-suite                         # 16 compiled Lean suites
 ```
 
-Algorithmic tests live in `airlean-test native-suite` (`37` suites). Python tests stay minimal
-(`32` fast + `1` `@pytest.mark.slow` audit test, `0` skipped): `tests/conftest.py` builds/stamps
+Algorithmic tests live in `airlean-test native-suite` (`16` suites). Python tests stay focused
+(`tests/test_airlean.py`, `MIN_TEST_FUNCTIONS` ratcheted in `scripts/audit.py`): `tests/conftest.py` builds/stamps
 `airlean-bin` and `airlean-test` once per session (or reuses `AIRLEAN_PREBUILT_LEAN=1`);
 `tests/test_airlean.py` runs `native-suite`, audits, profile sync, `tests/api-v1.json` contracts,
 fixture integrity, markdown link checks, zero-dep checks, CLI/format E2E, `metal_host.m`,
 `airlean.check()`/`capture()`, `pytest --airlean`, and `interpose.m` recording. Markers: `gpu`,
-`corpus`, `slow`, `toolchain`, `lean`, `airlean`. Differential checks use `lean_verify.py
-crosscheck` (`28` cases), `airlean-test` standalone subcommands, and `airlean-bin leaneval`.
+`corpus`, `slow`, `toolchain`, `lean`, `airlean`.
 
 ## Releasing
 
-Before tagging `vX.Y.Z`:
+Before tagging `v2.Y.Z`:
 
-1. Bump `project.version` in `pyproject.toml` and `version` in `lean/lakefile.toml`.
+1. Bump `project.version` in `pyproject.toml`, `version` in `lean/lakefile.toml`, and the version
+   string printed by `lean/Cmd/NativeCli.lean`.
 2. Run local Apple Silicon gates:
    ```bash
    python3 scripts/audit.py --forbidden lean && python3 scripts/audit.py --fail-on-leads
@@ -106,7 +110,7 @@ Before tagging `vX.Y.Z`:
    ```
 3. Run `scripts/release.py wheel --verify-reproducible`, trigger a `release.yml` TestPyPI dry run,
    install the wheel in a clean venv, and run `airlean doctor --probes` and `airlean selftest`.
-4. Tag and push (`git tag -a vX.Y.Z -m "AIRLean vX.Y.Z" && git push origin vX.Y.Z`); for stable
-   `v1.Y.Z` releases, move the floating `@v1` tag for `action.yml` ([usage.md](usage.md)).
+4. Tag and push (`git tag -a v2.Y.Z -m "AIRLean v2.Y.Z" && git push origin v2.Y.Z`); for stable
+   `v2.Y.Z` releases, move the floating `@v2` tag for `action.yml` ([usage.md](usage.md)).
    `release.yml` runs `twine check --strict`, `audit.py dist`, preflight, `leanchecker`, and
    `crosscheck`, then publishes the wheel, CycloneDX 1.5 SBOM, and `SHA256SUMS.txt`.

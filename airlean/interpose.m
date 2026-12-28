@@ -146,8 +146,8 @@
 
 #define MAXB 32
 
-// Recording format written here (airlean/record/reader.py reads it; its FORMAT_VERSION must be the
-// same, tests/recorder/test_recording.py checks): in the meta start line, and its major as "fmt" on every
+// Recording format written here (lean/AIRLean/Rec/Recording.lean reads it; its FORMAT_VERSION must be the
+// same): in the meta start line, and its major as "fmt" on every
 // dispatch line, because a dispatch file can travel without its meta file.
 #define MTLREC_FORMAT "airlean-recording"
 #define MTLREC_FORMAT_VERSION "2.5"
@@ -2432,23 +2432,152 @@ static void set_prov(id obj, NSDictionary *prov) {
 }
 static NSDictionary *get_prov(id obj) { return obj ? objc_getAssociatedObject(obj, kProv) : nil; }
 
+static BOOL verify_existing_lib_in_dir(int dirfd, const char *fname, NSData *data) {
+    struct stat st;
+    if (fstatat(dirfd, fname, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+        !S_ISREG(st.st_mode) || st.st_uid != geteuid() || st.st_nlink != 1 ||
+        (st.st_mode & 0777) != 0600 || st.st_size < 0 ||
+        (uint64_t)st.st_size != (uint64_t)data.length) {
+        return NO;
+    }
+    int rfd;
+    do { rfd = openat(dirfd, fname, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC); } while (rfd < 0 && errno == EINTR);
+    if (rfd < 0) return NO;
+    struct stat rst;
+    if (fstat(rfd, &rst) != 0 ||
+        !S_ISREG(rst.st_mode) || rst.st_uid != geteuid() || rst.st_nlink != 1 ||
+        (rst.st_mode & 0777) != 0600 || rst.st_size < 0 ||
+        (uint64_t)rst.st_size != (uint64_t)data.length) {
+        close(rfd);
+        return NO;
+    }
+    int fl = fcntl(rfd, F_GETFL);
+    if (fl < 0 || fcntl(rfd, F_SETFL, fl & ~O_NONBLOCK) < 0) {
+        close(rfd);
+        return NO;
+    }
+    const uint8_t *expected = (const uint8_t *)data.bytes;
+    size_t total = 0, want = data.length;
+    uint8_t buf[16384];
+    BOOL match = (expected != NULL || want == 0);
+    while (match) {
+        ssize_t n = read(rfd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            match = NO;
+            break;
+        }
+        if (n == 0) break;
+        if ((size_t)n > want - total || memcmp(buf, expected + total, (size_t)n) != 0) {
+            match = NO;
+            break;
+        }
+        total += (size_t)n;
+    }
+    close(rfd);
+    return match && total == want;
+}
+
 static NSString *save_lib_data(NSData *data) {
-    if (!data.length || !g_libdir) return nil;
+    if (!data.length || !data.bytes || !g_libdir) return nil;
     unsigned char h[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(data.bytes, (CC_LONG)data.length, h);
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    const uint8_t *hashPtr = (const uint8_t *)data.bytes;
+    size_t hashRem = data.length;
+    while (hashRem > 0) {
+        CC_LONG chunk = hashRem > (size_t)0x40000000U ? (CC_LONG)0x40000000U : (CC_LONG)hashRem;
+        CC_SHA256_Update(&ctx, hashPtr, chunk);
+        hashPtr += (size_t)chunk;
+        hashRem -= (size_t)chunk;
+    }
+    CC_SHA256_Final(h, &ctx);
     [[NSFileManager defaultManager] createDirectoryAtPath:g_libdir withIntermediateDirectories:YES
                                                attributes:@{NSFilePosixPermissions: @0700} error:nil];
-    NSString *p = [g_libdir stringByAppendingPathComponent:[hex(h, 12) stringByAppendingString:@".metallib"]];
-    if (![[NSFileManager defaultManager] fileExistsAtPath:p]) {
-        if ([data writeToFile:p atomically:YES]) chmod(p.fileSystemRepresentation, 0600);
-        else if (![[NSFileManager defaultManager] fileExistsAtPath:p]) return nil;
+    const char *libdirFs = g_libdir.fileSystemRepresentation;
+    if (!libdirFs || !*libdirFs) return nil;
+    int dirfd;
+    do { dirfd = open(libdirFs, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); } while (dirfd < 0 && errno == EINTR);
+    if (dirfd < 0) return nil;
+    struct stat dst;
+    if (fstat(dirfd, &dst) != 0 ||
+        !S_ISDIR(dst.st_mode) || dst.st_uid != geteuid() || (dst.st_mode & 0022) != 0) {
+        close(dirfd);
+        return nil;
     }
+    NSString *hashHex = hex(h, 12);
+    NSString *fnameNS = [hashHex stringByAppendingString:@".metallib"];
+    const char *fname = fnameNS.UTF8String;
+    NSString *p = [g_libdir stringByAppendingPathComponent:fnameNS];
+    if (!fname || !*fname) {
+        close(dirfd);
+        return nil;
+    }
+    struct stat st;
+    int pExists = fstatat(dirfd, fname, &st, AT_SYMLINK_NOFOLLOW);
+    if (pExists == 0) {
+        BOOL ok = verify_existing_lib_in_dir(dirfd, fname, data);
+        close(dirfd);
+        return ok ? p : nil;
+    }
+    if (errno != ENOENT) {
+        close(dirfd);
+        return nil;
+    }
+    char tmpName[128];
+    int fd = -1;
+    for (int attempt = 0; attempt < 16; attempt++) {
+        uint8_t rnd[6];
+        arc4random_buf(rnd, sizeof(rnd));
+        int tn = snprintf(tmpName, sizeof(tmpName), ".%s.metallib.%02x%02x%02x%02x%02x%02x",
+                          hashHex.UTF8String ?: "lib", rnd[0], rnd[1], rnd[2], rnd[3], rnd[4], rnd[5]);
+        if (tn <= 0 || (size_t)tn >= sizeof(tmpName)) {
+            close(dirfd);
+            return nil;
+        }
+        do {
+            fd = openat(dirfd, tmpName, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
+        } while (fd < 0 && errno == EINTR);
+        if (fd >= 0) break;
+        if (errno != EEXIST) {
+            BOOL ok = verify_existing_lib_in_dir(dirfd, fname, data);
+            close(dirfd);
+            return ok ? p : nil;
+        }
+    }
+    if (fd < 0) {
+        BOOL ok = verify_existing_lib_in_dir(dirfd, fname, data);
+        close(dirfd);
+        return ok ? p : nil;
+    }
+    BOOL wok = (fchmod(fd, 0600) == 0);
+    const uint8_t *ptr = (const uint8_t *)data.bytes;
+    size_t rem = data.length;
+    while (wok && rem > 0) {
+        ssize_t nw = write(fd, ptr, rem);
+        if (nw < 0) {
+            if (errno == EINTR) continue;
+            wok = NO;
+            break;
+        }
+        ptr += (size_t)nw;
+        rem -= (size_t)nw;
+    }
+    if (close(fd) != 0) wok = NO;
+    if (wok && renameat(dirfd, tmpName, dirfd, fname) != 0) wok = NO;
+    if (!wok) {
+        (void)unlinkat(dirfd, tmpName, 0);
+        BOOL ok = verify_existing_lib_in_dir(dirfd, fname, data);
+        close(dirfd);
+        return ok ? p : nil;
+    }
+    close(dirfd);
     return p;
 }
 
 // Library manifest: {"phase": "library", "path", "size", "mtime_ns", "sha256"} in the meta file,
 // once per metallib file per process, so that the analysis can refuse a file that changed since
-// (airlean/record/reader.py). Libraries passed as data are saved by hash instead (save_lib_data);
+// (lean/AIRLean/Rec/Recording.lean). Libraries passed as data are saved by hash instead (save_lib_data);
 // libraries without a regular file (the dyld shared cache) get no line. MEASURED: hashing
 // MLX's 214 MB mlx.metallib takes 0.15 s on M4, once per process.
 static NSMutableSet *g_libfiles;      // paths that have a manifest line (or are being hashed)
@@ -2461,13 +2590,21 @@ static void manifest_library(NSString *path) {
     UNLOCK;
     if (seen) return;
     // read, not mapped: a file truncated while mapped would crash the program (SIGBUS)
+    const char *pathFs = path.fileSystemRepresentation;
+    if (!pathFs || !*pathFs) return;
     int fd;
-    do { fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC); } while (fd < 0 && errno == EINTR);
+    do { fd = open(pathFs, O_RDONLY | O_CLOEXEC | O_NONBLOCK); } while (fd < 0 && errno == EINTR);
     struct stat st;
     if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         BOOL retryable = (fd < 0 && errno != ENOENT && errno != ENOTDIR && errno != EACCES);
         if (fd >= 0) close(fd);
         if (retryable) { LOCK; [g_libfiles removeObject:path]; UNLOCK; }
+        return;
+    }
+    int fl = fcntl(fd, F_GETFL);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) < 0) {
+        close(fd);
+        LOCK; [g_libfiles removeObject:path]; UNLOCK;
         return;
     }
     enum { CHUNK = 1 << 22 };
@@ -2544,7 +2681,7 @@ static void fn_created(id fn, id lib, NSString *name, NSDictionary *constsByKey)
 }
 
 // The code a pipeline runs, for dedupe_signature: a hash of its source or else its library
-// file (airlean.engine.pipeline.code_id), and its function constants (index, type, raw bytes); its
+// file (lean/AIRLean/Rec/Recording.lean), and its function constants (index, type, raw bytes); its
 // linked functions are added by pso_desc_created. nil when unknown: its launches are never
 // skipped. Once per pipeline, only with MTLREC_DEDUPE_N.
 static BOOL kernel_is_kept(NSString *k) {
@@ -2610,7 +2747,7 @@ static NSString *code_key(NSDictionary *p) {
 
 // The image that called a hooked library or pipeline method, when it lies under /System/ and is
 // not Metal itself: Apple code that creates its own libraries and pipelines
-// (airlean.engine.pipeline.apple_origin). `ra` is the hook's __builtin_return_address(0): objc_msgSend
+// (lean/AIRLean/Rec/Recording.lean). `ra` is the hook's __builtin_return_address(0): objc_msgSend
 // and the block trampoline jump to the hook, so it is the caller's return address.
 static NSString *system_caller(void *ra) {
     Dl_info info;
@@ -2621,7 +2758,7 @@ static NSString *system_caller(void *ra) {
 }
 #define CALLER NSString *_img = outer ? system_caller(__builtin_return_address(0)) : nil
 // The image outside /System/ that called a hooked method (libtorch passing its metallib as data):
-// airlean.engine.pipeline.owner names the Python package that installed it. nil for /System/ callers.
+// airlean/analyze.py / lean/AIRLean/Rec/Recording.lean consumer tracks the loader image. nil for /System/ callers.
 static NSString *loader_image(void *ra) {
     Dl_info info;
     if (!ra || !dladdr(ra, &info) || !info.dli_fname || !strncmp(info.dli_fname, "/System/", 8)) return nil;
@@ -2749,9 +2886,9 @@ static void ensure_linked_blob(id pso, NSDictionary *prov, NSMutableDictionary *
 }
 
 // Linked and stitched functions: enough to rebuild the pipeline for a
-// replay (airlean/gpu/runner.py) and to link the functions' AIR (airlean/engine/pipeline.py). An entry
+// replay (lean/ffi/metal_host.m) and to link the functions' AIR (lean/AIRLean/Rec/Recording.lean). An entry
 // is the function's name plus its library's provenance; `libs` collects the libraries (path, or
-// the /System/ image that created them), for airlean.engine.pipeline.apple_origin. *complete is
+// the /System/ image that created them), for lean/AIRLean/Rec/Recording.lean. *complete is
 // cleared when a function cannot be rebuilt: its library has no source, no path, no graphs.
 static NSDictionary *fn_entry_collect(id fn, BOOL *complete, NSMutableOrderedSet *libs, NSMutableSet *texts) {
     NSDictionary *fp = get_prov(fn);
@@ -2953,7 +3090,7 @@ static void pso_desc_created(id pso, MTLComputePipelineDescriptor *desc, NSStrin
             if (nestedTexts.count) p[@"linked_blob_gen"] = @(lgen);
         }
         if (nestedTexts.count) p[@"_nested_texts"] = [nestedTexts allObjects];
-        // the same function linked with other functions is other code (airlean.engine.pipeline.code_id);
+        // the same function linked with other functions is other code (lean/AIRLean/Rec/Recording.lean);
         // clear code_key whenever !complete (e.g. binaryFunctions not serialized into spec)
         if (p[@"code_key"]) {
             NSString *lh = complete ? (bid ?: json_sha256(spec)) : nil;
@@ -4763,8 +4900,10 @@ static BOOL plan_gpu_snapshot(id<MTLBuffer> b, NSUInteger start, NSUInteger n) {
         if (p[0] == b && [p[1] unsignedLongValue] == start && [p[2] unsignedLongValue] == n) return YES;
     LOCK;
     if (!g_gpu_inflight_max) g_gpu_inflight_max = inflight_cap(b.device);
-    BOOL ok = g_gpu_inflight + n <= g_gpu_inflight_max;
-    if (ok) g_gpu_inflight += n;              // the budget counts what it stores (write_gpu_snaps)
+    unsigned long long next_inflight = 0;
+    BOOL ok = !__builtin_add_overflow(g_gpu_inflight, (unsigned long long)n, &next_inflight)
+              && next_inflight <= g_gpu_inflight_max;
+    if (ok) g_gpu_inflight = next_inflight;   // the budget counts what it stores (write_gpu_snaps)
     UNLOCK;
     if (ok) [t_copies addObject:@[b, @(start), @(n)]];
     return ok;
@@ -5271,7 +5410,7 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     put_source(d, prov[@"source"]);
     d[@"compile_options"] = offload_compile_options(prov[@"compile_options"] ?: @{}, 8);
     d[@"function_constants"] = prov[@"function_constants"] ?: @{};
-    // Apple code and linked functions (airlean.engine.pipeline.apple_origin)
+    // Apple code and linked functions (lean/AIRLean/Rec/Recording.lean)
     for (NSString *k in @[@"caller_image", @"loader_image", @"linked_libraries", @"linked_blob", @"linked_functions", @"linked_groups",
                           @"binary_archives", @"preloaded_libraries", @"pipeline_options", @"pipeline_stats"])
         if (prov[k]) d[k] = prov[k];
@@ -6793,7 +6932,7 @@ static void hook_queue_class(Class c) {
 // runs first and writes the buffer. A valid CPU snapshot whose bytes changed by commit, or whose
 // memory such a command buffer touched (pending, or any with an opaque_encoder), gets a meta line
 // {"phase": "invalid", "seq", "buffer", "why"} (the dispatch line is already written;
-// airlean/record/reader.py applies it).
+// lean/AIRLean/Rec/Recording.lean applies it).
 static BOOL pending_in(NSData *ps, id<MTLBuffer> b) {
     uint64_t r[4];
     mem_ranges(b, r);
@@ -9602,7 +9741,9 @@ static void execute_icb_pending(id enc, id icb, id<MTLBuffer> ib, NSUInteger off
                     if (pso) {
                         LOCK;
                         if (!g_gpu_inflight_max) g_gpu_inflight_max = inflight_cap(dev);
-                        planned = (g_gpu_inflight + 8 <= g_gpu_inflight_max);
+                        unsigned long long next_inflight = 0;
+                        planned = !__builtin_add_overflow(g_gpu_inflight, 8ull, &next_inflight)
+                                  && next_inflight <= g_gpu_inflight_max;
                         UNLOCK;
                     }
                 }
@@ -11068,8 +11209,10 @@ static BOOL mtl4_copy(id enc, RecEnc *e, uint64_t addr, NSUInteger words, id seq
     }
     LOCK;
     if (!g_gpu_inflight_max) g_gpu_inflight_max = inflight_cap(dev);
-    BOOL ok = g_gpu_inflight + n <= g_gpu_inflight_max;
-    if (ok) g_gpu_inflight += n;
+    unsigned long long next_inflight = 0;
+    BOOL ok = !__builtin_add_overflow(g_gpu_inflight, (unsigned long long)n, &next_inflight)
+              && next_inflight <= g_gpu_inflight_max;
+    if (ok) g_gpu_inflight = next_inflight;
     UNLOCK;
     if (!ok) {
         t_ours = prev_ours;
@@ -12751,7 +12894,7 @@ __attribute__((visibility("default"))) void mtlrec_extent_out(unsigned long long
 // ------------------------------------------------------------------- process start, end, children
 // The analysis trusts a recording only when it saw every process that did GPU work end (an
 // "exit" or "exec" meta line from each image with a start line), no child was started where the
-// recorder cannot follow, and the recorder was loaded before the program ran (airlean/record/reader.py).
+// recorder cannot follow, and the recorder was loaded before the program ran (lean/AIRLean/Rec/Recording.lean).
 static atomic_bool g_started, g_ended; // this image wrote its start line / its exit or exec line
 static atomic_bool g_rotating;         // true across mtlrec_rotate exit->start swap
 static char *g_self_path;              // the path dyld loaded this dylib from
@@ -12759,9 +12902,8 @@ static dev_t g_self_dev;               // stat(g_self_path) cached at init for s
 static ino_t g_self_ino;
 static BOOL g_self_stat_ok;
 static void *g_sigusr1_src;            // retained dispatch_source_t stored as void* so fork_child avoids ARC release
-static BOOL g_sigusr1_installed;       // true when mtlrec_init set SIGUSR1 to SIG_IGN for g_sigusr1_src
-static atomic_flag g_exec_usr1_lock = ATOMIC_FLAG_INIT;
-static int g_exec_usr1_inflight;       // concurrent non-child execve calls temporarily setting SIGUSR1=SIG_DFL
+static BOOL g_sigusr1_installed;       // true when mtlrec_init installed mtlrec_sigusr1_handler for g_sigusr1_src
+static void mtlrec_sigusr1_handler(int sig) { (void)sig; }
 
 // A program may exit right after committing its last command buffers: their completion
 // handlers write the GPU-side snapshots and after-snapshots. Wait for them, at most
@@ -12866,8 +13008,22 @@ static BOOL raw_meta(const char *body, BOOL wait) {
     t_str(&t, ",\"pid\":"); t_num(&t, (long long)pid);
     t_str(&t, ",\"epoch\":"); t_num(&t, (long long)epoch);
     t_str(&t, "}\n");
-    int fd = !t.cut ? open(mp, O_RDWR | O_APPEND | O_CLOEXEC) : -1;
+    int fd = -1;
+    if (!t.cut) {
+        do { fd = open(mp, O_RDWR | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK); } while (fd < 0 && errno == EINTR);
+    }
     if (fd < 0) return NO;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || st.st_nlink != 1 ||
+        (st.st_mode & 0022) != 0) {
+        close(fd);
+        return NO;
+    }
+    int fl = fcntl(fd, F_GETFL);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) < 0) {
+        close(fd);
+        return NO;
+    }
     BOOL locked = wait ? (flock_retry(fd, LOCK_EX) == 0) : (flock(fd, LOCK_EX | LOCK_NB) == 0);
     for (int i = 0; !locked && !wait && i < 200; i++) {
         struct timespec ms = {0, 1000000};
@@ -13078,11 +13234,55 @@ static BOOL hardened_binary(const char *path) {
                     size_t nread = elen - 8;
                     if (pread(fd, ent, nread, slice_off + (off_t)sig_off + (off_t)boff + 8) == (ssize_t)nread) {
                         ent[nread] = '\0';
-                        const char *k = strstr(ent, "com.apple.security.cs.allow-dyld-environment-variables");
-                        if (k) {
-                            const char *t = strstr(k, "<true");
-                            const char *f = strstr(k, "<false");
-                            if (t && (!f || t < f)) allows_dyld = YES;
+                        const char *ent_key = "com.apple.security.cs.allow-dyld-environment-variables";
+                        size_t ent_key_len = strlen(ent_key);
+                        const char *end = ent + nread;
+                        const char *p = ent;
+                        while (p < end) {
+                            if (!strncmp(p, "<!--", 4)) {
+                                const char *cmt_end = strstr(p + 4, "-->");
+                                if (!cmt_end) break;
+                                p = cmt_end + 3;
+                                continue;
+                            }
+                            if (!strncmp(p, "<key>", 5)) {
+                                const char *ks = p + 5;
+                                while (ks < end && (*ks == ' ' || *ks == '\t' || *ks == '\r' || *ks == '\n')) ks++;
+                                if ((size_t)(end - ks) >= ent_key_len && !strncmp(ks, ent_key, ent_key_len)) {
+                                    const char *kend = ks + ent_key_len;
+                                    while (kend < end && (*kend == ' ' || *kend == '\t' || *kend == '\r' || *kend == '\n')) kend++;
+                                    if ((size_t)(end - kend) >= 6 && !strncmp(kend, "</key>", 6)) {
+                                        const char *v = kend + 6;
+                                        while (v < end) {
+                                            if (!strncmp(v, "<!--", 4)) {
+                                                const char *cmt_end = strstr(v + 4, "-->");
+                                                if (!cmt_end) break;
+                                                v = cmt_end + 3;
+                                                continue;
+                                            }
+                                            if (!strncmp(v, "<key>", 5) || !strncmp(v, "</dict>", 7)) break;
+                                            if (!strncmp(v, "<false", 6)) {
+                                                char fc = v[6];
+                                                if (fc == '/' || fc == '>' || fc == ' ' || fc == '\t' ||
+                                                    fc == '\r' || fc == '\n') break;
+                                            }
+                                            if (!strncmp(v, "<true", 5)) {
+                                                char tc = v[5];
+                                                if (tc == '/' || tc == '>' || tc == ' ' || tc == '\t' ||
+                                                    tc == '\r' || tc == '\n') {
+                                                    allows_dyld = YES;
+                                                    break;
+                                                }
+                                            }
+                                            v++;
+                                        }
+                                        break;
+                                    }
+                                }
+                                p += 5;
+                                continue;
+                            }
+                            p++;
                         }
                     }
                 }
@@ -13099,7 +13299,22 @@ static BOOL env_records(char *const envp[]) {
     const char *op = mt ? mt->out_path : atomic_load_explicit(&g_out_path, memory_order_acquire);
     for (char *const *e = envp; e && *e; e++) {
         if (!strncmp(*e, "MTLREC_OUT=", 11)) out = op && !strcmp(*e + 11, op);
-        else if (!strncmp(*e, "DYLD_INSERT_LIBRARIES=", 22)) dyld = g_self_path && strstr(*e + 22, g_self_path);
+        else if (!strncmp(*e, "DYLD_INSERT_LIBRARIES=", 22)) {
+            dyld = NO;
+            if (g_self_path) {
+                size_t self_len = strlen(g_self_path);
+                for (const char *p = *e + 22; *p;) {
+                    const char *c = strchr(p, ':');
+                    size_t len = c ? (size_t)(c - p) : strlen(p);
+                    if (len == self_len && !strncmp(p, g_self_path, len)) {
+                        dyld = YES;
+                        break;
+                    }
+                    if (!c) break;
+                    p = c + 1;
+                }
+            }
+        }
     }
     return dyld && out;
 }
@@ -13221,41 +13436,15 @@ static BOOL in_child(void) {
            getpid() != atomic_load_explicit(&g_pid, memory_order_relaxed);
 }
 
-static int set_sigusr1(void (*h)(int)) {
-    struct sigaction sa = {0}; sa.sa_handler = h; sigemptyset(&sa.sa_mask);
-    return sigaction(SIGUSR1, &sa, NULL);
-}
 static int mtlrec_execve(const char *path, char *const argv[], char *const envp[]) {
     char *env[CHILD_ENV_MAX], dyld[CHILD_DYLD_MAX];
-    BOOL excluded = NO, child = in_child();
-    if (child) envp = child_env(path, envp, env, dyld, &excluded);
+    BOOL excluded = NO;
+    if (in_child()) envp = child_env(path, envp, env, dyld, &excluded);
     BOOL ended = child_note(path, argv, envp, YES, excluded);
-    struct sigaction prev_usr1;
-    BOOL restore_usr1 = NO, shared_usr1 = NO;
-    if (g_sigusr1_installed) {
-        if (child) {
-            if (sigaction(SIGUSR1, NULL, &prev_usr1) == 0 && prev_usr1.sa_handler == SIG_IGN && set_sigusr1(SIG_DFL) == 0)
-                restore_usr1 = YES;
-        } else {
-            while (atomic_flag_test_and_set_explicit(&g_exec_usr1_lock, memory_order_acquire)) {}
-            if (g_exec_usr1_inflight > 0) { g_exec_usr1_inflight++; shared_usr1 = YES; }
-            else {
-                struct sigaction cur;
-                if (sigaction(SIGUSR1, NULL, &cur) == 0 && cur.sa_handler == SIG_IGN && set_sigusr1(SIG_DFL) == 0) {
-                    g_exec_usr1_inflight = 1; shared_usr1 = YES;
-                }
-            }
-            atomic_flag_clear_explicit(&g_exec_usr1_lock, memory_order_release);
-        }
-    }
+    // SIGUSR1 uses the caught C handler mtlrec_sigusr1_handler (never SIG_IGN), so POSIX
+    // automatically resets it to SIG_DFL on execve without mutating the parent's disposition.
     int r = execve(path, argv, envp);
     int err = errno;
-    if (restore_usr1) sigaction(SIGUSR1, &prev_usr1, NULL);
-    else if (shared_usr1) {
-        while (atomic_flag_test_and_set_explicit(&g_exec_usr1_lock, memory_order_acquire)) {}
-        if (g_exec_usr1_inflight > 0 && --g_exec_usr1_inflight == 0) set_sigusr1(SIG_IGN);
-        atomic_flag_clear_explicit(&g_exec_usr1_lock, memory_order_release);
-    }
     exec_failed(ended);
     errno = err;
     return r;
@@ -13272,28 +13461,12 @@ static int mtlrec_spawn_common(BOOL use_path, pid_t *pid, const char *file, cons
     BOOL exec = spawn_execs(attr), excluded = NO;
     if (!exec || in_child()) envp = child_env(note_path, envp, env, dyld, &excluded);
     BOOL ended = exec && child_note(note_path, argv, envp, YES, excluded);
-    posix_spawnattr_t local_attr;
-    BOOL has_local_attr = NO;
-    const posix_spawnattr_t *use_attr = attr;
-    if (g_sigusr1_installed && attr == NULL) {
-        if (posix_spawnattr_init(&local_attr) == 0) {
-            sigset_t sd;
-            sigemptyset(&sd);
-            sigaddset(&sd, SIGUSR1);
-            if (posix_spawnattr_setsigdefault(&local_attr, &sd) == 0 &&
-                posix_spawnattr_setflags(&local_attr, POSIX_SPAWN_SETSIGDEF) == 0) {
-                use_attr = &local_attr;
-                has_local_attr = YES;
-            } else {
-                posix_spawnattr_destroy(&local_attr);
-            }
-        }
-    }
+    // SIGUSR1 is caught by mtlrec_sigusr1_handler (never SIG_IGN), so posix_spawn resets it to
+    // SIG_DFL in the child regardless of whether attr is NULL or non-NULL.
     errno = saved_errno;
-    int r = use_path ? posix_spawnp(pid, file, fa, use_attr, argv, envp)
-                     : posix_spawn(pid, file, fa, use_attr, argv, envp);
+    int r = use_path ? posix_spawnp(pid, file, fa, attr, argv, envp)
+                     : posix_spawn(pid, file, fa, attr, argv, envp);
     int call_errno = errno;
-    if (has_local_attr) posix_spawnattr_destroy(&local_attr);
     if (exec) exec_failed(ended);
     else if (r == 0) child_note(note_path, argv, envp, NO, excluded);
     errno = call_errno;
@@ -13359,24 +13532,77 @@ static BOOL inserted_at_launch(void) {
 // Recording files are created 0600 and folders 0700: snapshots hold the program's data.
 // O_RDWR ("a+") allows pread() under LOCK_EX to detect and truncate a torn trailing line or
 // incomplete blob record left by a crashed prior writer before appending.
-static FILE *open_private(const char *p) {
-    int fd = open(p, O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
-    FILE *f = fd < 0 ? NULL : fdopen(fd, "a+");
-    if (fd >= 0 && !f) close(fd);
+static FILE *open_private_ex(const char *p, BOOL *out_created) {
+    if (out_created) *out_created = NO;
+    int fd = -1;
+    BOOL created = NO;
+    for (int attempt = 0; attempt < 8; attempt++) {
+        do { fd = open(p, O_RDWR | O_APPEND | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600); } while (fd < 0 && errno == EINTR);
+        if (fd >= 0) {
+            created = YES;
+            break;
+        }
+        if (errno != EEXIST) return NULL;
+        do { fd = open(p, O_RDWR | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK); } while (fd < 0 && errno == EINTR);
+        if (fd >= 0) {
+            created = NO;
+            break;
+        }
+        if (errno != ENOENT) return NULL;
+    }
+    if (fd < 0) return NULL;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+        st.st_nlink != 1 || fchmod(fd, 0600) != 0) {
+        close(fd);
+        return NULL;
+    }
+    if (!created) {
+        int fl = fcntl(fd, F_GETFL);
+        if (fl < 0 || fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) < 0) {
+            close(fd);
+            return NULL;
+        }
+    }
+    FILE *f = fdopen(fd, "a+");
+    if (!f) {
+        close(fd);
+        return NULL;
+    }
+    if (out_created) *out_created = created;
     return f;
 }
+static FILE *open_private(const char *p) {
+    return open_private_ex(p, NULL);
+}
 static FILE *open_shared_blobs(const char *p) {
-    int fd = open(p, O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
-    FILE *f = fd < 0 ? NULL : fdopen(fd, "a+");
-    if (fd >= 0 && !f) close(fd);
+    int fd;
+    do { fd = open(p, O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600); } while (fd < 0 && errno == EINTR);
+    if (fd < 0) return NULL;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+        st.st_nlink != 1 || fchmod(fd, 0600) != 0) {
+        close(fd);
+        return NULL;
+    }
+    int fl = fcntl(fd, F_GETFL);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) < 0) {
+        close(fd);
+        return NULL;
+    }
+    FILE *f = fdopen(fd, "a+");
+    if (!f) close(fd);
     return f;
 }
 
 // Paths are bytes: never through a format string, which reads %s in the system encoding.
-static FILE *open_side(const char *out, const char *suffix) {
+static FILE *open_side_ex(const char *out, const char *suffix, BOOL *out_created) {
     char p[PATH_MAX];
     if (snprintf(p, sizeof p, "%s%s", out, suffix) >= (int)sizeof p) return NULL;
-    return open_private(p);
+    return open_private_ex(p, out_created);
+}
+static FILE *open_side(const char *out, const char *suffix) {
+    return open_side_ex(out, suffix, NULL);
 }
 static NSString *path_string(const char *p) {
     if (!p) return @"";
@@ -13459,10 +13685,14 @@ static void fork_child(void) {
     atomic_store_explicit(&g_ended, false, memory_order_release);   // no start line in this image
     atomic_store_explicit(&g_rotating, false, memory_order_release);
     atomic_store_explicit(&g_rotate_inflight, 0, memory_order_release);
-    atomic_flag_clear_explicit(&g_exec_usr1_lock, memory_order_release);
-    g_exec_usr1_inflight = 0;
     if (g_sigusr1_installed) {
-        signal(SIGUSR1, SIG_DFL);   // libdispatch sources do not survive fork(); restore default SIGUSR1
+        struct sigaction cur;
+        if (sigaction(SIGUSR1, NULL, &cur) == 0 && cur.sa_handler == mtlrec_sigusr1_handler) {
+            struct sigaction dfl = {0};
+            dfl.sa_handler = SIG_DFL;
+            sigemptyset(&dfl.sa_mask);
+            sigaction(SIGUSR1, &dfl, NULL);   // libdispatch sources do not survive fork(); restore default SIGUSR1
+        }
         g_sigusr1_installed = NO;
     }
     g_sigusr1_src = NULL; // plain void* store: never invokes ARC _objc_release after fork()
@@ -13481,7 +13711,7 @@ static void fork_child(void) {
 }
 
 // ------------------------------------------------------------------- in-process API
-// Called from the recorded program through ctypes (airlean/client.py; docs/api.md).
+// Called from the recorded program through ctypes (airlean/client.py; docs/usage.md).
 //
 // mtlrec_pause / mtlrec_resume: while paused, the calling thread's Metal calls pass through
 // unrecorded, like the recorder's own nested calls; pauses nest. Other threads go on being
@@ -13549,7 +13779,7 @@ static void range_extent(id<MTLBuffer> b, NSUInteger off, NSUInteger alloc, NSMu
 // in the current files has not completed after 5 s (its late lines -- GPU snapshots, after
 // snapshots, invalid lines -- would land in the new image under seqs of the old one); -3
 // when `path` cannot be opened. The caller makes sure no other thread encodes GPU work during
-// the call and no command buffer or encoder of the program stays open across it (airlean.api
+// the call and no command buffer or encoder of the program stays open across it (airlean/analyze.py
 // synchronizes MLX and PyTorch first). Old path strings are not freed: exec and spawn hooks
 // may read them without the lock.
 static BOOL g_late;                     // the recorder was loaded after the program started
@@ -13561,22 +13791,67 @@ static char *read_rotate_target(void) {
     if (!g_out_base || !*g_out_base) return NULL;
     char *ctl = NULL;
     if (asprintf(&ctl, "%s.rotate-target", g_out_base) < 0 || !ctl) return NULL;
-    FILE *f = fopen(ctl, "r");
-    if (!f) {
+    int fd;
+    do { fd = open(ctl, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK); } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        free(ctl);
+        return NULL;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+        st.st_nlink != 1 || (st.st_mode & 0022) != 0 || st.st_size <= 0 || st.st_size >= PATH_MAX) {
+        close(fd);
+        free(ctl);
+        return NULL;
+    }
+    int fl = fcntl(fd, F_GETFL);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) < 0) {
+        close(fd);
         free(ctl);
         return NULL;
     }
     char buf[PATH_MAX];
-    char *line = fgets(buf, sizeof(buf), f);
-    fclose(f);
-    unlink(ctl);
-    free(ctl);
-    if (!line) return NULL;
-    size_t n = strlen(line);
-    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r' || line[n - 1] == ' ' || line[n - 1] == '\t')) {
-        line[--n] = '\0';
+    size_t got = 0;
+    while (got < sizeof(buf) - 1) {
+        ssize_t nr = read(fd, buf + got, sizeof(buf) - 1 - got);
+        if (nr < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            free(ctl);
+            return NULL;
+        }
+        if (nr == 0) break;
+        got += (size_t)nr;
     }
-    return n > 0 ? strdup(line) : NULL;
+    if (got == sizeof(buf) - 1) {
+        char extra = 0;
+        ssize_t nr;
+        do { nr = read(fd, &extra, 1); } while (nr < 0 && errno == EINTR);
+        if (nr != 0) {
+            close(fd);
+            free(ctl);
+            return NULL;
+        }
+    }
+    close(fd);
+    struct stat st2;
+    if (lstat(ctl, &st2) == 0 && st2.st_dev == st.st_dev && st2.st_ino == st.st_ino) {
+        unlink(ctl);
+    }
+    free(ctl);
+    if (got == 0 || memchr(buf, '\0', got) != NULL) return NULL;
+    buf[got] = '\0';
+    size_t n = got;
+    if (n > 0 && buf[n - 1] == '\n') {
+        buf[--n] = '\0';
+    }
+    if (n == 0) return NULL;
+    if (buf[0] == ' ' || buf[n - 1] == ' ') return NULL;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)buf[i];
+        if (c < 32 || c == 127) return NULL;
+    }
+    return strdup(buf);
 }
 
 static char *next_segment_path(void) {
@@ -13726,11 +14001,12 @@ __attribute__((constructor)) static void mtlrec_init(void) {
                 g_self_stat_ok = YES;
             }
         }
-        g_out = open_private(out);
+        BOOL out_created = NO, meta_created = NO;
+        g_out = open_private_ex(out, &out_created);
         if (!g_out) { fprintf(stderr, "[mtlrec] cannot open %s\n", out); return; }
         char *init_out_path = strdup(out);
         g_out_base = strdup(out);
-        g_meta = open_side(out, ".meta.jsonl");
+        g_meta = open_side_ex(out, ".meta.jsonl", &meta_created);
         g_meta_on = (g_meta != NULL);
         char *mp = NULL;
         if (asprintf(&mp, "%s.meta.jsonl", out) < 0) mp = NULL;
@@ -13752,11 +14028,30 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         s = getenv("MTLREC_GPU_ERROR_STATUS");
         g_encoder_status = s && *s && strcmp(s, "0") != 0;
         s = getenv("MTLREC_GPU_SNAPSHOT");
-        g_gpu_snap = !g_snapshot ? 0 : !s || !*s ? 1 : (int)strtol(s, NULL, 10);
+        if (!g_snapshot || !s || !*s) {
+            g_gpu_snap = g_snapshot ? 1 : 0;
+        } else {
+            errno = 0;
+            char *end = NULL;
+            long v = strtol(s, &end, 10);
+            if (errno == 0 && end && end != s && *end == '\0' && v >= 0 && v <= INT_MAX) {
+                g_gpu_snap = (int)v;
+            } else {
+                g_gpu_snap = 1;
+            }
+        }
         if (g_gpu_snap) g_gpu = open_side(out, ".gpu.jsonl");
         g_gpu_on = (g_gpu != NULL);
         s = getenv("MTLREC_GPU_INFLIGHT");
-        if (s && *s) g_gpu_inflight_max = strtoull(s, NULL, 10);
+        if (s && s[0] >= '0' && s[0] <= '9') {
+            errno = 0;
+            char *end = NULL;
+            unsigned long long v = strtoull(s, &end, 10);
+            unsigned long long max_cap = 16ull << 30;
+            if (errno == 0 && end && end != s && *end == '\0' && v > 0) {
+                g_gpu_inflight_max = (v > max_cap) ? max_cap : v;
+            }
+        }
         g_src_blobs = [NSMutableDictionary new];
         s = getenv("MTLREC_BLOB_CODEC");
         if (s && *s) {
@@ -13858,13 +14153,31 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         if (!dev) {
             fprintf(stderr, "[mtlrec] no Metal device\n");
             atomic_store_explicit(&g_recording, false, memory_order_release);
+            struct stat out_st, meta_st;
+            BOOL unlink_out = (out_created && g_out && fstat(fileno(g_out), &out_st) == 0 && S_ISREG(out_st.st_mode) && out_st.st_size == 0);
+            BOOL unlink_meta = (meta_created && g_meta && fstat(fileno(g_meta), &meta_st) == 0 && S_ISREG(meta_st.st_mode) && meta_st.st_size == 0);
             FILE **to_close[] = {&g_out, &g_meta, &g_events, &g_after, &g_gpu, &g_blobs};
             for (size_t ci = 0; ci < sizeof(to_close) / sizeof(to_close[0]); ci++) {
                 if (*to_close[ci]) { fclose(*to_close[ci]); *to_close[ci] = NULL; }
             }
+            struct stat chk;
+            if (unlink_out && lstat(out, &chk) == 0 && chk.st_dev == out_st.st_dev &&
+                chk.st_ino == out_st.st_ino && chk.st_size == 0) {
+                unlink(out);
+            }
+            if (unlink_meta && mp && lstat(mp, &chk) == 0 && chk.st_dev == meta_st.st_dev &&
+                chk.st_ino == meta_st.st_ino && chk.st_size == 0) {
+                unlink(mp);
+            }
             g_meta_on = NO; g_children = 0;
             g_events_on = NO; g_after_on = NO; g_gpu_on = NO; g_blobs_on = NO;
+            RawMetaTarget *old_mt = atomic_load_explicit(&g_meta_target, memory_order_relaxed);
             publish_meta_target(NULL, NULL);
+            free(old_mt);
+            free(init_out_path);
+            free(mp);
+            free(g_out_base);
+            g_out_base = NULL;
             return;
         }
         id<MTLCommandQueue> q = [dev newCommandQueue];
@@ -13945,14 +14258,22 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         if (!(rsig && strcmp(rsig, "0") == 0)) {
             struct sigaction usr1;
             if (!sigaction(SIGUSR1, NULL, &usr1) && usr1.sa_handler == SIG_DFL) {
-                signal(SIGUSR1, SIG_IGN);
-                g_sigusr1_installed = YES;
                 dispatch_queue_t rq = dispatch_queue_create("org.airlean.mtlrec.rotate", DISPATCH_QUEUE_SERIAL);
                 dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR1, 0, rq);
                 if (src) {
-                    dispatch_source_set_event_handler(src, ^{ rotate_from_signal(); });
-                    dispatch_resume(src);
-                    g_sigusr1_src = (__bridge_retained void *)src;
+                    struct sigaction sa = {0};
+                    sa.sa_handler = mtlrec_sigusr1_handler;
+                    sa.sa_flags = SA_RESTART;
+                    sigemptyset(&sa.sa_mask);
+                    if (sigaction(SIGUSR1, &sa, NULL) == 0) {
+                        g_sigusr1_installed = YES;
+                        dispatch_source_set_event_handler(src, ^{ rotate_from_signal(); });
+                        dispatch_resume(src);
+                        g_sigusr1_src = (__bridge_retained void *)src;
+                    } else {
+                        dispatch_source_cancel(src);
+                        dispatch_resume(src);
+                    }
                 }
             }
         }

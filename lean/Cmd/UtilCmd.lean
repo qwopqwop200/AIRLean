@@ -117,7 +117,7 @@ private def handleFormatSummary (j : Json) : Json :=
   let envField : List (String × Json) :=
     if jBool j "build_findings_v1" then
       [("findings_v1", CliFormat.buildFindingsV1
-        { airleanVersion := jStr j "airlean_version" "1.4.0", cwd := jStr j "cwd" ".",
+        { airleanVersion := jStr j "airlean_version" "2.0.0", cwd := jStr j "cwd" ".",
           exitCode := jNat j "exit_code", docs := jStr j "docs" "docs/findings.md",
           notes := jStrList j "notes", command := jStr? j "command", repo := jStr? j "repo" })]
     else []

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "airlean"
-version = "1.4.0"
+version = "2.0.0"
 description = "Apple Metal GPU bug finder and formal verifier in Lean 4: GPU replay, compiled AIR evaluation, and fail-closed verdicts"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -51,7 +51,7 @@ Changelog = "https://github.com/qwopqwop200/AIRLean/releases"
 airlean = "airlean.__main__:main"
 
 [project.entry-points.pytest11]
-airlean = "airlean.pytest_plugin"     # inert unless --airlean or @pytest.mark.airlean (docs/api.md)
+airlean = "airlean.pytest_plugin"     # inert unless --airlean or @pytest.mark.airlean (docs/usage.md)
 
 [tool.setuptools.packages.find]
 include = ["airlean*"]

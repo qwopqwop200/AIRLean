@@ -47,10 +47,10 @@ Type "airlean check --out out/recordings/fixed.jsonl -- python docs/examples/dem
 Enter
 Sleep 3.2s
 
-Type "# 4. Formally prove a Metal kernel against a spec"
+Type "# 4. Verify host toolchain, Lean deciders, and GPU probes"
 Enter
 Sleep 250ms
-Type "airlean prove docs/examples/add.metal docs/examples/add.spec | python -m json.tool"
+Type "airlean doctor --probes"
 Enter
 Sleep 3.5s
 

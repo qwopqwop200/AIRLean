@@ -1,22 +1,16 @@
 # Examples
 
-Runnable examples for the built-in Lean demo, recorded MLX/PyTorch/Metal workloads, and standalone kernel proofs.
+Runnable examples for the built-in Lean 4 demo and recorded MLX/PyTorch/Metal workloads.
 
-## Built-in zero-dependency demo
+## Built-in Lean 4 demo
 
-Runs a compiled Lean 4 buggy/fixed Metal pair without MLX or PyTorch:
+Runs a built-in Lean 4 demo (no Python target required) over a buggy/fixed Metal pair:
 
 ```bash
 airlean demo
 ```
 
-Expected output (exits `0`):
-
-```text
-AIRLean Native Demo (100% Lean 4, zero Python)
-1. Buggy kernel (`airlean_demo_buggy`): 1 finding(s) [PASS: oob-write DEFINITE proved]
-2. Fixed kernel (`airlean_demo_fixed`): 0 finding(s) [PASS: 0 findings]
-```
+Reports `oob-write` at `DEFINITE` on `airlean_demo_buggy`, `0` findings on `airlean_demo_fixed`, and exits `0`.
 
 ## Recorded framework demos (`demo.py`)
 
@@ -33,13 +27,4 @@ airlean check -- python docs/examples/demo.py metal-oob        # DEFINITE oob-re
 airlean check -- python docs/examples/demo.py metal-oob-fixed  # clean (exit 0)
 ```
 
-## Standalone kernel & proof (`add.metal`, `add.spec`)
-
-Check and prove `add_u32` from [add.metal](add.metal) and [add.spec](add.spec) without a host program:
-
-```bash
-airlean prove docs/examples/add.metal docs/examples/add.spec
-airlean kernel docs/examples/add.metal --kernel add_u32 --grid 256 --threadgroup 64
-```
-
-`airlean prove` proves `add_u32` (`"status":"proved"`, `0` obligations) within the spec bounds. For CMake, Swift, Rust, and Xcode recipes, see [docs/usage.md](../usage.md).
+For CMake, Swift, Rust, Xcode, standalone `airlean kernel`, `airlean metallib-audit`, and `airlean fuzz` recipes, see [docs/usage.md](../usage.md).

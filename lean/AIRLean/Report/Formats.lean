@@ -575,7 +575,7 @@ private def formatSuppressStanza (f : Json) (reason : String) (expires? : Option
 
 /-- Render canonical `[[suppress]]` TOML stanzas deduped by fingerprint for all unsuppressed findings. -/
 def renderSuppressToml (doc : Json)
-    (reason : String := "TODO: explain why this finding is accepted")
+    (reason : String := "replace with justification")
     (expires? : Option String := none) : String :=
   let (_, stanzasRev) := (jArr doc "findings").foldl (fun (seen, acc) f =>
     if (findingSuppressed f).isSome then (seen, acc)

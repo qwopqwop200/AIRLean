@@ -17,7 +17,7 @@ from typing import Any
 
 from airlean import client
 from airlean import lean as leanexe
-from airlean.errors import CONFIRMED, DEFINITE, RunStatus, ToolError
+from airlean.errors import CONFIRMED, DEFINITE, RunStatus, ToolError, UsageError
 from airlean.errors import SUSPECT as SUSPECT
 
 KINDS = frozenset({
@@ -135,6 +135,13 @@ class BytesBinding:
 
 @dataclass
 class Dispatch:
+    """Recorded or constructed compute dispatch.
+
+    ``Dispatch()`` defaults ``dispatch_kind`` to ``"threads"``, while
+    ``Dispatch._from_dict()`` defaults an omitted ``dispatch_kind`` to
+    ``"threadgroups"`` to match ``lean/AIRLean/Rec/Recording.lean``.
+    """
+
     kernel: str
     library_kind: str = "source"
     library_path: str | None = None
@@ -184,7 +191,7 @@ class Dispatch:
             **self.extra, "kernel": self.kernel, "library_kind": self.library_kind,
             "library_path": self.library_path, "source": self.source,
             "compile_options": self.compile_options, "function_constants": self.function_constants,
-            "dispatch_kind": self.dispatch_kind, "grid": list(self.grid),
+            "dispatch_kind": self.dispatch_kind or "threads", "grid": list(self.grid),
             "threads_per_threadgroup": list(self.threads_per_threadgroup),
             "threadgroup_memory": self.threadgroup_memory,
             "buffers": [b._to_dict() for b in self.buffers],
@@ -216,7 +223,8 @@ class Dispatch:
             library_path=raw.get("library_path"), source=raw.get("source"),
             compile_options=dict(raw.get("compile_options") or {}),
             function_constants=dict(raw.get("function_constants") or {}),
-            dispatch_kind=str(raw.get("dispatch_kind") or "threads"),
+            # Recording.lean defaults omitted dispatch_kind to "threadgroups"; to_dict() always emits it explicitly.
+            dispatch_kind=str(raw.get("dispatch_kind") or "threadgroups"),
             grid=dim3(raw.get("grid")), threads_per_threadgroup=dim3(raw.get("threads_per_threadgroup")),
             threadgroup_memory={str(k): int(v) for k, v in (tgm or {}).items()},
             buffers=[BufferBinding._from_dict(b) for b in (raw.get("buffers") or []) if isinstance(b, dict)],
@@ -305,8 +313,8 @@ class Coverage:
     replay_failed: dict[str, int] = field(default_factory=dict)
     lean_cannot_check: dict[str, int] = field(default_factory=dict)
     lean_no_checker: dict[str, int] = field(default_factory=dict)
-    inter_dispatch: str = "checked"
-    gpu_validation: str = "on"
+    inter_dispatch: str = "not_run"
+    gpu_validation: str = "not_run"
     recording: list[str] = field(default_factory=list)
     recorder: list[str] = field(default_factory=list)
     recorder_counts: dict[str, int] = field(default_factory=dict)
@@ -355,12 +363,12 @@ class Options:
     symb: bool = False
     triage: bool = False
     diffexec: bool = False
-    diffexec_max: int = 8
+    diffexec_max: int = 50
     diffexec_time_limit: float = 15.0
     diffexec_sample: int = 4
     diffexec_budget: float = 30.0
     precision: bool = False
-    repeats: int = 1
+    repeats: int = 3
     workers: int = 4
     gpu_workers: int | None = None
     sem_time_limit: float = 60.0
@@ -376,6 +384,7 @@ class Options:
     preview: bool = False
     witness: bool = False
     allow_gpu: bool = False
+    untrusted: bool = False
     cache: bool = False
     resume: Any = None
     unchanged: frozenset[Any] = frozenset()
@@ -418,10 +427,37 @@ def _parse_finding(raw: dict[str, Any]) -> Finding:
     )
 
 
+_UNSUPPORTED_OPTION_DEFAULTS: tuple[tuple[str, Any], ...] = (
+    ("triage", False),
+    ("diffexec_time_limit", 15.0),
+    ("diffexec_sample", 4),
+    ("diffexec_budget", 30.0),
+    ("precision", False),
+    ("gpu_workers", None),
+    ("sem_time_limit", 60.0),
+    ("budget", None),
+    ("threadgroups", None),
+    ("canaries", False),
+    ("after_mark", None),
+    ("before_mark", None),
+    ("only", None),
+    ("witness", False),
+    ("cache", False),
+    ("resume", None),
+    ("unchanged", frozenset()),
+    ("changed_code", frozenset()),
+    ("live", None),
+    ("progress", None),
+    ("log", _noop_log),
+)
+
+
 def _analysis_from_json(doc: dict[str, Any], ds: list[Dispatch], o: Options) -> Analysis:
-    c = doc.get("coverage") or {}
-    inter = c.get("inter_dispatch")
-    gpu_val = c.get("gpu_validation")
+    del o
+    c = doc.get("coverage") if isinstance(doc.get("coverage"), dict) else {}
+    checks = doc.get("checks") if isinstance(doc.get("checks"), dict) else {}
+    inter = c.get("inter_dispatch") or checks.get("inter_dispatch") or "not_run"
+    gpu_val = c.get("gpu_validation") or checks.get("stage_a") or "not_run"
     cov = Coverage(
         launches=int(c["launches"]) if c.get("launches") is not None else len(ds), full=int(c.get("full") or 0),
         sampled=_coverage_list(c.get("sampled"), "sampled"),
@@ -431,13 +467,18 @@ def _analysis_from_json(doc: dict[str, Any], ds: list[Dispatch], o: Options) -> 
         not_analysed=dict(c.get("not_analysed") or {}), apple_not_replayed=dict(c.get("apple_not_replayed") or {}),
         replay_failed=dict(c.get("replay_failed") or {}), lean_cannot_check=dict(c.get("lean_cannot_check") or {}),
         lean_no_checker=dict(c.get("lean_no_checker") or {}),
-        inter_dispatch=str(inter) if inter is not None else ("off" if not o.hazard else "checked"),
-        gpu_validation=(
-            str(gpu_val) if gpu_val is not None else ("off" if not o.gpu or os.environ.get("AIRLEAN_NO_GPU") else "on")
-        ),
+        inter_dispatch=str(inter),
+        gpu_validation=str(gpu_val),
         recording=list(c.get("recording") or []), recorder=list(c.get("recorder") or []),
         recorder_counts=dict(c.get("recorder_counts") or {}), crashed=bool(c.get("crashed", False)),
     )
+    raw_na = doc["not_analysed"] if "not_analysed" in doc and doc["not_analysed"] is not None else (c.get("not_analysed") or [])
+    if isinstance(raw_na, dict):
+        not_analysed = [(str(k), str(v)) for k, v in raw_na.items()]
+    elif isinstance(raw_na, (list, tuple)):
+        not_analysed = [(str(x[0]), str(x[1])) for x in raw_na if isinstance(x, (list, tuple)) and len(x) == 2]
+    else:
+        not_analysed = []
     rec_info = doc.get("recording_info")
     kset = {d.kernel for d in ds if d.kernel} or (
         {str(k["kernel"]) for k in rec_info["kernels"] if isinstance(k, dict) and k.get("kernel")}
@@ -446,7 +487,7 @@ def _analysis_from_json(doc: dict[str, Any], ds: list[Dispatch], o: Options) -> 
     return Analysis(
         findings=[_parse_finding(f) for f in (doc.get("findings") or []) if isinstance(f, dict)],
         stats=dict(doc.get("stats") or {}),
-        not_analysed=[(str(x[0]), str(x[1])) for x in (doc.get("not_analysed") or []) if isinstance(x, (list, tuple)) and len(x) == 2],
+        not_analysed=not_analysed,
         status=RunStatus(tool_failures=list(doc.get("tool_failures") or []), untrusted=list(doc.get("untrusted") or [])),
         coverage=cov, kernels=sorted(kset),
     )
@@ -455,21 +496,31 @@ def _analysis_from_json(doc: dict[str, Any], ds: list[Dispatch], o: Options) -> 
 def run_pipeline(ds: list[Dispatch], rec: str | Path | None = None, opts: Options | None = None) -> Analysis:
     """Run the compiled Lean 4 native analysis pipeline on recording `rec` or dispatches `ds`."""
     o = opts or Options()
+    unsupported = [name for name, default in _UNSUPPORTED_OPTION_DEFAULTS if getattr(o, name) != default]
+    if unsupported:
+        raise UsageError(f"unsupported Options field(s) in native Lean pipeline: {', '.join(unsupported)}")
+    no_gpu = not o.gpu or bool(os.environ.get("AIRLEAN_NO_GPU"))
+    if no_gpu and o.diffexec:
+        raise UsageError("diffexec requires GPU replay; cannot be combined with gpu=False or AIRLEAN_NO_GPU")
     bin_path = leanexe.require(leanexe.PROD_BIN, "the native analysis pipeline")
     tmp_ctx: tempfile.TemporaryDirectory[str] | None = None
-    if rec is not None and Path(rec).is_file():
+    if rec is not None:
+        if not Path(rec).is_file():
+            raise ToolError(f"recording not found: {rec}")
         rec_path = Path(rec).resolve()
-    elif rec is not None and not ds:
-        raise ToolError(f"recording file not found: {rec}")
     else:
         tmp_ctx = tempfile.TemporaryDirectory(prefix="airlean-pipe-")
         rec_path = Path(tmp_ctx.name) / "dispatches.jsonl"
         rec_path.write_text("".join(d.to_json() + "\n" for d in ds), encoding="utf-8")
         images = sorted({(d.pid, d.epoch) for d in ds}) or [(0, 0)]
-        meta_lines = "".join(
-            f'{{"phase":"start","pid":{pid},"epoch":{ep},"requires":["snapshot-validity"]}}\n'
-            f'{{"phase":"exit","pid":{pid},"epoch":{ep}}}\n'
-            for pid, ep in images
+        # Emit "requires":["snapshot-validity"] without "commit_recheck" so Recording.applyValidity
+        # preserves BufferBinding(data_valid=True) instead of taking the unchecked invalidation branch.
+        meta_lines = (
+            "".join(
+                f'{{"phase":"start","pid":{pid},"epoch":{ep},"requires":["snapshot-validity"]}}\n'
+                for pid, ep in images
+            )
+            + "".join(f'{{"phase":"exit","pid":{pid},"epoch":{ep}}}\n' for pid, ep in images)
         )
         rec_path.with_name(rec_path.name + ".meta.jsonl").write_text(meta_lines, encoding="utf-8")
     try:
@@ -482,28 +533,46 @@ def run_pipeline(ds: list[Dispatch], rec: str | Path | None = None, opts: Option
             argv.append("--no-hazard")
         if o.symb:
             argv.append("--symbolic")
+        if o.untrusted:
+            argv.append("--untrusted")
+        if o.allow_gpu:
+            argv.append("--allow-gpu")
+        argv.extend(["--repeats", str(o.repeats), "--workers", str(o.workers)])
+        if o.diffexec:
+            argv.append("--diffexec")
+        if o.diffexec or o.diffexec_max != 50:
+            argv.extend(["--diffexec-max", str(o.diffexec_max)])
+        if o.preview:
+            argv.append("--preview")
         if o.max_per_kernel:
             argv.extend(["--max-per-kernel", str(o.max_per_kernel)])
         if o.suppress:
             argv.extend(["--suppress", str(Path(o.suppress).resolve())])
-        if ks := [str(k) for k in o.kernels if str(k)]:
-            argv.extend(["--kernel", "|".join(ks)])
-        if sks := [str(k) for k in o.skip_kernels if str(k)]:
-            argv.extend(["--skip-kernel", "|".join(sks)])
+        for k in o.kernels:
+            if ks := str(k):
+                argv.extend(["--kernel", ks])
+        for k in o.skip_kernels:
+            if sk := str(k):
+                argv.extend(["--skip-kernel", sk])
         env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "MTLREC_"))}
         env.setdefault("LEAN_ABORT_ON_PANIC", "1")
         proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
         raw = proc.stdout.strip()
+        if proc.returncode == 2:
+            raise UsageError(proc.stderr.strip() or raw or "invalid arguments to native Lean pipeline")
         if proc.returncode not in (0, 1, 3, 4) or (proc.returncode != 0 and not raw):
             raise ToolError(proc.stderr.strip() or raw or f"native Lean pipeline failed (exit {proc.returncode})")
         if not raw:
-            return Analysis(coverage=Coverage(launches=len(ds)))
+            raise ToolError("airlean-bin analyze returned empty JSON output")
         try:
             doc = json.loads(raw.split("\n")[-1])
         except json.JSONDecodeError as exc:
             raise ToolError(f"native Lean pipeline returned invalid JSON: {exc}") from exc
         if not isinstance(doc, dict):
             raise ToolError("native Lean pipeline returned non-object JSON")
+        sv = doc.get("schema_version")
+        if isinstance(sv, bool) or sv != 1:
+            raise ToolError(f"native Lean pipeline returned unsupported schema_version: {sv!r}")
         return _analysis_from_json(doc, ds, o)
     finally:
         if tmp_ctx is not None:

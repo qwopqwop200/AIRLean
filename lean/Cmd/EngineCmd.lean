@@ -18,7 +18,7 @@ private def reqMap {α : Type} (j : Json) (k : String) (f : Json → α) : Excep
   (·.map f) <$> reqArr j k
 
 private def handleShardMerge (j : Json) : Except String Json := do
-  let reports ← reqMap j "reports" ShardReport.fromJson
+  let reports ← (← reqArr j "reports").mapM ShardReport.fromJsonChecked
   let failOn := ((jArr? j "fail_on").map fun xs => (xs.filterMap asStr?).map Tier.ofString).getD [.confirmed, .definite]
   .ok (okJson [("report", (mergeShards reports failOn).toJson)])
 

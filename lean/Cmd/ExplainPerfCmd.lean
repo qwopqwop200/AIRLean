@@ -34,7 +34,9 @@ def handleExplainSlice (j : Json) : Except String Json := do
   let findingOpt : Option FindingInfo := match jGet j "finding" with
     | f@(.obj _) => some {
         fingerprint := jStr f "fingerprint", kind := jStr f "kind", tier := jStr f "tier",
-        line := jNat f "line" target.line, src := jStr f "src", message := jStr f "message" }
+        line := jNat f "line" target.line, src := jStr f "src", message := jStr f "message",
+        thread := match jGet? f "thread" with | some .null | none => none | some t => some t,
+        otherThread := match jGet? f "other_thread" with | some .null | none => none | some t => some t }
     | _ => none
   let doc : ExplainDoc := {
     recording := jStr j "recording", seq := jInt j "seq" 0, kernel := jStr j "kernel",

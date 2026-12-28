@@ -26,8 +26,7 @@ def TrustRecord.toJson (t : TrustRecord) : Json :=
 private def unconditionalTriggerIds : List String := [
   "A-MEM", "A-CMD", "A-OBS", "A-REPORT", "A-RETAIN", "A-RES", "A-ACCESS", "A-REPLAY",
   "A-LLVM14", "A-IEEE754", "A-MEASURED", "A-LAUNCH-LIMITS", "A-GRID-WRAP", "A-MERGED-LOAD",
-  "A-GPU-VALIDATION", "A-DETERMINISTIC-NO-ATOMICS", "A-GPU-OBSERVATION", "A-HOST-CONTRACT",
-  "A-PROVE-DISJOINT-BUFS"]
+  "A-GPU-VALIDATION", "A-DETERMINISTIC-NO-ATOMICS", "A-GPU-OBSERVATION", "A-HOST-CONTRACT"]
 
 def defaultTriggerState (source rule id : String) : Assumptions.TriggerState :=
   match id with
@@ -35,8 +34,6 @@ def defaultTriggerState (source rule id : String) : Assumptions.TriggerState :=
   | "A-RLX" => if rule == "race-relaxed-flag" then .triggered else .unknown
   | "A-APPLE-FLOAT" =>
     if source == "fuzz" || rule == "gpu-interp-mismatch" || rule == "format-signature" then .triggered else .unknown
-  | "A-IDEAL-REAL" => if rule == "ideal-real" then .triggered else .unknown
-  | "A-OPAQUE-POINTWISE" => if source == "prove" then .triggered else .unknown
   | _ => if unconditionalTriggerIds.contains id then .triggered else .unknown
 
 structure RuntimeFacts where
@@ -44,16 +41,11 @@ structure RuntimeFacts where
   usesFloat : Bool := true
   usedMathTable : Bool := false
   usedRcpTable : Bool := false
-  idealReal : Bool := false
-  aliasedBuffers : Bool := false
-  multiBackingBufs : Bool := true
   deriving Repr, DecidableEq, BEq
 
 def RuntimeFacts.ofJson (j : Json) : RuntimeFacts :=
   { atomicsFree := jBool j "atomics_free" false, usesFloat := jBool j "uses_float" true,
-    usedMathTable := jBool j "used_math_table" false, usedRcpTable := jBool j "used_rcp_table" false,
-    idealReal := jBool j "ideal_real" false, aliasedBuffers := jBool j "aliased_buffers" false,
-    multiBackingBufs := jBool j "multi_backing_bufs" true }
+    usedMathTable := jBool j "used_math_table" false, usedRcpTable := jBool j "used_rcp_table" false }
 
 private def hasFloatFact (rf : RuntimeFacts) : Bool :=
   rf.usesFloat || rf.usedMathTable || rf.usedRcpTable
@@ -62,8 +54,6 @@ def factActive (rf : RuntimeFacts) (id : String) : Bool :=
   match id with
   | "A-RLX" => !rf.atomicsFree
   | "A-APPLE-FLOAT" | "A-IEEE754" => hasFloatFact rf
-  | "A-IDEAL-REAL" => rf.idealReal
-  | "A-PROVE-DISJOINT-BUFS" => !rf.aliasedBuffers && rf.multiBackingBufs
   | _ => true
 
 def refineOne (rf : RuntimeFacts) (id : String) (st : AssumptionState) : AssumptionState :=
@@ -72,9 +62,6 @@ def refineOne (rf : RuntimeFacts) (id : String) (st : AssumptionState) : Assumpt
   | "A-APPLE-FLOAT" =>
     if rf.usedMathTable || rf.usedRcpTable then .triggered else if !rf.usesFloat then .notApplicable else st
   | "A-IEEE754" => if !hasFloatFact rf then .notApplicable else st
-  | "A-IDEAL-REAL" => if rf.idealReal then .triggered else .notApplicable
-  | "A-PROVE-DISJOINT-BUFS" =>
-    if rf.aliasedBuffers then .violated else if !rf.multiBackingBufs then .notApplicable else st
   | _ => st
 
 def hasViolatedState (states : List (String × AssumptionState)) : Bool := states.any (·.2 == .violated)
@@ -96,10 +83,9 @@ def citedTheorems : List String := [
   "AIRLean.Check.Replay.judgeSimdBarrier_confirmed",
   "AIRLean.Sem.FinderSound.simdBarCheck_defOK",
   "AIRLean.Check.Replay.judgeBarrier_confirmed",
-  "AIRLean.Barriers.same_sites_no_report",
   "AIRLean.Check.Replay.judgeMisaligned_confirmed",
   "AIRLean.Check.Replay.judgeDiff_confirmed",
-  "AIRLean.Sem.Monitor.finding_definite_holds",
+  "AIRLean.Sem.FinderBridgeSound.mrun_findings_sound",
   "AIRLean.Check.Replay.judgeStale_confirmed",
   "AIRLean.ApiRules.residency_complete",
   "AIRLean.Check.Replay.judgeNonResident_confirmed",
@@ -140,11 +126,7 @@ def citedTheorems : List String := [
   "AIRLean.Verdict.Observed.confirmed_all",
   "AIRLean.Overflow.definite_sound",
   "AIRLean.Overflow.run_ni",
-  "AIRLean.Prove.prove_sound",
-  "AIRLean.Prove.prove_sound_sliced",
-  "AIRLean.Prove.proveEquiv_sound",
-  "AIRLean.Prove.proveEquiv_sound_sliced",
-  "AIRLean.Verdict.violation_unknown_source"
+  "AIRLean.Verdict.decideTier_unknown_source_suspect"
 ]
 
 def mkTrust (source rule decider : String) (theorems assumptions : List String) : TrustRecord :=
@@ -212,17 +194,17 @@ private def semTrustTable : List (List String × Option (String × List String) 
     ["AIRLean.Check.Replay.judgeRace_confirmed", "AIRLean.Check.Race.judge_confirmed", "AIRLean.Check.Relaxed.judge_relaxed"], true),
   (["barrier-divergence"],
     some ("simdgroup-barrier-divergence", ["AIRLean.Check.Replay.judgeSimdBarrier_confirmed", "AIRLean.Sem.FinderSound.simdBarCheck_defOK"]),
-    ["AIRLean.Check.Replay.judgeBarrier_confirmed", "AIRLean.Barriers.same_sites_no_report"], false),
+    ["AIRLean.Check.Replay.judgeBarrier_confirmed"], false),
   (["misaligned"], none, ["AIRLean.Check.Replay.judgeMisaligned_confirmed"], false),
   (["inactive-lane", "uninit-read", "undef-use"], none,
-    ["AIRLean.Check.Replay.judgeDiff_confirmed", "AIRLean.Sem.Monitor.finding_definite_holds"], false),
+    ["AIRLean.Check.Replay.judgeDiff_confirmed", "AIRLean.Sem.FinderBridgeSound.mrun_findings_sound"], false),
   (["stale-tensor"], none, ["AIRLean.Check.Replay.judgeStale_confirmed"], false),
   (["non-resident"], none, ["AIRLean.ApiRules.residency_complete", "AIRLean.Check.Replay.judgeNonResident_confirmed"], false),
   (["infinite-loop"], none,
-    ["AIRLean.Check.Replay.proveCycleReplay_confirmed", "AIRLean.Sem.Monitor.finding_definite_holds"], false)]
+    ["AIRLean.Check.Replay.proveCycleReplay_confirmed", "AIRLean.Sem.FinderBridgeSound.mrun_findings_sound"], false)]
 
 private def semDefaultTheorems : List String :=
-  ["AIRLean.Check.Replay.judge_confirmed", "AIRLean.Sem.Monitor.finding_definite_holds",
+  ["AIRLean.Check.Replay.judge_confirmed", "AIRLean.Sem.FinderBridgeSound.mrun_findings_sound",
    "AIRLean.Sem.EvalModel.eval_ni_concrete"]
 
 private def semEntry (kind rule : String) : List String × Bool :=
@@ -240,15 +222,9 @@ def forFinding (source kind rule : String) : TrustRecord :=
   | "symb" =>
     mkTrust source rule "symbcheck" ["AIRLean.Symb.SymEval.concrete_sound_of_check_opt"]
       (if rule == "symbolic-sizes" then ["A-LLVM14", "A-HOST-CONTRACT"] else ["A-LLVM14"])
-  | "prove" =>
-    mkTrust source rule "proveCheck"
-      (if rule == "equiv" || rule == "ideal-real" then ["AIRLean.Prove.proveEquiv_sound", "AIRLean.Prove.proveEquiv_sound_sliced"]
-       else ["AIRLean.Prove.prove_sound", "AIRLean.Prove.prove_sound_sliced"])
-      (if rule == "ideal-real" then ["A-IDEAL-REAL", "A-PROVE-DISJOINT-BUFS", "A-OPAQUE-POINTWISE"]
-       else ["A-PROVE-DISJOINT-BUFS", "A-OPAQUE-POINTWISE"])
   | _ => match staticTrustTable.find? (·.1 == source) with
     | some (_, decider, thms, useRuleA, extra) => mkTrust source rule decider thms (if useRuleA then a ++ extra else extra)
-    | none => mkTrust source rule "verdictcheck" ["AIRLean.Verdict.violation_unknown_source"] a
+    | none => mkTrust source rule "verdictcheck" ["AIRLean.Verdict.decideTier_unknown_source_suspect"] a
 
 def forFindingWith (source kind rule : String) (symbolicSizes : Bool := false)
     (rf : Option RuntimeFacts := none) : TrustRecord :=
@@ -351,7 +327,6 @@ theorem forFinding_decider_nonempty (source kind rule : String) :
   unfold forFinding; dsimp only; split
   · simp [mkTrust]
   · simp [mkTrust]
-  · simp [mkTrust]
   · cases hf : staticTrustTable.find? (·.1 == source) with
     | none => simp [mkTrust]
     | some e => exact (staticTrustTable_ok e (List.mem_of_find?_eq_some hf)).1
@@ -361,7 +336,6 @@ theorem forFinding_theorems_nonempty (source kind rule : String) :
   unfold forFinding; dsimp only; split
   · exact (semEntry_thms_ok kind rule).1
   · simp [mkTrust]
-  · dsimp only [mkTrust]; split <;> simp
   · cases hf : staticTrustTable.find? (·.1 == source) with
     | none => simp [mkTrust]
     | some e => exact (staticTrustTable_ok e (List.mem_of_find?_eq_some hf)).2.1
@@ -371,7 +345,6 @@ theorem forFinding_theorems_in_cited (source kind rule : String) :
   unfold forFinding; dsimp only; split
   · exact (semEntry_thms_ok kind rule).2
   · dsimp only [mkTrust]; decide
-  · dsimp only [mkTrust]; split <;> decide
   · cases hf : staticTrustTable.find? (·.1 == source) with
     | none => dsimp only [mkTrust]; decide
     | some e => exact (staticTrustTable_ok e (List.mem_of_find?_eq_some hf)).2.2.1
@@ -386,7 +359,6 @@ theorem forFinding_assumptions_known (source kind rule : String) :
     cases (semEntry kind rule).2
     · exact hrep
     · exact hrace
-  · dsimp only [mkTrust]; apply all_known_eraseDups; split <;> decide
   · dsimp only [mkTrust]; apply all_known_eraseDups; split <;> decide
   · cases hf : staticTrustTable.find? (·.1 == source) with
     | none => exact all_known_eraseDups ha
@@ -412,9 +384,6 @@ theorem forFinding_sem_has_replay (kind rule : String) :
     "A-REPLAY" ∈ (forFinding "sem" kind rule).assumptions := by
   simp only [forFinding, mkTrust, List.mem_eraseDups, List.mem_append]
   right; cases (semEntry kind rule).2 <;> simp
-
-theorem refineOne_disjointBufs_violated (rf : RuntimeFacts) (h : rf.aliasedBuffers = true)
-    (st : AssumptionState) : refineOne rf "A-PROVE-DISJOINT-BUFS" st = .violated := by simp [refineOne, h]
 
 theorem violated_blocks_strong_tier (t : TrustRecord) (id : String)
     (hv : (id, .violated) ∈ t.assumptionStates) {tier : String}

@@ -97,15 +97,6 @@ entry:
 !5 = !{i32 2, !"air.thread_position_in_grid"}
 """
 
-_PROVE_SPEC = """\
-kernel k
-grid 4
-threadgroup 4
-buffer 0 out u32[4]
-buffer 1 in u32[4]
-ensure for i in 0..4: out[i] == in[i]
-"""
-
 
 def _elan_bin(env: dict[str, str]) -> Path:
     return Path(env["ELAN_HOME"]).expanduser() / "bin" if env.get("ELAN_HOME") else Path.home() / ".elan" / "bin"
@@ -187,6 +178,42 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
                     "fresh": "REPRODUCED",
                 }),
                 json.dumps({
+                    "op": "guard",
+                    "finding": {
+                        "kind": "numeric",
+                        "tier": "confirmed",
+                        "kernel": "k",
+                        "details": {
+                            "source": "fuzz", "kind": "value", "reps": 3, "cpu": "pass",
+                            "fresh": "REPRODUCED", "lean": [["confirmed", "within"]], "missing": [],
+                        },
+                    },
+                }),
+                json.dumps({
+                    "op": "guard",
+                    "finding": {
+                        "kind": "numeric",
+                        "tier": "confirmed",
+                        "kernel": "k",
+                        "details": {
+                            "source": "fuzz", "kind": "value", "reps": 2, "cpu": "pass",
+                            "fresh": "REPRODUCED", "lean": [["confirmed", "within"]], "missing": [],
+                        },
+                    },
+                }),
+                json.dumps({
+                    "op": "guard",
+                    "finding": {
+                        "kind": "numeric",
+                        "tier": "confirmed",
+                        "kernel": "k",
+                        "details": {
+                            "source": "fuzz", "kind": "value", "reps": 3, "cpu": "pass",
+                            "fresh": "REPRODUCED", "lean": [["within", "within"]], "missing": [],
+                        },
+                    },
+                }),
+                json.dumps({
                     "op": "kernel-identity",
                     "expected_source": "kernel void k() { return; }",
                     "pipeline_source": "kernel void other() { return; }",
@@ -194,6 +221,46 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
                     "ambiguous": False,
                     "dispatches_in_call": 1,
                     "apple": False,
+                }),
+            ],
+        ),
+        (
+            "enginecmd",
+            "Cmd/EngineCmd.lean",
+            [
+                json.dumps({"op": "ping"}),
+                json.dumps({
+                    "op": "shard_merge",
+                    "reports": [
+                        {
+                            "schema": "airlean-findings",
+                            "shard": {"index": 1, "total": 2},
+                            "exit_code": 1,
+                            "coverage": {"launches": 2, "full": 2},
+                            "findings": [{
+                                "kind": "oob-write", "tier": "definite", "kernel": "k",
+                                "line": 8, "message": "oob", "rule": "out-of-bounds",
+                            }],
+                        },
+                        {
+                            "schema": "airlean-findings",
+                            "shard": {"index": 2, "total": 2},
+                            "exit_code": 0,
+                            "coverage": {"launches": 2, "full": 2},
+                            "findings": [],
+                        },
+                    ],
+                    "fail_on": ["confirmed", "definite"],
+                }),
+            ],
+        ),
+        (
+            "reccmd",
+            "Cmd/RecCmd.lean",
+            [
+                json.dumps({
+                    "op": "rec_redact",
+                    "env": {"API_KEY": "secret-token-value", "PATH": "/usr/bin"},
                 }),
             ],
         ),
@@ -294,26 +361,35 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
 
 
 def _run_compiled_rc(exe: str, payload: str, timeout: float,
-                     *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> tuple[int, list[str]]:
+                     *, extra_args: list[str] | None = None, allow_nonzero: bool = False,
+                     env: dict[str, str] | None = None) -> tuple[int, list[str]]:
     bin_path = BIN_DIR / "airlean-bin"
     if not bin_path.exists():
         raise RuntimeError(f"missing compiled binary: {bin_path}")
     argv = [str(bin_path), exe, *(extra_args or ())]
-    p = subprocess.run(argv, input=payload, capture_output=True, text=True, timeout=timeout)
+    p = subprocess.run(argv, input=payload, capture_output=True, text=True, timeout=timeout, env=env)
     if not allow_nonzero and p.returncode != 0:
         raise RuntimeError(f"{exe} failed (exit {p.returncode}): {p.stderr[-500:]}")
     return p.returncode, p.stdout.splitlines()
 
 
 def _run_compiled(exe: str, payload: str, timeout: float,
-                  *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> list[str]:
-    _, lines = _run_compiled_rc(exe, payload, timeout, extra_args=extra_args, allow_nonzero=allow_nonzero)
+                  *, extra_args: list[str] | None = None, allow_nonzero: bool = False,
+                  env: dict[str, str] | None = None) -> list[str]:
+    _, lines = _run_compiled_rc(exe, payload, timeout, extra_args=extra_args, allow_nonzero=allow_nonzero, env=env)
     return lines
 
 
 def _run_interpreted_rc(exe: str, payload: str, timeout: float,
-                        *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> tuple[int, list[str]]:
+                        *, extra_args: list[str] | None = None, allow_nonzero: bool = False,
+                        env_overrides: dict[str, str | None] | None = None) -> tuple[int, list[str]]:
     env = _lean_env()
+    if env_overrides:
+        for k, v in env_overrides.items():
+            if v is None:
+                env.pop(k, None)
+            else:
+                env[k] = v
     lake = _find_tool("lake", env)
     argv = [lake, "env", "lean", "--run", "AirleanBin.lean", exe, *(extra_args or ())]
     p = subprocess.run(
@@ -331,8 +407,11 @@ def _run_interpreted_rc(exe: str, payload: str, timeout: float,
 
 
 def _run_interpreted(exe: str, payload: str, timeout: float,
-                     *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> list[str]:
-    _, lines = _run_interpreted_rc(exe, payload, timeout, extra_args=extra_args, allow_nonzero=allow_nonzero)
+                     *, extra_args: list[str] | None = None, allow_nonzero: bool = False,
+                     env_overrides: dict[str, str | None] | None = None) -> list[str]:
+    _, lines = _run_interpreted_rc(
+        exe, payload, timeout, extra_args=extra_args, allow_nonzero=allow_nonzero, env_overrides=env_overrides
+    )
     return lines
 
 
@@ -357,7 +436,7 @@ def _equal_line(a: str, b: str) -> bool:
 
 
 def _compare_cli_deciders(timeout: float) -> tuple[int, list[str]]:
-    """Cross-check CLI/solver deciders: symbcheck (formula + --air), airlean-check, and proveCheck."""
+    """Cross-check CLI/solver deciders: symbcheck (formula + --air) and airlean-check."""
     total = 0
     mismatches: list[str] = []
     cadical = _find_cadical()
@@ -367,10 +446,8 @@ def _compare_cli_deciders(timeout: float) -> tuple[int, list[str]]:
         tmp = Path(td)
         clean_ll = tmp / "clean.ll"
         buggy_ll = tmp / "buggy.ll"
-        spec_p = tmp / "clean.spec"
         clean_ll.write_text(_CLEAN_LL)
         buggy_ll.write_text(_BUGGY_LL)
-        spec_p.write_text(_PROVE_SPEC)
 
         # 1. symbcheck formula mode
         formula_payload = "var 8 x\neq 1 0 0\ngoal 1\nvar 8 x\neq 1 0 #1\ngoal 1\n"
@@ -432,18 +509,52 @@ def _compare_cli_deciders(timeout: float) -> tuple[int, list[str]]:
                     f"  interpreted (rc={interp_rc}): {interp}"
                 )
 
-        # 4. proveCheck (proved clean kernel + refuted buggy kernel)
-        for label, ll_p in (("proved", clean_ll), ("refuted", buggy_ll)):
-            args = [str(spec_p), str(ll_p), *cargs, "--timeout", "10", "--samples", "4", "--seed", "1"]
-            comp_rc, comp = _run_compiled_rc("proveCheck", "", timeout=timeout, extra_args=args, allow_nonzero=True)
-            interp_rc, interp = _run_interpreted_rc("proveCheck", "", timeout=timeout, extra_args=args, allow_nonzero=True)
-            total += 1
-            if comp_rc != interp_rc or len(comp) != 1 or len(interp) != 1 or not _equal_line(comp[0], interp[0]):
-                mismatches.append(
-                    f"proveCheck({label}) mismatch:\n"
-                    f"  compiled (rc={comp_rc}):    {comp}\n"
-                    f"  interpreted (rc={interp_rc}): {interp}"
-                )
+        # 4. verdictcheck verify_seals (matching seal passes, forged & missing seals fail)
+        claim = {
+            "kind": "oob-write", "tier": "definite", "kernel": "k", "line": 8,
+            "thread": [0, 0], "details": {"source": "sem", "rule": "out-of-bounds"},
+        }
+        seal_ok = tmp / "seals_ok.jsonl"
+        seal_ok.write_text(json.dumps({
+            "decider": "airlean-check", "source": "sem", "kind": "oob-write",
+            "tier": "definite", "kernel": "k", "line": 8, "rule": "out-of-bounds",
+        }) + "\n")
+        seal_forged = tmp / "seals_forged.jsonl"
+        seal_forged.write_text(json.dumps({
+            "decider": "verdictcheck", "source": "gpu-validation", "kind": "oob-write",
+            "tier": "definite", "kernel": "k", "line": 8, "rule": "out-of-bounds",
+        }) + "\n")
+        seal_missing = tmp / "seals_missing.jsonl"
+        seal_missing.write_text("")
+        seal_reqs = [
+            ("ok", True, {"op": "verify_seals", "seal_log": str(seal_ok), "findings": [claim]}),
+            ("forged", False, {"op": "verify_seals", "seal_log": str(seal_forged), "findings": [claim]}),
+            ("missing", False, {"op": "verify_seals", "seal_log": str(seal_missing), "findings": [claim]}),
+        ]
+        seal_payload = "".join(json.dumps(r) + "\n" for _, _, r in seal_reqs)
+        clean_env = {k: v for k, v in os.environ.items() if k not in ("AIRLEAN_SEAL_LOG", "AIRLEAN_SEAL_NONCE")}
+        comp = _run_compiled("verdictcheck", seal_payload, timeout=timeout, env=clean_env)
+        interp = _run_interpreted(
+            "verdictcheck", seal_payload, timeout=timeout,
+            env_overrides={"AIRLEAN_SEAL_LOG": None, "AIRLEAN_SEAL_NONCE": None},
+        )
+        if len(comp) != len(interp) or len(comp) != len(seal_reqs):
+            mismatches.append(
+                f"verdictcheck(verify_seals): line count mismatch (expected {len(seal_reqs)}, "
+                f"compiled {len(comp)}, interp {len(interp)})"
+            )
+        else:
+            for (label, want_ok, _), c_line, i_line in zip(seal_reqs, comp, interp):
+                total += 1
+                try:
+                    c_obj = json.loads(c_line)
+                except json.JSONDecodeError:
+                    c_obj = {}
+                if not _equal_line(c_line, i_line) or c_obj.get("ok") is not want_ok:
+                    mismatches.append(
+                        f"verdictcheck(verify_seals:{label}) mismatch (expected ok={want_ok}):\n"
+                        f"  compiled:    {c_line}\n  interpreted: {i_line}"
+                    )
 
     return total, mismatches
 
@@ -653,13 +764,6 @@ MUTANTS: tuple[Mutant, ...] = (
            proof_modules=('AIRLean.Symb.SolveProofs',)),
     Mutant('symb-check-ignore-goal-width', 'deciders', 'lean/Cmd/SymbCheck.lean', 'symbcheck',
            '          match q.expect g 1 with\n          | .error e => pure s!"error {e}"\n          | .ok () => answerLine o q g', '          answerLine o q g', 'accepts non-boolean goal width in symbcheck formula queries'),
-    Mutant('prove-sample-cex-as-proved', 'deciders', 'lean/Cmd/ProveCheck.lean', 'proveCheck',
-           '  if let some j := cex then\n    return result "refuted" (base ++ [("counterexample", j), ("times", times [])])', '  if let some j := cex then\n    return result "proved" (base ++ [("counterexample", j), ("times", times [])])', 'reports proved when a concrete sample counterexample refuted the kernel'),
-    Mutant('prove-check-cert-ignore-lrat', 'deciders', 'lean/Cmd/ProveCheck.lean', 'proveCheck',
-           '      if ok then\n        return result "proved" (base ++ vac ++ [("mode", Json.str "single"), ("certificate", Json.str dir),', '      if true then\n        return result "proved" (base ++ vac ++ [("mode", Json.str "single"), ("certificate", Json.str dir),', 'accepts a damaged or forged LRAT certificate in proveCheck --check-cert'),
-    Mutant('wavecheck-litmus-drop-repro', 'deciders', 'lean/AIRLean/Verdict/LitmusGate.lean', 'wavecheck',
-           '  obs.hardwareConfirmed && decide (obs.reproducibleRuns ≥ 2) && decide (obs.weakCount ≤ obs.totalIterations)', '  obs.hardwareConfirmed && decide (obs.reproducibleRuns ≥ 1) && decide (obs.weakCount ≤ obs.totalIterations)', 'confirms a single flaky litmus run instead of requiring >=2 reproducible runs',
-           proof_modules=('AIRLean.Verdict.LitmusGateProofs',)),
     Mutant('reportcmd-sarif-definite-note', 'deciders', 'lean/AIRLean/Report/Formats.lean', 'reportcmd',
            '  | "definite"  => "error"', '  | "definite"  => "note"', 'downgrades DEFINITE SARIF level from error to note'),
     Mutant('enginecmd-config-invert-precedence', 'deciders', 'lean/AIRLean/Engine/ConfigParse.lean', 'enginecmd',

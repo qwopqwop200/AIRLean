@@ -15,7 +15,6 @@ import AIRLean.Verdict.Requests
 import AIRLean.Verdict.AirInfo
 import AIRLean.Verdict.Seal
 import AIRLean.Verdict.Trust
-import AIRLean.Verdict.OptGate
 import AIRLean.JsonUtil
 import Cmd.JsonRpc
 
@@ -24,7 +23,7 @@ namespace AIRLean.Cmd.VerdictCheck
 /-! `lake exe airlean-bin verdictcheck`: JSON decider exposing `AIRLean.Verdict` rules
 (`guard`, `preview`, `hw_gate`, `known`, `mismatch`, `misaligned`, `validation`, `nondet`,
 `stage_d`, `triage`, `fill`, `live`, `lint`, `barrier-leads`, `sentinel-leads`, `patch-accept`,
-`observed`, `fixups`, `build-fail`, `kernel-identity`, `trust`, `opt_gate`, `opt_lint`, `tables`,
+`observed`, `fixups`, `build-fail`, `kernel-identity`, `trust`, `tables`,
 `echo`, `verify_seals`, plus `Select` / `Requests` / `AirInfo` ops). -/
 
 open Lean AIRLean.Verdict AIRLean.JsonUtil AIRLean.Cmd.JsonRpc
@@ -151,8 +150,6 @@ def answer (j : Json) : Except String Json := do
   | .str "build-fail" => pure (BuildFail.answer j)
   | .str "kernel-identity" => pure (KernelIdentity.answer j)
   | .str "trust" => pure (Trust.answer j)
-  | .str "opt_gate" => OptGate.answerGate j
-  | .str "opt_lint" => OptGate.answerLint j
   | .str "tables" => pure (tables (← extraBugs j))
   | .str "echo" => pure (Json.mkObj [("value", get j "value")])
   | .str op => (Select.answer? op j).getD (throw s!"unknown op {op}")

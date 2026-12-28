@@ -198,27 +198,46 @@ def _remove(rec: Path) -> None:
             p.unlink(missing_ok=True)
 
 
+def _is_suppressed(f) -> bool:
+    d = f.details or {}
+    return bool(d.get("suppressed")) or bool(d.get("suppressed_bool")) or bool(getattr(f, "suppressed", False))
+
+
+def _thread_json(v):
+    return [_thread_json(x) for x in v] if isinstance(v, tuple) else v
+
+
 def _finding_row(f) -> dict:
     details = dict(f.details or {})
     sup = details.get("suppressed")
-    if sup is True or (details.get("suppressed_bool") and not sup):
+    if sup is True or ((details.get("suppressed_bool") or getattr(f, "suppressed", False)) and not sup):
         details["suppressed"] = "suppressed"
     elif not isinstance(sup, str) or not sup:
         details.pop("suppressed", None)
-    return {
+    raw_group = details.get("group")
+    group = raw_group if isinstance(raw_group, int) and not isinstance(raw_group, bool) else 1
+    row = {
+        "group": group,
         "tier": f.tier, "kind": f.kind, "kernel": f.kernel, "message": f.message,
         "line": int(f.line or 0), "src": f.src or "", "details": details,
         **({"fingerprint": str(fp)} if (fp := details.get("fingerprint")) else {}),
     }
+    if (th := getattr(f, "thread", None)) is not None:
+        row["thread"] = _thread_json(th)
+    if (oth := getattr(f, "other_thread", None)) is not None:
+        row["other_thread"] = _thread_json(oth)
+    return row
 
 
 def _result_row(nodeid: str, a, err: str) -> dict:
     ut = list(a.status.untrusted) if a else []
     if a and a.status.interrupted:
         ut.append("interrupted before analysis finished")
+    na = [{"kernel": str(k), "reason": str(r)} for k, r in (a.not_analysed if a else [])]
     return {
         "nodeid": nodeid, "err": err, "launches": a.coverage.launches if a else 0, "full": a.coverage.full if a else 0,
         "findings": [_finding_row(f) for f in (a.findings if a else [])],
+        "not_analysed": na,
         "tool_failures": list(a.status.tool_failures) if a else [], "untrusted": ut,
     }
 
@@ -267,7 +286,7 @@ def pytest_runtest_call(item):
             active = scratch
             opts = analyze.Options(
                 workers=1, gpu=not st.no_gpu, hazard=not st.no_hazard,
-                sem_time_limit=10 if st.quick else 60, max_per_kernel=2 if st.quick else 0, suppress=st.suppress_file,
+                max_per_kernel=2 if st.quick else 0, suppress=st.suppress_file,
             )
             analysis = analyze.analyse(rec, options=opts)
             for f in analysis.findings:
@@ -290,10 +309,18 @@ def pytest_runtest_call(item):
         st.results.append((item.nodeid, analysis, err))
         st.timings.append((item.nodeid, t1 - t0, time.perf_counter() - t1))
         _persist_worker_result(st, item.nodeid, analysis, err)
-        failing = [f for f in analysis.findings if f.tier in st.fail_on and not (f.details or {}).get("suppressed")] if analysis else []
+        failing = [f for f in analysis.findings if f.tier in st.fail_on and not _is_suppressed(f)] if analysis else []
         tool_fails = list(analysis.status.tool_failures) if analysis else []
-        if (err or failing or tool_fails) and not failed:
-            lines = ([err] if err else []) + [f"[{f.tier.upper()}] {f.kind} in {f.kernel}: {f.message}" for f in failing] + [f"tool failure: {r}" for r in tool_fails]
+        untrusted = list(analysis.status.untrusted) if analysis else []
+        if analysis and analysis.status.interrupted:
+            untrusted.append("interrupted before analysis finished")
+        if (err or failing or tool_fails or untrusted) and not failed:
+            lines = (
+                ([err] if err else [])
+                + [f"[{f.tier.upper()}] {f.kind} in {f.kernel}: {f.message}" for f in failing]
+                + [f"tool failure: {r}" for r in tool_fails]
+                + [f"run not trustworthy: {r}" for r in untrusted]
+            )
             pytest.fail("\n".join(lines), pytrace=False)
     return res_val
 
@@ -313,7 +340,8 @@ def pytest_terminal_summary(terminalreporter, config) -> None:
                     with suppress(ValueError, TypeError):
                         if line.strip() and isinstance(row := json.loads(line), dict):
                             rows.append((row, wf.name))
-    findings, notes, total_tests, total_launches, total_full, has_tf, has_ut = [], [], 0, 0, 0, False, False
+    findings, notes, not_analysed = [], [], []
+    total_tests, total_launches, total_full, has_tf, has_ut = 0, 0, 0, False, False
     for row, fallback_id in rows:
         try:
             launches, full = int(row.get("launches") or 0), int(row.get("full") or 0)
@@ -321,7 +349,16 @@ def pytest_terminal_summary(terminalreporter, config) -> None:
             continue
         total_tests, total_launches, total_full = total_tests + 1, total_launches + launches, total_full + full
         if isinstance(raw_f := row.get("findings"), list):
-            findings.extend(item for item in raw_f if isinstance(item, dict))
+            for item in raw_f:
+                if isinstance(item, dict):
+                    fdict = dict(item)
+                    if not isinstance(fdict.get("group"), int) or isinstance(fdict.get("group"), bool):
+                        fdict["group"] = 1
+                    findings.append(fdict)
+        if isinstance(raw_na := row.get("not_analysed"), list):
+            for entry in raw_na:
+                if isinstance(entry, dict) and "kernel" in entry and "reason" in entry:
+                    not_analysed.append({"kernel": str(entry["kernel"]), "reason": str(entry["reason"])})
         nid = str(row.get("nodeid") or fallback_id)
         if isinstance(vals := row.get("tool_failures"), list) and vals:
             has_tf = True
@@ -334,18 +371,41 @@ def pytest_terminal_summary(terminalreporter, config) -> None:
             notes.append(f"{nid}: {w_err}")
     if not total_tests:
         return
-    has_fail = any(
-        str(f.get("tier") or "") in st.fail_on
-        and not (isinstance(f.get("details"), dict) and f["details"].get("suppressed"))
-        for f in findings
-    )
+    stats = {"total": len(findings), "confirmed": 0, "definite": 0, "suspect": 0, "suppressed": 0}
+    has_fail = False
+    for f in findings:
+        is_sup = isinstance(f.get("details"), dict) and bool(f["details"].get("suppressed"))
+        if is_sup:
+            stats["suppressed"] += 1
+        tier = str(f.get("tier") or "")
+        if tier in TIERS:
+            stats[tier] += 1
+        if tier in st.fail_on and not is_sup:
+            has_fail = True
     code = FINDINGS if has_fail else (TOOL if has_tf else (UNTRUSTED if has_ut else OK))
     terminalreporter.section("AIRLean")
     doc = {
-        "schema": "airlean-findings", "schema_version": "findings-v1", "airlean_version": __version__,
+        "schema": "airlean-findings", "schema_version": 1, "airlean_version": __version__,
         "cwd": str(_inv_dir(config)), "exit_code": code, "notes": notes,
-        "environment": {"os": platform.platform(), "python": platform.python_version()},
-        "findings": findings, "coverage": {"launches": total_launches, "full": total_full},
+        "stats": stats,
+        "not_analysed": not_analysed,
+        "environment": {
+            "python": platform.python_version(),
+            "macos": platform.mac_ver()[0] or None,
+            "macos_build": None,
+            "machine": platform.machine() or "unknown",
+            "gpu": None,
+            "metal_compiler": None,
+            "xcode": None,
+            "airlean_commit": None,
+            "libraries": [],
+            "recorded": [],
+        },
+        "findings": findings,
+        "coverage": {
+            "launches": total_launches, "full": total_full,
+            "sampled": 0, "time_limited": 0, "represented": 0, "not_analysed": {},
+        },
     }
     report_errors: list[str] = []
     for attr, op in (("json_out", None), ("sarif_out", "render_sarif"), ("html_out", "render_html")):
@@ -368,8 +428,13 @@ def pytest_terminal_summary(terminalreporter, config) -> None:
             report_errors.append(msg := f"airlean: failed to write {target}: {exc}")
             terminalreporter.write_line(msg)
     terminalreporter.write_line(f"{total_tests} test(s) checked; {len(findings)} finding(s)")
-    if report_errors and (sess := getattr(terminalreporter, "_session", None)) is not None and sess.exitstatus == 0:
-        sess.exitstatus = pytest.ExitCode.USAGE_ERROR
+    for note in notes:
+        terminalreporter.write_line(note)
+    if (sess := getattr(terminalreporter, "_session", None)) is not None and sess.exitstatus == 0:
+        if report_errors:
+            sess.exitstatus = pytest.ExitCode.USAGE_ERROR
+        elif code != OK:
+            sess.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 def pytest_unconfigure(config) -> None:

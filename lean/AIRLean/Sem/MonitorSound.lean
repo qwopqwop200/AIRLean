@@ -6,7 +6,7 @@ import AIRLean.Sem.ProofUtil
 
 Proves that `mstep` matches `Eval.step` (`mstep_o`), defines `bitsMon`/`bitsView`/`ni_bits`,
 proves that `join`, `scalarSh`, `resSh`, `mulSh`, `fmaSh`, and `freeze` refine `bitsMon`, proves
-`finding_definite_bits`, and proves `join_tagAgree`, `approx_tagAgree`, and `badUse_tag`.
+`holds_bits`, and proves `join_tagAgree`, `approx_tagAgree`, and `badUse_tag`.
 -/
 
 namespace AIRLean.Sem.MonitorSound
@@ -218,8 +218,6 @@ theorem holds_bits {b : Basis} (h : b.Holds) : BitsHolds b := by
   | div _ _ => obtain ⟨h1, _, _⟩ := h; exact ⟨h1, by simp_all [Sh.bitsExact, Sh.isExact]⟩
   | use _ _ _ => exact h.1
   | divOverflow _ _ _ | unreachable _ | unknown => exact h
-
-theorem finding_definite_bits (f : Finding) (h : f.tier = .definite) : BitsHolds f.basis := holds_bits (f.sound h)
 
 end Bits
 

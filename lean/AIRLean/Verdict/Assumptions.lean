@@ -58,10 +58,7 @@ private def registryRows : List (String × AssumptionCategory × String) := [
   ("A-GPU-VALIDATION", .runtime, "Apple Metal Shader Validation reports out-of-bounds, misaligned, or stack-overflow GPU faults faithfully."),
   ("A-DETERMINISTIC-NO-ATOMICS", .hardware, "A race-free, atomic-free Metal compute kernel produces identical output bytes across repeated runs with identical exact inputs."),
   ("A-GPU-OBSERVATION", .runtime, "Recorded GPU execution outputs and driver status codes faithfully reflect hardware execution of the replayed launch."),
-  ("A-HOST-CONTRACT", .api, "Stage C symbolic-sizes verdicts rest on the caller-supplied host launch-contract precondition (bound by pre_sha256)."),
-  ("A-IDEAL-REAL", .numeric, "Opt-in exact-real algebraic equivalence tier (Prove.IdealReal) models floating-point arithmetic over exact reals and is never bit-exact."),
-  ("A-PROVE-DISJOINT-BUFS", .memoryModel, "Prove-mode equivalence assumes distinct unaliased [[buffer(n)]] device buffer slots do not overlap in GPU memory."),
-  ("A-OPAQUE-POINTWISE", .numeric, "Prove-mode opaque floating-point and math-intrinsic congruence assumes deterministic pointwise functions of operands (ignoring NaN payload differences and external rounding state).")
+  ("A-HOST-CONTRACT", .api, "Stage C symbolic-sizes verdicts rest on the caller-supplied host launch-contract precondition (bound by pre_sha256).")
 ]
 
 /-- Canonical registry of every assumption ID cited across `Verdict/Trust.lean` and `docs/lean.md`. -/
@@ -73,7 +70,7 @@ def isKnown (id : String) : Bool := validIds.contains id
 def lookup (id : String) : Option AssumptionSpec := registry.find? (·.id == id)
 
 theorem registry_nonempty : registry ≠ [] := by decide
-theorem registry_count : registry.length = 25 := by decide
+theorem registry_count : registry.length = 22 := by decide
 theorem registry_ids_nodup : validIds.Nodup := by decide
 theorem isKnown_iff_mem (id : String) : isKnown id = true ↔ id ∈ validIds := List.contains_iff_mem
 

@@ -110,14 +110,14 @@ private theorem redactedSlash_safe_drop_idem (cs : List Char) :
 private theorem redactPathChars_redactedSlash_fixed (cs : List Char) :
     redactPathChars (redactedSlashChars ++ safeBasenameChars cs) =
       redactedSlashChars ++ safeBasenameChars cs := by
-  unfold redactPathChars
+  unfold redactPathChars; dsimp only
   have h4 : (redactedSlashChars ++ safeBasenameChars cs == redactedTagChars) = false := by
     cases safeBasenameChars cs <;> rfl
   have h5 := hasPrefixChars_append_self redactedSlashChars (safeBasenameChars cs)
   have h1 : (redactedSlashChars ++ safeBasenameChars cs).isEmpty = false := rfl
   have h2 : (hasPrefixChars libsPrefixChars (redactedSlashChars ++ safeBasenameChars cs) ||
       hasPrefixChars systemPrefixChars (redactedSlashChars ++ safeBasenameChars cs)) = false := rfl
-  simp only [h1, h2, h4, h5, Bool.false_eq_true, ite_false, ite_true, redactedSlash_safe_drop_idem]
+  simp only [h1, h2, h4, h5, Bool.false_and, Bool.false_eq_true, ite_false, ite_true, redactedSlash_safe_drop_idem]
 
 private theorem redactPathChars_redactedTag_fixed :
     redactPathChars redactedTagChars = redactedTagChars := by decide
@@ -125,7 +125,7 @@ private theorem redactPathChars_redactedTag_fixed :
 private theorem redactPathChars_idempotent (cs : List Char) :
     redactPathChars (redactPathChars cs) = redactPathChars cs := by
   generalize heq : redactPathChars cs = out
-  have hdef := heq; unfold redactPathChars at hdef
+  have hdef := heq; unfold redactPathChars at hdef; dsimp only at hdef
   repeat' (split at hdef)
   all_goals subst hdef
   all_goals first | rfl | exact heq | exact redactPathChars_redactedTag_fixed | exact redactPathChars_redactedSlash_fixed _
@@ -138,18 +138,24 @@ private theorem redactPathChars_users_result (rest : List Char) :
     redactPathChars (usersPrefixChars ++ rest) = redactedTagChars ∨
     redactPathChars (usersPrefixChars ++ rest) =
       redactedSlashChars ++ safeBasenameChars (usersPrefixChars ++ rest) := by
-  unfold redactPathChars
-  have h6 : bareLocalPrefixes.any ((usersPrefixChars ++ rest) == ·) = false := by
-    cases rest <;> rfl
-  have h7 : localHomePrefixes.any (hasPrefixChars · (usersPrefixChars ++ rest)) = true := by
-    simp only [localHomePrefixes, bareLocalPrefixes, List.map_cons, List.any_cons, Bool.or_eq_true]
-    exact .inl (hasPrefixChars_append_self usersPrefixChars rest)
+  unfold redactPathChars; dsimp only
+  have hlo : (usersPrefixChars ++ rest).map toLowerChar =
+      ['/', 'u', 's', 'e', 'r', 's', '/'] ++ rest.map toLowerChar := by
+    simp [usersPrefixChars, usersBareChars, toLowerChar]
+  have h6 : bareLocalPrefixesLower.any ((usersPrefixChars ++ rest).map toLowerChar == ·) = false := by
+    rw [hlo]
+    cases rest <;> simp [bareLocalPrefixesLower, bareLocalPrefixes, usersBareChars, toLowerChar]
+  have h7 : localHomePrefixesLower.any (hasPrefixChars · ((usersPrefixChars ++ rest).map toLowerChar)) = true := by
+    rw [hlo]
+    simp only [localHomePrefixesLower, bareLocalPrefixesLower, bareLocalPrefixes, usersBareChars,
+      List.map_cons, List.any_cons, Bool.or_eq_true]
+    exact .inl (hasPrefixChars_append_self ['/', 'u', 's', 'e', 'r', 's', '/'] (rest.map toLowerChar))
   have h1 : (usersPrefixChars ++ rest).isEmpty = false := rfl
   have h2 : (hasPrefixChars libsPrefixChars (usersPrefixChars ++ rest) ||
       hasPrefixChars systemPrefixChars (usersPrefixChars ++ rest)) = false := rfl
   have h4 : ((usersPrefixChars ++ rest) == redactedTagChars) = false := rfl
   have h5 : hasPrefixChars redactedSlashChars (usersPrefixChars ++ rest) = false := rfl
-  simp only [h1, h2, h4, h5, h6, h7, Bool.false_eq_true, ite_false, ite_true]
+  simp only [h1, h2, h4, h5, h6, h7, Bool.false_and, Bool.false_eq_true, ite_false, ite_true]
   split <;> simp
 
 private theorem containsSubstr_users_no_slash (xs : List Char) (h : ∀ c ∈ xs, c ≠ '/') :
@@ -232,7 +238,7 @@ private theorem redactedSlash_safe_no_delim (cs : List Char) :
 
 private theorem redactPathChars_no_delim (cs : List Char) (h : ∀ c ∈ cs, isDelim c = false) :
     ∀ c ∈ redactPathChars cs, isDelim c = false := by
-  unfold redactPathChars
+  unfold redactPathChars; dsimp only
   (repeat' split) <;> first | exact h | exact redactedTagChars_no_delim | exact redactedSlash_safe_no_delim _ | (intro _ hc; cases hc)
 
 private theorem redactTokenChars_no_delim (tok : List Char) (h : ∀ c ∈ tok, isDelim c = false) :
@@ -247,28 +253,13 @@ private theorem redactTokenChars_redactedSlash_fixed (cs : List Char) :
   unfold redactTokenChars
   have h1 : (redactedSlashChars ++ safeBasenameChars cs).isEmpty = false := rfl
   have h2 : (redactedSlashChars ++ safeBasenameChars cs == redactedTagChars) = false := by cases safeBasenameChars cs <;> rfl
-  simp only [h1, h2, hasPrefixChars_append_self redactedSlashChars _, Bool.false_eq_true, ite_false, ite_true,
-    redactedSlash_safe_drop_idem]
+  have h3 : (hasPrefixChars libsPrefixChars (redactedSlashChars ++ safeBasenameChars cs) ||
+      hasPrefixChars systemPrefixChars (redactedSlashChars ++ safeBasenameChars cs)) = false := rfl
+  simp only [h1, h2, h3, hasPrefixChars_append_self redactedSlashChars _, Bool.false_and, Bool.false_eq_true,
+    ite_false, ite_true, redactedSlash_safe_drop_idem]
 
 private theorem redactTokenChars_redactedTag_fixed : redactTokenChars redactedTagChars = redactedTagChars := by decide
 private theorem redactTokenChars_hostTag_fixed : redactTokenChars hostTagChars = hostTagChars := by decide
-
-private theorem localOrTilde_not_prefix (q : List Char)
-    (hbare : bareLocalPrefixes.all (fun p => !hasPrefixChars q p) = true)
-    (hpre : localHomePrefixes.all (fun p => !hasPrefixChars q p && !hasPrefixChars p q) = true)
-    (htilde : hasPrefixChars q ['~', '/'] = false ∧ hasPrefixChars ['~', '/'] q = false)
-    (tok : List Char) (h5 : (isLocalHomePathChars tok || hasPrefixChars ['~', '/'] tok) = true) :
-    hasPrefixChars q tok = false := by
-  rcases Bool.or_eq_true_iff.mp h5 with hhome | ht
-  · unfold isLocalHomePathChars at hhome
-    rcases Bool.or_eq_true_iff.mp hhome with hb | hp
-    · obtain ⟨p, hpmem, heq⟩ := List.any_eq_true.mp hb
-      have : tok = p := eq_of_beq heq; subst this; simpa using List.all_eq_true.mp hbare tok hpmem
-    · obtain ⟨p, hpmem, hpx⟩ := List.any_eq_true.mp hp
-      have hdisj := List.all_eq_true.mp hpre p hpmem
-      simp only [Bool.and_eq_true, Bool.not_eq_true'] at hdisj
-      exact hasPrefixChars_false_of_disjoint p q tok hdisj hpx
-  · exact hasPrefixChars_false_of_disjoint ['~', '/'] q tok htilde ht
 
 private theorem redactTokenChars_idempotent (tok : List Char) :
     redactTokenChars (redactTokenChars tok) = redactTokenChars tok := by
@@ -278,18 +269,20 @@ private theorem redactTokenChars_idempotent (tok : List Char) :
   all_goals subst hdef
   all_goals first | rfl | exact heq | exact redactTokenChars_redactedTag_fixed |
     exact redactTokenChars_redactedSlash_fixed _ | exact redactTokenChars_hostTag_fixed | skip
-  rename_i h1 h2 h3 _ h5
-  have hnotLibs := localOrTilde_not_prefix libsPrefixChars (by decide) (by decide) (by decide) tok h5
-  have hnotSys := localOrTilde_not_prefix systemPrefixChars (by decide) (by decide) (by decide) tok h5
+  rename_i h1 hnotTrusted h2 h3 _ h5
   have hres : redactPathChars tok = redactedTagChars ∨
       redactPathChars tok = redactedSlashChars ++ safeBasenameChars tok := by
-    unfold redactPathChars
-    simp only [h1, hnotLibs, hnotSys, h2, h3, Bool.or_self, Bool.false_eq_true, ite_false]
+    unfold redactPathChars; dsimp only
+    simp only [h1, hnotTrusted, h2, h3, Bool.false_eq_true, ite_false]
     (repeat' split) <;> first | exact .inl rfl | exact .inr rfl | skip
-    rename_i hbare hpre htl; exfalso
-    rcases Bool.or_eq_true_iff.mp h5 with hhome | ht
-    · unfold isLocalHomePathChars at hhome; simp [hbare, hpre] at hhome
-    · simp [ht] at htl
+    rename_i hbare hpre hsub htail; exfalso
+    unfold isLocalHomePathChars containsLocalHomeSubstrChars at h5
+    simp only [Bool.or_eq_true] at h5
+    rcases h5 with (((hhome | ht) | hcs) | hdd)
+    · rcases hhome with hb | hp <;> simp_all
+    · simp_all
+    · unfold containsLocalHomeSubstrChars at hsub; exact absurd hcs hsub
+    · simp only [Bool.and_eq_true] at hdd; simp [hdd.2] at htail
   rcases hres with hEq | hEq <;> rw [hEq]
   · exact redactTokenChars_redactedTag_fixed
   · exact redactTokenChars_redactedSlash_fixed tok

@@ -272,29 +272,373 @@ theorem judgeNonResident_refuted {P : Type} (c : Claim) (wit : Nat) (ths : Array
   unfold judgeNonResident at h; peel_outcome h
   exact ⟨Option.eq_none_iff_forall_ne_some.mpr ‹_›, past_empty_of_not_any ‹_›, ‹_›, _, ‹_›, by omega⟩
 
+/-- A single pure or memory-reading replay step executed by `proveCycleLoop`, indexed by alias
+views, volatile lines, writable keys, codec, and accumulated private `(loaded, stored)` sets. -/
+inductive CycleStep {P M : Type} (ops : Ops P) (q : Eval.Prog) (bytes : Group.Mem M)
+    (cd : GroupEval.Codec) (ga : Array GA) (al : Array Alias)
+    (vol wkeys : Std.HashSet Nat) (mem0 : M) :
+    Eval.Thread × P → Std.HashSet Nat × Std.HashSet Nat →
+    Eval.Thread × P → Std.HashSet Nat × Std.HashSet Nat → Prop where
+  | next {t t' : Eval.Thread} {pm pm' : P} {u : Bool}
+      {loaded stored loaded' stored' : Std.HashSet Nat} :
+      proveCyclePure ga al vol wkeys t ((q.fns.getD t.fn default).code.getD t.pc default) loaded stored =
+        .ok (loaded', stored') →
+      Eval.step ops q unknownHook t pm false = .next t' pm' u →
+      u = false → t'.notes = t.notes →
+      cycleBadDst ((q.fns.getD t.fn default).code.getD t.pc default) t'.regs = false →
+      CycleStep ops q bytes cd ga al vol wkeys mem0 (t, pm) (loaded, stored) (t', pm') (loaded', stored')
+  | load {t t' : Eval.Thread} {pm pm' : P} {ev : ThreadEvent} {u : Bool}
+      {loaded stored loaded' stored' : Std.HashSet Nat}
+      {ty : Ty} {as : AddrSpace} {ptr : Ptr} {alOpt : Option Nat} {l : Nat}
+      {bs : ByteArray} {v : Val} :
+      proveCyclePure ga al vol wkeys t ((q.fns.getD t.fn default).code.getD t.pc default) loaded stored =
+        .ok (loaded', stored') →
+      Eval.step ops q unknownHook t pm false = .stop ev t' pm' u →
+      u = false → t'.notes = t.notes →
+      gaEvent ga ev = .load ty (.ptr as ptr) alOpt l →
+      vol.contains l = false →
+      ptr.alloc ≠ 0 →
+      wkeys.contains ptr.alloc = false →
+      wkeys.contains (canonAlloc al ptr.alloc) = false →
+      ptr.off ≥ 0 →
+      bytes.load mem0 ⟨as, ptr.alloc, ptr.off.toNat⟩ (cd.size ty) = .ok bs →
+      (cd.size ty < bs.size → (bs.extract (cd.size ty) bs.size).data.any (· != stInit) = false) →
+      cd.dec ty (bs.extract 0 (cd.size ty)) = .ok v →
+      deepPoison v = false →
+      deepUndef v = false →
+      CycleStep ops q bytes cd ga al vol wkeys mem0 (t, pm) (loaded, stored)
+        (Eval.resume t' (some v), pm') (if as == 0 then loaded'.insert ptr.alloc else loaded', stored')
+  | store {t t' : Eval.Thread} {pm pm' : P} {ev : ThreadEvent} {u : Bool}
+      {loaded stored loaded' stored' : Std.HashSet Nat}
+      {ty : Ty} {val : Val} {as : AddrSpace} {ptr : Ptr} {alOpt : Option Nat} {l : Nat}
+      {bs : ByteArray} :
+      proveCyclePure ga al vol wkeys t ((q.fns.getD t.fn default).code.getD t.pc default) loaded stored =
+        .ok (loaded', stored') →
+      Eval.step ops q unknownHook t pm false = .stop ev t' pm' u →
+      u = false → t'.notes = t.notes →
+      gaEvent ga ev = .store ty val (.ptr as ptr) alOpt l →
+      as ≠ 2 →
+      cd.allocSpace ptr.alloc ≠ some 2 →
+      cd.allocSpace (canonAlloc al ptr.alloc) ≠ some 2 →
+      ptr.alloc ≠ 0 →
+      ptr.off ≥ 0 →
+      bytes.load mem0 ⟨as, ptr.alloc, ptr.off.toNat⟩ (cd.size ty) = .ok bs →
+      CycleStep ops q bytes cd ga al vol wkeys mem0 (t, pm) (loaded, stored)
+        (Eval.resume t' none, pm') (loaded', if as == 0 then stored'.insert ptr.alloc else stored')
+
+/-- Reflexive-transitive closure of `CycleStep` indexed by step count and accumulated private
+`(loaded, stored)` sets. -/
+inductive CycleSteps {P M : Type} (ops : Ops P) (q : Eval.Prog) (bytes : Group.Mem M)
+    (cd : GroupEval.Codec) (ga : Array GA) (al : Array Alias)
+    (vol wkeys : Std.HashSet Nat) (mem0 : M) :
+    Nat → Eval.Thread × P → Std.HashSet Nat × Std.HashSet Nat →
+    Eval.Thread × P → Std.HashSet Nat × Std.HashSet Nat → Prop where
+  | zero (s : Eval.Thread × P) (ls : Std.HashSet Nat × Std.HashSet Nat) :
+      CycleSteps ops q bytes cd ga al vol wkeys mem0 0 s ls s ls
+  | cons {k : Nat} {s₁ s₂ s₃ : Eval.Thread × P}
+      {ls₁ ls₂ ls₃ : Std.HashSet Nat × Std.HashSet Nat} :
+      CycleStep ops q bytes cd ga al vol wkeys mem0 s₁ ls₁ s₂ ls₂ →
+      CycleSteps ops q bytes cd ga al vol wkeys mem0 k s₂ ls₂ s₃ ls₃ →
+      CycleSteps ops q bytes cd ga al vol wkeys mem0 (k + 1) s₁ ls₁ s₃ ls₃
+
+private theorem cycleSteps_snoc {P M : Type} {ops : Ops P} {q : Eval.Prog} {bytes : Group.Mem M}
+    {cd : GroupEval.Codec} {ga : Array GA} {al : Array Alias}
+    {vol wkeys : Std.HashSet Nat} {mem0 : M}
+    {k : Nat} {s₁ s₂ s₃ : Eval.Thread × P}
+    {ls₁ ls₂ ls₃ : Std.HashSet Nat × Std.HashSet Nat}
+    (h1 : CycleSteps ops q bytes cd ga al vol wkeys mem0 k s₁ ls₁ s₂ ls₂)
+    (h2 : CycleStep ops q bytes cd ga al vol wkeys mem0 s₂ ls₂ s₃ ls₃) :
+    CycleSteps ops q bytes cd ga al vol wkeys mem0 (k + 1) s₁ ls₁ s₃ ls₃ := by
+  induction h1 with
+  | zero _ _ => exact .cons h2 (.zero _ _)
+  | cons hs _ ih => exact .cons hs (ih h2)
+
+private theorem proveCyclePure_any_sets {ga : Array GA} {al : Array Alias}
+    {vol wkeys : Std.HashSet Nat} {t : Eval.Thread} {ins : Eval.PI}
+    {l1 s1 l2 s2 : Std.HashSet Nat}
+    (h : proveCyclePure ga al vol wkeys t ins l1 s1 = .ok (l2, s2))
+    (l1' s1' : Std.HashSet Nat) :
+    ∃ l2' s2', proveCyclePure ga al vol wkeys t ins l1' s1' = .ok (l2', s2') := by
+  unfold proveCyclePure at h ⊢
+  cases hop : ins.op <;> simp only [hop] at h ⊢
+  case atomicrmw | cmpxchg | fence | alloca | sync | call | ret | fault => cases h
+  case ext =>
+    split at h <;> rename_i hc
+    · exact ⟨l1', s1', by simp [hc]⟩
+    · cases h
+  case load ty p align =>
+    split at h <;> rename_i hv
+    · cases h
+    · cases hgp : gaPtr ga (Eval.fetch t.regs p) with
+      | ptr as ptr =>
+        simp only [hgp, hv, Bool.false_eq_true, ↓reduceIte] at h ⊢
+        split at h <;> rename_i h0
+        · cases h
+        · simp only [h0, Bool.false_eq_true, ↓reduceIte] at h ⊢
+          split at h <;> rename_i has
+          · exact ⟨l1'.insert ptr.alloc, s1', by simp [has]⟩
+          · simp only [has, Bool.false_eq_true, ↓reduceIte] at h ⊢
+            split at h <;> rename_i hw
+            · cases h
+            · exact ⟨l1', s1', by simp [hw]⟩
+      | _ => simp [hgp, hv] at h
+  case store ty v p align =>
+    cases hgp : gaPtr ga (Eval.fetch t.regs p) with
+    | ptr as ptr =>
+      simp only [hgp] at h ⊢
+      split at h <;> rename_i h0
+      · cases h
+      · simp only [h0, Bool.false_eq_true, ↓reduceIte] at h ⊢
+        split at h <;> rename_i has
+        · exact ⟨l1', s1'.insert ptr.alloc, by simp [has]⟩
+        · exact ⟨l1', s1', by simp [has]⟩
+    | _ => simp [hgp] at h
+  all_goals exact ⟨l1', s1', rfl⟩
+
+private theorem cycleStep_any_sets {P M : Type} {ops : Ops P} {q : Eval.Prog} {bytes : Group.Mem M}
+    {cd : GroupEval.Codec} {ga : Array GA} {al : Array Alias}
+    {vol wkeys : Std.HashSet Nat} {mem0 : M}
+    {s₁ s₂ : Eval.Thread × P} {ls₁ ls₂ : Std.HashSet Nat × Std.HashSet Nat}
+    (h : CycleStep ops q bytes cd ga al vol wkeys mem0 s₁ ls₁ s₂ ls₂)
+    (ls₁' : Std.HashSet Nat × Std.HashSet Nat) :
+    ∃ ls₂', CycleStep ops q bytes cd ga al vol wkeys mem0 s₁ ls₁' s₂ ls₂' := by
+  cases h with
+  | next hp hs hu hn hd =>
+    obtain ⟨l', s', hp'⟩ := proveCyclePure_any_sets hp ls₁'.1 ls₁'.2
+    exact ⟨(l', s'), .next hp' hs hu hn hd⟩
+  | load hp hs hu hn hga hv ha hw1 hw2 ho hl hni hd hdp hdu =>
+    obtain ⟨l', s', hp'⟩ := proveCyclePure_any_sets hp ls₁'.1 ls₁'.2
+    exact ⟨(_, s'), .load hp' hs hu hn hga hv ha hw1 hw2 ho hl hni hd hdp hdu⟩
+  | store hp hs hu hn hga ha2 hc2 hca2 ha ho hl =>
+    obtain ⟨l', s', hp'⟩ := proveCyclePure_any_sets hp ls₁'.1 ls₁'.2
+    exact ⟨(l', _), .store hp' hs hu hn hga ha2 hc2 hca2 ha ho hl⟩
+
+private theorem cycleSteps_any_sets {P M : Type} {ops : Ops P} {q : Eval.Prog} {bytes : Group.Mem M}
+    {cd : GroupEval.Codec} {ga : Array GA} {al : Array Alias}
+    {vol wkeys : Std.HashSet Nat} {mem0 : M}
+    {k : Nat} {s₁ s₂ : Eval.Thread × P} {ls₁ ls₂ : Std.HashSet Nat × Std.HashSet Nat}
+    (h : CycleSteps ops q bytes cd ga al vol wkeys mem0 k s₁ ls₁ s₂ ls₂)
+    (ls₁' : Std.HashSet Nat × Std.HashSet Nat) :
+    ∃ ls₂', CycleSteps ops q bytes cd ga al vol wkeys mem0 k s₁ ls₁' s₂ ls₂' := by
+  induction h generalizing ls₁' with
+  | zero s _ => exact ⟨ls₁', .zero s ls₁'⟩
+  | cons hs _ ih =>
+    obtain ⟨lsMid, hs'⟩ := cycleStep_any_sets hs ls₁'
+    obtain ⟨lsEnd, hr'⟩ := ih lsMid
+    exact ⟨lsEnd, .cons hs' hr'⟩
+
+private theorem proveCycleLoop_confirmed_aux {P M : Type} (ops : Ops P) (q : Eval.Prog)
+    (bytes : Group.Mem M) (cd : GroupEval.Codec) (ga : Array GA) (al : Array Alias)
+    (vol wkeys : Std.HashSet Nat) (mem0 : M) (line wit maxEntries : Nat)
+    (sInit : Eval.Thread × P) (ls0 : Std.HashSet Nat × Std.HashSet Nat) :
+    ∀ (fuel : Nat) (st : CycleSt P) (w : String),
+      (∃ kR lsR, CycleSteps ops q bytes cd ga al vol wkeys mem0 kR sInit ls0 (st.t, st.pm) lsR) →
+      (st.started = true →
+        ∃ k₀ k₁ s₀ lsInit,
+          CycleSteps ops q bytes cd ga al vol wkeys mem0 k₀ sInit ls0 s₀ lsInit ∧
+          CycleSteps ops q bytes cd ga al vol wkeys mem0 k₁ s₀ ({}, {}) (st.t, st.pm) (st.loaded, st.stored) ∧
+          s₀.1.fn = st.snapFn ∧ s₀.1.stack = [] ∧ s₀.1.pc = st.snapPc ∧ s₀.1.regs = st.snap) →
+      proveCycleLoop ops q bytes cd ga al vol wkeys mem0 line wit maxEntries fuel st = .confirmed w →
+      ∃ (k₀ k : Nat) (s₀ s₁ : Eval.Thread × P) (lsInit : Std.HashSet Nat × Std.HashSet Nat)
+        (loaded stored : Std.HashSet Nat),
+        k ≥ 1 ∧
+        CycleSteps ops q bytes cd ga al vol wkeys mem0 k₀ sInit ls0 s₀ lsInit ∧
+        CycleSteps ops q bytes cd ga al vol wkeys mem0 k s₀ ({}, {}) s₁ (loaded, stored) ∧
+        s₁.1.fn = s₀.1.fn ∧ s₁.1.stack = [] ∧ s₁.1.pc = s₀.1.pc ∧
+        s₁.1.regs.size = s₀.1.regs.size ∧
+        (∀ i < s₀.1.regs.size, replayValEq s₁.1.regs[i]! s₀.1.regs[i]! = true) ∧
+        (∀ a ∈ loaded.toList, stored.contains a = false)
+  | 0, _, _, _, _, h => by rw [proveCycleLoop] at h; cases h
+  | fuel + 1, st, w, hreach, hsnap, h => by
+    rw [proveCycleLoop] at h; dsimp only at h
+    cases hpure : proveCyclePure ga al vol wkeys st.t ((q.fns.getD st.t.fn default).code.getD st.t.pc default) st.loaded st.stored with
+    | error _ => simp only [hpure] at h; cases h
+    | ok ls =>
+      simp only [hpure] at h
+      cases hst : Eval.step ops q unknownHook st.t st.pm false with
+      | next t' pm' u =>
+        simp only [hst] at h
+        by_cases hbad : (u || t'.notes != st.t.notes) = true
+        · simp only [hbad, ↓reduceIte] at h; cases h
+        · simp only [hbad, Bool.false_eq_true, ↓reduceIte] at h
+          have hu : u = false := by
+            simp only [Bool.or_eq_true, bne_iff_ne, not_or, Decidable.not_not, Bool.not_eq_true] at hbad
+            exact hbad.1
+          have hnotes : t'.notes = st.t.notes := by
+            simp only [Bool.or_eq_true, bne_iff_ne, not_or, Decidable.not_not, Bool.not_eq_true] at hbad
+            exact hbad.2
+          by_cases hdst : cycleBadDst ((q.fns.getD st.t.fn default).code.getD st.t.pc default) t'.regs = true
+          · simp only [hdst, ↓reduceIte] at h; cases h
+          · simp only [hdst, Bool.false_eq_true, ↓reduceIte] at h
+            have hdstF : cycleBadDst ((q.fns.getD st.t.fn default).code.getD st.t.pc default) t'.regs = false :=
+              Bool.eq_false_iff.mpr hdst
+            have hstep : CycleStep ops q bytes cd ga al vol wkeys mem0
+                (st.t, st.pm) (st.loaded, st.stored) (t', pm') (ls.1, ls.2) :=
+              .next hpure hst hu hnotes hdstF
+            obtain ⟨kR, lsR, hkR⟩ := hreach
+            obtain ⟨lsR', hstepR⟩ := cycleStep_any_sets hstep lsR
+            have hreach' : ∃ kR' lsR', CycleSteps ops q bytes cd ga al vol wkeys mem0 kR' sInit ls0 (t', pm') lsR' :=
+              ⟨kR + 1, lsR', cycleSteps_snoc hkR hstepR⟩
+            have hsnapKeep : st.started = true →
+                ∃ k₀ k₁ s₀ lsInit,
+                  CycleSteps ops q bytes cd ga al vol wkeys mem0 k₀ sInit ls0 s₀ lsInit ∧
+                  CycleSteps ops q bytes cd ga al vol wkeys mem0 k₁ s₀ ({}, {}) (t', pm') (ls.1, ls.2) ∧
+                  s₀.1.fn = st.snapFn ∧ s₀.1.stack = [] ∧ s₀.1.pc = st.snapPc ∧ s₀.1.regs = st.snap := fun hs => by
+              obtain ⟨k₀, k₁, s₀, lsInit, h0, h1, hfn, hstk, hpc, hrg⟩ := hsnap hs
+              exact ⟨k₀, k₁ + 1, s₀, lsInit, h0, cycleSteps_snoc h1 hstep, hfn, hstk, hpc, hrg⟩
+            split at h
+            · by_cases hstarted : st.started = true
+              · simp only [hstarted, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+                obtain ⟨k₀, k₁, s₀, lsInit, h0, h1, hfn, hstk, hpc, hrg⟩ := hsnap hstarted
+                by_cases hmatch : (t'.fn == st.snapFn && t'.stack.isEmpty && t'.pc == st.snapPc && t'.regs.size == st.snap.size &&
+                    (List.range st.snap.size).all (fun i => replayValEq t'.regs[i]! st.snap[i]!)) = true
+                · simp only [hmatch, ↓reduceIte] at h
+                  split at h; · cases h
+                  rename_i hdisj
+                  simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range,
+                    List.isEmpty_iff_length_eq_zero, List.length_eq_zero_iff] at hmatch
+                  refine ⟨k₀, k₁ + 1, s₀, (t', pm'), lsInit, ls.1, ls.2, by omega, h0,
+                    cycleSteps_snoc h1 hstep, hfn ▸ hmatch.1.1.1.1, hmatch.1.1.1.2,
+                    hpc ▸ hmatch.1.1.2, hrg ▸ hmatch.1.2, hrg ▸ hmatch.2, fun a ha => ?_⟩
+                  cases hc : ls.2.contains a
+                  · rfl
+                  · exact absurd (List.any_eq_true.mpr ⟨a, ha, hc⟩) hdisj
+                · simp only [hmatch, Bool.false_eq_true, ↓reduceIte] at h
+                  split at h; · cases h
+                  by_cases hpow : st.power = st.lam
+                  · simp only [hpow, beq_self_eq_true, ↓reduceIte] at h
+                    split at h; · cases h
+                    rename_i hstk'
+                    have hstkEmpty : t'.stack = [] := by
+                      cases hs' : t'.stack <;> simp_all
+                    exact proveCycleLoop_confirmed_aux ops q bytes cd ga al vol wkeys mem0 line wit maxEntries
+                      sInit ls0 fuel _ w hreach'
+                      (fun _ => ⟨kR + 1, 0, (t', pm'), lsR', cycleSteps_snoc hkR hstepR, .zero _ _, rfl, hstkEmpty, rfl, rfl⟩) h
+                  · simp only [hpow, beq_iff_eq, ↓reduceIte] at h
+                    exact proveCycleLoop_confirmed_aux ops q bytes cd ga al vol wkeys mem0 line wit maxEntries
+                      sInit ls0 fuel _ w hreach' (fun _ => hsnapKeep hstarted) h
+              · have hsf : st.started = false := Bool.eq_false_iff.mpr hstarted
+                simp only [hsf, Bool.not_false, ↓reduceIte] at h
+                split at h; · cases h
+                rename_i hstk'
+                have hstkEmpty : t'.stack = [] := by cases hs' : t'.stack <;> simp_all
+                exact proveCycleLoop_confirmed_aux ops q bytes cd ga al vol wkeys mem0 line wit maxEntries
+                  sInit ls0 fuel _ w hreach'
+                  (fun _ => ⟨kR + 1, 0, (t', pm'), lsR', cycleSteps_snoc hkR hstepR, .zero _ _, rfl, hstkEmpty, rfl, rfl⟩) h
+            · exact proveCycleLoop_confirmed_aux ops q bytes cd ga al vol wkeys mem0 line wit maxEntries
+                sInit ls0 fuel _ w hreach' hsnapKeep h
+      | stop ev t' pm' u =>
+        simp only [hst] at h
+        by_cases hbad : (u || t'.notes != st.t.notes) = true
+        · simp only [hbad, ↓reduceIte] at h; cases h
+        · simp only [hbad, Bool.false_eq_true, ↓reduceIte] at h
+          have hu : u = false := by
+            simp only [Bool.or_eq_true, bne_iff_ne, not_or, Decidable.not_not, Bool.not_eq_true] at hbad
+            exact hbad.1
+          have hnotes : t'.notes = st.t.notes := by
+            simp only [Bool.or_eq_true, bne_iff_ne, not_or, Decidable.not_not, Bool.not_eq_true] at hbad
+            exact hbad.2
+          cases hga : gaEvent ga ev with
+          | load ty ptr al' l =>
+            simp only [hga] at h
+            cases ptr with
+            | ptr as qptr =>
+              dsimp only at h
+              by_cases hlbad : (vol.contains l || qptr.alloc == 0 || wkeys.contains qptr.alloc || wkeys.contains (canonAlloc al qptr.alloc)) = true
+              · simp only [hlbad, ↓reduceIte] at h; cases h
+              · simp only [hlbad, Bool.false_eq_true, ↓reduceIte] at h
+                simp only [Bool.or_eq_true, beq_iff_eq, not_or, Bool.not_eq_true] at hlbad
+                by_cases hneg : qptr.off < 0
+                · simp only [hneg, ↓reduceIte] at h; cases h
+                · simp only [hneg, ↓reduceIte] at h
+                  have hge : qptr.off ≥ 0 := by omega
+                  cases hld : bytes.load mem0 ⟨as, qptr.alloc, qptr.off.toNat⟩ (cd.size ty) with
+                  | error _ => simp only [hld] at h; cases h
+                  | ok bs =>
+                    simp only [hld] at h
+                    by_cases huninit : (cd.size ty < bs.size && (bs.extract (cd.size ty) bs.size).data.any (· != stInit)) = true
+                    · simp only [huninit, ↓reduceIte] at h; cases h
+                    · simp only [huninit, Bool.false_eq_true, ↓reduceIte] at h
+                      have huninitOk : cd.size ty < bs.size → (bs.extract (cd.size ty) bs.size).data.any (· != stInit) = false := fun hlt => by
+                        simp only [Bool.and_eq_true, not_and, Bool.not_eq_true] at huninit
+                        exact huninit (decide_eq_true hlt)
+                      cases hdec : cd.dec ty (bs.extract 0 (cd.size ty)) with
+                      | error _ => simp only [hdec] at h; cases h
+                      | ok v =>
+                        simp only [hdec] at h
+                        by_cases hvp : (deepPoison v || deepUndef v) = true
+                        · simp only [hvp, ↓reduceIte] at h; cases h
+                        · simp only [hvp, Bool.false_eq_true, ↓reduceIte] at h
+                          simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at hvp
+                          have hstep : CycleStep ops q bytes cd ga al vol wkeys mem0
+                              (st.t, st.pm) (st.loaded, st.stored)
+                              (Eval.resume t' (some v), pm')
+                              (if as == 0 then ls.1.insert qptr.alloc else ls.1, ls.2) :=
+                            .load hpure hst hu hnotes hga hlbad.1.1.1 hlbad.1.1.2 hlbad.1.2 hlbad.2
+                              hge hld huninitOk hdec hvp.1 hvp.2
+                          obtain ⟨kR, lsR, hkR⟩ := hreach
+                          obtain ⟨lsR', hstepR⟩ := cycleStep_any_sets hstep lsR
+                          exact proveCycleLoop_confirmed_aux ops q bytes cd ga al vol wkeys mem0 line wit maxEntries
+                            sInit ls0 fuel _ w ⟨kR + 1, lsR', cycleSteps_snoc hkR hstepR⟩ (fun hs => by
+                              obtain ⟨k₀, k₁, s₀, lsInit, h0, h1, hfn, hstk, hpc, hrg⟩ := hsnap hs
+                              exact ⟨k₀, k₁ + 1, s₀, lsInit, h0, cycleSteps_snoc h1 hstep, hfn, hstk, hpc, hrg⟩) h
+            | _ => cases h
+          | store ty val ptr al' l =>
+            simp only [hga] at h
+            cases ptr with
+            | ptr as qptr =>
+              dsimp only at h
+              by_cases hsbad : (as == 2 || cd.allocSpace qptr.alloc == some 2 ||
+                  cd.allocSpace (canonAlloc al qptr.alloc) == some 2 || qptr.alloc == 0 || qptr.off < 0) = true
+              · simp only [hsbad, ↓reduceIte] at h; cases h
+              · simp only [hsbad, Bool.false_eq_true, ↓reduceIte] at h
+                simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq, not_or] at hsbad
+                have hge : qptr.off ≥ 0 := by omega
+                cases hld : bytes.load mem0 ⟨as, qptr.alloc, qptr.off.toNat⟩ (cd.size ty) with
+                | error _ => simp only [hld] at h; cases h
+                | ok bs =>
+                  simp only [hld] at h
+                  have hstep : CycleStep ops q bytes cd ga al vol wkeys mem0
+                      (st.t, st.pm) (st.loaded, st.stored)
+                      (Eval.resume t' none, pm')
+                      (ls.1, if as == 0 then ls.2.insert qptr.alloc else ls.2) :=
+                    .store hpure hst hu hnotes hga hsbad.1.1.1.1 hsbad.1.1.1.2 hsbad.1.1.2 hsbad.1.2 hge hld
+                  obtain ⟨kR, lsR, hkR⟩ := hreach
+                  obtain ⟨lsR', hstepR⟩ := cycleStep_any_sets hstep lsR
+                  exact proveCycleLoop_confirmed_aux ops q bytes cd ga al vol wkeys mem0 line wit maxEntries
+                    sInit ls0 fuel _ w ⟨kR + 1, lsR', cycleSteps_snoc hkR hstepR⟩ (fun hs => by
+                      obtain ⟨k₀, k₁, s₀, lsInit, h0, h1, hfn, hstk, hpc, hrg⟩ := hsnap hs
+                      exact ⟨k₀, k₁ + 1, s₀, lsInit, h0, cycleSteps_snoc h1 hstep, hfn, hstk, hpc, hrg⟩) h
+            | _ => cases h
+          | _ => simp only [hga] at h; cases h
+
 theorem proveCycleLoop_confirmed {P M : Type} (ops : Ops P) (q : Eval.Prog) (bytes : Group.Mem M)
     (cd : GroupEval.Codec) (ga : Array GA) (al : Array Alias) (vol wkeys : Std.HashSet Nat)
-    (mem0 : M) (line wit maxEntries : Nat) :
-    ∀ (fuel : Nat) (st : CycleSt P) (w : String),
-      proveCycleLoop ops q bytes cd ga al vol wkeys mem0 line wit maxEntries fuel st = .confirmed w →
-      ∃ (t : Eval.Thread) (snapPc : Nat) (snap : Array Val) (loaded stored : Std.HashSet Nat),
-        t.pc = snapPc ∧ t.regs.size = snap.size ∧
-        (∀ i < snap.size, replayValEq t.regs[i]! snap[i]! = true) ∧
-        (∀ a ∈ loaded.toList, stored.contains a = false)
-  | 0, _, _, h => by rw [proveCycleLoop] at h; cases h
-  | fuel + 1, st, w, h => by
-    rw [proveCycleLoop] at h; dsimp only at h
-    repeat' (first
-      | contradiction
-      | exact proveCycleLoop_confirmed ops q bytes cd ga al vol wkeys mem0 line wit maxEntries fuel _ w h
-      | (split at h))
-    all_goals (
-      rename_i loaded stored _ _ t' _ _ _ _ _ _ _ hmatch hdisj _
-      simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range] at hmatch
-      refine ⟨t', st.snapPc, st.snap, loaded, stored, hmatch.1.1, hmatch.1.2, hmatch.2, fun a ha => ?_⟩
-      cases hc : stored.contains a
-      · rfl
-      · exact absurd (List.any_eq_true.mpr ⟨a, ha, hc⟩) hdisj)
+    (mem0 : M) (line wit maxEntries : Nat)
+    (fuel : Nat) (st : CycleSt P) (w : String)
+    (hsnap : st.started = true →
+      ∃ k₁ s₀, CycleSteps ops q bytes cd ga al vol wkeys mem0 k₁ s₀ ({}, {}) (st.t, st.pm) (st.loaded, st.stored) ∧
+        s₀.1.fn = st.snapFn ∧ s₀.1.stack = [] ∧ s₀.1.pc = st.snapPc ∧ s₀.1.regs = st.snap)
+    (h : proveCycleLoop ops q bytes cd ga al vol wkeys mem0 line wit maxEntries fuel st = .confirmed w) :
+    ∃ (k : Nat) (s₀ s₁ : Eval.Thread × P) (loaded stored : Std.HashSet Nat),
+      k ≥ 1 ∧
+      CycleSteps ops q bytes cd ga al vol wkeys mem0 k s₀ ({}, {}) s₁ (loaded, stored) ∧
+      s₁.1.fn = s₀.1.fn ∧ s₁.1.stack = [] ∧ s₁.1.pc = s₀.1.pc ∧
+      s₁.1.regs.size = s₀.1.regs.size ∧
+      (∀ i < s₀.1.regs.size, replayValEq s₁.1.regs[i]! s₀.1.regs[i]! = true) ∧
+      (∀ a ∈ loaded.toList, stored.contains a = false) := by
+  cases hs : st.started with
+  | false =>
+    obtain ⟨_, k, s₀, s₁, _, loaded, stored, hk, _, hcyc, hfn, hstk, hpc, hsz, hregs, hdisj⟩ :=
+      proveCycleLoop_confirmed_aux ops q bytes cd ga al vol wkeys mem0 line wit maxEntries
+        (st.t, st.pm) (st.loaded, st.stored) fuel st w ⟨0, _, .zero _ _⟩ (fun h => by simp [hs] at h) h
+    exact ⟨k, s₀, s₁, loaded, stored, hk, hcyc, hfn, hstk, hpc, hsz, hregs, hdisj⟩
+  | true =>
+    obtain ⟨k₁, s₀, h1, hfn, hstk, hpc, hrg⟩ := hsnap hs
+    obtain ⟨_, k, s₀', s₁, _, loaded, stored, hk, _, hcyc, hfn', hstk', hpc', hsz, hregs, hdisj⟩ :=
+      proveCycleLoop_confirmed_aux ops q bytes cd ga al vol wkeys mem0 line wit maxEntries
+        s₀ ({}, {}) fuel st w ⟨k₁, _, h1⟩ (fun _ => ⟨0, k₁, s₀, ({}, {}), .zero _ _, h1, hfn, hstk, hpc, hrg⟩) h
+    exact ⟨k, s₀', s₁, loaded, stored, hk, hcyc, hfn', hstk', hpc', hsz, hregs, hdisj⟩
 
 theorem proveCycleReplay_confirmed {P M : Type} (ops : Ops P) (q : Eval.Prog)
     (bytes : Group.Mem M) (cd : GroupEval.Codec) (ga : Array GA) (al : Array Alias) (f : Function)
@@ -302,14 +646,20 @@ theorem proveCycleReplay_confirmed {P M : Type} (ops : Ops P) (q : Eval.Prog)
     (line wit : Nat) (w : String)
     (h : proveCycleReplay ops q bytes cd ga al f wkeys t0 pm0 mem0 line wit = .confirmed w) :
     t0.stack = [] ∧
-      ∃ (t : Eval.Thread) (snapPc : Nat) (snap : Array Val) (loaded stored : Std.HashSet Nat),
-        t.pc = snapPc ∧ t.regs.size = snap.size ∧
-        (∀ i < snap.size, replayValEq t.regs[i]! snap[i]! = true) ∧
+      ∃ (k₀ k : Nat) (s₀ s₁ : Eval.Thread × P) (lsInit : Std.HashSet Nat × Std.HashSet Nat)
+        (loaded stored : Std.HashSet Nat),
+        k ≥ 1 ∧
+        CycleSteps ops q bytes cd ga al (replayVolatileLines f) wkeys mem0 k₀ (t0, pm0) ({}, {}) s₀ lsInit ∧
+        CycleSteps ops q bytes cd ga al (replayVolatileLines f) wkeys mem0 k s₀ ({}, {}) s₁ (loaded, stored) ∧
+        s₁.1.fn = s₀.1.fn ∧ s₁.1.stack = [] ∧ s₁.1.pc = s₀.1.pc ∧
+        s₁.1.regs.size = s₀.1.regs.size ∧
+        (∀ i < s₀.1.regs.size, replayValEq s₁.1.regs[i]! s₀.1.regs[i]! = true) ∧
         (∀ a ∈ loaded.toList, stored.contains a = false) := by
   unfold proveCycleReplay at h; split at h
   · cases h
   · exact ⟨by cases hs : t0.stack <;> simp_all,
-      proveCycleLoop_confirmed ops q bytes cd ga al (replayVolatileLines f) wkeys mem0 line wit _ _ _ w h⟩
+      proveCycleLoop_confirmed_aux ops q bytes cd ga al (replayVolatileLines f) wkeys mem0 line wit _
+        (t0, pm0) ({}, {}) _ _ w ⟨0, ({}, {}), .zero _ _⟩ (fun h => by cases h) h⟩
 
 theorem judge_confirmed {P : Type} (names : Array (Nat × String)) (priv : Nat → Bool)
     (c : Claim) (wit : Nat) (ths : Array (RTh P)) (notes : Array Group.Note)

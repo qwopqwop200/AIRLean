@@ -2169,13 +2169,15 @@ def judgeNonResident {P : Type} (c : Claim) (wit : Nat) (ths : Array (RTh P))
     else
       .unsupported s!"the witness threadgroup stopped before thread {wit} accessed a non-resident address at line {c.line}"
 
-/-- Value equality for loop-cycle detection (floats by bits, pointers by address). -/
+/-- Value equality for loop-cycle detection (floats by bits, pointers by address space and address,
+integers/wide ints by width and bits, poison/undef by type). -/
 def replayValEq : Val → Val → Bool
-  | .int _ a, .int _ b => a == b
-  | .wide _ l1 h1, .wide _ l2 h2 => l1 == l2 && h1 == h2
-  | .flt _ a, .flt _ b => a == b
-  | .ptr _ p, .ptr _ q => p == q
-  | .poison _, .poison _ | .undef _, .undef _ => true
+  | .int w1 a, .int w2 b => w1 == w2 && a == b
+  | .wide w1 l1 h1, .wide w2 l2 h2 => w1 == w2 && l1 == l2 && h1 == h2
+  | .flt k1 a, .flt k2 b => k1 == k2 && a == b
+  | .ptr as1 p, .ptr as2 q => as1 == as2 && p == q
+  | .poison t1, .poison t2 => t1 == t2
+  | .undef t1, .undef t2 => t1 == t2
   | .vec xs, .vec ys | .agg xs, .agg ys =>
     if h : xs.size = ys.size then
       xs.attach.zipIdx.all fun (⟨x, _⟩, i) =>
@@ -2208,12 +2210,24 @@ def canonAlloc (al : Array Alias) (id : Nat) : Nat :=
   go al.size id
 
 def replayWrittenAllocs (mod : IR.Module) (f : Function) (fn : Eval.PFn) (regs : Array Val)
-    (texs : Array Texture.Tex) (al : Array Alias := #[]) : Option (Std.HashSet Nat) := Id.run do
+    (texs : Array Texture.Tex) (al : Array Alias := #[]) (ga : Array GA := #[]) : Option (Std.HashSet Nat) := Id.run do
+  let resolveRaw (as : AddrSpace) (q : Ptr) : Option Nat :=
+    if q.alloc != 0 then some q.alloc
+    else if q.off == 0 then some 0
+    else match gaPtr ga (.ptr as q) with
+      | .ptr _ q' => if q'.alloc != 0 then some q'.alloc else none
+      | _ => none
   let mut callPtrArgs : Std.HashMap Nat (Array Bool) := {}
   for blk in f.blocks do
     for i in blk.instrs do
       if let .call _ _ args _ := i.op then
-        callPtrArgs := callPtrArgs.insert i.line (args.toArray.map fun a => mod.resolve (Eval.valTy a) matches .ptr ..)
+        let cur := args.toArray.map fun a => mod.resolve (Eval.valTy a) matches .ptr ..
+        let merged := match callPtrArgs.get? i.line with
+          | none => cur
+          | some prev =>
+            Array.ofFn (n := max prev.size cur.size) fun k =>
+              prev.getD k.val false || cur.getD k.val false
+        callPtrArgs := callPtrArgs.insert i.line merged
   let mut defOf : Std.HashMap Nat Eval.PI := {}
   let mut phiIn : Std.HashMap Nat (Array Eval.Opnd) := {}
   for ins in fn.code do
@@ -2230,28 +2244,41 @@ def replayWrittenAllocs (mod : IR.Module) (f : Function) (fn : Eval.PFn) (regs :
       | x :: rest =>
         stack := rest
         match x with
-        | .const (.ptr _ q) => if q.alloc == 0 && q.off ≥ 2 ^ 32 then return none else out := out.push q.alloc
+        | .const (.ptr as q) =>
+          match resolveRaw as q with
+          | some a => out := out.push a
+          | none => return none
         | .const (.undef _) | .const (.poison _) => out := out.push 0
         | .reg r =>
           if seen.contains r then continue
           seen := seen.insert r
+          let phiSrcs := phiIn.get? r
+          if let some srcs := phiSrcs then
+            for s in srcs do stack := s :: stack
           match defOf.get? r with
           | none =>
-            match regs[r]? with
-            | some (v@(.ptr _ q)) =>
-              if let some tx := Texture.handle? texs v then
-                match tx.back with | some (l, _, _) => out := out.push l.alloc | none => return none
-              else if q.alloc == 0 && q.off ≥ 2 ^ 32 then return none
-              else out := out.push q.alloc
-            | _ => return none
+            if phiSrcs.isNone then
+              match regs[r]? with
+              | some (v@(.ptr as q)) =>
+                if let some tx := Texture.handle? texs v then
+                  match tx.back with | some (l, _, _) => out := out.push l.alloc | none => return none
+                else match resolveRaw as q with
+                  | some a => out := out.push a
+                  | none => return none
+              | _ => return none
           | some ins =>
             match ins.op with
-            | .alloca .. => match regs[r]? with | some (.ptr _ q) => out := out.push q.alloc | _ => return none
+            | .alloca .. =>
+              match regs[r]? with
+              | some (.ptr as q) =>
+                match resolveRaw as q with
+                | some a => out := out.push a
+                | none => return none
+              | _ => return none
             | .gep _ _ b _ _ => stack := b :: stack
             | .cast .bitcast _ _ _ a _ | .cast .addrspacecast _ _ _ a _ => stack := a :: stack
             | .select _ a b _ => stack := a :: b :: stack
             | _ => return none
-          if let some srcs := phiIn.get? r then for s in srcs do stack := s :: stack
         | _ => return none
     return none
   let mut wkeys : Std.HashSet Nat := {}
@@ -2296,6 +2323,7 @@ structure CycleSt (P : Type) where
   t : Eval.Thread
   pm : P
   started : Bool := false
+  snapFn : Nat := 0
   snapPc : Nat := 0
   snap : Array Val := #[]
   power : Nat := 1
@@ -2313,7 +2341,7 @@ def proveCyclePure (ga : Array GA) (al : Array Alias) (vol wkeys : Std.HashSet N
     .error s!"infinite-loop replay: impure or control instruction at line {ins.line}"
   | .ext name _ args =>
     if (name.startsWith "air." || name.startsWith "llvm.") && !replayImpure.any (hasSub name ·) &&
-        !args.any (fun a => Eval.fetch t.regs a matches .ptr ..) then .ok (loaded, stored)
+        !args.any (fun a => anyValLeaf (· matches .ptr ..) (Eval.fetch t.regs a)) then .ok (loaded, stored)
     else .error s!"infinite-loop replay: impure call {name} at line {ins.line}"
   | .load _ p _ =>
     if vol.contains ins.line then .error s!"infinite-loop replay: volatile load at line {ins.line}"
@@ -2360,20 +2388,21 @@ def proveCycleLoop {P M : Type} (ops : Ops P) (q : Eval.Prog) (bytes : Group.Mem
         else if cycleBadDst ins t'.regs then .unsupported s!"infinite-loop replay: poison/undef value at line {ins.line}"
         else if cycleIsBranch ins.op then
           if !st.started then
-            next { t := t', pm := pm', started := true, snapPc := t'.pc, snap := t'.regs,
-                   power := 1, lam := 1, entries := st.entries, steps := 0, loaded := {}, stored := {} }
+            if !t'.stack.isEmpty then .unsupported "infinite-loop replay: call stack became non-empty"
+            else next { t := t', pm := pm', started := true, snapFn := t'.fn, snapPc := t'.pc, snap := t'.regs,
+                        power := 1, lam := 1, entries := st.entries, steps := 0, loaded := {}, stored := {} }
           else
             let entries := st.entries + 1
-            if t'.pc == st.snapPc && t'.regs.size == st.snap.size &&
+            if t'.fn == st.snapFn && t'.stack.isEmpty && t'.pc == st.snapPc && t'.regs.size == st.snap.size &&
                 (List.range st.snap.size).all (fun i => replayValEq t'.regs[i]! st.snap[i]!) then
               if loaded.toList.any stored.contains then .unsupported "infinite-loop replay: cycle reads a private slot it also writes"
               else .confirmed s!"thread {wit} repeats its loop state at line {line} (period {st.lam} block entries, {bump} steps)"
-            else
-              let (snapPc, snap, power, lam, steps, loaded, stored) :=
-                if st.power == st.lam then (t'.pc, t'.regs, 2 * st.power, 1, 0, ({} : Std.HashSet Nat), ({} : Std.HashSet Nat))
-                else (st.snapPc, st.snap, st.power, st.lam + 1, bump, loaded, stored)
-              if entries ≥ maxEntries then .unsupported "infinite-loop replay: block-entry cycle limit reached"
-              else next { t := t', pm := pm', started := true, snapPc, snap, power, lam, entries, steps, loaded, stored }
+            else if entries ≥ maxEntries then .unsupported "infinite-loop replay: block-entry cycle limit reached"
+            else if st.power == st.lam then
+              if !t'.stack.isEmpty then .unsupported "infinite-loop replay: call stack became non-empty"
+              else next { t := t', pm := pm', started := true, snapFn := t'.fn, snapPc := t'.pc, snap := t'.regs,
+                          power := 2 * st.power, lam := 1, entries, steps := 0, loaded := {}, stored := {} }
+            else next { st with t := t', pm := pm', started := true, lam := st.lam + 1, entries, steps := bump, loaded, stored }
         else next { st with t := t', pm := pm', steps := bump, loaded, stored }
       | .stop ev t' pm' u =>
         if u || t'.notes != oldNotes then .unsupported s!"infinite-loop replay: undef/approx choice at line {ins.line}"
@@ -2393,13 +2422,18 @@ def proveCycleLoop {P M : Type} (ops : Ops P) (q : Eval.Prog) (bytes : Group.Mem
                   | .error _ => .unsupported s!"infinite-loop replay: load decode error at line {l}"
                   | .ok v =>
                     if deepPoison v || deepUndef v then .unsupported s!"infinite-loop replay: poison/undef load at line {l}"
-                    else next { st with t := Eval.resume t' (some v), pm := pm', steps := bump, loaded, stored }
+                    else
+                      let loaded' := if as == 0 then loaded.insert ptr.alloc else loaded
+                      next { st with t := Eval.resume t' (some v), pm := pm', steps := bump, loaded := loaded', stored }
           | .store ty _ (.ptr as ptr) _ l =>
-            if as == 2 || cd.allocSpace ptr.alloc == some 2 || ptr.alloc == 0 || ptr.off < 0 then
+            if as == 2 || cd.allocSpace ptr.alloc == some 2 || cd.allocSpace (canonAlloc al ptr.alloc) == some 2 ||
+                ptr.alloc == 0 || ptr.off < 0 then
               .unsupported s!"infinite-loop replay: invalid shared store at line {l}"
             else match bytes.load mem0 ⟨as, ptr.alloc, ptr.off.toNat⟩ (cd.size ty) with
               | .error _ => .unsupported s!"infinite-loop replay: out-of-bounds shared store at line {l}"
-              | .ok _ => next { st with t := Eval.resume t' none, pm := pm', steps := bump, loaded, stored }
+              | .ok _ =>
+                let stored' := if as == 0 then stored.insert ptr.alloc else stored
+                next { st with t := Eval.resume t' none, pm := pm', steps := bump, loaded, stored := stored' }
           | _ => .unsupported s!"infinite-loop replay: thread stopped at line {ins.line}"
 
 def proveCycleReplay {P M : Type} (ops : Ops P) (q : Eval.Prog) (bytes : Group.Mem M)
@@ -2952,7 +2986,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       | .fault _ (some j) _ .budget =>
         if j != wit then return un s!"thread {j} hit the step budget before witness thread {wit}"
         let some rw := ths[wit]? | return un "the witness thread is missing"
-        match replayWrittenAllocs mod f (q.fns.getD rw.th.t.fn default) rw.th.t.regs texs la.alias with
+        match replayWrittenAllocs mod f (q.fns.getD rw.th.t.fn default) rw.th.t.regs texs la.alias la.ga with
         | none => return un "infinite-loop replay: kernel has a write with unknown roots"
         | some wkeys => return (proveCycleReplay ops q mach.bytes cd la.ga la.alias f wkeys rw.th.t rw.th.pm st.mem c.line wit, la.gen)
       | _ => return un s!"the witness threadgroup stopped before the step budget: {stopText stop}"

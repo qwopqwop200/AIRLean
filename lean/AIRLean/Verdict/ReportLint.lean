@@ -1,8 +1,7 @@
 import AIRLean.JsonUtil
 import AIRLean.Verdict.Assumptions
-import AIRLean.Verdict.JsonLax
 
-/-! # Pure Lean 4 Report Linter & Opt Receipt Verifier (`AIRLean.Verdict.ReportLint`) -/
+/-! # Pure Lean 4 Report Linter (`AIRLean.Verdict.ReportLint`) -/
 
 namespace AIRLean.Verdict.ReportLint
 open Lean AIRLean.JsonUtil
@@ -39,40 +38,14 @@ structure LintError where
 def LintError.toJson (e : LintError) : Json :=
   Json.mkObj [("code", .str e.code), ("message", .str e.message), ("evidence", .str e.evidence)]
 
-/-- Verified structural summary of an `airlean-verify-opt` receipt. -/
-structure ReceiptCheck where
-  verdict : String
-  accepted : Bool
-  exitCode : Nat
-  tainted : Bool
-  assuranceBadge : String
-  assumptions : List String
-  disclosedGaps : List String
-  baselineSha256 : Option String := none
-  candidateSha256 : Option String := none
-  specSha256 : Option String := none
-  deriving Repr, BEq, DecidableEq, Inhabited
-
-def ReceiptCheck.toJson (r : ReceiptCheck) : Json :=
-  Json.mkObj ([
-    ("verdict", .str r.verdict), ("accepted", .bool r.accepted),
-    ("exit_code", .num r.exitCode), ("tainted", .bool r.tainted),
-    ("assurance_badge", .str r.assuranceBadge),
-    ("assumptions", jStrArr r.assumptions), ("disclosed_gaps", jStrArr r.disclosedGaps)
-  ] ++ jOptField "baseline_sha256" .str r.baselineSha256
-    ++ jOptField "candidate_sha256" .str r.candidateSha256
-    ++ jOptField "spec_sha256" .str r.specSha256)
-
 /-! ## Character, string & tokenizer helpers -/
 
 def isAsciiUpper (c : Char) : Bool := 'A' ≤ c && c ≤ 'Z'
 def isAsciiLower (c : Char) : Bool := 'a' ≤ c && c ≤ 'z'
 def isAsciiDigit (c : Char) : Bool := '0' ≤ c && c ≤ '9'
 def isAsciiAlpha (c : Char) : Bool := isAsciiUpper c || isAsciiLower c
-def isHexLower (c : Char) : Bool := isAsciiDigit c || ('a' ≤ c && c ≤ 'f')
 def toLowerChar (c : Char) : Char := if isAsciiUpper c then Char.ofNat (c.toNat + 32) else c
 def toLowerStr (s : String) : String := String.ofList (s.toList.map toLowerChar)
-def isValidSha256 (s : String) : Bool := s.length == 64 && s.toList.all isHexLower
 
 def stripFencedCodeChars : List Char → Bool → List Char → List Char
   | [], _, acc => acc.reverse
@@ -432,105 +405,6 @@ def checkReportGT (reportText : String) (gt : GroundTruth) : List LintError :=
 def checkReport (reportText : String) (doc : Json) : Except String (List LintError) := do
   pure (checkReportGT reportText (← extractGroundTruth doc))
 
-/-! ## `airlean-verify-opt` receipt integrity verifier -/
-
-private def vr {α} (r : Except String α) : Except String α := r.mapError ("verify-receipt: " ++ ·)
-
-private def optStrListField (j : Json) (k : String) : Except String (List String) :=
-  match jGet? j k with
-  | none | some .null => pure []
-  | some (.arr a) => a.toList.mapM fun e =>
-      (asStr? e).elim (throw s!"verify-receipt: '{k}' element must be a string, got {e.compress}") pure
-  | some v => throw s!"verify-receipt: '{k}' must be an array of strings, got {v.compress}"
-
-private def checkOptDigest (container : Json) (k : String) : Except String (Option String) :=
-  match jGet? container k with
-  | none | some .null => pure none
-  | some (.str s) =>
-    if isValidSha256 s then pure (some s) else throw s!"verify-receipt: invalid SHA-256 digest for '{k}': {s}"
-  | some v => throw s!"verify-receipt: digest '{k}' must be a string or null, got {v.compress}"
-
-private def checkFirstDigest (containers : List Json) (k : String) : Except String (Option String) := do
-  match containers with
-  | [] => pure none
-  | c :: cs =>
-    match ← checkOptDigest c k with
-    | some d => let _ ← checkFirstDigest cs k; pure (some d)
-    | none => checkFirstDigest cs k
-
-def expectedOptExitCode : String → Option Nat
-  | "accept" => some 0 | "reject" => some 1 | "unverified" => some 3 | _ => none
-
-private def badgeRules : List (String × (ReceiptCheck → Bool) × String) := [
-  ("[OK]", fun rc => rc.verdict != "accept" || !rc.accepted || rc.tainted || rc.exitCode != 0 || !rc.disclosedGaps.isEmpty,
-    "verify-receipt: '[OK]' badge requires verdict='accept', accepted=true, tainted=false, exit_code=0, and empty disclosed_gaps"),
-  ("[SCOPED]", fun rc => rc.tainted || (rc.verdict != "accept" && rc.verdict != "unverified"),
-    "verify-receipt: '[SCOPED]' badge requires tainted=false and verdict in {accept, unverified}"),
-  ("[WARN]", fun rc => rc.tainted || rc.verdict != "accept",
-    "verify-receipt: '[WARN]' badge requires tainted=false and verdict='accept'"),
-  ("[TAINTED]", fun rc => !rc.tainted || (rc.verdict != "accept" && rc.verdict != "unverified"),
-    "verify-receipt: '[TAINTED]' badge requires tainted=true and verdict in {accept, unverified}"),
-  ("[FAIL]", fun rc => rc.verdict != "reject",
-    "verify-receipt: '[FAIL]' badge requires verdict='reject'")]
-
-def checkBadgeConsistency (rc : ReceiptCheck) : Option String :=
-  match badgeRules.find? (·.1 == rc.assuranceBadge) with
-  | some (_, bad, msg) => if bad rc then some msg else none
-  | none => some s!"verify-receipt: unknown assurance_badge '{rc.assuranceBadge}'"
-
-def validateOptReceipt (rc : ReceiptCheck) (expectedSpecSha : Option String := none) :
-    Except String ReceiptCheck :=
-  match expectedOptExitCode rc.verdict with
-  | none => .error s!"verify-receipt: unknown verdict '{rc.verdict}'"
-  | some expectedExit =>
-    if rc.accepted != (rc.verdict == "accept") then
-      .error s!"verify-receipt: accepted={rc.accepted} contradicts verdict='{rc.verdict}'"
-    else if rc.exitCode != expectedExit then
-      .error s!"verify-receipt: exit_code={rc.exitCode} contradicts verdict='{rc.verdict}' (expected {expectedExit})"
-    else match checkBadgeConsistency rc with
-      | some err => .error err
-      | none =>
-        if !rc.assumptions.all AIRLean.Verdict.Assumptions.isKnown then
-          let bad := rc.assumptions.filter (!AIRLean.Verdict.Assumptions.isKnown ·)
-          .error s!"verify-receipt: unknown assumption ID(s): {String.intercalate ", " bad}"
-        else match expectedSpecSha, rc.specSha256 with
-          | some exp, some act =>
-            if rc.verdict == "accept" && exp != act then
-              .error s!"verify-receipt: accepted receipt has spec_sha256 mismatch ({act} != {exp})"
-            else .ok rc
-          | _, _ => .ok rc
-
-def parseOptReceiptRaw (json : Json) : Except String (ReceiptCheck × Option String) := do
-  match json with | .obj _ => pure () | _ => throw "verify-receipt: receipt must be a JSON object"
-  match jGet? json "schema" with
-  | some (.str "airlean-verify-opt") => pure ()
-  | some v => throw s!"verify-receipt: unexpected schema {v.compress} (expected \"airlean-verify-opt\")"
-  | none => throw "verify-receipt: missing required field 'schema'"
-  match jGet? json "schema_version" with
-  | some v =>
-    if asInt? v == some 1 then pure ()
-    else throw s!"verify-receipt: unsupported schema_version {v.compress} (expected 1)"
-  | none => throw "verify-receipt: missing required field 'schema_version'"
-  let verdict ← vr (reqStr json "verdict")
-  let accepted ← vr (reqBool json "accepted")
-  let exitCode ← vr (reqNat json "exit_code")
-  let tainted ← vr (reqBool json "tainted")
-  let assuranceBadge ← vr (reqStr json "assurance_badge")
-  let disclosedGaps ← optStrListField json "disclosed_gaps"
-  let assumptions ← optStrListField json "assumptions"
-  let d := checkFirstDigest ((jGet? json "provenance").toList ++ (jGet? json "digests").toList ++ [json])
-  let baselineSha256 ← d "baseline_sha256"
-  let candidateSha256 ← d "candidate_sha256"
-  let specSha256 ← d "spec_sha256"
-  for k in ["baseline_air_sha256", "candidate_air_sha256"] do let _ ← d k
-  let expectedSpecSha ← d "expected_spec_sha256"
-  pure ({ verdict, accepted, exitCode, tainted, assuranceBadge, assumptions, disclosedGaps,
-          baselineSha256, candidateSha256, specSha256 }, expectedSpecSha)
-
-def verifyOptReceipt (json : Json) : Except String ReceiptCheck := do
-  let (raw, expectedSpecSha) ← parseOptReceiptRaw json
-  validateOptReceipt raw expectedSpecSha
-
 /-! ## Soundness theorems -/
 
 private theorem except_bind_ok {ε α β : Type} {x : Except ε α} {f : α → Except ε β} {v : β}
@@ -557,35 +431,5 @@ theorem checkReport_ok_implies_valid_assumptions (reportText : String) (doc : Js
       aid ∈ AIRLean.Verdict.Assumptions.validIds := by
   obtain ⟨gt, _, hgt⟩ := except_bind_ok h
   exact checkReportGT_ok_implies_valid_assumptions reportText gt (Except.ok.inj hgt)
-
-private theorem validateOptReceipt_ok_invariants (raw rc : ReceiptCheck) (exp : Option String)
-    (h : validateOptReceipt raw exp = .ok rc) :
-    rc = raw ∧ checkBadgeConsistency rc = none ∧
-      rc.assumptions.all AIRLean.Verdict.Assumptions.isKnown = true := by
-  unfold validateOptReceipt at h
-  repeat (split at h <;> first | cases h | skip)
-  all_goals (try cases h)
-  all_goals simp_all
-
-private theorem validateOptReceipt_ok_badge_clean (raw rc : ReceiptCheck) (exp : Option String)
-    (h : validateOptReceipt raw exp = .ok rc) (hBadge : rc.assuranceBadge = "[OK]") :
-    rc.accepted = true ∧ rc.tainted = false ∧ rc.exitCode = 0 := by
-  have ⟨_, hCons, _⟩ := validateOptReceipt_ok_invariants raw rc exp h
-  simp only [checkBadgeConsistency, badgeRules, hBadge, List.find?, beq_self_eq_true, ↓reduceIte] at hCons
-  split at hCons; · cases hCons
-  rename_i hNot; simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne] at hNot; grind
-
-theorem verifyOptReceipt_ok_badge_implies_clean (json : Json) (rc : ReceiptCheck)
-    (h : verifyOptReceipt json = .ok rc) (hBadge : rc.assuranceBadge = "[OK]") :
-    rc.accepted = true ∧ rc.tainted = false ∧ rc.exitCode = 0 := by
-  obtain ⟨⟨raw, exp⟩, _, hVal⟩ := except_bind_ok h
-  exact validateOptReceipt_ok_badge_clean raw rc exp hVal hBadge
-
-theorem verifyOptReceipt_ok_assumptions_valid (json : Json) (rc : ReceiptCheck)
-    (h : verifyOptReceipt json = .ok rc) :
-    ∀ aid ∈ rc.assumptions, aid ∈ AIRLean.Verdict.Assumptions.validIds := by
-  obtain ⟨⟨raw, exp⟩, _, hVal⟩ := except_bind_ok h
-  exact fun aid hMem => (AIRLean.Verdict.Assumptions.isKnown_iff_mem aid).mp
-    ((List.all_eq_true.mp (validateOptReceipt_ok_invariants raw rc exp hVal).2.2) aid hMem)
 
 end AIRLean.Verdict.ReportLint

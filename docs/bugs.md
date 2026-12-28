@@ -86,7 +86,7 @@ IDs match the benchmark cases in [apple-gpu.md](apple-gpu.md); active regression
 
 ## C. False positives and soundness fixes (kept as regressions)
 
-Production rules live in compiled Lean 4 under `lean/AIRLean/` and `lean/Cmd/`, tested by `lake exe airlean-test native-suite`. `Tests` preserves pre-migration pytest node IDs (`(gpu)` = Metal device) for provenance; legacy Python names in `Fix` identify the original reference implementation.
+Production rules live in compiled Lean 4 under `lean/AIRLean/` and `lean/Cmd/`, tested by `lake exe airlean-test native-suite` (`16` suites) and `tests/test_airlean.py`. **Historical pre-v2.0.0 provenance note:** the `tests/sem/...`, `tests/hazard/...`, `tests/fuzz/...`, `tests/recorder/...`, `tests/symb/...`, and `tests/lean/...` paths in `Tests` and legacy Python module names (`tests/sem_ref/...`, `airlean/hazard/...`, `airlean/gpu/...`) in `Fix` are archived pre-v2.0.0 references that no longer exist in the repository tree (`(gpu)` = Metal device).
 
 | Pattern | Where it came from | Fix | Tests |
 |---|---|---|---|

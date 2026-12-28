@@ -6,10 +6,10 @@ Build AIRLean's macOS arm64 wheel, which carries the Lean executables
 
     python scripts/release.py wheel [OUT]         (default dist/)
 
-1. `lake build` of `airlean-bin` (multicall binary with 22 subcommand shims in
+1. `lake build` of `airlean-bin` (multicall binary with 20 subcommand shims in
    `airlean.lean.EXES`; needs elan);
 2. a copy of the committed files (git ls-files) with airlean/_lean/: `airlean-bin` (plus its
-   22 POSIX subcommand shims and `cadical`) in bin/, linked again from lake's objects
+   20 POSIX subcommand shims and `cadical`) in bin/, linked again from lake's objects
    (`airlean-bin.rsp`) against the toolchain's `libleanshared.dylib` in lib/ instead of Lean's
    static libraries, and the Lean sources they were built from in src/. Statically linked, the
    executable holds Lean's runtime and library (over 100 MB); relinked and stripped,
@@ -672,7 +672,7 @@ def main_sbom(argv: list[str] | None = None) -> int:
         action="append",
         default=None,
         help=(
-            "Optional directory of built release artifacts (.whl, .tar.gz, .rb, .vsix) to record in SBOM "
+            "Optional directory of built release artifacts (.whl, .tar.gz) to record in SBOM "
             "(may be passed multiple times)"
         ),
     )

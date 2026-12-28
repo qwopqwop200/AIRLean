@@ -39,7 +39,7 @@ inputs:
   airlean-version:
     description: >-
       AIRLean package specifier to install (empty installs `airlean`; pass e.g.
-      `1.1.0`, `airlean==1.1.0`, or a local path such as `.`).
+      `2.0.0`, `airlean==2.0.0`, or a local path such as `.`).
     required: false
     default: ""
   sarif-category:
@@ -106,14 +106,20 @@ runs:
         AIRLEAN_DIR="$(mktemp -d "${BASE_TMP}/airlean-action.XXXXXX")"
         VENV_DIR="${AIRLEAN_DIR}/venv"
         uv venv --python "$INPUT_PYTHON_VERSION" "$VENV_DIR"
+        if [ -n "$INPUT_AIRLEAN_VERSION" ]; then
+          if [[ "$INPUT_AIRLEAN_VERSION" == -* ]] || [[ "$INPUT_AIRLEAN_VERSION" =~ [[:space:][:cntrl:]] ]]; then
+            echo "::error::Invalid airlean-version input: $INPUT_AIRLEAN_VERSION" >&2
+            exit 2
+          fi
+        fi
         if [ -z "$INPUT_AIRLEAN_VERSION" ]; then
           PKG="airlean"
-        elif [[ "$INPUT_AIRLEAN_VERSION" =~ ^[0-9]+\.[0-9]+ ]]; then
+        elif [[ "$INPUT_AIRLEAN_VERSION" =~ ^[0-9]+(\.[0-9]+)+([a-zA-Z0-9._+-]*)?$ ]]; then
           PKG="airlean==${INPUT_AIRLEAN_VERSION}"
         else
           PKG="$INPUT_AIRLEAN_VERSION"
         fi
-        uv pip install --python "${VENV_DIR}/bin/python" "$PKG"
+        uv pip install --python "${VENV_DIR}/bin/python" -- "$PKG"
         {
           echo "airlean-bin=${VENV_DIR}/bin/airlean"
           echo "python-bin=${VENV_DIR}/bin/python"
@@ -175,6 +181,11 @@ runs:
         if "--allow-empty" in extra_tokens:
             record_flags.append("--allow-empty")
 
+        if not workdir.is_dir():
+            print(f"::error::working-directory does not exist or is not a directory: {workdir}", file=sys.stderr)
+            emit({"recording-path": "", "record-exit-code": "2"})
+            raise SystemExit(0)
+
         env = os.environ.copy()
         bin_dir = str(Path(airlean_bin).resolve().parent)
         cur_path = env.get("PATH", "")
@@ -229,6 +240,23 @@ runs:
         findings_path = work_dir / "findings.json"
         gh_output = Path(os.environ["GITHUB_OUTPUT"])
 
+        def _is_valid_sarif(path: str) -> bool:
+            if not path:
+                return False
+            p = Path(path)
+            try:
+                if not p.is_file() or p.stat().st_size == 0:
+                    return False
+                data = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return False
+            return (
+                isinstance(data, dict)
+                and data.get("version") == "2.1.0"
+                and isinstance(data.get("runs"), list)
+                and all(isinstance(r, dict) for r in data["runs"])
+            )
+
         def emit(
             exit_code: int,
             *,
@@ -238,7 +266,7 @@ runs:
             confirmed: int = 0,
             suspect: int = 0,
         ) -> None:
-            sarif_exists = "true" if sarif and Path(sarif).is_file() else "false"
+            sarif_exists = "true" if _is_valid_sarif(sarif) else "false"
             with gh_output.open("a", encoding="utf-8") as fh:
                 fh.write(f"sarif-file={sarif if sarif_exists == 'true' else ''}\n")
                 fh.write(f"findings-file={findings if findings and Path(findings).is_file() else ''}\n")
@@ -316,7 +344,11 @@ runs:
                         if isinstance(mh, dict):
                             detail = mh.get("detail")
                             if isinstance(detail, dict) and "available" in detail:
-                                gpu_ok = bool(mh.get("ok")) and bool(detail.get("available"))
+                                gpu_ok = (
+                                    bool(mh.get("ok"))
+                                    and bool(detail.get("available"))
+                                    and str(detail.get("gpu_family") or "").lower().startswith("apple")
+                                )
                             else:
                                 gpu_ok = bool(mh.get("ok"))
                         else:
@@ -365,9 +397,12 @@ runs:
         tool_failures: list[str] = []
         untrusted: list[str] = []
         doc_status = ""
+        parsed_ok = False
         if findings_path.is_file():
             try:
                 doc = json.loads(findings_path.read_text(encoding="utf-8"))
+                if not isinstance(doc, dict):
+                    raise ValueError("findings document must be a JSON object")
                 raw_notes = doc.get("notes")
                 if isinstance(raw_notes, list):
                     notes = [str(n) for n in raw_notes]
@@ -392,6 +427,7 @@ runs:
                     tier = str(finding.get("tier") or "").lower()
                     if tier in counts:
                         counts[tier] += 1
+                parsed_ok = True
             except (OSError, ValueError):
                 pass
 
@@ -400,7 +436,9 @@ runs:
         )
         effective_rc = analyze_rc
         if fail_on == "none" and effective_rc == 1 and not extra_has_fail_on:
-            if (
+            if not parsed_ok:
+                effective_rc = 4
+            elif (
                 tool_failures
                 or doc_status == "tool_failure"
                 or any(n.startswith("tool failure: ") for n in notes)
@@ -414,7 +452,7 @@ runs:
                 effective_rc = 3
             else:
                 effective_rc = 0
-        if record_rc != 0 and (effective_rc == 0 or (record_rc == 4 and effective_rc == 3)):
+        if record_rc != 0 and (effective_rc == 0 or (record_rc in (2, 4) and effective_rc == 3)):
             effective_rc = record_rc
 
         emit(

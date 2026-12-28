@@ -9,9 +9,7 @@ import Cmd.OverflowCheck
 import Cmd.AirCheck
 import Cmd.MonitorCheck
 import Cmd.LeanEval
-import Cmd.ProveCheck
 import Cmd.MetallibParse
-import Cmd.WaveCheck
 import Cmd.ReportCmd
 import Cmd.EngineCmd
 import Cmd.RecCmd
@@ -20,10 +18,10 @@ import Cmd.ExplainPerfCmd
 import Cmd.UtilCmd
 import Cmd.NativeCli
 
-/-! Multicall Lean executable `airlean-bin`: dispatches all 22 subcommands (`cli`, `verdictcheck` .. `proveCheck`, `metallibparse`, `wavecheck`, `reportcmd`, `enginecmd`, `reccmd`, `hazardextcmd`, `explainperfcmd`, `utilcmd`, `nativecli`) by first argument. -/
+/-! Multicall Lean executable `airlean-bin`: dispatches all 20 subcommands (`cli`, `verdictcheck` .. `leaneval`, `metallibparse`, `reportcmd`, `enginecmd`, `reccmd`, `hazardextcmd`, `explainperfcmd`, `utilcmd`, `nativecli`) by first argument. -/
 
 private def expectedCmds : String :=
-  "cli, verdictcheck, coveragecheck, hazardcheck, nancheck, apicheck, symbcheck, fuzzcheck, overflowcheck, airlean-check, monitorcheck, leaneval, proveCheck, metallibparse, wavecheck, reportcmd, enginecmd, reccmd, hazardextcmd, explainperfcmd, utilcmd, nativecli"
+  "cli, verdictcheck, coveragecheck, hazardcheck, nancheck, apicheck, symbcheck, fuzzcheck, overflowcheck, airlean-check, monitorcheck, leaneval, metallibparse, reportcmd, enginecmd, reccmd, hazardextcmd, explainperfcmd, utilcmd, nativecli"
 
 private def rejectArgs (cmd : String) : IO UInt32 := do
   IO.eprintln s!"airlean-bin: {cmd} takes no arguments"
@@ -49,10 +47,7 @@ def main (args : List String) : IO UInt32 := do
   | "airlean-check" :: rest => AIRLean.Cmd.AirCheck.main rest
   | "monitorcheck" :: rest => AIRLean.Cmd.MonitorCheck.main rest
   | "leaneval" :: rest => AIRLean.Cmd.LeanEval.main rest
-  | "proveCheck" :: rest => AIRLean.Cmd.ProveCheck.main rest
   | "metallibparse" :: rest => AIRLean.Cmd.MetallibParse.main rest
-  | ["wavecheck"] => AIRLean.Cmd.WaveCheck.main
-  | "wavecheck" :: _ => rejectArgs "wavecheck"
   | ["reportcmd"] => AIRLean.Cmd.ReportCmd.main
   | "reportcmd" :: _ => rejectArgs "reportcmd"
   | ["enginecmd"] => AIRLean.Cmd.EngineCmd.main

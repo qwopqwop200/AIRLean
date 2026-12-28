@@ -9,7 +9,7 @@ body:
         handled: [docs/analyses.md#false-positive-reports](https://github.com/qwopqwop200/AIRLean/blob/main/docs/analyses.md#false-positive-reports).
 
         **Do not attach raw recordings or anything from `out/recordings/`.** Raw recordings contain
-        the contents of your program's GPU buffers. Run `airlean report-fp REC.jsonl --fingerprint ID`
+        the contents of your program's GPU buffers. Run `airlean report-fp REC.jsonl --seq N`
         to build a redacted, minimized repro bundle + environment summary + pre-filled `ISSUE.md`
         (review `bundle/buffers/` before attaching), or paste the finding and a small public-API script.
 
@@ -57,7 +57,7 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Chip, macOS version, Python version. The summary of `airlean selftest --share` gives all of these.
+      description: Chip, macOS version, Python version. The output of `airlean doctor --json` gives all of these.
       render: text
     validations:
       required: true

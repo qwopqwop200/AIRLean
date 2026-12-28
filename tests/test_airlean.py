@@ -58,12 +58,12 @@ def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_airlean_test_native_suite_passes() -> None:
-    """All 37 compiled native Lean 4 suites (Waves 1-9, Core 1-6, Verdict, Prove, NativeCli) pass."""
+    """All 16 compiled native Lean 4 suites pass."""
     test_bin = leanexe.path(leanexe.TEST_BIN)
     assert test_bin.is_file(), f"missing {test_bin}"
     proc = subprocess.run([str(test_bin), "native-suite"], capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, f"native-suite failed:\n{proc.stdout}\n{proc.stderr}"
-    assert "native-suite: 37/37 passed" in proc.stdout, proc.stdout
+    assert "native-suite: 16/16 passed" in proc.stdout, proc.stdout
 
 
 def test_lean_forbidden_clean() -> None:
@@ -324,7 +324,7 @@ def test_native_analyze_formats_and_diff(tmp_path: Path) -> None:
         "html": lambda s: s.startswith("<!DOCTYPE html>"),
     }
     for fmt, check in fmt_checks.items():
-        r = _run_cli("analyze", str(rec), "--no-gpu", "--no-hazard", "--format", fmt)
+        r = _run_cli("analyze", str(rec), "--allow-empty", "--no-gpu", "--no-hazard", "--format", fmt)
         assert r.returncode == 0, f"format={fmt} rc={r.returncode} stderr={r.stderr}\nstdout={r.stdout}"
         out = r.stdout.strip()
         assert out and check(out), f"format={fmt} unexpected output: {out[:200]}"
@@ -339,27 +339,25 @@ def test_native_analyze_formats_and_diff(tmp_path: Path) -> None:
     assert json.loads(dr.stdout)["exit_code"] == 0
 
 
-def test_native_wave_and_utility_commands(tmp_path: Path) -> None:
+def test_native_core_utility_commands(tmp_path: Path) -> None:
     doc_r = _run_cli("doctor", "--json")
-    assert doc_r.returncode in (0, 1), doc_r.stderr  # allow-loose-rc (depends on host Metal compiler)
     doc_j = json.loads(doc_r.stdout.strip().splitlines()[-1])
-    assert isinstance(doc_j.get("checks"), dict) and "metal_host" in doc_j["checks"], doc_j
-
-    osv_r = _run_cli("osv", "check", "--version", "mlx=0.32.4", "--json")
-    assert osv_r.returncode == 0, osv_r.stderr
-    osv_j = json.loads(osv_r.stdout.strip().splitlines()[-1])
-    assert osv_j.get("ok") is True, osv_j
-
-    lit_r = _run_cli("hw-litmus", "--profile", "m4-pro-macos26", "--kinds", "MP", "--json")
-    assert lit_r.returncode == 0, f"rc={lit_r.returncode} stdout={lit_r.stdout} stderr={lit_r.stderr}"
-    lit_j = json.loads(lit_r.stdout.strip().splitlines()[-1])
-    assert lit_j.get("ok") is True and "litmus_mp_" in str(lit_j.get("kernel_name", "")), lit_j
+    assert doc_r.returncode == (0 if doc_j.get("ok") else 1), f"rc={doc_r.returncode} doc={doc_j}\n{doc_r.stderr}"
+    checks = doc_j.get("checks")
+    assert isinstance(checks, dict), doc_j
+    for key in ("metal_host", "metal_compiler", "recorder_dylib"):
+        assert key in checks, f"doctor missing check {key!r}: {doc_j}"
 
     init_dir = tmp_path / "proj"
     init_dir.mkdir()
     ri = _run_cli("init", "--dir", str(init_dir))
     assert ri.returncode == 0, ri.stderr
-    assert _run_cli("wavecheck", "ping").returncode == 0
+    assert (init_dir / ".airlean.toml").is_file()
+
+    # Deleted v1 Wave/Prove/OSV commands must be rejected cleanly by the parser (exit 2)
+    for removed_cmd in ("osv", "hw-litmus", "wavecheck", "prove", "verify-opt"):
+        rr = _run_cli(removed_cmd)
+        assert rr.returncode == 2, f"expected removed command {removed_cmd!r} to exit 2, got {rr.returncode}"
 
 
 def test_metal_host_builds_and_reports_info(tmp_path: Path) -> None:
@@ -560,7 +558,7 @@ def test_pytest_plugin_terminal_summary_reads_output_and_xdist_results(
 
     def _fake_ask(_exe, _what, reqs, **_kw):
         op = reqs[0]["op"]
-        assert reqs[0]["doc"]["schema_version"] == "findings-v1"
+        assert reqs[0]["doc"]["schema_version"] == 1
         return [{"ok": True, "output": f"rendered:{op}"}]
 
     monkeypatch.setattr(leanexe, "ask_json", _fake_ask)
@@ -577,8 +575,8 @@ def test_run_pipeline_via_native_lean(tmp_path: Path) -> None:
     (tmp_path / "rec.jsonl.meta.jsonl").write_text('{"phase":"start","pid":1,"epoch":0}\n', encoding="utf-8")
     res = airlean.run_pipeline([], str(rec), Options(gpu=False, hazard=False))
     assert isinstance(res, airlean.Analysis) and res.bugs() == []
-    assert res.status.tool_failures == [] and res.status.untrusted == []
-    assert errors.exit_code(res.findings, res.status) == errors.OK
+    assert res.status.tool_failures == [] and res.status.untrusted == ["no launches analysed"]
+    assert errors.exit_code(res.findings, res.status) == errors.UNTRUSTED
 
 
 def test_recorder_dylib_builds_and_records_subprocess(tmp_path: Path) -> None:
@@ -694,15 +692,7 @@ def test_stage_b_lint_and_seal_log_and_suspect_hiding(tmp_path: Path) -> None:
     )[0]
     assert vc.get("ok") is True and vc.get("unsealed") == [], vc
 
-    # Verify default text output hides SUSPECT unless --all is passed (Apple code finding is capped to SUSPECT)
-    rec = tmp_path / "apple_rec.jsonl"
-    rec.write_text(json.dumps({
-        "seq": 1, "pid": 1, "epoch": 0, "kernel": "cas_k",
-        "library": "/System/Library/Frameworks/Metal.framework/fake.ll",
-        "dispatch_kind": "threads", "grid": [1, 1, 1], "threads_per_threadgroup": [1, 1, 1],
-        "threadgroups_per_grid": [1, 1, 1], "buffers": [],
-    }) + "\n", encoding="utf-8")
-    # Also test a valid recording with a SUSPECT finding via unverified/generated data
+    # Verify default text output hides SUSPECT unless --all is passed
     sus_metal = (
         "#include <metal_stdlib>\nusing namespace metal;\n"
         "kernel void sus_k(device const int* idx [[buffer(0)]], device int* out [[buffer(1)]],\n"
@@ -746,6 +736,7 @@ def test_stage_a_not_run_when_no_gpu(tmp_path: Path) -> None:
         [str(bin_path), "cli", "kernel", str(ok), "--kernel", "ok_k", "--grid", "8", "--threadgroup", "8", "--no-sem", "--json"],
         capture_output=True, text=True, timeout=60, env=env,
     )
+    assert rk.returncode == 0, f"{rk.stdout}\n{rk.stderr}"
     jk = json.loads(rk.stdout.strip().splitlines()[-1])
     assert jk["checks"]["stage_a"] == "not_run", jk
 
@@ -761,6 +752,7 @@ def test_stage_a_not_run_when_no_gpu(tmp_path: Path) -> None:
         [str(bin_path), "cli", "analyze", str(rec), "--no-sem", "--no-hazard", "--json"],
         capture_output=True, text=True, timeout=60, env=env,
     )
+    assert ra.returncode == 0, f"{ra.stdout}\n{ra.stderr}"
     ja = json.loads(ra.stdout.strip().splitlines()[-1])
     assert ja["checks"]["stage_a"] == "not_run", ja
 
@@ -849,7 +841,11 @@ def test_native_cli_commands_implemented_no_stubs(tmp_path: Path) -> None:
     jd = json.loads(rd.stdout.strip().splitlines()[-1])
     assert jd["ok"] is True and jd["unique_kernels"] == 1, jd
 
-    # perf & perf diff
+    # perf & perf diff (requires explicit .perf.jsonl sidecar)
+    (tmp_path / "sample.jsonl.perf.jsonl").write_text(
+        json.dumps({"kind": "gpu_time", "kernel": "my_kernel", "ns": 1000}) + "\n",
+        encoding="utf-8",
+    )
     rp = _run_cli("perf", str(rec), "--json")
     assert rp.returncode == 0, rp.stderr
     assert json.loads(rp.stdout.strip().splitlines()[-1])["ok"] is True
@@ -857,11 +853,27 @@ def test_native_cli_commands_implemented_no_stubs(tmp_path: Path) -> None:
     assert rpd.returncode == 0, rpd.stderr
     assert json.loads(rpd.stdout.strip().splitlines()[-1])["ok"] is True
 
-    # stream --once
+    # stream (single-pass analysis of segments in directory)
+    import base64
+
     stream_dir = tmp_path / "stream_segs"
     stream_dir.mkdir()
-    (stream_dir / "seg1.jsonl").write_text("", encoding="utf-8")
-    rs = _run_cli("stream", str(stream_dir), "--once", "--no-gpu", "--no-hazard", "--json")
+    clean_disp = {
+        "seq": 1, "pid": 1, "epoch": 0, "kernel": "seg_ok",
+        "source": (
+            "#include <metal_stdlib>\nusing namespace metal;\n"
+            "kernel void seg_ok(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+            "  out[gid] = int(gid);\n"
+            "}\n"
+        ),
+        "dispatch_kind": "threads", "grid": [4, 1, 1], "threads_per_threadgroup": [4, 1, 1],
+        "threadgroups_per_grid": [1, 1, 1],
+        "buffers": [{"index": 0, "length": 16, "offset": 0, "data_valid": True,
+                     "data": base64.b64encode(bytes(16)).decode("ascii")}],
+    }
+    (stream_dir / "seg1.jsonl").write_text(json.dumps(clean_disp) + "\n", encoding="utf-8")
+    (stream_dir / "seg1.jsonl.meta.jsonl").write_text('{"phase":"exit","pid":1,"epoch":0}\n', encoding="utf-8")
+    rs = _run_cli("stream", str(stream_dir), "--no-gpu", "--no-hazard", "--json")
     assert rs.returncode == 0, f"{rs.stdout}\n{rs.stderr}"
     js = json.loads(rs.stdout.strip().splitlines()[-1])
     assert js["ok"] is True and js["processed"] == 1, js
@@ -961,6 +973,21 @@ def test_section_c_independent_aircheck_seal_on_oob_and_race(tmp_path: Path, mon
     rf = _run_cli("kernel", str(race_fixed), "--kernel", "tg_race_ok", "--grid", "64", "--threadgroup", "64", "--no-gpu", "--json")
     assert rf.returncode == 0, f"expected clean rc=0 after adding barrier:\n{rf.stdout}\n{rf.stderr}"
     assert json.loads(rf.stdout.strip().splitlines()[-1])["findings"] == []
+
+    race_16 = tmp_path / "race_16.metal"
+    race_16.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void tg_race_16(device int* out [[buffer(0)]], uint lid [[thread_position_in_threadgroup]]) {\n"
+        "  threadgroup int s[64];\n"
+        "  s[lid] = int(lid) + 1;\n"
+        "  out[lid] = s[15 - lid];\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    r16 = _run_cli("kernel", str(race_16), "--kernel", "tg_race_16", "--grid", "16", "--threadgroup", "16", "--no-gpu", "--json")
+    assert r16.returncode == 0, f"single-SIMD-group 16-thread access must stay SUSPECT (exit 0):\n{r16.stdout}\n{r16.stderr}"
+    j16 = json.loads(r16.stdout.strip().splitlines()[-1])
+    assert j16["findings"] and all(f["tier"] == "suspect" for f in j16["findings"]), j16
 
 
 def test_section_c_same_value_write_write_and_alloca_oob_pairs(tmp_path: Path) -> None:
@@ -1087,6 +1114,12 @@ def test_section_c_negative_stride_offset_data_before_and_zero_grid(tmp_path: Pa
     r_fc = _run_cli("analyze", str(rec_fc), "--no-gpu", "--json")
     assert r_fc.returncode == 0, f"disabled function-constant stale binding must be clean:\n{r_fc.stdout}\n{r_fc.stderr}"
 
+    rec_zero = tmp_path / "zero_grid.jsonl"
+    _write_rec(rec_zero, offset=0, alloc_len=16, include_before=False, grid=[0, 1, 1])
+    r_zero = _run_cli("analyze", str(rec_zero), "--no-gpu", "--json")
+    assert r_zero.returncode == 0, f"zero-grid dispatch must not false-positive:\n{r_zero.stdout}\n{r_zero.stderr}"
+    assert json.loads(r_zero.stdout)["findings"] == []
+
 
 @pytest.mark.gpu
 def test_section_c_stage_a_offset_stale_snapshot_and_pointer_fixups(tmp_path: Path) -> None:
@@ -1192,6 +1225,7 @@ def test_audit_guards_catch_forged_seal_fake_passed_stub_tautology_and_unwired_f
     p_pipe.write_text(
         'def parseEvalFindings : Unit := ()\n'
         'def gateAndSealFindings : Unit := let _ := { decider := "airlean-check" }; ()\n'
+        'def wrongOwner : Unit := let _ := { decider := "verdictcheck" }; ()\n'
         'def verifyStageBFindingsWithAirCheck : Unit := ()\n',
         encoding="utf-8",
     )
@@ -1200,6 +1234,7 @@ def test_audit_guards_catch_forged_seal_fake_passed_stub_tautology_and_unwired_f
     assert any("gateAndSealFindings" in e for e in e1), e1
     assert any("replayStageBWitness" in e for e in e1), e1
     assert any('decider := "airlean-check"' in e for e in e1), e1
+    assert any('decider := "verdictcheck"' in e and "wrongOwner" in e for e in e1), e1
 
     # 2. Raw `parseEvalFindings` call or unapproved `Seal.appendRecord` outside Pipeline.lean
     p_chk = t1 / "lean" / "Cmd" / "BadHandler.lean"
@@ -1219,12 +1254,14 @@ def test_audit_guards_catch_forged_seal_fake_passed_stub_tautology_and_unwired_f
     p_nc.parent.mkdir(parents=True)
     p_nc.write_text(
         'def badStub : String := "not yet implemented"\n'
-        'def badChecks := { stageA := .passed }\n',
+        'def badChecks := { stageA := .passed }\n'
+        'def badQual := { stageB := CheckStatus.passed }\n',
         encoding="utf-8",
     )
     e3 = audit_mod._check_pipeline_status_integrity(t2)
     assert any("not yet implemented" in e for e in e3), e3
-    assert any(".passed" in e for e in e3), e3
+    assert any(".passed" in e and "badChecks" in e for e in e3), e3
+    assert any("CheckStatus.passed" in e or ("badQual" in e and ".passed" in e) for e in e3), e3
 
     # 4. Tautology theorems (congrArg, subst; rfl, `: True`)
     t3 = tmp_path / "t_taut"
@@ -1249,15 +1286,28 @@ def test_audit_guards_catch_forged_seal_fake_passed_stub_tautology_and_unwired_f
     e5 = audit_mod._check_cli_flag_wiring(t4)
     assert any("--bogus-unwired-flag" in e for e in e5), e5
 
-    # 6. Unapproved `catch _ =>` error swallowing in Native/ or Cmd/
+    # 6. Unapproved wildcard & named-variable error swallowing in Native/ or Cmd/
     t5 = tmp_path / "t_swallow"
     p_sw = t5 / "lean" / "Cmd" / "BadCatch.lean"
     p_sw.parent.mkdir(parents=True)
-    p_sw.write_text("def badHandler : IO Unit := do\n  try pure () catch _ => pure ()\n", encoding="utf-8")
+    p_sw.write_text(
+        "def badWild : IO Unit := do\n  try pure () catch _ => pure ()\n"
+        "def badUnit : IO Unit := do\n  try pure () catch e => pure ()\n"
+        'def badStr : IO String := do\n  try pure "" catch err => pure ""\n'
+        "def badNone : IO (Option Nat) := do\n  try pure none catch _e => pure none\n"
+        "def badBool : IO Bool := do\n  try pure true catch e => pure false\n"
+        "def badArr : IO (Array Nat) := do\n  try pure #[] catch e => pure #[]\n"
+        "def badList : IO (List Nat) := do\n  try pure [] catch e => pure []\n"
+        "def goodProp : IO (Except String Unit) := do\n"
+        "  try pure (.ok ()) catch e => pure (.error (toString e))\n",
+        encoding="utf-8",
+    )
     e6 = audit_mod._check_no_swallowed_errors(t5)
-    assert any("BadCatch.lean" in e and "catch _ =>" in e for e in e6), e6
+    for fn in ("badWild", "badUnit", "badStr", "badNone", "badBool", "badArr", "badList"):
+        assert any("BadCatch.lean" in e and fn in e for e in e6), (fn, e6)
+    assert not any("goodProp" in e for e in e6), e6
 
-    # 7. Test anti-cheating lint (assert True, except: pass, skip, loose returncode)
+    # 7. Test anti-cheating lint (assert True, except: pass/.../return/continue, skip, loose returncode)
     t6 = tmp_path / "t_tests"
     p_tst = t6 / "tests" / "test_fake.py"
     p_tst.parent.mkdir(parents=True)
@@ -1270,13 +1320,29 @@ def test_audit_guards_catch_forged_seal_fake_passed_stub_tautology_and_unwired_f
         "    try:\n"
         "        pass\n"
         "    except Exception:\n"
-        "        pass\n",
+        "        pass\n"
+        "    try:\n"
+        "        pass\n"
+        "    except Exception:\n"
+        "        ...\n"
+        "    for _ in (1,):\n"
+        "        try:\n"
+        "            pass\n"
+        "        except Exception:\n"
+        "            continue\n"
+        "    try:\n"
+        "        pass\n"
+        "    except Exception:\n"
+        "        return\n",
         encoding="utf-8",
     )
     e7 = audit_mod._check_test_integrity(t6)
     assert any("assert True" in e for e in e7), e7
     assert any("loose `returncode in" in e for e in e7), e7
     assert any("except ...: pass" in e for e in e7), e7
+    assert any("except ...: ..." in e for e in e7), e7
+    assert any("except ...: continue" in e for e in e7), e7
+    assert any("except ...: return" in e for e in e7), e7
     assert any("@pytest.mark.skip" in e for e in e7), e7
 
     # 8. Ratchet check catches silent deletion of theorems/tests/mutants
@@ -1415,7 +1481,7 @@ def test_property_randomized_metal_kernels_buggy_vs_fixed_with_real_seals(
 @pytest.mark.toolchain
 def test_property_gpu_randomized_stage_a_b_d_agreement(tmp_path: Path) -> None:
     """Hypothesis GPU property test: randomized safe Metal kernels pass Stage A, Stage B, and
-    Stage D (`--diffexec`) with zero findings; randomized OOB kernels fail both Stage A and Stage B."""
+    Stage D (`--diffexec`) with zero findings."""
     from hypothesis import given, settings
     from hypothesis import strategies as st
 
@@ -1450,15 +1516,15 @@ def test_property_gpu_randomized_stage_a_b_d_agreement(tmp_path: Path) -> None:
 
 
 @pytest.mark.toolchain
-def test_honest_inter_dispatch_require_coverage_verify_opt_seal_and_fuzz_unsupported(
+def test_honest_inter_dispatch_require_coverage_kernel_seal_and_fuzz_unsupported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """End-to-end regressions for fixed logical/wiring defects:
     1. `inter_dispatch` reports `not_run` without `.events.jsonl`, `passed` for a 1-op trace, and
        `incomplete` for a multi-op trace whose pair ordering did not run.
     2. `--require-coverage 100%` is wired into `analyze` and exits 3 when coverage is 0/1.
-    3. `verify-opt` verifies Stage B safety bugs via independent `airlean-check` (logs real seal).
-    4. `fuzz --target torch --ops bogus_op` marks unknown ops unsupported (never fake `clean`)."""
+    3. `airlean kernel` verifies Stage B safety bugs via independent `airlean-check` (logs real seal).
+    4. `fuzz --target torch --ops bogus_op` marks unknown ops unsupported and exits 3 (never fake `clean`)."""
     import base64
 
     ok_src = (
@@ -1476,7 +1542,7 @@ def test_honest_inter_dispatch_require_coverage_verify_opt_seal_and_fuzz_unsuppo
     rec = tmp_path / "rec.jsonl"
     rec.write_text(
         json.dumps({
-            "seq": 1, "pid": 1, "epoch": 0, "kernel": "k_ok", "source": ok_src,
+            "seq": 0, "pid": 1, "epoch": 0, "kernel": "k_ok", "source": ok_src,
             "dispatch_kind": "threads", "grid": [4, 1, 1], "threads_per_threadgroup": [4, 1, 1],
             "threadgroups_per_grid": [1, 1, 1],
             "buffers": [{"index": 0, "length": 16, "offset": 0, "data_valid": True,
@@ -1494,7 +1560,7 @@ def test_honest_inter_dispatch_require_coverage_verify_opt_seal_and_fuzz_unsuppo
     # 1b. Single-op `.events.jsonl` -> zero inter-dispatch pairs -> `passed`
     ev_path = Path(str(rec) + ".events.jsonl")
     ev_path.write_text(
-        json.dumps({"ev": "dispatch", "n": 1, "cb": 1, "enc": 1, "seq": 1, "kernel": "k_ok"}) + "\n",
+        json.dumps({"ev": "dispatch", "n": 0, "cb": 1, "enc": 1, "seq": 0, "kernel": "k_ok"}) + "\n",
         encoding="utf-8",
     )
     r_1op = _run_cli("analyze", str(rec), "--no-gpu", "--json")
@@ -1503,8 +1569,8 @@ def test_honest_inter_dispatch_require_coverage_verify_opt_seal_and_fuzz_unsuppo
 
     # 1c. Two-op `.events.jsonl` -> multi-op ordering not run -> `incomplete` (never fake `passed`)
     ev_path.write_text(
-        json.dumps({"ev": "dispatch", "n": 1, "cb": 1, "enc": 1, "seq": 1, "kernel": "k_ok"}) + "\n"
-        + json.dumps({"ev": "dispatch", "n": 2, "cb": 1, "enc": 1, "seq": 2, "kernel": "k_ok"}) + "\n",
+        json.dumps({"ev": "dispatch", "n": 0, "cb": 1, "enc": 1, "seq": 0, "kernel": "k_ok"}) + "\n"
+        + json.dumps({"ev": "dispatch", "n": 1, "cb": 1, "enc": 1, "seq": 1, "kernel": "k_ok"}) + "\n",
         encoding="utf-8",
     )
     r_2op = _run_cli("analyze", str(rec), "--no-gpu", "--json")
@@ -1517,15 +1583,13 @@ def test_honest_inter_dispatch_require_coverage_verify_opt_seal_and_fuzz_unsuppo
     j_cov = json.loads(r_cov.stdout)
     assert any("below required 100/100" in u for u in j_cov["untrusted"]), j_cov
 
-    # 3. `verify-opt` runs real `airlean-check` witness replay and logs `airlean-check` seal
-    ref_m = tmp_path / "ref.metal"
-    opt_m = tmp_path / "opt.metal"
-    ref_m.write_text(ok_src, encoding="utf-8")
-    opt_m.write_text(oob_src, encoding="utf-8")
-    seal_log = tmp_path / "verify_opt_seals.jsonl"
+    # 3. `airlean kernel` runs real `airlean-check` witness replay and logs `airlean-check` seal
+    oob_m = tmp_path / "oob.metal"
+    oob_m.write_text(oob_src, encoding="utf-8")
+    seal_log = tmp_path / "kernel_seals.jsonl"
     monkeypatch.setenv("AIRLEAN_SEAL_LOG", str(seal_log))
-    r_vo = _run_cli("verify-opt", str(ref_m), str(opt_m), "--kernel", "k_ok", "--json")
-    assert r_vo.returncode == 1, f"expected verify-opt reject rc=1:\n{r_vo.stdout}\n{r_vo.stderr}"
+    r_kn = _run_cli("kernel", str(oob_m), "--kernel", "k_ok", "--grid", "4,1,1", "--threadgroup", "4,1,1", "--no-gpu", "--json")
+    assert r_kn.returncode == 1, f"expected kernel OOB rc=1:\n{r_kn.stdout}\n{r_kn.stderr}"
     seals = [json.loads(ln) for ln in seal_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
     assert any(s.get("decider") == "airlean-check" and s.get("kind") == "oob-write" for s in seals), seals
 
@@ -1543,7 +1607,1316 @@ def test_honest_inter_dispatch_require_coverage_verify_opt_seal_and_fuzz_unsuppo
         "fuzz", "--target", "torch", "--ops", "bogus_op", "--trials", "1",
         "--python", sys.executable, "--json",
     )
-    assert r_fz.returncode == 0, f"{r_fz.stdout}\n{r_fz.stderr}"
+    assert r_fz.returncode == 3, f"expected exit 3 when ops_checked==0:\n{r_fz.stdout}\n{r_fz.stderr}"
     j_fz = json.loads(r_fz.stdout)
-    assert j_fz["ops_checked"] == 0, j_fz
+    assert j_fz["ok"] is False and j_fz["ops_checked"] == 0, j_fz
     assert any("unsupported op skipped" in n for n in j_fz["notes"]), j_fz
+    assert any("no fuzz ops checked" in u for u in j_fz["untrusted"]), j_fz
+
+
+# --- v2.0.0 E2E regressions ---
+
+
+@pytest.mark.toolchain
+def test_v2_findings_v1_diff_merge_and_report(tmp_path: Path) -> None:
+    """`analyze --shard 1/2` + `2/2` emit `schema_version == 1`; `diff`, `merge`, and `report --format sarif`
+    work end-to-end and keep suppressed findings suppressed in SARIF & diff."""
+    import base64
+
+    oob_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void sh_oob_a(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid + 64] = int(gid);\n"
+        "}\n"
+        "kernel void sh_oob_b(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid + 64] = int(gid);\n"
+        "}\n"
+    )
+    z16 = base64.b64encode(bytes(16)).decode("ascii")
+    rec = tmp_path / "sharded.jsonl"
+    rec.write_text(
+        json.dumps({
+            "seq": 1, "pid": 1, "epoch": 0, "kernel": "sh_oob_a", "source": oob_src,
+            "dispatch_kind": "threads", "grid": [4, 1, 1], "threads_per_threadgroup": [4, 1, 1],
+            "threadgroups_per_grid": [1, 1, 1],
+            "buffers": [{"index": 0, "length": 16, "offset": 0, "data_valid": True, "data": z16}],
+        }) + "\n"
+        + json.dumps({
+            "seq": 2, "pid": 1, "epoch": 0, "kernel": "sh_oob_b", "source": oob_src,
+            "dispatch_kind": "threads", "grid": [4, 1, 1], "threads_per_threadgroup": [4, 1, 1],
+            "threadgroups_per_grid": [1, 1, 1],
+            "buffers": [{"index": 0, "length": 16, "offset": 0, "data_valid": True, "data": z16}],
+        }) + "\n",
+        encoding="utf-8",
+    )
+
+    s1_path = tmp_path / "shard1.json"
+    s2_path = tmp_path / "shard2.json"
+    r1 = _run_cli("analyze", str(rec), "--shard", "1/2", "--no-gpu", "--no-hazard", "--json")
+    assert r1.returncode == 1, f"{r1.stdout}\n{r1.stderr}"
+    j1 = json.loads(r1.stdout)
+    assert j1["schema"] == "airlean-findings" and j1["schema_version"] == 1, j1
+    assert len(j1["findings"]) >= 1, j1
+    s1_path.write_text(json.dumps(j1), encoding="utf-8")
+
+    r2 = _run_cli("analyze", str(rec), "--shard", "2/2", "--no-gpu", "--no-hazard", "--json")
+    assert r2.returncode == 1, f"{r2.stdout}\n{r2.stderr}"
+    j2 = json.loads(r2.stdout)
+    assert j2["schema"] == "airlean-findings" and j2["schema_version"] == 1, j2
+    assert len(j2["findings"]) >= 1, j2
+    s2_path.write_text(json.dumps(j2), encoding="utf-8")
+
+    # diff shard1 vs shard2
+    rd = _run_cli("diff", str(s1_path), str(s2_path), "--json")
+    assert rd.returncode == 1, f"expected exit 1 for new definite finding in shard2:\n{rd.stdout}\n{rd.stderr}"
+    jd = json.loads(rd.stdout)
+    assert len(jd["added"]) >= 1 and jd["exit_code"] == 1, jd
+
+    # merge shard1 + shard2
+    merged_path = tmp_path / "merged.json"
+    rm = _run_cli("merge", str(s1_path), str(s2_path), "-o", str(merged_path))
+    assert rm.returncode == 1, f"{rm.stdout}\n{rm.stderr}"
+    jm = json.loads(merged_path.read_text(encoding="utf-8"))
+    assert jm["schema_version"] == 1 and len(jm["findings"]) >= 2, jm
+
+    # report --format sarif on merged findings
+    sarif_path = tmp_path / "merged.sarif"
+    rr = _run_cli("report", str(merged_path), "--format", f"sarif:{sarif_path}")
+    assert rr.returncode == 0, f"{rr.stdout}\n{rr.stderr}"
+    sarif = json.loads(sarif_path.read_text(encoding="utf-8"))
+    assert sarif["version"] == "2.1.0" and len(sarif["runs"][0]["results"]) == len(jm["findings"]), sarif
+
+    # Suppress finding using canonical `details.suppressed` field (matching PipelineFinding.toJson)
+    sup_doc = json.loads(json.dumps(j2))
+    for f in sup_doc["findings"]:
+        f.setdefault("details", {})["suppressed"] = "waived-for-test"
+        f["suppressed"] = "waived-for-test"
+        f["suppressed_bool"] = True
+    sup_path = tmp_path / "shard2_sup.json"
+    sup_path.write_text(json.dumps(sup_doc), encoding="utf-8")
+
+    rd_sup = _run_cli("diff", str(s1_path), str(sup_path), "--json")
+    assert rd_sup.returncode == 0, f"suppressed finding must not fail diff:\n{rd_sup.stdout}\n{rd_sup.stderr}"
+    jd_sup = json.loads(rd_sup.stdout)
+    assert jd_sup["added"] == [], jd_sup
+
+    sarif_sup_path = tmp_path / "sup.sarif"
+    rr_sup = _run_cli("report", str(sup_path), "--format", f"sarif:{sarif_sup_path}")
+    assert rr_sup.returncode == 0, f"{rr_sup.stdout}\n{rr_sup.stderr}"
+    sarif_sup = json.loads(sarif_sup_path.read_text(encoding="utf-8"))
+    results_sup = sarif_sup["runs"][0]["results"]
+    assert results_sup and all(r.get("suppressions") for r in results_sup), sarif_sup
+
+
+def test_v2_security_rec_unpack_rejects_symlink_and_cli_fail_closed(tmp_path: Path) -> None:
+    """Security & fail-closed CLI regressions:
+    - `rec unpack` rejects a `.tar.gz` containing a symlink (`evil -> /etc/hosts`) without extracting it.
+    - `clean --older-than 1 --yes` exits 2 (unknown/removed option rejected, zero data loss).
+    - `export <rec> --seq 999` exits 2 (never silently exports dispatch 0).
+    - `verify <valid_cert> <tampered_cert>` exits non-zero (must check the 2nd cert).
+    - `perf <rec_without_perf_sidecar>` exits 2 (never fabricates 0 ns)."""
+    import io
+    import tarfile
+
+    # 1. Symlink inside tar.gz rejected by rec unpack
+    evil_tar = tmp_path / "evil.tar.gz"
+    with tarfile.open(evil_tar, "w:gz") as tf:
+        sym = tarfile.TarInfo("evil")
+        sym.type = tarfile.SYMTYPE
+        sym.linkname = "/etc/hosts"
+        tf.addfile(sym)
+        payload = b"{}\n"
+        reg = tarfile.TarInfo("ok.jsonl")
+        reg.size = len(payload)
+        tf.addfile(reg, io.BytesIO(payload))
+    unpack_out = tmp_path / "evil_unpacked"
+    ru = _run_cli("rec", "unpack", str(evil_tar), "--out", str(unpack_out))
+    assert ru.returncode == 2, f"rec unpack must reject symlink archive with exit 2:\n{ru.stdout}\n{ru.stderr}"
+    assert not (unpack_out / "evil").exists() and not (unpack_out / "evil").is_symlink()
+    assert not (unpack_out / "ok.jsonl").exists()
+
+    # 2. clean --older-than 1 --yes exits 2 (rejected, zero data loss)
+    rc = _run_cli("clean", "--older-than", "1", "--yes")
+    assert rc.returncode == 2, f"expected exit 2 for removed --older-than:\n{rc.stdout}\n{rc.stderr}"
+
+    # 3. export --seq 999 exits 2 (never silently exports dispatch 0)
+    rec = tmp_path / "one.jsonl"
+    rec.write_text(json.dumps({
+        "seq": 0, "pid": 1, "epoch": 0, "kernel": "k0",
+        "source": "kernel void k0() {}", "dispatch_kind": "threads",
+        "grid": [1, 1, 1], "threads_per_threadgroup": [1, 1, 1],
+        "threadgroups_per_grid": [1, 1, 1], "buffers": [],
+    }) + "\n", encoding="utf-8")
+    exp_out = tmp_path / "exp_999"
+    re_ = _run_cli("export", str(rec), "--seq", "999", "--out", str(exp_out))
+    assert re_.returncode == 2, f"expected exit 2 for missing --seq 999:\n{re_.stdout}\n{re_.stderr}"
+    assert not exp_out.exists()
+
+    # 4. verify <cert1> <cert2> checks both certs and exits non-zero on tampered 2nd cert
+    cert1 = tmp_path / "cert1.json"
+    cert2 = tmp_path / "cert2.json"
+    cert1.write_text(json.dumps({
+        "schema": "airlean-witness", "schema_version": 2,
+        "finding": {"tier": "definite", "kind": "oob-write", "kernel": "k0", "source": "sem", "line": 1},
+    }), encoding="utf-8")
+    cert2.write_text(json.dumps({
+        "schema": "airlean-witness", "schema_version": 2,
+        "finding": {"tier": "definite", "kind": "oob-write", "kernel": "k0", "source": "sem", "line": 999},
+    }), encoding="utf-8")
+    rv = _run_cli("verify", str(cert1), str(cert2))
+    assert rv.returncode == 3, f"expected exit 3 on tampered 2nd cert:\n{rv.stdout}\n{rv.stderr}"
+    jv = json.loads(rv.stdout.strip().splitlines()[-1])
+    assert jv.get("ok") is False, jv
+    assert len(jv["results"]) == 2, jv
+
+    # 5. perf without .perf.jsonl sidecar exits 2 (never fabricates 0 ns)
+    rp = _run_cli("perf", str(rec), "--json")
+    assert rp.returncode == 2, f"expected exit 2 without .perf.jsonl sidecar:\n{rp.stdout}\n{rp.stderr}"
+    jp = json.loads(rp.stdout.strip().splitlines()[-1])
+    assert jp.get("ok") is False and "missing perf sidecar" in jp.get("error", ""), jp
+
+
+@pytest.mark.toolchain
+def test_v2_untrusted_allow_empty_and_symbolic_stage_c(tmp_path: Path) -> None:
+    """Empty recordings fail closed (exit 3) without `--allow-empty`, `--untrusted` skips Stage A
+    (`not_requested`), and `airlean kernel --symbolic` runs Stage C cleanly without crashing on missing `launch.json`."""
+    import base64
+
+    empty_rec = tmp_path / "empty.jsonl"
+    empty_rec.write_text("", encoding="utf-8")
+    r_no_allow = _run_cli("analyze", str(empty_rec), "--no-gpu", "--no-hazard", "--json")
+    assert r_no_allow.returncode == 3, f"expected exit 3 on empty recording:\n{r_no_allow.stdout}\n{r_no_allow.stderr}"
+    assert json.loads(r_no_allow.stdout)["untrusted"] == ["no launches analysed"]
+
+    r_allow = _run_cli("analyze", str(empty_rec), "--allow-empty", "--no-gpu", "--no-hazard", "--json")
+    assert r_allow.returncode == 0, f"expected exit 0 with --allow-empty:\n{r_allow.stdout}\n{r_allow.stderr}"
+
+    ok_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void k_ok(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid] = int(gid);\n"
+        "}\n"
+    )
+    rec = tmp_path / "ok.jsonl"
+    rec.write_text(json.dumps({
+        "seq": 1, "pid": 1, "epoch": 0, "kernel": "k_ok", "source": ok_src,
+        "dispatch_kind": "threads", "grid": [4, 1, 1], "threads_per_threadgroup": [4, 1, 1],
+        "threadgroups_per_grid": [1, 1, 1],
+        "buffers": [{"index": 0, "length": 16, "offset": 0, "data_valid": True,
+                     "data": base64.b64encode(bytes(16)).decode("ascii")}],
+    }) + "\n", encoding="utf-8")
+    r_untr = _run_cli("analyze", str(rec), "--untrusted", "--no-hazard", "--json")
+    assert r_untr.returncode == 0, f"{r_untr.stdout}\n{r_untr.stderr}"
+    j_untr = json.loads(r_untr.stdout)
+    assert j_untr["checks"]["stage_a"] == "not_requested", j_untr
+
+    ok_metal = tmp_path / "ok.metal"
+    ok_metal.write_text(ok_src, encoding="utf-8")
+    r_sym = _run_cli(
+        "kernel", str(ok_metal), "--kernel", "k_ok",
+        "--grid", "4,1,1", "--threadgroup", "4,1,1",
+        "--no-gpu", "--symbolic", "--json",
+    )
+    assert r_sym.returncode == 0, f"kernel --symbolic failed:\n{r_sym.stdout}\n{r_sym.stderr}"
+    j_sym = json.loads(r_sym.stdout.strip().splitlines()[-1])
+    assert j_sym["checks"]["stage_c"] == "passed", j_sym
+    assert not any("launch.json" in tf for tf in j_sym.get("tool_failures", [])), j_sym
+
+
+def test_v2_fuzz_confirmed_survives_guards_and_logs_seal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Confirmed framework fuzz discrepancy (`grad_hardtanh`: gpu=1.0, ref=0.0 at x=1.0, lo=-1.0, hi=1.0)
+    survives Verdict.Guards, exits 1 with `tier == "confirmed"`, and records a `decider == "fuzzcheck"` seal."""
+    fake_site = tmp_path / "fake_torch_site"
+    torch_dir = fake_site / "torch"
+    torch_dir.mkdir(parents=True)
+    (torch_dir / "__init__.py").write_text(
+        "class _Mps:\n"
+        "    @staticmethod\n"
+        "    def is_available(): return True\n"
+        "class backends:\n"
+        "    mps = _Mps()\n"
+        "float32 = float16 = bfloat16 = int32 = 'float32'\n"
+        "uint8 = 'uint8'\n"
+        "class _Scalar:\n"
+        "    def __init__(self, v): self._v = v\n"
+        "    def item(self): return self._v\n"
+        "class _Tensor:\n"
+        "    def __init__(self, data, dev='cpu', requires_grad=False):\n"
+        "        self.data = [float(x) for x in data]\n"
+        "        self.dev = dev\n"
+        "        self.requires_grad = requires_grad\n"
+        "        self.grad = None\n"
+        "    def __getitem__(self, i): return _Scalar(self.data[i])\n"
+        "    def detach(self): return self\n"
+        "    def contiguous(self): return self\n"
+        "    def view(self, _dt): return self\n"
+        "    def cpu(self): return _Tensor(self.data, 'cpu')\n"
+        "    def equal(self, other): return self.data == other.data\n"
+        "    def sum(self): return _Loss(self)\n"
+        "class _Loss:\n"
+        "    def __init__(self, x): self._x = x\n"
+        "    def backward(self):\n"
+        "        x = self._x\n"
+        "        if x.dev == 'mps':\n"
+        "            x.grad = _Tensor([1.0 if v == 1.0 else (1.0 if -1.0 < v < 1.0 else 0.0) for v in x.data], 'mps')\n"
+        "        else:\n"
+        "            x.grad = _Tensor([1.0 if -1.0 < v < 1.0 else 0.0 for v in x.data], 'cpu')\n"
+        "def tensor(xs, dtype=None, device='cpu', requires_grad=False):\n"
+        "    return _Tensor(xs, dev=str(device), requires_grad=requires_grad)\n"
+        "class _F:\n"
+        "    @staticmethod\n"
+        "    def hardtanh(x, lo, hi): return x\n"
+        "class nn:\n"
+        "    functional = _F()\n",
+        encoding="utf-8",
+    )
+    seal_log = tmp_path / "fuzz_seals.jsonl"
+    monkeypatch.setenv("PYTHONPATH", str(fake_site))
+    monkeypatch.setenv("AIRLEAN_SEAL_LOG", str(seal_log))
+    r = _run_cli(
+        "fuzz", "--target", "torch", "--ops", "grad_hardtanh",
+        "--trials", "1", "--python", sys.executable, "--json",
+    )
+    assert r.returncode == 1, f"expected exit 1 for confirmed grad_hardtanh bug:\n{r.stdout}\n{r.stderr}"
+    j = json.loads(r.stdout)
+    assert any(f.get("tier") == "confirmed" for f in j["findings"]), j
+    seals = [json.loads(ln) for ln in seal_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert any(s.get("decider") == "fuzzcheck" and s.get("tier") == "confirmed" for s in seals), seals
+
+
+@pytest.mark.toolchain
+def test_v2_lint_isolation_and_threadgroups_dispatch(tmp_path: Path) -> None:
+    """1. Static float-CAS lint isolates findings to the target kernel (never blames `k_clean` for `k_cas`).
+    2. `airlean kernel --dispatch-kind threadgroups --grid 2,1,1 --threadgroup 4,1,1` catches OOB at `gid >= 4`
+       when buffer size is 16 bytes (4 ints), proving Stage B honors `dispatchKind == "threadgroups"`."""
+    two_k = tmp_path / "two_kernels.ll"
+    two_k.write_text(
+        'target datalayout = "e-p:64:64:64-i32:32:32-f32:32:32"\n'
+        "define void @k_clean(float addrspace(1)* %out) {\n"
+        "entry:\n"
+        "  store float 1.0, float addrspace(1)* %out, align 4\n"
+        "  ret void\n"
+        "}\n"
+        "define void @k_cas(float addrspace(1)* %out) {\n"
+        "entry:\n"
+        "  %exp = alloca float, align 4\n"
+        "  store float 0.0, float* %exp, align 4\n"
+        "  %old = call float @air.atomic.global.cmpxchg.weak.f32(float addrspace(1)* %out, float* %exp, float 1.0)\n"
+        "  %cmp = fcmp oeq float %old, 0.0\n"
+        "  br i1 %cmp, label %done, label %done\n"
+        "done:\n"
+        "  ret void\n"
+        "}\n"
+        "!air.kernel = !{!0, !4}\n"
+        "!0 = !{void (float addrspace(1)*)* @k_clean, !1, !2}\n"
+        "!1 = !{}\n"
+        "!2 = !{!3}\n"
+        '!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}\n'
+        "!4 = !{void (float addrspace(1)*)* @k_cas, !1, !5}\n"
+        "!5 = !{!3}\n",
+        encoding="utf-8",
+    )
+    rk = _run_cli("kernel", str(two_k), "--kernel", "k_clean", "--grid", "1", "--threadgroup", "1", "--no-gpu", "--json")
+    assert rk.returncode == 0, f"k_clean must not be blamed for k_cas lint:\n{rk.stdout}\n{rk.stderr}"
+    jk = json.loads(rk.stdout.strip().splitlines()[-1])
+    assert jk["findings"] == [], jk
+
+    # Default synthetic buffer in `airlean kernel` is max(64, gx*gy*gz*4) = 64 bytes (16 ints).
+    # Writing out[gid + 12] stays in-bounds under `--dispatch-kind threads` (gid 0..1 -> idx 12..13)
+    # and overflows past 64 bytes under `--dispatch-kind threadgroups` (gid 0..7 -> idx 12..19).
+    tg_metal = tmp_path / "tg_oob.metal"
+    tg_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void tg_oob(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid + 12] = int(gid);\n"
+        "}\n"
+    )
+    tg_metal.write_text(tg_src, encoding="utf-8")
+    rt_threads = _run_cli(
+        "kernel", str(tg_metal), "--kernel", "tg_oob",
+        "--dispatch-kind", "threads", "--grid", "2,1,1", "--threadgroup", "4,1,1",
+        "--no-gpu", "--json",
+    )
+    assert rt_threads.returncode == 0, f"expected clean under dispatch-kind=threads:\n{rt_threads.stdout}\n{rt_threads.stderr}"
+    rt = _run_cli(
+        "kernel", str(tg_metal), "--kernel", "tg_oob",
+        "--dispatch-kind", "threadgroups", "--grid", "2,1,1", "--threadgroup", "4,1,1",
+        "--no-gpu", "--json",
+    )
+    assert rt.returncode == 1, f"expected OOB at gid>=4 for 2 threadgroups x 4 threads:\n{rt.stdout}\n{rt.stderr}"
+    jt = json.loads(rt.stdout.strip().splitlines()[-1])
+    assert any(f.get("kind") == "oob-write" and f.get("tier") == "definite" for f in jt["findings"]), jt
+
+    # Also verify explicit 16-byte buffer in `airlean analyze` with dispatch_kind="threadgroups" catches out[gid] OOB.
+    import base64
+
+    tg_rec_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void tg_oob16(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid] = int(gid);\n"
+        "}\n"
+    )
+    tg_rec = tmp_path / "tg_oob16.jsonl"
+    tg_rec.write_text(json.dumps({
+        "seq": 1, "pid": 1, "epoch": 0, "kernel": "tg_oob16", "source": tg_rec_src,
+        "dispatch_kind": "threadgroups", "grid": [2, 1, 1], "threads_per_threadgroup": [4, 1, 1],
+        "threadgroups_per_grid": [2, 1, 1],
+        "buffers": [{"index": 0, "length": 16, "offset": 0, "data_valid": True,
+                     "data": base64.b64encode(bytes(16)).decode("ascii")}],
+    }) + "\n", encoding="utf-8")
+    ra = _run_cli("analyze", str(tg_rec), "--no-gpu", "--no-hazard", "--json")
+    assert ra.returncode == 1, f"expected OOB at gid>=4 for 16-byte buffer:\n{ra.stdout}\n{ra.stderr}"
+    ja = json.loads(ra.stdout)
+    assert any(f.get("kind") == "oob-write" and f.get("tier") == "definite" for f in ja["findings"]), ja
+
+
+# --- Round-2 adversarial E2E regressions ---
+
+
+@pytest.mark.toolchain
+def test_r2_security_matrix_stds_traversal_rotate_archive_and_strict_fail_on(tmp_path: Path) -> None:
+    """Round-2 security & strict CLI validation regressions:
+    - `kernel --msl-matrix --matrix-stds ../../tmp/...` fails closed without writing outside workDir.
+    - `report-fp --archive` (bare flag) writes `<out>.tar.gz`.
+    - `merge --fail-on confimed` and `diff --fail-on confimed` exit 2.
+    - `rec unpack -` and `rec pack --out -` fail closed (exit 2, no stdin hang)."""
+    ok_metal = tmp_path / "ok.metal"
+    ok_metal.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void ok_k(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid] = int(gid);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    evil_target = Path("/tmp/airlean_r2_evil_matrix.ll")
+    if evil_target.exists():
+        evil_target.unlink()
+    r_mat = _run_cli(
+        "kernel", str(ok_metal), "--msl-matrix", "--matrix-stds", "../../tmp/airlean_r2_evil_matrix",
+        "--no-gpu", "--json",
+    )
+    assert r_mat.returncode == 2, f"expected exit 2 for traversal --matrix-stds:\n{r_mat.stdout}\n{r_mat.stderr}"
+    assert not evil_target.exists(), f"traversal wrote {evil_target}"
+
+    rec = tmp_path / "fp.jsonl"
+    rec.write_text(json.dumps({
+        "seq": 1, "pid": 1, "epoch": 0, "kernel": "ok_k",
+        "source": ok_metal.read_text(encoding="utf-8"),
+        "dispatch_kind": "threads", "grid": [4, 1, 1], "threads_per_threadgroup": [4, 1, 1],
+        "threadgroups_per_grid": [1, 1, 1], "buffers": [],
+    }) + "\n", encoding="utf-8")
+    fp_dir = tmp_path / "fp_out"
+    r_fp = _run_cli("report-fp", str(rec), "--out", str(fp_dir), "--archive")
+    assert r_fp.returncode == 0, f"bare --archive failed:\n{r_fp.stdout}\n{r_fp.stderr}"
+    assert Path(f"{fp_dir}.tar.gz").is_file(), f"expected {fp_dir}.tar.gz to be created"
+
+    doc = {"schema": "airlean-findings", "schema_version": 1, "findings": [], "coverage": {"launches": 1, "full": 1}}
+    doc_a = tmp_path / "a.json"
+    doc_b = tmp_path / "b.json"
+    doc_a.write_text(json.dumps(doc), encoding="utf-8")
+    doc_b.write_text(json.dumps(doc), encoding="utf-8")
+    r_merge = _run_cli("merge", str(doc_a), "--fail-on", "confimed")
+    assert r_merge.returncode == 2, f"expected exit 2 for typo --fail-on in merge:\n{r_merge.stdout}\n{r_merge.stderr}"
+    r_diff = _run_cli("diff", str(doc_a), str(doc_b), "--fail-on", "confimed")
+    assert r_diff.returncode == 2, f"expected exit 2 for typo --fail-on in diff:\n{r_diff.stdout}\n{r_diff.stderr}"
+
+    bin_path = leanexe.require(leanexe.PROD_BIN, "rec stdin/stdout rejection")
+    r_unp = subprocess.run(
+        [str(bin_path), "cli", "rec", "unpack", "-", "--out", str(tmp_path / "unp")],
+        capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
+    )
+    assert r_unp.returncode == 2, f"expected exit 2 for rec unpack -:\n{r_unp.stdout}\n{r_unp.stderr}"
+    r_pk = _run_cli("rec", "pack", str(rec), "--out", "-")
+    assert r_pk.returncode == 2, f"expected exit 2 for rec pack --out -:\n{r_pk.stdout}\n{r_pk.stderr}"
+
+
+@pytest.mark.toolchain
+def test_r2_concurrent_blob_materialization_and_compile_options_cache(tmp_path: Path) -> None:
+    """Round-2 concurrency & caching regression: 4 dispatches sharing a format-2 `.blobs` chunk plus
+    2 dispatches with identical MSL source and distinct `compile_options.preprocessor_macros`
+    (`VAL=0` safe vs `VAL=1` OOB) under `--workers 4` produce zero blob/race errors, catch `oob-write`
+    on `VAL=1`, and never cross-contaminate `VAL=0` via `airCache`."""
+    import base64
+    import hashlib
+    import struct
+
+    chunk = b"\x00" * 16
+    kind = 0
+    codec = 0
+    digest16 = hashlib.sha256(bytes([kind]) + chunk).digest()[:16]
+    blob_id = digest16.hex()
+    header = digest16 + struct.pack("<IIBBH", len(chunk), len(chunk), kind, codec, 0)
+
+    safe_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void safe_blob_k(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid] = int(gid);\n"
+        "}\n"
+    )
+    macro_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void macro_k(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "#if VAL\n"
+        "  out[gid + 64] = int(gid);\n"
+        "#else\n"
+        "  out[gid] = int(gid);\n"
+        "#endif\n"
+        "}\n"
+    )
+    z16_b64 = base64.b64encode(bytes(16)).decode("ascii")
+    dispatches = [
+        {
+            "seq": seq, "pid": 1, "epoch": 0, "kernel": "safe_blob_k", "source": safe_src,
+            "dispatch_kind": "threads", "grid": [4, 1, 1], "threads_per_threadgroup": [4, 1, 1],
+            "threadgroups_per_grid": [1, 1, 1],
+            "buffers": [{"index": 0, "length": 16, "offset": 0, "data_valid": True,
+                         "blob": {"id": blob_id, "start": 0, "len": 16}}],
+        }
+        for seq in (1, 2, 3, 4)
+    ] + [
+        {
+            "seq": 5, "pid": 1, "epoch": 0, "kernel": "macro_k", "source": macro_src,
+            "compile_options": {"preprocessor_macros": {"VAL": "0"}},
+            "dispatch_kind": "threads", "grid": [4, 1, 1], "threads_per_threadgroup": [4, 1, 1],
+            "threadgroups_per_grid": [1, 1, 1],
+            "buffers": [{"index": 0, "length": 16, "offset": 0, "data_valid": True, "data": z16_b64}],
+        },
+        {
+            "seq": 6, "pid": 1, "epoch": 0, "kernel": "macro_k", "source": macro_src,
+            "compile_options": {"preprocessor_macros": {"VAL": "1"}},
+            "dispatch_kind": "threads", "grid": [4, 1, 1], "threads_per_threadgroup": [4, 1, 1],
+            "threadgroups_per_grid": [1, 1, 1],
+            "buffers": [{"index": 0, "length": 16, "offset": 0, "data_valid": True, "data": z16_b64}],
+        },
+    ]
+    rec = tmp_path / "r2_blobs.jsonl"
+    rec.write_text("".join(json.dumps(d) + "\n" for d in dispatches), encoding="utf-8")
+    Path(f"{rec}.blobs").write_bytes(header + chunk)
+
+    r = _run_cli("analyze", str(rec), "--no-gpu", "--no-hazard", "--workers", "4", "--json")
+    assert r.returncode == 1, f"expected exit 1 for VAL=1 oob-write:\n{r.stdout}\n{r.stderr}"
+    j = json.loads(r.stdout.strip().splitlines()[-1])
+    assert j.get("tool_failures") == [], j
+    assert not any("blob" in str(n).lower() for n in (j.get("notes") or [])), j
+    assert any(
+        f.get("kind") == "oob-write"
+        and f.get("tier") == "definite"
+        and f.get("kernel") == "macro_k"
+        and (f.get("seq") == 6 or (f.get("details") or {}).get("seq") == 6)
+        for f in j["findings"]
+    ), j
+    assert not any(f.get("kernel") == "safe_blob_k" for f in j["findings"]), j
+    assert not any(
+        f.get("kernel") == "macro_k" and (f.get("seq") == 5 or (f.get("details") or {}).get("seq") == 5)
+        for f in j["findings"]
+    ), j
+
+
+def test_r2_analyze_py_honest_checks_resign_copy_and_corrupt_seal_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round-2 honesty & fail-closed checks:
+    - `_analysis_from_json` preserves `checks.stage_a == "not_run"` and `checks.inter_dispatch == "incomplete"`
+      without fabricating `"on"`/`"checked"`.
+    - `airlean.recorder.record(..., resign_copy=True)` raises `ValueError`.
+    - `verdictcheck` `verify_seals` fails closed (`ok: false`, non-empty `error`) on a corrupt JSON line
+      in `AIRLEAN_SEAL_LOG`."""
+    doc = {
+        "findings": [],
+        "checks": {"stage_a": "not_run", "inter_dispatch": "incomplete"},
+        "coverage": {"launches": 1, "full": 1},
+    }
+    res = analyze_mod._analysis_from_json(doc, [], Options())
+    assert res.coverage.gpu_validation == "not_run", res.coverage
+    assert res.coverage.inter_dispatch == "incomplete", res.coverage
+
+    with pytest.raises(ValueError, match="resign_copy"):
+        recorder.record([sys.executable, "-c", "pass"], tmp_path / "resign.jsonl", resign_copy=True)
+
+    corrupt_log = tmp_path / "corrupt_seals.jsonl"
+    corrupt_log.write_text("{not valid json\n", encoding="utf-8")
+    monkeypatch.setenv("AIRLEAN_SEAL_LOG", str(corrupt_log))
+    req = {
+        "op": "verify_seals",
+        "findings": [{"tier": "definite", "kind": "oob-write", "kernel": "k0", "source": "sem", "line": 1}],
+    }
+    bin_path = leanexe.require(leanexe.PROD_BIN, "verdictcheck corrupt seal log")
+    proc = subprocess.run(
+        [str(bin_path), "verdictcheck"],
+        input=json.dumps(req) + "\n",
+        capture_output=True, text=True, timeout=30,
+    )
+    assert proc.returncode == 0, f"verdictcheck exited {proc.returncode}: {proc.stderr}"
+    ans = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert ans.get("ok") is False and ans.get("error"), ans
+
+
+def _make_ustar_header(name: str, size: int, typeflag: bytes) -> bytes:
+    hdr = bytearray(512)
+    nb = name.encode("ascii")
+    hdr[0 : len(nb)] = nb
+    hdr[100:108] = b"0000644\x00"
+    hdr[108:116] = b"0000000\x00"
+    hdr[116:124] = b"0000000\x00"
+    hdr[124:136] = f"{size:011o}\x00".encode("ascii")
+    hdr[136:148] = b"00000000000\x00"
+    hdr[148:156] = b"        "
+    hdr[156:157] = typeflag
+    hdr[257:263] = b"ustar\x00"
+    hdr[263:265] = b"00"
+    chksum = sum(hdr)
+    hdr[148:156] = f"{chksum:06o}\x00 ".encode("ascii")
+    return bytes(hdr)
+
+
+def _pad_tar_block(data: bytes) -> bytes:
+    rem = len(data) % 512
+    return data if rem == 0 else data + bytes(512 - rem)
+
+
+def test_r3_rec_unpack_rejects_sparse_tar_typeflag_and_pax(tmp_path: Path) -> None:
+    """Round-3 security: `airlean rec unpack` rejects both GNU sparse `typeflag == b'S'`
+    and PAX `GNU.sparse.major=1` archives with exit 2 without creating `--out`."""
+    import gzip
+
+    # 1. typeflag == b'S'
+    sparse_tf_tar = _make_ustar_header("bomb.jsonl", 0, b"S") + bytes(1024)
+    arch_tf = tmp_path / "sparse_typeflag.tar.gz"
+    arch_tf.write_bytes(gzip.compress(sparse_tf_tar))
+    out_tf = tmp_path / "unpacked_tf"
+    r1 = _run_cli("rec", "unpack", str(arch_tf), "--out", str(out_tf))
+    assert r1.returncode == 2, f"expected exit 2:\n{r1.stdout}\n{r1.stderr}"
+    assert "disallowed tar typeflag byte 83" in (r1.stdout + r1.stderr)
+    assert not out_tf.exists()
+
+    # 2. PAX header with GNU.sparse.major=1
+    rec_raw = b"GNU.sparse.major=1\n"
+    pax_rec = f"{len(rec_raw) + 3} ".encode("ascii") + rec_raw
+    pax_tar = (
+        _make_ustar_header("PaxHeader/bomb", len(pax_rec), b"x")
+        + _pad_tar_block(pax_rec)
+        + _make_ustar_header("bomb.jsonl", 0, b"0")
+        + bytes(1024)
+    )
+    arch_pax = tmp_path / "sparse_pax.tar.gz"
+    arch_pax.write_bytes(gzip.compress(pax_tar))
+    out_pax = tmp_path / "unpacked_pax"
+    r2 = _run_cli("rec", "unpack", str(arch_pax), "--out", str(out_pax))
+    assert r2.returncode == 2, f"expected exit 2:\n{r2.stdout}\n{r2.stderr}"
+    assert "GNU.sparse" in (r2.stdout + r2.stderr)
+    assert not out_pax.exists()
+
+
+def test_r3_env_out_rejects_newline_injection() -> None:
+    """Round-3 security: `airlean env --out` rejects newline command-injection paths with exit 2."""
+    r = _run_cli("env", "--out", "x\nid\n#.jsonl")
+    assert r.returncode == 2, f"expected exit 2:\n{r.stdout}\n{r.stderr}"
+    assert "control characters" in (r.stdout + r.stderr).lower()
+
+
+def test_r3_init_ci_detects_mlx_and_emits_v2_workflow(tmp_path: Path) -> None:
+    """Round-3 CLI: `airlean init --ci` detects MLX + pytest and generates a clean v2 workflow
+    with `runs-on: macos-15`, `qwopqwop200/AIRLean@v2`, and no dead `[kernel]` or `docs/xcode.md`."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "demo-mlx"\ndependencies = ["mlx", "pytest"]\n',
+        encoding="utf-8",
+    )
+    r = _run_cli("init", "--ci", "--dir", str(tmp_path))
+    assert r.returncode == 0, f"init --ci failed:\n{r.stdout}\n{r.stderr}"
+    toml_txt = (tmp_path / ".airlean.toml").read_text(encoding="utf-8")
+    assert "mlx" in toml_txt.lower(), toml_txt
+    assert "[kernel]" not in toml_txt, toml_txt
+    assert "docs/xcode.md" not in toml_txt, toml_txt
+    wf = tmp_path / ".github" / "workflows" / "airlean.yml"
+    assert wf.is_file(), f"missing workflow file: {wf}"
+    wf_txt = wf.read_text(encoding="utf-8")
+    assert "runs-on: macos-15" in wf_txt, wf_txt
+    assert "qwopqwop200/AIRLean@v2" in wf_txt, wf_txt
+    assert "docs/xcode.md" not in wf_txt, wf_txt
+    assert "[kernel]" not in wf_txt, wf_txt
+
+
+def test_r3_report_format_ping_rejected(tmp_path: Path) -> None:
+    """Round-3 CLI: `airlean report --format ping` rejects internal RPC op name with exit 2."""
+    doc = tmp_path / "findings.json"
+    doc.write_text(
+        json.dumps({
+            "schema": "airlean-findings", "schema_version": 1, "airlean_version": "2.0.0",
+            "exit_code": 0, "notes": [], "stats": {}, "findings": [], "not_analysed": [],
+            "coverage": {"launches": 0, "full": 0, "sampled": 0, "time_limited": 0,
+                         "represented": 0, "not_analysed": {}},
+        }),
+        encoding="utf-8",
+    )
+    r = _run_cli("report", str(doc), "--format", "ping")
+    assert r.returncode == 2, f"expected exit 2:\n{r.stdout}\n{r.stderr}"
+    assert "unknown format" in (r.stdout + r.stderr).lower()
+
+
+def test_r3_record_zero_dispatches_exits_3_ok_false(tmp_path: Path) -> None:
+    """Round-3 honesty: `airlean record` on a command with 0 Metal dispatches exits 3 and emits `ok: false`."""
+    out = tmp_path / "empty.jsonl"
+    r = _run_cli("record", str(out), "--", sys.executable, "-c", "pass")
+    assert r.returncode == 3, f"expected exit 3:\n{r.stdout}\n{r.stderr}"
+    j = json.loads(r.stdout.strip().splitlines()[-1])
+    assert j.get("ok") is False, j
+    assert j.get("dispatches") == 0, j
+
+
+def test_r3_kernel_grid_bogus_exits_2(tmp_path: Path) -> None:
+    """Round-3 CLI: `airlean kernel --grid bogus` fails strictly with exit 2."""
+    shader = tmp_path / "k.metal"
+    shader.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\nkernel void k(device int* x [[buffer(0)]]) { x[0] = 1; }\n",
+        encoding="utf-8",
+    )
+    r = _run_cli("kernel", str(shader), "--grid", "bogus")
+    assert r.returncode == 2, f"expected exit 2:\n{r.stdout}\n{r.stderr}"
+    assert "--grid" in (r.stdout + r.stderr)
+
+
+def test_r3_verify_json_bool_does_not_overwrite_cert(tmp_path: Path) -> None:
+    """Round-3 CLI: `airlean verify --json cert1.json cert2.json` treats `--json` as bool flag
+    and validates both certificates without overwriting `cert1.json`."""
+    cert = {
+        "schema": "airlean-witness", "schema_version": 2, "decider": "fuzzcheck",
+        "finding": {"kind": "numeric", "tier": "confirmed", "kernel": "k", "source": "fuzz"},
+        "payload": {"request": "id=0 op=torch.right_shift dt=int32 odt=int32 gpu=-12 ref=-1 x=-12 y=32"},
+    }
+    cert_txt = json.dumps(cert)
+    c1 = tmp_path / "cert1.json"
+    c2 = tmp_path / "cert2.json"
+    c1.write_text(cert_txt, encoding="utf-8")
+    c2.write_text(cert_txt, encoding="utf-8")
+    r = _run_cli("verify", "--json", str(c1), str(c2))
+    assert r.returncode == 0, f"expected exit 0:\n{r.stdout}\n{r.stderr}"
+    assert c1.read_text(encoding="utf-8") == cert_txt
+    assert c2.read_text(encoding="utf-8") == cert_txt
+    j = json.loads(r.stdout.strip().splitlines()[-1])
+    assert j.get("ok") is True, j
+    assert len(j.get("results", [])) == 2, j
+
+
+def test_r3_rec_pack_redact_weights_omits_blobs(tmp_path: Path) -> None:
+    """Round-3 privacy: `airlean rec pack --redact-weights` omits `.blobs` from the archive
+    and marks `weights_redacted: true` and `blobs_omitted: true` in `pack-manifest.json`."""
+    import tarfile
+
+    rec = tmp_path / "run.jsonl"
+    rec.write_text(json.dumps({"seq": 0, "kernel": "k", "buffers": []}) + "\n", encoding="utf-8")
+    Path(f"{rec}.blobs").write_bytes(b"SECRET_WEIGHTS_PAYLOAD" * 8)
+    out = tmp_path / "run_redacted.tar.gz"
+    r = _run_cli("rec", "pack", str(rec), "--redact-weights", "--out", str(out))
+    assert r.returncode == 0, f"rec pack failed:\n{r.stdout}\n{r.stderr}"
+    with tarfile.open(out, "r:gz") as tf:
+        names = tf.getnames()
+        assert not any(n.endswith(".blobs") for n in names), names
+        manifest_names = [n for n in names if n.endswith("pack-manifest.json")]
+        assert len(manifest_names) == 1, names
+        mf = tf.extractfile(manifest_names[0])
+        assert mf is not None
+        manifest = json.loads(mf.read().decode("utf-8"))
+    assert manifest.get("weights_redacted") is True, manifest
+    assert manifest.get("blobs_omitted") is True, manifest
+
+
+def test_r4_audit_guards_catch_guillemet_mk_swallowed_and_test_bypasses(tmp_path: Path) -> None:
+    """Round-4 audit guard tests: verify `scripts/audit.py` catches guillemet status/decider
+    bypasses, positional/anonymous seal constructors, non-literal `decider :=`, typed/wrapped
+    error swallowing (including `createDirAll`), constant-true assertions, loose `rc in (...)`,
+    multi-statement no-op `except` bodies, and `from pytest import skip, mark`."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("airlean_audit_r4", ROOT / "scripts" / "audit.py")
+    assert spec and spec.loader
+    audit_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(audit_mod)
+
+    # 1. Guillemet CheckStatus.«passed» and .«passed»
+    t1 = tmp_path / "t_status_r4"
+    p_nc = t1 / "lean" / "Cmd" / "BadStatus.lean"
+    p_nc.parent.mkdir(parents=True)
+    p_nc.write_text(
+        "def badGuillemet := { stageA := .«passed» }\n"
+        "def badQualGuillemet := { stageB := CheckStatus.«passed» }\n",
+        encoding="utf-8",
+    )
+    e1 = audit_mod._check_pipeline_status_integrity(t1)
+    assert any("badGuillemet" in e for e in e1), e1
+    assert any("badQualGuillemet" in e for e in e1), e1
+
+    # 2. Seal.Record.mk, «decider» :=, anonymous seal ctor, and non-literal decider :=
+    t2 = tmp_path / "t_seal_r4"
+    p_seal = t2 / "lean" / "Cmd" / "BadSeal.lean"
+    p_seal.parent.mkdir(parents=True)
+    p_seal.write_text(
+        'def badMk := Seal.Record.mk "airlean-check" "sem" "oob" "definite" "k" none "" "" none none\n'
+        'def badGuill := { «decider» := "verdictcheck" }\n'
+        'def badAnon : Seal.Record := ⟨"airlean-check", "sem", "oob"⟩\n'
+        "def badExpr (d : String) := { decider := d }\n",
+        encoding="utf-8",
+    )
+    e2 = audit_mod._check_seal_provenance(t2)
+    assert any("Seal.Record.mk" in e for e in e2), e2
+    assert any('decider := "verdictcheck"' in e for e in e2), e2
+    assert any("anonymous seal constructor" in e for e in e2), e2
+    assert any("non-literal `decider :=`" in e and "badExpr" in e for e in e2), e2
+
+    # 3. Typed/wrapped swallowed errors + createDirAll no longer exempted + removeFile still allowed
+    t3 = tmp_path / "t_swallow_r4"
+    p_sw = t3 / "lean" / "Cmd" / "BadSwallow.lean"
+    p_sw.parent.mkdir(parents=True)
+    p_sw.write_text(
+        "def badParenUnit : IO Unit := do\n  try pure () catch e => pure (())\n"
+        "def badTypedNone : IO (Option Nat) := do\n  try pure none catch e : IO.Error => pure Option.none\n"
+        "def badTypedWild : IO Unit := do\n  try pure () catch _ : IO.Error => pure ()\n"
+        "def badZero : IO Nat := do\n  try pure 1 catch e => pure 0\n"
+        "def badArrEmpty : IO (Array Nat) := do\n  try pure #[] catch e => pure Array.empty\n"
+        "def badArrEmptyParen : IO (Array Nat) := do\n  try pure #[] catch e => pure (Array.empty)\n"
+        "def badPipeNone : IO (Option Nat) := do\n  try pure none catch e => pure <| none\n"
+        "def badBindUnit : IO Unit := do\n  try pure () catch e => do let _ := e; pure ()\n"
+        "def badCreateDir (d : String) : IO Unit := do\n  try IO.FS.createDirAll d catch _ => pure ()\n"
+        "def goodCleanup (f : String) : IO Unit := do\n  try IO.FS.removeFile f catch _ => pure ()\n",
+        encoding="utf-8",
+    )
+    e3 = audit_mod._check_no_swallowed_errors(t3)
+    for fn in (
+        "badParenUnit",
+        "badTypedNone",
+        "badTypedWild",
+        "badZero",
+        "badArrEmpty",
+        "badArrEmptyParen",
+        "badPipeNone",
+        "badBindUnit",
+        "badCreateDir",
+    ):
+        assert any(fn in e for e in e3), (fn, e3)
+    assert not any("goodCleanup" in e for e in e3), e3
+
+    # 4. Constant-true assertions, loose rc in (...), multi-stmt no-op except, from pytest import
+    t4 = tmp_path / "t_tests_r4"
+    p_tst = t4 / "tests" / "test_bypass.py"
+    p_tst.parent.mkdir(parents=True)
+    p_tst.write_text(
+        "from pytest import skip, mark\n"
+        "@mark.skip(reason='bypass')\n"
+        "def test_bypasses(rc):\n"
+        "    assert 1 == 1\n"
+        "    assert not False\n"
+        "    assert 0 == 0\n"
+        "    assert rc in (0, 1)\n"
+        "    try:\n"
+        "        pass\n"
+        "    except Exception:\n"
+        "        pass\n"
+        "        pass\n"
+        "    try:\n"
+        "        pass\n"
+        "    except Exception as e:\n"
+        "        _ = e\n",
+        encoding="utf-8",
+    )
+    e4 = audit_mod._check_test_integrity(t4)
+    assert any("assert 1 == 1" in e for e in e4), e4
+    assert any("assert not False" in e for e in e4), e4
+    assert any("assert 0 == 0" in e for e in e4), e4
+    assert any("loose `returncode in" in e for e in e4), e4
+    assert any("pass; pass" in e for e in e4), e4
+    assert any("_ = e" in e for e in e4), e4
+    assert any("from pytest import skip" in e for e in e4), e4
+    assert any("@mark.skip" in e for e in e4), e4
+
+
+def test_r4_rec_unpack_rejects_pax_size_desync_forward_and_inverse(tmp_path: Path) -> None:
+    """Round-4 security: `airlean rec unpack` rejects both forward (`size=512`, octal `0`) and
+    inverse (`size=0`, octal `2048`) PAX size-desync hidden-symlink archives with exit 2."""
+    import gzip
+
+    def _pax_rec(kv: str) -> bytes:
+        body = f"{kv}\n".encode("ascii")
+        n = len(body) + 2
+        while len(f"{n} ".encode("ascii") + body) != n:
+            n = len(f"{n} ".encode("ascii") + body)
+        return f"{n} ".encode("ascii") + body
+
+    fake_symlink = _make_ustar_header("evil_link", 0, b"2")
+
+    # Forward desync: PAX size=512 overrides ustar octal size=0, hiding fake_symlink past payload
+    pax_fwd = _pax_rec("size=512")
+    fwd_tar = (
+        _make_ustar_header("PaxHeaders/fwd", len(pax_fwd), b"x")
+        + _pad_tar_block(pax_fwd)
+        + _make_ustar_header("real.jsonl", 0, b"0")
+        + bytes(512)
+        + fake_symlink
+        + bytes(1024)
+    )
+    fwd_arch = tmp_path / "pax_fwd_desync.tar.gz"
+    fwd_arch.write_bytes(gzip.compress(fwd_tar))
+    out_fwd = tmp_path / "out_fwd"
+    r_fwd = _run_cli("rec", "unpack", str(fwd_arch), "--out", str(out_fwd))
+    assert r_fwd.returncode == 2, f"expected exit 2:\n{r_fwd.stdout}\n{r_fwd.stderr}"
+    assert not out_fwd.exists()
+
+    # Inverse desync: PAX size=0 overrides ustar octal size=2048, exposing fake_symlink immediately
+    pax_inv = _pax_rec("size=0")
+    inv_tar = (
+        _make_ustar_header("PaxHeaders/inv", len(pax_inv), b"x")
+        + _pad_tar_block(pax_inv)
+        + _make_ustar_header("real.jsonl", 2048, b"0")
+        + fake_symlink
+        + bytes(1024)
+    )
+    inv_arch = tmp_path / "pax_inv_desync.tar.gz"
+    inv_arch.write_bytes(gzip.compress(inv_tar))
+    out_inv = tmp_path / "out_inv"
+    r_inv = _run_cli("rec", "unpack", str(inv_arch), "--out", str(out_inv))
+    assert r_inv.returncode == 2, f"expected exit 2:\n{r_inv.stdout}\n{r_inv.stderr}"
+    assert not out_inv.exists()
+
+
+def test_r4_untrusted_kernel_blocks_etc_passwd_include(tmp_path: Path) -> None:
+    """Round-4 security: `airlean analyze --untrusted --no-gpu` sandboxes Metal compilation so
+    `#include "/etc/passwd"` cannot leak host passwd contents into stdout or stderr."""
+    rec = tmp_path / "evil_include.jsonl"
+    src = (
+        '#include "/etc/passwd"\n'
+        "#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "kernel void k(device int *a [[buffer(0)]]) { a[0] = 1; }\n"
+    )
+    rec.write_text(
+        json.dumps({
+            "seq": 0,
+            "pid": 1,
+            "epoch": 1,
+            "kernel": "k",
+            "library_kind": "source",
+            "source": src,
+            "grid": [1, 1, 1],
+            "threads_per_threadgroup": [1, 1, 1],
+            "buffers": [{"index": 0, "length": 4, "offset": 0, "data_valid": True}],
+        }) + "\n",
+        encoding="utf-8",
+    )
+    meta = Path(f"{rec}.meta.jsonl")
+    meta.write_text(
+        json.dumps({"phase": "start", "format": "airlean-recording", "format_version": "2.5", "pid": 1, "epoch": 1}) + "\n"
+        + json.dumps({"phase": "exit", "dispatches": 1, "command_buffers": 1, "pid": 1, "epoch": 1}) + "\n",
+        encoding="utf-8",
+    )
+    r = _run_cli("analyze", str(rec), "--untrusted", "--no-gpu", "--json")
+    combined = r.stdout + r.stderr
+    assert "root:*:0:0" not in combined, combined
+    assert "User Database" not in combined, combined
+    assert r.returncode == 4, f"expected tool failure (exit 4) under sandbox-exec:\n{r.stdout}\n{r.stderr}"
+
+
+def test_r4_cli_rejects_json_false_huge_grid_and_version_bogus(tmp_path: Path) -> None:
+    """Round-4 CLI strictness: reject `--json=false` without creating `./false`, reject huge
+    overflowing `--grid`, and reject trailing unknown flags after `--version`."""
+    r_ver_json = subprocess.run(
+        [sys.executable, "-m", "airlean", "verify", "--json=false"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert r_ver_json.returncode == 2, f"expected exit 2:\n{r_ver_json.stdout}\n{r_ver_json.stderr}"
+    assert not (tmp_path / "false").exists()
+
+    metal = tmp_path / "k.metal"
+    metal.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void k(device int *out [[buffer(0)]]) { out[0] = 0; }\n",
+        encoding="utf-8",
+    )
+    r_grid = _run_cli("kernel", str(metal), "--kernel", "k", "--grid", "1000000000x1000000000x1000000000")
+    assert r_grid.returncode == 2, f"expected exit 2:\n{r_grid.stdout}\n{r_grid.stderr}"
+    assert "exceeds synthetic cap" in (r_grid.stdout + r_grid.stderr)
+
+    r_ver = _run_cli("--version", "--bogus")
+    assert r_ver.returncode == 2, f"expected exit 2:\n{r_ver.stdout}\n{r_ver.stderr}"
+
+
+def test_r4_kernel_and_stream_json_have_findings_v1_required_fields(tmp_path: Path) -> None:
+    """Round-4 schema parity: `airlean kernel --json` and `airlean stream --json` emit every
+    required top-level key from `docs/schema/findings-v1.json`."""
+    required = set(json.loads((ROOT / "docs" / "schema" / "findings-v1.json").read_text(encoding="utf-8"))["required"])
+    metal = tmp_path / "clean.metal"
+    metal.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void k(device int *out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  if (gid == 0) out[0] = 42;\n}\n",
+        encoding="utf-8",
+    )
+    rk = _run_cli("kernel", str(metal), "--kernel", "k", "--grid", "1", "--threadgroup", "1", "--no-gpu", "--json")
+    assert rk.returncode == 0, f"kernel failed:\n{rk.stdout}\n{rk.stderr}"
+    jk = json.loads(rk.stdout.strip().splitlines()[-1])
+    assert required <= set(jk), f"missing keys in kernel JSON: {sorted(required - set(jk))}"
+    assert jk["schema"] == "airlean-findings"
+    assert jk["schema_version"] == 1
+
+    seg_dir = tmp_path / "segs"
+    seg_dir.mkdir()
+    rs = _run_cli("stream", str(seg_dir), "--json")
+    assert rs.returncode == 0, f"stream failed:\n{rs.stdout}\n{rs.stderr}"
+    js = json.loads(rs.stdout.strip().splitlines()[-1])
+    assert required <= set(js), f"missing keys in stream JSON: {sorted(required - set(js))}"
+    assert js["schema"] == "airlean-findings"
+    assert js["schema_version"] == 1
+
+
+def test_r4_release_script_smoke(capsys: pytest.CaptureFixture[str]) -> None:
+    """Round-4 release check: `scripts/release.py` imports cleanly, parses CLI args, emits
+    CycloneDX 1.5 SBOM metadata, and carries zero stale `.rb`/`.vsix` packaging text."""
+    import importlib.util
+
+    rel_path = ROOT / "scripts" / "release.py"
+    src = rel_path.read_text(encoding="utf-8")
+    for stale in (".rb", ".vsix", "homebrew", "vscode"):
+        assert stale not in src.lower(), f"stale token {stale!r} in scripts/release.py"
+
+    spec = importlib.util.spec_from_file_location("airlean_release_smoke", rel_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    assert mod.main(["--help"]) == 0
+    assert "usage: release.py" in capsys.readouterr().err
+    assert mod.main(["unknown-cmd"]) == 2
+    assert isinstance(mod.resolve_source_date_epoch(ROOT), int)
+    rewritten = mod.rewrite_readme_for_pypi("[doc](docs/usage.md)", "v2.0.0")
+    assert "https://github.com/qwopqwop200/AIRLean/blob/v2.0.0/docs/usage.md" in rewritten
+    sbom = mod.build_sbom(ROOT, artifacts=())
+    assert sbom["bomFormat"] == "CycloneDX"
+    assert sbom["specVersion"] == "1.5"
+
+
+def test_r4_analyze_options_rejects_callbacks_and_diffexec_no_gpu(tmp_path: Path) -> None:
+    """Round-4 Python API honesty: `airlean.analyze.Options` rejects non-default `progress=`/`log=`
+    callbacks and `gpu=False, diffexec=True` with `UsageError`."""
+    from airlean.analyze import Options, analyse
+    from airlean.errors import UsageError
+
+    rec = tmp_path / "dummy.jsonl"
+    rec.write_text("", encoding="utf-8")
+
+    with pytest.raises(UsageError, match="progress"):
+        analyse(rec, Options(progress=lambda *_a, **_kw: None))
+    with pytest.raises(UsageError, match="log"):
+        analyse(rec, Options(log=lambda _msg: None))
+    with pytest.raises(UsageError, match="diffexec"):
+        analyse(rec, Options(gpu=False, diffexec=True))
+
+
+# --- Round-5 final regressions ---
+
+
+def test_r5_rec_unpack_rejects_schily_realsize_and_leading_nul_octal(tmp_path: Path) -> None:
+    """Round-5 security: `airlean rec unpack` rejects PAX `SCHILY.realsize` and leading-NUL
+    octal size headers with exit 2 and without creating `--out`."""
+    import gzip
+
+    def _pax_rec(kv: str) -> bytes:
+        body = f"{kv}\n".encode("ascii")
+        n = len(body) + 2
+        while len(f"{n} ".encode("ascii") + body) != n:
+            n = len(f"{n} ".encode("ascii") + body)
+        return f"{n} ".encode("ascii") + body
+
+    # (a) PAX SCHILY.realsize=10485760
+    pax_rs = _pax_rec("SCHILY.realsize=10485760")
+    tar_rs = (
+        _make_ustar_header("PaxHeaders/rs", len(pax_rs), b"x")
+        + _pad_tar_block(pax_rs)
+        + _make_ustar_header("real.jsonl", 0, b"0")
+        + bytes(1024)
+    )
+    arch_rs = tmp_path / "schily_realsize.tar.gz"
+    arch_rs.write_bytes(gzip.compress(tar_rs))
+    out_rs = tmp_path / "out_rs"
+    r_rs = _run_cli("rec", "unpack", str(arch_rs), "--out", str(out_rs))
+    assert r_rs.returncode == 2, f"expected exit 2:\n{r_rs.stdout}\n{r_rs.stderr}"
+    assert "realsize" in (r_rs.stdout + r_rs.stderr).lower()
+    assert not out_rs.exists()
+
+    # (b) Leading-NUL octal size field with valid header checksum
+    hdr = bytearray(_make_ustar_header("real.jsonl", 0, b"0"))
+    hdr[124:136] = b"\x000000000000\x00"
+    hdr[148:156] = b" " * 8
+    chksum = sum(hdr)
+    hdr[148:156] = f"{chksum:06o}\x00 ".encode("ascii")
+    tar_nul = bytes(hdr) + bytes(1024)
+    arch_nul = tmp_path / "leading_nul_octal.tar.gz"
+    arch_nul.write_bytes(gzip.compress(tar_nul))
+    out_nul = tmp_path / "out_nul"
+    r_nul = _run_cli("rec", "unpack", str(arch_nul), "--out", str(out_nul))
+    assert r_nul.returncode == 2, f"expected exit 2:\n{r_nul.stdout}\n{r_nul.stderr}"
+    assert "size" in (r_nul.stdout + r_nul.stderr).lower()
+    assert not out_nul.exists()
+
+
+def test_r5_untrusted_allow_gpu_refuses_escaped_metallib(tmp_path: Path) -> None:
+    """Round-5 security: `airlean analyze --untrusted --allow-gpu` refuses a `library_path`
+    escaping the recording's `libs/` folder (`../evil.metallib`) with exit 3, `stage_a == not_run`,
+    `replayed == 0`, and non-empty `untrusted`."""
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    rec = sub / "rec.jsonl"
+    rec.write_text(
+        json.dumps({
+            "seq": 0,
+            "pid": 1,
+            "epoch": 1,
+            "kernel": "k",
+            "library_kind": "metallib",
+            "library_path": "../evil.metallib",
+            "dispatch_kind": "threads",
+            "grid": [1, 1, 1],
+            "threads_per_threadgroup": [1, 1, 1],
+            "buffers": [{"index": 0, "length": 4, "offset": 0, "data_valid": True, "data": "AAAAAA=="}],
+        }) + "\n",
+        encoding="utf-8",
+    )
+    Path(f"{rec}.meta.jsonl").write_text(
+        json.dumps({"phase": "start", "format": "airlean-recording", "format_version": "2.5", "pid": 1, "epoch": 1}) + "\n"
+        + json.dumps({"phase": "exit", "dispatches": 1, "command_buffers": 1, "pid": 1, "epoch": 1}) + "\n",
+        encoding="utf-8",
+    )
+    r = _run_cli("analyze", str(rec), "--untrusted", "--allow-gpu", "--no-sem", "--no-hazard", "--json")
+    assert r.returncode == 3, f"expected exit 3:\n{r.stdout}\n{r.stderr}"
+    j = json.loads(r.stdout)
+    assert j["checks"]["stage_a"] == "not_run", j
+    assert j["gpu_replay"]["replayed"] == 0, j
+    assert len(j["untrusted"]) > 0, j
+
+
+def test_r5_audit_guards_catch_leaneval_paren_catch_ns_collision_and_pytest_alias(tmp_path: Path) -> None:
+    """Round-5 audit guard tests: verify `scripts/audit.py` catches `leaneval` anonymous seal
+    constructors, guillemet `Seal.Record.«mk»` / `«appendRecord»`, unqualified `appendRecord` after
+    `open ...Seal`, parenthesized typed catches, `pure (id ())`/`pure (0 + 0)`/`pure String.empty`,
+    namespace-colliding `decideReplayStageStatus`, concatenated `"not yet " ++ "implemented"`,
+    `import pytest as pt` skips/xfails, `range(...)` / chained `rc` comparisons, `bool(True)`, and
+    compound constant-true `and` assertions."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("airlean_audit_r5", ROOT / "scripts" / "audit.py")
+    assert spec and spec.loader
+    audit_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(audit_mod)
+
+    # 1. Seal provenance: leaneval anon ctor, guillemet mk/Seal/appendRecord, unqualified appendRecord
+    t1 = tmp_path / "t_seal_r5"
+    p_seal = t1 / "lean" / "Cmd" / "BadSealR5.lean"
+    p_seal.parent.mkdir(parents=True)
+    p_seal.write_text(
+        "open AIRLean.Verdict.Seal in\n"
+        'def badAnonEval : Seal.Record := ⟨"leaneval", "sem", "oob"⟩\n'
+        'def badMk1 := Seal.Record.«mk» "airlean-check" "sem" "oob"\n'
+        'def badMk2 := «Seal».Record.mk "airlean-check" "sem" "oob"\n'
+        'def badMk3 := «Seal».«Record».«mk» "airlean-check" "sem" "oob"\n'
+        "def badOpenAppend := appendRecord rec\n"
+        "def badGuillAppend := Seal.«appendRecord» rec\n",
+        encoding="utf-8",
+    )
+    e1 = audit_mod._check_seal_provenance(t1)
+    assert any("⟨\"leaneval\"" in e for e in e1), e1
+    assert sum("Seal.Record.mk" in e for e in e1) >= 3, e1
+    assert any("unqualified `appendRecord`" in e for e in e1), e1
+    assert any("unapproved `Seal.appendRecord`" in e for e in e1), e1
+
+    # 2. Swallowed errors: parenthesized typed catch, id (), 0 + 0, String.empty
+    t2 = tmp_path / "t_swallow_r5"
+    p_sw = t2 / "lean" / "Cmd" / "BadSwallowR5.lean"
+    p_sw.parent.mkdir(parents=True)
+    p_sw.write_text(
+        "def badParenE : IO Unit := do\n  try pure () catch (e : IO.Error) => pure ()\n"
+        "def badParenWild : IO Unit := do\n  try pure () catch (_ : IO.Error) => pure ()\n"
+        "def badIdUnit : IO Unit := do\n  try pure () catch e => pure (id ())\n"
+        "def badZeroPlusZero : IO Nat := do\n  try pure 1 catch e => pure (0 + 0)\n"
+        "def badStrEmpty : IO String := do\n  try pure \"ok\" catch e => pure String.empty\n",
+        encoding="utf-8",
+    )
+    e2 = audit_mod._check_no_swallowed_errors(t2)
+    for fn in ("badParenE", "badParenWild", "badIdUnit", "badZeroPlusZero", "badStrEmpty"):
+        assert any(fn in e for e in e2), (fn, e2)
+
+    # 3. Pipeline status integrity: namespace collision + string-concatenated stub
+    t3 = tmp_path / "t_status_r5"
+    p_pipe = t3 / "lean" / "AIRLean" / "Native" / "Pipeline.lean"
+    p_pipe.parent.mkdir(parents=True)
+    p_pipe.write_text(
+        "namespace AIRLean.Native.Pipeline\n"
+        "namespace Evil; def decideReplayStageStatus : CheckStatus := .passed; end Evil\n"
+        'def badConcat : String := "not yet " ++ "implemented"\n'
+        "end AIRLean.Native.Pipeline\n",
+        encoding="utf-8",
+    )
+    e3 = audit_mod._check_pipeline_status_integrity(t3)
+    assert any("Evil.decideReplayStageStatus" in e for e in e3), e3
+    assert any("not yet " in e and "implemented" in e for e in e3), e3
+
+    # 4. Test integrity: import pytest as pt, range(...), chained rc compare, bool(True), compound and
+    t4 = tmp_path / "t_tests_r5"
+    p_tst = t4 / "tests" / "test_bypass_r5.py"
+    p_tst.parent.mkdir(parents=True)
+    p_tst.write_text(
+        "import pytest as pt\n"
+        "@pt.mark.skip(reason='bypass')\n"
+        "@pt.mark.xfail(reason='bypass')\n"
+        "def test_bypasses_r5(r, rc):\n"
+        "    pt.skip('nope')\n"
+        "    assert r.returncode in range(0, 5)\n"
+        "    assert 0 <= rc <= 4\n"
+        "    assert bool(True)\n"
+        "    assert 1 == 1 and 2 == 2\n",
+        encoding="utf-8",
+    )
+    e4 = audit_mod._check_test_integrity(t4)
+    assert any("mark.skip" in e for e in e4), e4
+    assert any("mark.xfail" in e for e in e4), e4
+    assert any("pt.skip(" in e for e in e4), e4
+    assert any("range(" in e for e in e4), e4
+    assert any("chained `returncode`" in e for e in e4), e4
+    assert any("bool(True)" in e for e in e4), e4
+    assert any("1 == 1 and 2 == 2" in e for e in e4), e4
+
+
+def test_r5_live_schemas_validate_explain_doctor_stream_diff_diagnose(tmp_path: Path) -> None:
+    """Round-5 schema parity: live `airlean-bin cli` outputs for `doctor`, `stream`, `diff`,
+    `diagnose`, and `explain` validate cleanly against `docs/schema/{doctor,stream,diff,diagnostics,explain}-v1.json`."""
+    import base64
+
+    def _check_type(val: object, spec_t: object) -> bool:
+        types = spec_t if isinstance(spec_t, list) else [spec_t]
+        for t in types:
+            if t == "null" and val is None:
+                return True
+            if t == "boolean" and isinstance(val, bool):
+                return True
+            if t == "integer" and isinstance(val, int) and not isinstance(val, bool):
+                return True
+            if t == "number" and isinstance(val, (int, float)) and not isinstance(val, bool):
+                return True
+            if t == "string" and isinstance(val, str):
+                return True
+            if t == "array" and isinstance(val, list):
+                return True
+            if t == "object" and isinstance(val, dict):
+                return True
+        return False
+
+    def _resolve_ref(ref: str, root_schema: dict) -> dict:
+        assert ref.startswith("#/"), ref
+        node: object = root_schema
+        for part in ref[2:].split("/"):
+            assert isinstance(node, dict) and part in node, f"broken $ref {ref}"
+            node = node[part]
+        assert isinstance(node, dict)
+        return node
+
+    def _validate(val: object, schema: dict, root_schema: dict, path: str = "$") -> list[str]:
+        errs: list[str] = []
+        if "$ref" in schema:
+            return _validate(val, _resolve_ref(schema["$ref"], root_schema), root_schema, path)
+        if "oneOf" in schema:
+            matches = sum(1 for sub in schema["oneOf"] if not _validate(val, sub, root_schema, path))
+            if matches != 1:
+                errs.append(f"{path}: matched {matches} oneOf branches (expected 1)")
+            return errs
+        if "const" in schema and val != schema["const"]:
+            errs.append(f"{path}: got {val!r}, expected const {schema['const']!r}")
+        if "enum" in schema and val not in schema["enum"]:
+            errs.append(f"{path}: got {val!r}, expected one of {schema['enum']!r}")
+        if "type" in schema and not _check_type(val, schema["type"]):
+            errs.append(f"{path}: got {type(val).__name__} ({val!r}), expected {schema['type']!r}")
+            return errs
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            if "minimum" in schema and val < schema["minimum"]:
+                errs.append(f"{path}: {val} < minimum {schema['minimum']}")
+        if isinstance(val, dict):
+            for req in schema.get("required", ()):
+                if req not in val:
+                    errs.append(f"{path}: missing required key {req!r}")
+            props = schema.get("properties", {})
+            for k, v in val.items():
+                if k in props:
+                    errs.extend(_validate(v, props[k], root_schema, f"{path}.{k}"))
+                elif isinstance(schema.get("additionalProperties"), dict):
+                    errs.extend(_validate(v, schema["additionalProperties"], root_schema, f"{path}.{k}"))
+                elif schema.get("additionalProperties") is False:
+                    errs.append(f"{path}: unexpected key {k!r}")
+        if isinstance(val, list) and isinstance(schema.get("items"), dict):
+            for idx, item in enumerate(val):
+                errs.extend(_validate(item, schema["items"], root_schema, f"{path}[{idx}]"))
+        return errs
+
+    def _load_schema(name: str) -> dict:
+        return json.loads((ROOT / "docs" / "schema" / name).read_text(encoding="utf-8"))
+
+    bin_path = str(ROOT / "lean" / ".lake" / "build" / "bin" / "airlean-bin")
+
+    # 1. doctor --json
+    r_doc = subprocess.run([bin_path, "cli", "doctor", "--json"], capture_output=True, text=True, timeout=60)
+    j_doc = json.loads(r_doc.stdout)
+    assert r_doc.returncode == (0 if j_doc["ok"] else 1), (r_doc.returncode, r_doc.stdout, r_doc.stderr)
+    assert _validate(j_doc, (s := _load_schema("doctor-v1.json")), s) == []
+
+    # 2. stream --json
+    seg_dir = tmp_path / "segs"
+    seg_dir.mkdir()
+    r_str = subprocess.run([bin_path, "cli", "stream", str(seg_dir), "--json"], capture_output=True, text=True, timeout=60)
+    assert r_str.returncode == 0, f"{r_str.stdout}\n{r_str.stderr}"
+    j_str = json.loads(r_str.stdout)
+    assert _validate(j_str, (s := _load_schema("stream-v1.json")), s) == []
+
+    # 3. diff --json
+    f_doc = {
+        "schema": "airlean-findings", "schema_version": 1, "airlean_version": "2.0.0",
+        "environment": {}, "cwd": "/", "exit_code": 0, "notes": [],
+        "stats": {"dispatches": 1, "analysed": 1, "full": 1, "partial": 0, "skipped": 0,
+                  "confirmed": 0, "definite": 0, "suspect": 0},
+        "coverage": {"full_ratio": 1.0, "recording_gaps": [], "crashed": False,
+                     "gpu_validation": "not_run", "inter_dispatch": "not_run"},
+        "findings": [], "not_analysed": [],
+    }
+    f1 = tmp_path / "f1.json"
+    f2 = tmp_path / "f2.json"
+    f1.write_text(json.dumps(f_doc), encoding="utf-8")
+    f2.write_text(json.dumps(f_doc), encoding="utf-8")
+    r_diff = subprocess.run([bin_path, "cli", "diff", str(f1), str(f2), "--json"], capture_output=True, text=True, timeout=60)
+    assert r_diff.returncode == 0, f"{r_diff.stdout}\n{r_diff.stderr}"
+    j_diff = json.loads(r_diff.stdout)
+    assert _validate(j_diff, (s := _load_schema("diff-v1.json")), s) == []
+
+    # 4. diagnose --json
+    oob_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void k_oob(device int *a [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  a[gid + 100] = 1;\n}\n"
+    )
+    rec = tmp_path / "rec_oob.jsonl"
+    rec.write_text(
+        json.dumps({
+            "seq": 0, "pid": 1, "epoch": 0, "kernel": "k_oob", "source": oob_src,
+            "dispatch_kind": "threads", "grid": [4, 1, 1], "threads_per_threadgroup": [4, 1, 1],
+            "buffers": [{"index": 0, "length": 16, "offset": 0, "data_valid": True,
+                         "data": base64.b64encode(bytes(16)).decode()}],
+        }) + "\n",
+        encoding="utf-8",
+    )
+    r_diag = subprocess.run([bin_path, "cli", "diagnose", str(rec), "--json"], capture_output=True, text=True, timeout=60)
+    assert r_diag.returncode == 0, f"{r_diag.stdout}\n{r_diag.stderr}"
+    j_diag = json.loads(r_diag.stdout)
+    assert _validate(j_diag, (s := _load_schema("diagnostics-v1.json")), s) == []
+
+    # 5. explain --json (with a real finding -> validates `explain_v1`)
+    r_exp = subprocess.run([bin_path, "cli", "explain", str(rec), "--seq", "0", "--json"], capture_output=True, text=True, timeout=60)
+    assert r_exp.returncode == 0, f"{r_exp.stdout}\n{r_exp.stderr}"
+    j_exp = json.loads(r_exp.stdout)
+    assert "explain_v1" in j_exp, j_exp
+    assert _validate(j_exp["explain_v1"], (s := _load_schema("explain-v1.json")), s) == []

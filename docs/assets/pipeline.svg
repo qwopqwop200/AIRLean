@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="530" viewBox="0 0 1120 530" role="img" aria-labelledby="title desc">
-  <title id="title">AIRLean Native Architecture Pipeline</title>
-  <desc id="desc">AIRLean records unmodified Metal programs via DYLD interposition, replays launches on the real GPU via metal_host.m outside Lean's TCB, and runs all AIR evaluation, symbolic SAT checking, hazard analysis, and verdict decisions natively in compiled Lean 4 (airlean-bin).</desc>
+  <title id="title">AIRLean v2.0.0 Architecture Pipeline</title>
+  <desc id="desc">AIRLean records unmodified Metal programs via DYLD interposition, replays launches on the real GPU via metal_host.m outside Lean's TCB, and runs AIR evaluation, symbolic SAT checking, differential fuzzing, hazard analysis, and verdict decisions in compiled Lean 4 (airlean-bin).</desc>
 
   <defs>
     <style>
@@ -99,7 +99,7 @@
     <text x="26" y="83" class="mono muted">lean/ffi/metal_host.m</text>
     <text x="26" y="101" class="sans body">· Stage A: Metal Shader Validation replay</text>
     <text x="26" y="116" class="sans body">· Repeated-launch nondeterminism check</text>
-    <text x="26" y="131" class="sans body">· Stage D diffexec &amp; weak-memory litmus</text>
+    <text x="26" y="131" class="sans body">· Stage D diffexec &amp; pointer-fixup replay</text>
 
     <!-- Thin Python SDK Card -->
     <rect x="14" y="158" width="320" height="72" rx="7" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.1"/>
@@ -119,34 +119,34 @@
     <rect x="0" y="0" width="678" height="270" rx="10" fill="#ECFDF5" stroke="#059669" stroke-width="1.8"/>
     <path d="M 0 10 Q 0 0 10 0 L 668 0 Q 678 0 678 10 L 678 34 L 0 34 Z" fill="#D1FAE5"/>
     <line x1="0" y1="34" x2="678" y2="34" stroke="#10B981" stroke-width="1"/>
-    <text x="14" y="21" class="sans z-lean">COMPILED LEAN 4 NATIVE CORE (airlean-bin · 22 subcommands)</text>
-    <rect x="488" y="7" width="176" height="20" rx="10" fill="#A7F3D0" stroke="#059669" stroke-width="0.8"/>
-    <text x="576" y="20.5" text-anchor="middle" class="sans pill" fill="#064E3B">0 sorry · 0 partial def</text>
+    <text x="14" y="21" class="sans z-lean">COMPILED LEAN 4 CORE (airlean-bin · 20 subcommands)</text>
+    <rect x="444" y="7" width="220" height="20" rx="10" fill="#A7F3D0" stroke="#059669" stroke-width="0.8"/>
+    <text x="554" y="20.5" text-anchor="middle" class="sans pill" fill="#064E3B">0 sorry · 0 partial def (AIRLean/)</text>
 
     <!-- 2x2 Grid of Lean Engines -->
     <!-- Card A: Stage B -->
     <rect x="14" y="48" width="318" height="94" rx="7" fill="#FFFFFF" stroke="#10B981" stroke-width="1.1"/>
-    <text x="26" y="67" class="sans lean-sub">Stage B: AIR Evaluator &amp; Shadow Taint</text>
-    <text x="26" y="83" class="mono muted">Sem/{Eval,Finder,MonitorCore,GroupEval,Tensor}</text>
-    <text x="26" y="101" class="sans body">Exact thread-level AIR execution, alloca/tg OOB,</text>
-    <text x="26" y="116" class="sans body">missing barriers, inactive SIMD lanes &amp; taint proofs</text>
-    <text x="26" y="131" class="sans muted">Shared Core AIR: IR/{Lower,EvalDomain,CoreExec}</text>
+    <text x="26" y="67" class="sans lean-sub">Stage B: AIR Evaluator &amp; Witness Replay</text>
+    <text x="26" y="83" class="mono muted">Sem/{Eval,Finder,MonitorCore,Tensor} · Check/Replay</text>
+    <text x="26" y="101" class="sans body">Thread-level AIR execution, alloca/tg OOB, races,</text>
+    <text x="26" y="116" class="sans body">inactive SIMD lanes &amp; independent replay seals</text>
+    <text x="26" y="131" class="muted mono">Shared IR: IR/{Lower,EvalDomain,CoreExec}</text>
 
-    <!-- Card B: Stage C & Prove -->
+    <!-- Card B: Stage C -->
     <rect x="346" y="48" width="318" height="94" rx="7" fill="#FFFFFF" stroke="#10B981" stroke-width="1.1"/>
-    <text x="358" y="67" class="sans lean-sub">Stage C Symbolic &amp; Formal Prover</text>
-    <text x="358" y="83" class="mono muted">Symb/* · Prove/* · CaDiCaL LRAT checker</text>
-    <text x="358" y="101" class="sans body">All-threads symbolic witness checks &amp; spec proofs</text>
-    <text x="358" y="116" class="sans body">UNSAT proofs independently verified in Lean 4</text>
-    <text x="358" y="131" class="sans muted">Shared policy-parameterized BV core (IR/CoreExec)</text>
+    <text x="358" y="67" class="sans lean-sub">Stage C: Symbolic Execution</text>
+    <text x="358" y="83" class="mono muted">Symb/* · symbcheck · CaDiCaL LRAT checker</text>
+    <text x="358" y="101" class="sans body">All-threads symbolic witness checks on partial launches</text>
+    <text x="358" y="116" class="sans body">UNSAT proofs checked in Lean 4; models replayed</text>
+    <text x="358" y="131" class="muted mono">Shared BV core: IR/CoreExecDefs</text>
 
-    <!-- Card C: Static, Hazards & Wave 1-9 -->
+    <!-- Card C: Hazards, Fuzzer & Static Checks -->
     <rect x="14" y="156" width="318" height="98" rx="7" fill="#FFFFFF" stroke="#10B981" stroke-width="1.1"/>
-    <text x="26" y="175" class="sans lean-sub">Hazards, Fuzzer &amp; Wave 1–9 Checkers</text>
-    <text x="26" y="191" class="mono muted">Hazard/ · Overflow/ · Api/ · Fuzz/ · WaveCheck</text>
-    <text x="26" y="209" class="sans body">Inter-dispatch races, Metal 4 &amp; bindless hazards,</text>
-    <text x="26" y="224" class="sans body">32-bit overflow, .metallib audit, WebGPU, const-time</text>
-    <text x="26" y="239" class="sans muted">57 persistent JSON-RPC ops + 6 Core Engine cmds</text>
+    <text x="26" y="175" class="sans lean-sub">Hazards, Fuzzer &amp; Static Checks</text>
+    <text x="26" y="191" class="mono muted">Hazard/ · Overflow/ · Api/ · Fuzz/ · IR/Metallib</text>
+    <text x="26" y="209" class="sans body">Inter-dispatch races, Metal 4 ordering, 32-bit overflow,</text>
+    <text x="26" y="224" class="sans body">.metallib audit &amp; differential fuzzing (FuzzGate)</text>
+    <text x="26" y="239" class="sans muted">6 Core Engine cmds (58 JSON-RPC ops; 52 non-ping)</text>
 
     <!-- Card D: Verdict Deciders -->
     <rect x="346" y="156" width="318" height="98" rx="7" fill="#F0FDF4" stroke="#059669" stroke-width="1.4"/>
@@ -165,8 +165,8 @@
     <rect x="0" y="0" width="1072" height="60" rx="8" fill="#EEF2FF" stroke="#818CF8" stroke-width="1.3"/>
     <rect x="0" y="0" width="6" height="60" rx="3" fill="#4F46E5"/>
     <text x="20" y="24" class="sans c-title" fill="#312E81">Sealed Findings, Coverage &amp; Reproducible Artifacts</text>
-    <text x="20" y="44" class="mono muted" fill="#3730A3">CONFIRMED / DEFINITE + exact thread &amp; AIR line witness · findings-v1 JSON · SARIF · JUnit · Xcode · standalone repro · Lean witness cert</text>
-    <rect x="860" y="17" width="196" height="26" rx="13" fill="#FFFFFF" stroke="#818CF8"/>
-    <text x="958" y="34" text-anchor="middle" class="mono pill" fill="#3730A3">2,113 audited theorems</text>
+    <text x="20" y="44" class="mono muted" fill="#3730A3">CONFIRMED / DEFINITE + thread &amp; AIR line witness · findings-v1 JSON · SARIF · JUnit · Xcode · repro bundle · witness cert</text>
+    <rect x="810" y="17" width="246" height="26" rx="13" fill="#FFFFFF" stroke="#818CF8"/>
+    <text x="933" y="34" text-anchor="middle" class="mono pill" fill="#3730A3">56 contracts / 1,419 audited thms</text>
   </g>
 </svg>

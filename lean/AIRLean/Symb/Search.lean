@@ -346,7 +346,8 @@ def matchesFinder (kind : String) (line : Nat) (f : Json) : Bool :=
   jnat f "line" == some line &&
   (jstr f "kind" == some kind || (kind == "dead-object" && jstr (f.getObjValD "fact") "rule" == some "dead-object"))
 
-def confirm (attempts : Nat) (confRef : IO.Ref Confirmer) (reload : Option Reload := none) : EM (Array Json) := do
+def confirm (attempts : Nat) (confRef : IO.Ref Confirmer) (reload : Option Reload := none)
+    (emitSeal : Bool := true) : EM (Array Json) := do
   let (e, inp) := (← get, (← read).inp); let spec := e.sym
   let sorted := e.cands.toList.mergeSort fun a b => a.1.2 < b.1.2 || (a.1.2 == b.1.2 && a.1.1 ≤ b.1.1)
   let mut out := #[]
@@ -414,9 +415,10 @@ def confirm (attempts : Nat) (confRef : IO.Ref Confirmer) (reload : Option Reloa
         reasons := reasons.push s!"tg {tupStr tg}: {why}"
     match done with
     | some (cand, tg, lid, f, text, path, sv, dc) =>
-      AIRLean.Verdict.Seal.appendRecord
-        { decider := "leaneval", source := "symb", kind := (jstr f "kind").getD kind, tier := "definite",
-          kernel := inp.kernel, line := some line }
+      if emitSeal then
+        AIRLean.Verdict.Seal.appendRecord
+          { decider := "leaneval", source := "symb", kind := (jstr f "kind").getD kind, tier := "definite",
+            kernel := inp.kernel, line := some line }
       let mut fields : List (String × Json) := [("tier", "definite"), ("finding", f), ("msg", cand.msg),
         ("witness_tg", natArr tg), ("witness_lid", natArr lid),
         ("region", match cand.region with | some r => Json.str r | none => Json.null),
@@ -444,7 +446,7 @@ def confirm (attempts : Nat) (confRef : IO.Ref Confirmer) (reload : Option Reloa
 def roundMs (ms : Nat) : Json := Json.num (Lean.JsonNumber.mk (Int.ofNat ms) 3)
 def countsJson (xs : Array (String × Nat)) : Json := Json.mkObj (xs.toList.map fun (k, v) => (k, (v : Json)))
 
-def checkAllThreads (inp : Input) (o : SOpts) (debugCands : Bool := false) : IO Json := do
+def checkAllThreads (inp : Input) (o : SOpts) (debugCands : Bool := false) (emitSeal : Bool := true) : IO Json := do
   let t0 ← IO.monoMsNow
   let ctx := buildCtx inp o t0 o.dump
   let eng : Eng := { solver := { opts := { cadical := inp.cadical, timeout := 60 }, conflicts := o.conflicts } }
@@ -453,7 +455,7 @@ def checkAllThreads (inp : Input) (o : SOpts) (debugCands : Bool := false) : IO 
     let tExplore ← IO.monoMsNow
     if !o.confirm || (← get).cands.isEmpty then return (#[], none, tExplore)
     let confRef ← IO.mkRef ({ deadline := (← IO.monoMsNow) + (o.confirmBudgetS.getD o.budgetS * 1000).toUInt64.toNat } : Confirmer)
-    return (← confirm o.attempts confRef, some (← confRef.get).concreteRuns, tExplore)
+    return (← confirm o.attempts confRef none emitSeal, some (← confRef.get).concreteRuns, tExplore)
   let (r, e) ← (act.run ctx).run.run eng
   let (fs, runs, tExplore) ← match r with
     | .ok x => pure x

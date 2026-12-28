@@ -54,7 +54,16 @@ class ProgramStatus:
 
 def files(out_path: str | Path) -> tuple[Path, ...]:
     p = Path(out_path)
-    return (p, *(p.with_name(p.name + s) for s in (".meta.jsonl", ".after.jsonl", ".gpu.jsonl", ".blobs", ".events.jsonl")))
+    return (
+        p,
+        *(
+            p.with_name(p.name + s)
+            for s in (
+                ".meta.jsonl", ".after.jsonl", ".gpu.jsonl", ".blobs",
+                ".events.jsonl", ".rotate-target", ".perf.jsonl",
+            )
+        ),
+    )
 
 
 def dylib_path() -> Path:
@@ -223,7 +232,8 @@ def record(
     blob_level: int | None = None,
 ) -> list[Dispatch]:
     """Run `cmd` under `DYLD_INSERT_LIBRARIES=libmtlrec.dylib` and return recorded `Dispatch`es."""
-    del resign_copy
+    if resign_copy:
+        raise ValueError("resign_copy=True is not supported in AIRLean v2.0.0")
     out = Path(out_path).resolve()
     out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     for p in files(out):

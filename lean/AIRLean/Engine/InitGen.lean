@@ -160,12 +160,7 @@ def renderAirleanToml (info : ProjectInfo) : String :=
     s!"# Detected project: {info.label}\nfail-on = \"confirmed,definite\"\n"
   let checkBlock :=
     if info.kind == "python" || info.kind == "generic" then "\n[check]\n# quick = true\n# timeout = 300\n" else ""
-  let kernelBlock :=
-    if info.kind == "swift" || info.kind == "cmake" || info.kind == "metal" || !info.metalFiles.isEmpty then
-      "\n[kernel]\nthreadgroups = \"all\"\n" ++
-        (if info.kind == "metal" || !info.metalFiles.isEmpty then "watch-interval = 0.5\n" else "")
-    else ""
-  header ++ checkBlock ++ kernelBlock
+  header ++ checkBlock
 
 private def ciBuildHint (info : ProjectInfo) : String :=
   match info.kind with
@@ -173,9 +168,9 @@ private def ciBuildHint (info : ProjectInfo) : String :=
     "      # Build your CMake target before running AIRLean, e.g.:\n      # - run: cmake -B build && cmake --build build\n\n"
   | "swift" =>
     if info.suggestedCommand.startsWith ".build/" then
-      "      # Build your Swift target first (avoid SIP-protected `/usr/bin/swift`; see docs/xcode.md):\n      # - run: swift build\n\n"
+      "      # Build your Swift target first (avoid SIP-protected `/usr/bin/swift`; see docs/usage.md):\n      # - run: swift build\n\n"
     else
-      "      # Build your Xcode product first (avoid SIP-protected `/usr/bin/xcodebuild`; see docs/xcode.md):\n      # - run: xcodebuild build-for-testing -derivedDataPath build CODE_SIGN_IDENTITY='-' ENABLE_HARDENED_RUNTIME=NO\n\n"
+      "      # Build your Xcode product first (avoid SIP-protected `/usr/bin/xcodebuild`; see docs/usage.md):\n      # - run: xcodebuild build-for-testing -derivedDataPath build CODE_SIGN_IDENTITY='-' ENABLE_HARDENED_RUNTIME=NO\n\n"
   | "metal" => "      # Replace `command` with the test harness that dispatches your Metal shaders.\n\n"
   | "python" => "      # Install your project dependencies before running AIRLean.\n\n"
   | _ => ""
@@ -183,9 +178,9 @@ private def ciBuildHint (info : ProjectInfo) : String :=
 def renderCiYaml (info : ProjectInfo) : String :=
   "name: AIRLean Metal GPU Check\n\non:\n  push:\n    branches: [main]\n  pull_request:\n\n" ++
   "permissions:\n  contents: read\n  security-events: write\n\n" ++
-  "jobs:\n  airlean:\n    runs-on: macos-26\n    steps:\n      - uses: actions/checkout@v7\n\n" ++
+  "jobs:\n  airlean:\n    runs-on: macos-15\n    steps:\n      - uses: actions/checkout@v7\n\n" ++
   ciBuildHint info ++
-  s!"      - name: Run AIRLean\n        uses: qwopqwop200/AIRLean@v1\n        with:\n          command: \"{info.suggestedCommand}\"\n" ++
+  s!"      - name: Run AIRLean\n        uses: qwopqwop200/AIRLean@v2\n        with:\n          command: \"{info.suggestedCommand}\"\n" ++
   "          fail-on: \"confirmed,definite\"\n          upload-sarif: \"true\"\n          python-version: \"3.12\"\n"
 
 /-! ## Helper Lemmas -/

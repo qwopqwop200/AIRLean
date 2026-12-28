@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/qwopqwop200/AIRLean/blob/main/docs/schema/explain-v1.json",
   "title": "AIRLean explain document, schema version 1",
-  "description": "What `airlean explain REC.jsonl --seq N|--fingerprint ID --json [FILE]` writes.",
+  "description": "Schema of the `explain_v1` object emitted by `airlean explain REC.jsonl --seq N --json [FILE]`. When a finding matches, the CLI wraps this document under the top-level `explain_v1` key (alongside `total_steps`, `causal_slice`, `text_lines`, and `plain_text`); when no finding matches, it returns `{\"ok\": true, \"recording\": ..., \"findings\": 0, \"text\": ...}`.",
   "type": "object",
   "required": [
     "schema",
@@ -105,8 +105,14 @@
         "type": "object",
         "required": ["line", "instruction", "role"],
         "properties": {
+          "pc": {"type": "integer", "minimum": 0},
           "line": {"type": "integer"},
+          "op": {"type": "string"},
           "instruction": {"type": "string"},
+          "def_reg": {"type": ["string", "null"]},
+          "use_regs": {"type": "array", "items": {"type": "string"}},
+          "sync_kind": {"type": "string"},
+          "addr": {"type": ["string", "null"]},
           "value": {"type": ["string", "null"]},
           "src": {"type": ["string", "null"]},
           "role": {"type": "string"}

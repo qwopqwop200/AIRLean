@@ -3,19 +3,18 @@ import AIRLean.JsonUtil
 import AIRLean.Verdict.DiffCheck
 import AIRLean.Verdict.ReportLint
 import AIRLean.Report.Formats
-import AIRLean.Report.Osv
 import AIRLean.Report.AssumptionsDiff
 import AIRLean.Report.Diagnostics
 import Cmd.JsonRpc
 
 /-! # Pure Lean 4 Persistent Report Engine JSON-RPC Server (`AIRLean.Cmd.ReportCmd`)
 Dispatches SARIF/JUnit/GitHub/Markdown/Xcode/Suppress-TOML/HTML rendering, diff, report lint,
-receipt verification, OSV 1.6.0, assumptions-diff, and recording diagnostics. -/
+assumptions-diff, and recording diagnostics. -/
 
 namespace AIRLean.Cmd.ReportCmd
 open Lean AIRLean.JsonUtil
 open AIRLean.Cmd.JsonRpc (errJson notJsonErr okJson pingJson runJsonLoopIO)
-open AIRLean.Report.Formats AIRLean.Report.Osv AIRLean.Report.AssumptionsDiff
+open AIRLean.Report.Formats AIRLean.Report.AssumptionsDiff
 open AIRLean.Report.Diagnostics AIRLean.Verdict.DiffCheck AIRLean.Verdict.ReportLint
 
 private def reqFirst (j : Json) (keys : List String) (err : String) : Except String Json :=
@@ -57,26 +56,6 @@ private def handleReportLint (j : Json) : Except String Json := do
   pure (Json.mkObj [("ok", .bool errs.isEmpty), ("error_count", .num errs.length),
     ("errors", .arr (errs.map LintError.toJson).toArray), ("ground_truth", gt.toJson)])
 
-private def handleVerifyReceipt (j : Json) : Except String Json := do
-  let rc ← verifyOptReceipt (← reqFirst j ["receipt", "doc"] "verify_receipt: missing required field 'receipt'")
-  pure (okJson [("receipt", rc.toJson)])
-
-private def handleOsvExport (j : Json) : Except String Json := do
-  let bugsJson := (← optFirstArr j ["bugs", "known_bugs"] "osv_export: 'bugs' must be a JSON array").getD []
-  let rows ← bugsJson.mapM KnownBugRow.ofJson
-  let entries := exportOsvEntries rows
-  pure (okJson [("schema_version", .str osvSchemaVersion), ("count", .num entries.length),
-    ("bundle", exportOsvBundleJson rows), ("vulnerabilities", .arr (entries.map OsvEntry.toJson).toArray)])
-
-private def handleOsvCheck (j : Json) : Except String Json := do
-  let installed ← parseInstalledJson ((jFirst? j ["installed", "versions"]).getD (Json.mkObj []))
-  let entries ← match ← optFirstArr j ["records", "vulnerabilities"] "osv_check: 'records' must be a JSON array" with
-    | some rs => rs.mapM OsvEntry.ofJson
-    | none =>
-      let bs := (← optFirstArr j ["bugs", "known_bugs"] "osv_check: 'bugs' must be a JSON array").getD []
-      exportOsvEntries <$> bs.mapM KnownBugRow.ofJson
-  pure (okJson [("result", (checkInstalledVersions installed entries).toJson)])
-
 private def handleAssumptionsDiff (j : Json) : Except String Json := do
   let curJson ← (jGet? j "current").elim (.error "assumptions_diff: missing required field 'current'") .ok
   let baseJson ← (jGet? j "baseline").elim (.error "assumptions_diff: missing required field 'baseline'") .ok
@@ -98,13 +77,10 @@ private def opTable : List (String × (Json → Except String Json)) := [
   ("render_markdown", renderDocOp fun d _ => renderMarkdown d),
   ("render_xcode", renderDocOp fun d j => renderXcode d (jStrNE? j "cwd")),
   ("render_suppress_toml", renderDocOp fun d j =>
-    renderSuppressToml d ((jStrNE? j "reason").getD "TODO: explain why this finding is accepted") (jStrNE? j "expires")),
+    renderSuppressToml d ((jStrNE? j "reason").getD "replace with justification") (jStrNE? j "expires")),
   ("render_html", renderDocOp fun d _ => renderHtml d),
   ("diff", handleDiff),
   ("report_lint", handleReportLint),
-  ("verify_receipt", handleVerifyReceipt),
-  ("osv_export", handleOsvExport),
-  ("osv_check", handleOsvCheck),
   ("assumptions_diff", handleAssumptionsDiff),
   ("diagnostics", handleDiagnostics)
 ]

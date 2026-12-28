@@ -152,6 +152,41 @@ def confinePath (dir path : System.FilePath) (allowEqual : Bool := true) :
     (if ls == "/" then ps.startsWith "/" else ps.startsWith (ls ++ "/"))
   return if inside then .ok rpath else .error false
 
+/-- True when `AIRLEAN_UNTRUSTED` is set as a boolean flag (`1`/`true`/`yes`, case-insensitive)
+rather than a confinement directory path. -/
+def isUntrustedBoolToken (s : String) : Bool :=
+  let t := s.trimAscii.toString.toLower
+  t == "1" || t == "true" || t == "yes"
+
+/-- Maximum size of a recording or sidecar JSONL file under `--untrusted` (256 MiB). -/
+def maxUntrustedRecFileBytes : Nat := 256 * 1024 * 1024
+
+/-- Under `--untrusted`, verify `path` is a regular non-symlink file within `cap` bytes. -/
+def checkUntrustedRecFile (path : System.FilePath) (label : String)
+    (cap : Nat := maxUntrustedRecFileBytes) : IO (Except String Unit) := do
+  let md ← try path.symlinkMetadata
+    catch e => return .error s!"cannot stat {label} '{path}': {e}"
+  if md.type != .file then
+    return .error s!"refused non-regular {label} '{path}' under --untrusted"
+  if md.byteSize.toNat > cap then
+    return .error s!"{label} '{path}' has {md.byteSize.toNat} bytes, above the {cap} byte --untrusted cap"
+  return .ok ()
+
+/-- Under `--untrusted`, verify an optional sidecar file when present (`symlinkMetadata`).
+Returns `.ok false` if absent, `.ok true` if regular and within `cap`, or `.error` otherwise. -/
+def checkUntrustedOptRecFile (path : System.FilePath) (label : String)
+    (cap : Nat := maxUntrustedRecFileBytes) : IO (Except String Bool) := do
+  let md ← try path.symlinkMetadata
+    catch e =>
+      match e with
+      | .noFileOrDirectory .. => return .ok false
+      | other => return .error s!"cannot stat {label} '{path}': {other}"
+  if md.type != .file then
+    return .error s!"refused non-regular {label} '{path}' under --untrusted"
+  if md.byteSize.toNat > cap then
+    return .error s!"{label} '{path}' has {md.byteSize.toNat} bytes, above the {cap} byte --untrusted cap"
+  return .ok true
+
 /-- Under `--untrusted`, check that `path` resolves inside the recording's non-symlink `libs/`. -/
 def confineLibsPath (libs path : System.FilePath) (label : String := path.toString) :
     IO (Except String System.FilePath) := do

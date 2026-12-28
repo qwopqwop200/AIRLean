@@ -140,7 +140,6 @@ end AxiomAudit
   AIRLean.HeapAlias.aliasOverlap_disjoint_none
   AIRLean.HeapAlias.aliasRaceTier_sound
   AIRLean.ApiRules.definite_sound
-  AIRLean.ApiRules.excluded_status
   AIRLean.ApiRules.excluded_seen
   AIRLean.ApiRules.excluded_signal
   AIRLean.ApiRules.excluded_access
@@ -207,25 +206,10 @@ end AxiomAudit
   AIRLean.Bounds.rsqrtRel_sound
   AIRLean.Bounds.varBound_sound
   AIRLean.Bounds.varOvf_sound
-  AIRLean.Prove.Rewrite.extract_extract
-  AIRLean.Prove.Rewrite.concat_extract
-  AIRLean.Prove.Rewrite.concat_ite
-  AIRLean.Prove.Rewrite.fshl_shifts
-  AIRLean.Prove.Rewrite.add_nsw_of
-  AIRLean.Prove.Rewrite.add_nuw_of
-  AIRLean.Prove.Rewrite.add_value
-  AIRLean.Prove.Rewrite.sub_value
   AIRLean.Prove.prune_sound
-  AIRLean.Prove.step_sim
-  AIRLean.Prove.thread_sim
-  AIRLean.Prove.runGroup_sim
-  AIRLean.Prove.prove_sound
   AIRLean.Bounds.rescaled_sound
   AIRLean.Bounds.softmax_crude
   AIRLean.Bounds.softmaxBound_sound
-  AIRLean.TaintNI.ni
-  AIRLean.TaintNI.definite_fault_real
-  AIRLean.TaintNI.needs_termination
   AIRLean.TaintNIFull.ni
   AIRLean.IR.CFG.closedB_iff
   AIRLean.IR.Kernel.checked_ok
@@ -237,7 +221,6 @@ end AxiomAudit
   AIRLean.Sem.Rules.badUseTier_definite
   AIRLean.Sem.Rules.oobTier_definite
   AIRLean.Sem.Rules.mulSh_exact
-  AIRLean.Sem.Monitor.finding_definite_holds
   AIRLean.Sem.Finder.unboundFnd_definite
   AIRLean.Sem.FinderUnbound.null_access_definite
   AIRLean.Sem.Monitor.badUse_sound
@@ -321,6 +304,9 @@ end AxiomAudit
   AIRLean.Symb.SymEval.gepOK_concrete
   AIRLean.Symb.SymEval.privOK_concrete
   AIRLean.Verdict.violation_rule
+  AIRLean.Verdict.violation_none_implies_rule_pass
+  AIRLean.Verdict.decideTier_unknown_source_suspect
+  AIRLean.Verdict.fuzzRule_pass
   AIRLean.Verdict.gate_rank
   AIRLean.Verdict.measuredRules_subset
   AIRLean.Verdict.testedProfiles_rules_subset
@@ -515,7 +501,7 @@ end AxiomAudit
   AIRLean.Sem.MonitorSound.mulSh_bitsExact
   AIRLean.Sem.MonitorSound.fmaSh_bitsExact
   AIRLean.Sem.MonitorSound.freeze_refines_bits
-  AIRLean.Sem.MonitorSound.finding_definite_bits
+  AIRLean.Sem.FinderBridgeSound.mrun_findings_sound
   AIRLean.Sem.MonitorSound.gepOob_join_uninit
   AIRLean.Sem.MonitorSound.join_tagAgree
   AIRLean.Sem.MonitorSound.approx_tagAgree
@@ -549,9 +535,6 @@ end AxiomAudit
   AIRLean.Sem.FinderSoundSh.schedDep_rmw
   AIRLean.Sem.FinderSoundSh.untie_lane
   AIRLean.Sem.FinderSoundSh.untie_spec
-  AIRLean.Prove.groupsFrom_runs
-  AIRLean.Prove.gatherSel_ok
-  AIRLean.Prove.eqImm_val
   AIRLean.Check.gaPtr_raw
   AIRLean.Check.gaAddr_some
   AIRLean.Sem.MonitorAddr.gaSubst_ptr
@@ -738,11 +721,6 @@ end AxiomAudit
   AIRLean.Rec.Sha256Proof.nist_896bit_blocks
   AIRLean.Rec.unshuffle4_shuffle4
   AIRLean.Rec.unshuffle2_shuffle2
-  AIRLean.Prove.IntObl.call_expect
-  AIRLean.Prove.IntObl.call_clamp
-  AIRLean.Prove.IntObl.call_minmax3
-  AIRLean.Prove.IntObl.call_air_abs
-  AIRLean.Prove.IntObl.call_abs_diff
   AIRLean.Check.Replay.judgeNonResident_confirmed
   AIRLean.Check.Replay.judgeNonResident_refuted
   AIRLean.Check.Replay.proveCycleLoop_confirmed
@@ -776,80 +754,6 @@ end AxiomAudit
   AIRLean.Fuzz.acoshCheck_sound
   AIRLean.Fuzz.atanhCheck_sound
   AIRLean.Fuzz.roundEven_near
-  AIRLean.Prove.Opq.eval_lt
-  AIRLean.Prove.Opq.evalA_lt
-  AIRLean.Prove.u64_opq_eq
-  AIRLean.Prove.IntObl.clampBits_eq
-  AIRLean.Prove.IntObl.call_fltIntr1
-  AIRLean.Prove.IntObl.call_fltIntr2
-  AIRLean.Prove.IntObl.call_fltIntr3
-  AIRLean.Prove.IntObl.call_convert_ff
-  AIRLean.Prove.IntObl.call_convert_if
-  AIRLean.Prove.IntObl.call_convert_fi
-  AIRLean.Prove.IntObl.call_convert_ii
-  AIRLean.Prove.IntObl.call_median3
-  AIRLean.Prove.IntObl.call_rotate
-  AIRLean.Prove.IntObl.call_llvm_abs
-  AIRLean.Prove.IntObl.call_sat_arith
-  AIRLean.Prove.IntObl.call_hadd
-  AIRLean.Prove.IntObl.call_mul_hi
-  AIRLean.Prove.IntObl.call_mad_hi
-  AIRLean.Prove.IntObl.call_norm_fc
-  AIRLean.Prove.GroupLink.go_lifetime
-  AIRLean.Prove.selOf_ok
-  AIRLean.Prove.scatterStore_ok
-  AIRLean.Prove.ex_scatter
-  AIRLean.Prove.cond_fold_ok
-  AIRLean.Prove.raceCheck_ok
-  AIRLean.Prove.priv_alloc_ok
-  AIRLean.Prove.priv_free_fold_ok
-  AIRLean.Prove.priv_lifetime_ok
-  AIRLean.Prove.ptrAddr_ok
-  AIRLean.Prove.pcmp_of_toAddr
-  AIRLean.Prove.priv_load_int
-  AIRLean.Prove.priv_load_flt
-  AIRLean.Prove.priv_store_int
-  AIRLean.Prove.priv_store_flt
-  AIRLean.Prove.priv_memset_ok
-  AIRLean.Prove.priv_memcpy_ok
-  AIRLean.Prove.priv_loadBytes_ok
-  AIRLean.Prove.priv_storeBytes_ok
-  AIRLean.Prove.GroupLink.go_mem_zero
-  AIRLean.Prove.GroupLink.go_memset
-  AIRLean.Prove.GroupLink.go_memcpy_ss
-  AIRLean.Prove.GroupLink.go_memcpy_ps
-  AIRLean.Prove.GroupLink.go_memcpy_sp
-  AIRLean.Prove.exploreSwitch_sim
-  AIRLean.Prove.privScatterStore_ok
-  AIRLean.Prove.mergePriv_ok
-  AIRLean.Prove.mergeStack_ok
-  AIRLean.Prove.codecSize_ok
-  AIRLean.Prove.decodeBytes_ok_codec
-  AIRLean.Prove.encodeBytes_ok_codec
-  AIRLean.Prove.symCombine_ok
-  AIRLean.Prove.symCombine_sync
-  AIRLean.Prove.GroupLink.go_coll_barrier
-  AIRLean.Prove.GroupLink.go_coll_simd
-  AIRLean.Prove.gatherBytes_ok
-  AIRLean.Prove.steps_to_xstar
-  AIRLean.Prove.combineTSum_ok
-  AIRLean.Prove.groupCollSpec_ok
-  AIRLean.Prove.fireCollGroup_ok
-  AIRLean.Prove.fireCollGroups_ok
-  AIRLean.Prove.runSubRound_sim
-  AIRLean.Prove.runEpochLoop_sim
-  AIRLean.Prove.crossRaceCheck_disjoint
-  AIRLean.Prove.runFp_frame
-  AIRLean.Prove.runFp_access_bound
-  AIRLean.Prove.order_exec_det
-  AIRLean.Prove.grid_det_of_runFp
-  AIRLean.Prove.checkGoalArg_holds
-  AIRLean.Prove.sliced_goals_hold
-  AIRLean.Prove.prove_sound_sliced
-  AIRLean.Prove.prove_sound_order_indep
-  AIRLean.Prove.prove_sound_grid
-  AIRLean.Prove.proveOKSym_of_parts
-  AIRLean.Prove.proveOKSliced_of_parts
   AIRLean.IR.WF.wfCFG_terminators_sound
   AIRLean.IR.WF.isWF_sound
   AIRLean.Fuzz.evalDagNodeRaw_alg_mem
@@ -861,14 +765,6 @@ end AxiomAudit
   AIRLean.Check.Relaxed.judgeScoped_relaxed
   AIRLean.Check.Replay.judgeRaceScoped_confirmed
   AIRLean.Check.Replay.judgeRaceScoped_refuted
-  AIRLean.Prove.FloatBV.fneg_val
-  AIRLean.Prove.FloatBV.fabs_val
-  AIRLean.Prove.FloatBV.fcmp_val
-  AIRLean.Prove.FloatBV.fminmax_val
-  AIRLean.Prove.FloatBV.fsat_val
-  AIRLean.Prove.FloatBV.opq_val
-  AIRLean.Prove.exploreUntil_sim
-  AIRLean.Prove.exploreUntil_noJoin
   AIRLean.Sem.SpecUlp.isFiniteBits_ofOrdKey
   AIRLean.Sem.SpecUlp.decodeRat_ordKey_mono
   AIRLean.Sem.SpecUlp.encloseRat_sound
@@ -889,15 +785,6 @@ end AxiomAudit
   AIRLean.Bounds.sdpa_weight_rel
   AIRLean.Bounds.sdpaChain_sound
   AIRLean.Bounds.sdpaBound_sound
-  AIRLean.Prove.GroupLink.go_matLoad
-  AIRLean.Prove.GroupLink.go_matStore
-  AIRLean.Prove.gatherReads_ok
-  AIRLean.Prove.fp_addM_ok
-  AIRLean.Prove.symMmaAll_ok
-  AIRLean.Prove.ex_matLoad
-  AIRLean.Prove.ex_matStore
-  AIRLean.Prove.proveEquiv_sound
-  AIRLean.Prove.proveEquiv_sound_sliced
   AIRLean.Rec.missingSeqRuns_valid
   AIRLean.Sem.RaceDet.vcCovers_empty
   AIRLean.Sem.RaceDet.vcCovers_singleton_iff
@@ -1076,14 +963,6 @@ end AxiomAudit
   AIRLean.Sem.GroupModelBridge.sched_grid_det_sg
   AIRLean.Sem.GroupModelBridge.sched_runGrid_seqRun
   AIRLean.Sem.GroupModelBridge.sched_runGrid_det
-  AIRLean.Prove.epoch_step_bound
-  AIRLean.Prove.run_step_bound
-  AIRLean.Prove.epoch_progress
-  AIRLean.Prove.run_progress
-  AIRLean.Prove.run_terminates_all
-  AIRLean.Prove.prove_sound_terminates_seq
-  AIRLean.Prove.prove_sound_terminates_order
-  AIRLean.Prove.prove_sound_terminates_grid
   AIRLean.IR.ParseProof.skipWhile_bounds
   AIRLean.IR.ParseProof.skipWhile_all_true
   AIRLean.IR.ParseProof.skipWhile_stop
@@ -1193,49 +1072,6 @@ end AxiomAudit
   AIRLean.KnownBits.and_redundant_right
   AIRLean.KnownBits.and_mask_eq_self
   AIRLean.Symb.SState.kbRule_ok
-  AIRLean.Prove.Opq.eval_commAB
-  AIRLean.Prove.Opq.evalA_commAB
-  AIRLean.Prove.Rewrite.or_shl_zext_concat
-  AIRLean.Prove.Rewrite.add_shl_zext_concat
-  AIRLean.Prove.Rewrite.extract_shl_zext_bf16
-  AIRLean.Prove.Rewrite.and_shl_mask
-  AIRLean.Prove.PackedDecode.evalTable_sound
-  AIRLean.Prove.PackedDecode.tablesEq_sound
-  AIRLean.Prove.PackedDecode.tablesEq4_sound
-  AIRLean.Prove.PackedDecode.tablesEq8_sound
-  AIRLean.Prove.PackedDecode.matchesTable_sound
-  AIRLean.Prove.FloatBV.fflush_val
-  AIRLean.Prove.FloatBV.fclamp_val
-  AIRLean.Prove.FloatBV.fmax3_val
-  AIRLean.Prove.FloatBV.fmedian3_val
-  AIRLean.Prove.FloatBV.fpick_val
-  AIRLean.Prove.FloatBV.fstep_val
-  AIRLean.Prove.FloatBV.bf16ToF32_val
-  AIRLean.Prove.FloatBV.f32ToBf16_val
-  AIRLean.Prove.equivPairs_mem
-  AIRLean.Prove.UnitLifting.intervalsDisjointB_sound
-  AIRLean.Prove.UnitLifting.unitDisjointB_sound
-  AIRLean.Prove.UnitLifting.unitDisjoint_implies_gridIndep
-  AIRLean.Prove.UnitLifting.unitDisjoint_implies_gridDet_of_runFp
-  AIRLean.Prove.SegmentCensus.boundedPtrDisjointB_sound
-  AIRLean.Prove.SegmentCensus.hullDisjointB_sound
-  AIRLean.Prove.SegmentCensus.gcdDisjointB_sound
-  AIRLean.Prove.SegmentCensus.slotsSeparatedB_sound
-  AIRLean.Prove.SegmentCensus.digitsSeparatedB_sound
-  AIRLean.Prove.SegmentCensus.censusDisjointB_sound
-  AIRLean.Prove.AtomicRedOp.eval_comm
-  AIRLean.Prove.AtomicRedOp.eval_assoc
-  AIRLean.Prove.AtomicRedOp.eval_ident_left
-  AIRLean.Prove.AtomicRedOp.eval_ident_right
-  AIRLean.Prove.foldRed_perm
-  AIRLean.Prove.AtomicRedOp.dagApply_val
-  AIRLean.Prove.evalReducedCell_val
-  AIRLean.Prove.evalReducedCell_perm_eq
-  AIRLean.Prove.atomicOK_of_redOp
-  AIRLean.Prove.benignWriteObl_same_dag
-  AIRLean.Prove.benignWriteObl_iff
-  AIRLean.Prove.benignWriteObl_sound
-  AIRLean.Prove.benignWrite_final_unique
   AIRLean.Sem.ReplayPrefix.fromJson_toJson
   AIRLean.Sem.ReplayPrefix.replayWithPrefix_clean_det
   AIRLean.Sem.AffineRun.AffineWordRun.expand_size
@@ -1246,32 +1082,6 @@ end AxiomAudit
   AIRLean.Sem.AffineRun.AffineTraceRun.expand_size
   AIRLean.Sem.AffineRun.expandTrace_pushEvent
   AIRLean.Sem.AffineRun.expandTrace_compressTrace
-  AIRLean.Prove.TensorBridge.resolveCoopCoord_nax_unverified_err
-  AIRLean.Prove.TensorBridge.resolveCoopCoord_apple9_injective
-  AIRLean.Prove.TensorBridge.resolveCoopCoord_nax_injective
-  AIRLean.Prove.TensorBridge.scaleReplicaObls_same_dag
-  AIRLean.Prove.TensorBridge.scaleReplicaObls_sound
-  AIRLean.Prove.TensorBridge.tileLayout_elemOff_lt_span
-  AIRLean.Prove.IntRedOp.eval_comm
-  AIRLean.Prove.IntRedOp.eval_assoc
-  AIRLean.Prove.IntRedOp.eval_ident_left
-  AIRLean.Prove.IntRedOp.eval_ident_right
-  AIRLean.Prove.foldBV_append
-  AIRLean.Prove.foldBV_perm
-  AIRLean.Prove.foldBV_chunks
-  AIRLean.Prove.evalIntFold_val
-  AIRLean.Prove.evalIntFold_split_eq
-  AIRLean.Prove.evalIntFold_perm_eq
-  AIRLean.Prove.evalIntFold_chunks_eq
-  AIRLean.Prove.OutputFamily.disjoint_sound
-  AIRLean.Prove.RealPoly.eval_ofExpr
-  AIRLean.Prove.idealRealEquivB_sound
-  AIRLean.Prove.idealReal_never_bitExact
-  AIRLean.Prove.RedundantBarrier.pairDisjointB_sound
-  AIRLean.Prove.RedundantBarrier.barrierRedundantB_sound
-  AIRLean.Prove.RedundantBarrier.barrierRedundant_preserves_epoch_raceFree
-  AIRLean.Prove.RedundantBarrier.barrierRedundant_preserves_epoch_final_unique
-  AIRLean.Prove.RedundantBarrier.barrierRedundant_preserves_phases_raceFree
   AIRLean.Verdict.StopReasons.StopReason.code_injective
   AIRLean.Verdict.StopReasons.StopReason.ok_not_resourceLimit
   AIRLean.Verdict.StopReasons.CheckStatus.toString_injective
@@ -1354,48 +1164,6 @@ end AxiomAudit
   AIRLean.Rec.Cert.metallibBitcodeRequiredOk_v2_missing
   AIRLean.Verdict.Seal.record_mismatch_nonce_rejected
   AIRLean.Verdict.Seal.record_mismatch_dispatchKey_rejected
-  AIRLean.Prove.proveEquiv_sound_terminates
-  AIRLean.Prove.proveEquiv_sound_sliced_terminates
-  AIRLean.Prove.TensorBridge.symMatmul2dTileChecked_nax_half_err
-  AIRLean.Prove.TensorBridge.symMatmul2dTileChecked_nax_bf16_f32_err
-  AIRLean.Prove.TensorBridge.symMatmul2dTileChecked_packed_err
-  AIRLean.Prove.TensorBridge.symMatmul2dTileChecked_err_of_not_exact
-  AIRLean.Prove.TensorBridge.symMatmul2dTileChecked_exact_ok
-  AIRLean.Prove.TensorBridge.symMatmul2dTileCoopChecked_nax_unverified_err
-  AIRLean.Prove.TensorBridge.symMatmul2dTileCoopChecked_exact_ok
-  AIRLean.Prove.SweepDisjoint.sortSpans_sorted
-  AIRLean.Prove.SweepDisjoint.mem_sortSpans_iff
-  AIRLean.Prove.SweepDisjoint.scanSortedSpans_sound
-  AIRLean.Prove.SweepDisjoint.allDisjointSweep_sound
-  AIRLean.Prove.SweepDisjoint.allDisjointSweep_sound_idx
-  AIRLean.Prove.RealBridge.realBridge_tier_ne_bitExact
-  AIRLean.Prove.RealBridge.ExpPoly.eval_ofExpr
-  AIRLean.Prove.RealBridge.expPolyEquivB_sound
-  AIRLean.Prove.RealBridge.onlineSoftmax_rescaling_sound
-  AIRLean.Prove.RealBridge.AtomTable.intern_same
-  AIRLean.Prove.RealBridge.schwartzZippelRefuteB_sound
-  AIRLean.Prove.RealBridge.schwartzZippelRefuteB_implies_not_equiv
-  AIRLean.Prove.RealBridge.schwartzZippelRefuteExpB_sound
-  AIRLean.Prove.RealBridge.schwartzZippelRefuteExpB_implies_not_equiv
-  AIRLean.Prove.Dy.add_toRat
-  AIRLean.Prove.Dy.sub_toRat
-  AIRLean.Prove.Dy.mul_toRat
-  AIRLean.Prove.Dy.leB_sound
-  AIRLean.Prove.Dy.shiftRightRoundUp_sound
-  AIRLean.Prove.DyEst.const_sound
-  AIRLean.Prove.DyEst.var_sound
-  AIRLean.Prove.DyEst.neg_sound
-  AIRLean.Prove.DyEst.add_sound
-  AIRLean.Prove.DyEst.sub_sound
-  AIRLean.Prove.DyEst.mul_sound
-  AIRLean.Prove.DyEst.fma_sound
-  AIRLean.Prove.DyEst.round_sound
-  AIRLean.Prove.DyEst.compressErr_sound
-  AIRLean.Prove.DyEst.withinTolB_sound
-  AIRLean.Prove.boundedError_ne_bitExact
-  AIRLean.Prove.boundedError_ne_idealReal
-  AIRLean.Prove.boundedError_label_ne_bitExact
-  AIRLean.Prove.boundedError_label_ne_idealReal
   AIRLean.Prove.precGateOk_iff_no_findings
   AIRLean.Prove.precGateOk_clean_no_narrow_loop
   AIRLean.Prove.precGateOk_clean_no_narrow_exp
@@ -1404,20 +1172,6 @@ end AxiomAudit
   AIRLean.Verdict.PrecisionLint.ofFunction_never_definite
   AIRLean.Verdict.PrecisionLint.ofModule_all_suspect
   AIRLean.Verdict.PrecisionLint.ofFunction_empty_iff_precGateOk
-  AIRLean.Prove.LoopSummary.runAffineLoop_eq_summary
-  AIRLean.Prove.LoopSummary.summarizeSteps_append
-  AIRLean.Prove.LoopSummary.summarizeSteps_chunks
-  AIRLean.Prove.LoopSummary.summarizePow_eq_replicate
-  AIRLean.Prove.LoopSummary.ratSemiringLaw
-  AIRLean.Prove.LoopSummary.bvSemiringLaw
-  AIRLean.Prove.LoopSummary.intSemiringLaw
-  AIRLean.Prove.LoopSummary.tropMaxSemiringLaw
-  AIRLean.Prove.LoopSummary.pingPong_disjoint_slots
-  AIRLean.Prove.LoopSummary.pingPong_steadyStep_comm
-  AIRLean.Prove.LoopSummary.pingPong_slotTrace_eq
-  AIRLean.Prove.LoopSummary.pingPongUnrolled2_slotTrace_eq
-  AIRLean.Prove.LoopSummary.pingPong_parity_equiv
-  AIRLean.Prove.LoopSummary.pingPongUnrolled2_parity_equiv
   AIRLean.Prove.FastDivmod.fastDiv_sound
   AIRLean.Prove.FastDivmod.fastRem_sound
   AIRLean.Prove.FastDivmod.fastDivBV32_sound
@@ -1440,12 +1194,6 @@ end AxiomAudit
   AIRLean.Prove.FastDivmod.divR_one_non_nan
   AIRLean.Prove.FastDivmod.binop_mul_one_non_nan
   AIRLean.Prove.FastDivmod.binop_div_one_non_nan
-  AIRLean.Prove.carrySums_ok
-  AIRLean.Prove.runFromFlags_sim
-  AIRLean.Prove.runFromFlags_iv_coll
-  AIRLean.Prove.runGroupFlags_blocks
-  AIRLean.Prove.groupsFromFlags_runs_fp
-  AIRLean.Prove.crossRaceCheckSweep_disjoint
   -- Wave 6 soundness & zero-FP theorems
   AIRLean.Check.PoisonBranch.pureCall_no_ptr
   AIRLean.Check.PoisonBranch.step_pure_ext
@@ -1466,47 +1214,8 @@ end AxiomAudit
   AIRLean.Symb.encodeChecked_some_holds
   AIRLean.Symb.Prog.holds_of_checkProofWithFallback_opt
   AIRLean.Symb.Search.isSortedSubset_sound
-  AIRLean.Prove.Dy.appleRoundEta_bfloat_eq_ftzTau
-  AIRLean.Prove.Dy.maxFinite_lt_rneOverflow
-  AIRLean.Prove.DyEst.roundFmtChecked?_sound
-  AIRLean.Prove.DyEst.fmaRoundFmtChecked?_sound
-  AIRLean.Prove.DyEst.select_stable_sound
-  AIRLean.Prove.DyEst.select_unstable_sound
-  AIRLean.Prove.DyEst.sterbenzExactB_sound
-  AIRLean.Prove.RealBridge.AtomKey.fuelLimit_side_ne
-  AIRLean.Prove.RealBridge.latticeEquivB_sound
-  AIRLean.Prove.RealBridge.expRatEquivB_sound
-  AIRLean.Prove.RealBridge.schwartzZippelRefuteExpDualB_implies_not_equiv
-  AIRLean.Prove.writeValMap_unique_of_some
-  AIRLean.Prove.writeValMap_conflict_none
-  AIRLean.Prove.RedundantBarrier.barrierRedundantForSpaceB_sound
-  AIRLean.Prove.equivLayoutOK_implies_aliasLayoutOK
-  AIRLean.Prove.privMemcpyDisjoint_no_overlap
   AIRLean.Verdict.assumptionGate_violated_blocks_strong
-  AIRLean.Verdict.Seal.allowed_prove
-  AIRLean.Verdict.Trust.refineOne_disjointBufs_violated
   AIRLean.Verdict.Trust.violated_blocks_strong_tier
-  -- Wave 7 new modules: RoundoffExt & RoundoffBridge
-  AIRLean.Prove.DyAffine.add_sound
-  AIRLean.Prove.DyAffine.sub_sound
-  AIRLean.Prove.DyAffine.sub_self_zero
-  AIRLean.Prove.DyAffine.mul_sound
-  AIRLean.Prove.DyAffine.toInterval_sound
-  AIRLean.Prove.DyEst.inv?_sound
-  AIRLean.Prove.DyEst.div?_sound
-  AIRLean.Prove.DyEst.sqrt?_sound
-  AIRLean.Prove.DyEst.approxUlp_sound
-  AIRLean.Prove.DyEst.permInvariantSum_sound
-  AIRLean.Prove.DyEst.tighten_sound
-  AIRLean.Prove.DyEst.roundDir_sound
-  AIRLean.Prove.checkDichotomyB_sound
-  AIRLean.Prove.dy_unitRoundoff_eq_half_ulp
-  AIRLean.Prove.dy_maxFinite_eq_format
-  AIRLean.Prove.roundE_exact_error_bound
-  AIRLean.Prove.apple_bfloat_flush_bound
-  AIRLean.Prove.apple_bfloat_subnormalEta_insufficient
-  AIRLean.Prove.roundBf_exact_error_bound
-  AIRLean.Prove.roundE_fz32_exact_error_bound
   -- Wave 7 new modules: DiffBound, WrappedInterval, Congruence, SolverOpts
   AIRLean.Symb.checkChain_sound
   AIRLean.Symb.checkNegCycleB_unsat
@@ -1534,18 +1243,6 @@ end AxiomAudit
   AIRLean.Symb.lowerLinear_valid_iff
   AIRLean.Symb.lowerLinear_size_linear
   -- Wave 7 new modules: FoldExt, AtomicSlotAxioms, ShiftAlignCheck, FeatureCheck, Corollaries
-  AIRLean.Prove.doubleFoldBV_transpose
-  AIRLean.Prove.doubleFoldBV_eq_foldBV_flatten
-  AIRLean.Prove.transposePow2_involutive
-  AIRLean.Prove.transpose4x4_involutive
-  AIRLean.Prove.transpose8x8_involutive
-  AIRLean.Prove.doubleFoldBV_transposePow2
-  AIRLean.Prove.atomicFetchAdd_unique_returns
-  AIRLean.Prove.cas_single_winner
-  AIRLean.Prove.rclassCompatibleB_sound
-  AIRLean.Prove.freeKeyB_sound
-  AIRLean.Prove.ORun.contains_iff_mem_expand
-  AIRLean.Prove.Offs.contains_iff
   AIRLean.Overflow.shiftCountOobB_iff
   AIRLean.Overflow.knownBits_shiftCount_always_oob
   AIRLean.Overflow.knownBits_shiftCount_always_safe
@@ -1561,54 +1258,12 @@ end AxiomAudit
   AIRLean.Verdict.Corollaries.confirmed_or_definite_has_authorized_seal
   AIRLean.Verdict.Corollaries.violated_assumption_never_strong
   AIRLean.Verdict.Corollaries.untested_hw_caps_measured_only
-  AIRLean.Verdict.Corollaries.proved_kernel_terminates_and_ensures
-  AIRLean.Verdict.Corollaries.proved_equiv_terminates_and_agrees
-  AIRLean.Verdict.OptGate.decide_accept_implies_safe
-  AIRLean.Verdict.OptGate.decide_strict_accept_requires_proved
-  AIRLean.Verdict.OptGate.decide_compile_fail_rejects
-  AIRLean.Verdict.OptGate.decide_safety_bug_rejects
-  AIRLean.Verdict.OptGate.decide_diff_mismatch_rejects
-  AIRLean.Verdict.OptGate.decide_equiv_refuted_rejects
-  AIRLean.Verdict.OptGate.decide_strict_unproved_never_accepts
-  AIRLean.Verdict.OptGate.decide_monotone_strict
-  AIRLean.Verdict.OptGate.decide_spec_digest_mismatch_rejects
-  AIRLean.Verdict.OptGate.badge_ok_implies_accepted_clean
-  AIRLean.Verdict.OptGate.untainted_implies_strict_no_bypass
-  AIRLean.Verdict.OptGate.assumptions_all_known
   -- Inverse reciprocal-division recovery & Symb/Simp canonicalization
   AIRLean.Prove.FastDivmod.recoverUnsignedDiv32_sound
   AIRLean.Prove.FastDivmod.recoverUnsignedDiv32Add_sound
   AIRLean.Prove.FastDivmod.fastSDivBV32_sound
   AIRLean.Prove.FastDivmod.recoverSignedDiv32_sound
   AIRLean.Symb.SState.matchRecipDivU32_ok
-  -- Relational segment simulation & LoopSummary -> EquivSound wiring
-  AIRLean.Prove.RelSim.RelSim.refl
-  AIRLean.Prove.RelSim.RelSim.trans
-  AIRLean.Prove.RelSim.RelSim.match_finished_run
-  AIRLean.Prove.RelSim.RelSim.totalRefine
-  AIRLean.Prove.RelSim.RelSim.regionRefines
-  AIRLean.Prove.RelSim.Run.splitAtExit
-  AIRLean.Prove.RelSim.RegionRefines.totalRefineFunction
-  AIRLean.Prove.RelSim.pairedLoop
-  AIRLean.Prove.RelSim.pairedLoop_unroll
-  AIRLean.Prove.RelSim.pairedLoop_unroll_with_tail
-  AIRLean.Prove.RelSim.rebaseMem_disjoint_reads
-  AIRLean.Prove.RelSim.rebaseMem_commutes_disjoint
-  AIRLean.Prove.RelSim.sweepDisjoint_rebaseMem_comm
-  AIRLean.Prove.RelSim.iterBijection_map_equiv
-  AIRLean.Prove.RelSim.iterBijection_mapFrame_equiv
-  AIRLean.Prove.RelSim.iterBijection_reduce_equiv
-  AIRLean.Prove.RelSim.affineLoop_summary_relSim
-  AIRLean.Prove.RelSim.affineLoop_summary_regionRefines
-  AIRLean.Prove.RelSim.affineLoop_chunks_regionRefines
-  AIRLean.Prove.RelSim.pingPong_relSim
-  AIRLean.Prove.RelSim.pingPong_regionRefines
-  AIRLean.Prove.RelSim.pingPongUnrolled2_regionRefines
-  AIRLean.Prove.proveEquiv_sound_regionRefines
-  AIRLean.Prove.proveEquiv_sound_sliced_regionRefines
-  AIRLean.Prove.equiv_of_regionRefines
-  AIRLean.Prove.equiv_of_prefix_loopSummary_continuation
-  AIRLean.Prove.equiv_of_prefix_pingPong_continuation
   -- Pure Lean Metallib & LLVM Bitcode bitstream parser
   AIRLean.IR.Metallib.parseHeader_magic_ok
   AIRLean.IR.Metallib.parseMetallib_magic_ok
@@ -1626,111 +1281,16 @@ end AxiomAudit
   -- Pure Lean ReportLint & DiffCheck native CLI core
   AIRLean.Verdict.ReportLint.checkReportGT_ok_implies_valid_assumptions
   AIRLean.Verdict.ReportLint.checkReport_ok_implies_valid_assumptions
-  AIRLean.Verdict.ReportLint.verifyOptReceipt_ok_badge_implies_clean
-  AIRLean.Verdict.ReportLint.verifyOptReceipt_ok_assumptions_valid
   AIRLean.Verdict.DiffCheck.diff_identical_no_regressions
   AIRLean.Verdict.DiffCheck.decideDiffExit_added_strong_exits_one
   AIRLean.Verdict.DiffCheck.decideDiffExit_escalated_strong_exits_one
   AIRLean.Verdict.DiffCheck.decideDiffExit_coverage_drop_exits_three
-  -- Proof-carrying FP error certificates & Arbitrary-N RelSimCheck
-  AIRLean.Prove.FpCert.EvalExact.det
-  AIRLean.Prove.FpCert.evalEstRounded?_sound
-  AIRLean.Prove.FpCert.evalEstExact?_sound
-  AIRLean.Prove.FpCert.exactEquivB_sound
-  AIRLean.Prove.FpCert.evalAffine?_sound
-  AIRLean.Prove.FpCert.boundAlgDiff_sound
-  AIRLean.Prove.FpCert.diffEnvelope_sound
-  AIRLean.Prove.FpCert.withinRatTolB_sound
-  AIRLean.Prove.FpCert.checkSingleBox_sound
-  AIRLean.Prove.FpCert.checkBoxSubdiv_sound
-  AIRLean.Prove.FpCert.checkFpErrorCert_sound
-  AIRLean.Prove.FpCert.fpErrorCert_tier_separation
-  AIRLean.Prove.RelSimCheck.chunkList_flatten
-  AIRLean.Prove.RelSimCheck.unrolledAffine_equiv_all_n
-  AIRLean.Prove.RelSimCheck.affineLoop_chunkList_regionRefines
-  AIRLean.Prove.RelSimCheck.spansCommute_of_allDisjointSweep
-  AIRLean.Prove.RelSimCheck.checkParamNCert_sound
-  -- All-input, all-thread Universal Safety Prover (OOB / DRF / Termination)
-  AIRLean.Prove.UniversalSafety.checkAffineBoundsB_sound
-  AIRLean.Prove.UniversalSafety.checkAllAffineBoundsB_sound
-  AIRLean.Prove.UniversalSafety.checkAffineAlignB_sound
-  AIRLean.Prove.UniversalSafety.checkDiffBoundOobB_sound
-  AIRLean.Prove.UniversalSafety.checkAffineDrfB_sound
-  AIRLean.Prove.UniversalSafety.checkSweepDrfB_sound
-  AIRLean.Prove.UniversalSafety.checkUniversalDrfB_sound
-  AIRLean.Prove.UniversalSafety.barrierSeparatedB_sound
-  AIRLean.Prove.UniversalSafety.checkEpochDrfB_sound
-  AIRLean.Prove.UniversalSafety.barrierSeparated_implies_barOrd
-  AIRLean.Prove.UniversalSafety.LoopMeasureCert.rank_eq_zero_iff_exited
-  AIRLean.Prove.UniversalSafety.checkLoopTerminatesB_wf_decreases
-  AIRLean.Prove.UniversalSafety.checkLoopTerminatesB_sound
-  AIRLean.Prove.UniversalSafety.checkLoopTerminatesB_terminates_any_init
-  AIRLean.Prove.UniversalSafety.checkLoopTerminatesB_no_i32_wrap
-  AIRLean.Prove.UniversalSafety.checkTopoOrderB_sound
-  AIRLean.Prove.UniversalSafety.isAcyclicCfgB_sound
-  AIRLean.Prove.UniversalSafety.acyclicCfg_terminates
-  AIRLean.Prove.UniversalSafety.checkFuncLoopMeasuresB_certs_sound
-  AIRLean.Prove.UniversalSafety.checkUniversalSafetyB_sound
-  AIRLean.Prove.UniversalSafety.analyzeModuleUniversalSafety_safe_sound
-  -- Verified GPU kernel optimization rewrite rules & chain verifier
-  AIRLean.Prove.VerifiedRewrites.mulPow2ToShl_sound
-  AIRLean.Prove.VerifiedRewrites.udivPow2ToLshr_sound
-  AIRLean.Prove.VerifiedRewrites.uremPow2ToAnd_sound
-  AIRLean.Prove.VerifiedRewrites.fastDivmod32_sound
-  AIRLean.Prove.VerifiedRewrites.fmaContraction_sound
-  AIRLean.Prove.VerifiedRewrites.treeReductionReassoc_sound
-  AIRLean.Prove.VerifiedRewrites.simdShuffleReduction_sound
-  AIRLean.Prove.VerifiedRewrites.redundantBarrierElim_sound
-  AIRLean.Prove.VerifiedRewrites.redundantBarrierElim_epoch_final_unique
-  AIRLean.Prove.VerifiedRewrites.deadStoreElim_sound
-  AIRLean.Prove.VerifiedRewrites.loopUnrollK_sound
-  AIRLean.Prove.VerifiedRewrites.checkRewriteStepB_sound
-  AIRLean.Prove.VerifiedRewrites.checkRewriteCertB_sound
-  AIRLean.Prove.VerifiedRewrites.checkRewriteCertB_exact_sound
-  -- Wave 1-9 Extreme Metal Bug-Finder & Litmus headline theorems
-  AIRLean.Api.AllocMismatch.u32_mod_eq
-  AIRLean.Api.AllocMismatch.checkAllocExtent_sound
-  AIRLean.Api.AllocMismatch.checkAllocExtent_complete
-  AIRLean.Api.AllocMismatch.checkIndirectRange_sound
-  AIRLean.Api.AllocMismatch.checkIndirectRange_exact_iff
-  AIRLean.Api.AllocMismatch.detectWrap32_sound
-  AIRLean.Api.AllocMismatch.detectWrap32_below_u32_none
-  AIRLean.Api.ArgBufCheck.argBuf_residency_sound
-  AIRLean.Api.ArgBufCheck.argBuf_uaf_requires_proven_access
-  AIRLean.Api.ArgBufCheck.argBuf_slotType_sound
-  AIRLean.Api.FenceRules.selfWait_always_illegal
-  AIRLean.Api.FenceRules.hasFenceEdgeB_iff
-  AIRLean.Api.FenceRules.fenceCycle_witness_sound
-  AIRLean.Api.FenceRules.acyclic_never_flagged
-  AIRLean.Api.HostLifecycle.hasWaitEdgeB_iff
-  AIRLean.Api.HostLifecycle.waitForCycle_deadlock_sound
-  AIRLean.Api.HostLifecycle.uncommittedWait_definite_sound
-  AIRLean.Api.HostLifecycle.purgeableEvicted_read_sound
-  AIRLean.Api.IosurfaceCheck.oddWidth_half_underalloc
-  AIRLean.Api.IosurfaceCheck.iosurface_stride_sound
-  AIRLean.Check.AllocRing.allocRing_doubleAlloc_witness_sound
-  AIRLean.Check.AllocRing.allocRing_wraparound_witness_sound
-  AIRLean.Check.BarUniform.barUniform_cert_sound
-  AIRLean.Check.BarUniform.barUniform_cert_implies_barrier_progress
-  AIRLean.Check.BarUniform.divergentBarrier_witness_sound
-  AIRLean.Check.BarUniform.divergentBarrier_exitWhilePeerParked_deadlock
-  AIRLean.Check.BarUniform.staticOnly_never_definite
-  AIRLean.Check.PartialTgReduction.partialTgRed_lead_sound
-  AIRLean.Check.PartialTgReduction.partialTgRed_witness_uninit
-  AIRLean.Check.PartialTgReduction.zeroInitTail_never_uninit
-  AIRLean.Check.PartialTgReduction.fullTg_never_partial_uninit
-  AIRLean.Hazard.AccelOrder.accelOrder_missing_fence_sound
-  AIRLean.Hazard.AccelOrder.ift_unset_slot_detected
-  AIRLean.Hazard.AccelOrder.scratch_overlap_detected
+  -- Wave 1-9 Extreme Metal Bug-Finder headline theorems
   AIRLean.Hazard.FrameRing.directSync_implies_orderedBeforeB
   AIRLean.Hazard.FrameRing.frameRing_reuse_sound
   AIRLean.Hazard.FrameRing.cpuWriteDiff_definite_sound
   AIRLean.Hazard.FrameRing.frameRing_unchanged_never_definite
   AIRLean.Hazard.FrameRing.frameRing_sync_safe
-  AIRLean.Hazard.Mtl4Order.mtl4_stageBarrier_sound
-  AIRLean.Hazard.Mtl4Order.mtl4_computeOnlyBarrier_misses_ml
-  AIRLean.Hazard.Mtl4Order.mtl4_intermediates_exact_sound
-  AIRLean.Hazard.Mtl4Order.mtl4_allocator_fsm_sound
   AIRLean.Hazard.Remanence.wf_clearIvs
   AIRLean.Hazard.Remanence.mem_clearIvs_iff
   AIRLean.Hazard.Remanence.wf_shiftSlice
@@ -1746,53 +1306,6 @@ end AxiomAudit
   AIRLean.Hazard.Remanence.full_overwrite_clears_remanence
   AIRLean.Hazard.Remanence.full_blitFill_clears_remanence
   AIRLean.Hazard.Remanence.indirect_unwritten_sound
-  AIRLean.Hazard.RenderFeedback.renderFeedback_same_tex_rw_detected
-  AIRLean.Hazard.RenderFeedback.memoryless_store_invalid
-  AIRLean.Hazard.RenderFeedback.renderCompute_stageMask_sound
-  AIRLean.IR.BitcodeLift.liftType_total_sound
-  AIRLean.IR.BitcodeLift.liftBitcode_failClosed_unknownOp
-  AIRLean.IR.BitcodeLift.liftInstRecords_failClosed_unknownOp
-  AIRLean.IR.BitcodeLift.liftBitcode_deterministic
-  AIRLean.IR.Reduce.backwardSlice_preserves_target
-  AIRLean.IR.Reduce.reduceStep_monotone_size
-  AIRLean.IR.Reduce.reduceStep_preserves_wfCFG
-  AIRLean.IR.WTO.checkWtoB_backedge_to_head
-  AIRLean.IR.WTO.AbsVal.leB_sound
-  AIRLean.IR.WTO.LoopStepOp.absEval_sound
-  AIRLean.IR.WTO.checkLoopInvCertB_sound
-  AIRLean.Model.Litmus.canonicalWeakOutcome_isWeak
-  AIRLean.Model.Litmus.allowedUnderProfile_implies_msl
-  AIRLean.Model.Litmus.nonWeak_always_allowed
-  AIRLean.Model.Litmus.corr_never_reorders_under_msl
-  AIRLean.Model.Litmus.corr_never_reorders_under_profile
-  AIRLean.Model.Litmus.mp_acqRel_forbids_weak
-  AIRLean.Model.Litmus.mp_barrier_forbids_weak
-  AIRLean.Model.Litmus.mp_relaxed_allowed_when_profile_permits
-  AIRLean.Model.Litmus.litmus_specViolation_implies_not_allowed
-  AIRLean.Model.Litmus.sb_seqCst_forbids_weak
-  AIRLean.Model.Litmus.sb_acqRel_unfenced_allows_weak
-  AIRLean.Model.Litmus.lb_acqRel_forbids_weak
-  AIRLean.Model.Litmus.wrc_acqRel_forbids_weak
-  AIRLean.Model.Litmus.iriw_seqCst_forbids_weak
-  AIRLean.Model.Litmus.rwc_seqCst_forbids_weak
-  AIRLean.Model.Litmus.tgBarrier_does_not_forbid_device_mp
-  AIRLean.Model.Litmus.testedProfiles_m6_allows_relaxed_mp
-  AIRLean.Model.Litmus.testedProfiles_m1_flags_relaxed_device_mp_drift
-  AIRLean.Nan.BlameCert.nodupB_iff_nodup
-  AIRLean.Nan.BlameCert.blameCert_sufficient
-  AIRLean.Nan.BlameCert.blameCert_minimal_necessary
-  AIRLean.Nan.BlameCert.blameCert_nonempty_of_failing
-  AIRLean.Nan.BlameCert.checkBlameCertWithOracle_iff_isMinimalBlame
-  AIRLean.Nan.BlameCert.blameCert_no_redundant_site
-  AIRLean.Nan.CancelCert.cancelWitness_sound
-  AIRLean.Nan.CancelCert.absorptionWitness_sound
-  AIRLean.Nan.CancelCert.exactVariance_nonneg
-  AIRLean.Nan.CancelCert.exactVariance_eq_secondMoment_sub_sq
-  AIRLean.Nan.CancelCert.negativeVariance_refutes_exact
-  AIRLean.Nan.CancelCert.checkVarianceRefutation_sound
-  AIRLean.Nan.FastMathDiv.identical_outputs_never_flagged
-  AIRLean.Nan.FastMathDiv.fastMathDiv_definite_sound
-  AIRLean.Nan.FastMathDiv.tainted_or_nondet_never_definite
   AIRLean.Overflow.BitRevKnownBits.getLsbD_bitReverse
   AIRLean.Overflow.BitRevKnownBits.bitrev_involutive
   AIRLean.Overflow.BitRevKnownBits.bitrev_knownBits_sound
@@ -1800,231 +1313,22 @@ end AxiomAudit
   AIRLean.Overflow.BitRevKnownBits.bitrev_lshr_lt_pow2
   AIRLean.Overflow.BitRevKnownBits.bitrev_fft_index_bound
   AIRLean.Overflow.BitRevKnownBits.bitrev_lshr_uMax_bound
-  AIRLean.Overflow.WidthGuard.widthGuard_witness_sound
-  AIRLean.Overflow.WidthGuard.widthGuard_witness_sound_i32
-  AIRLean.Overflow.WidthGuard.empty_shape_never_witness
-  AIRLean.Overflow.WidthGuard.contiguous_maxElemOffset_eq
-  AIRLean.Overflow.WidthGuard.contiguous_never_exceeds_numel_stride
-  AIRLean.Prove.BatchInv.orderedRedTree_congruent_bitExact
-  AIRLean.Prove.BatchInv.checkBatchIndependent_sound
-  AIRLean.Prove.BatchInv.reassoc_not_congruent
-  AIRLean.Prove.BatchInv.crossBatch_leak_not_congruent
-  AIRLean.Prove.BlockPack.evalByte_subset_dstMask
-  AIRLean.Prove.BlockPack.masked_disjoint_and_zero
-  AIRLean.Prove.BlockPack.disjoint_or_eq_add
-  AIRLean.Prove.BlockPack.evalSlicesOr_subset_mask
-  AIRLean.Prove.BlockPack.slice_eq_of_byteTable_eq
-  AIRLean.Prove.BlockPack.disjointSlices_recombine_sound
-  AIRLean.Prove.BlockPack.splitSlices_compositional_eq
-  AIRLean.Prove.BlockPack.q6k_split_disjoint
-  AIRLean.Prove.BlockPack.q5k_split_disjoint
-  AIRLean.Prove.BlockPack.q3k_split_disjoint
-  AIRLean.Prove.BlockPack.iq4xs_scale_split_disjoint
-  AIRLean.Prove.BlockPack.tq1_0_decode_range
-  AIRLean.Prove.BlockPack.tq1_0_roundtrip
-  AIRLean.Prove.ChainEquiv.runChain_nil
-  AIRLean.Prove.ChainEquiv.runChain_cons
-  AIRLean.Prove.ChainEquiv.runChain_append
-  AIRLean.Prove.ChainEquiv.runChain_safe_false
-  AIRLean.Prove.ChainEquiv.runChain_safe_of_all
-  AIRLean.Prove.ChainEquiv.runChain_unsafe_step_fails
-  AIRLean.Prove.ChainEquiv.obsEq_refl
-  AIRLean.Prove.ChainEquiv.obsEq_symm
-  AIRLean.Prove.ChainEquiv.obsEq_trans
-  AIRLean.Prove.ChainEquiv.chainEquiv_refl
-  AIRLean.Prove.ChainEquiv.chainEquiv_symm
-  AIRLean.Prove.ChainEquiv.chainEquiv_trans
-  AIRLean.Prove.ChainEquiv.scratchElim_obsEq
-  AIRLean.Prove.ChainEquiv.chainEquiv_sound
-  AIRLean.Prove.ChainEquiv.chainSafety_conjoined
-  AIRLean.Prove.DeterminismCert.floatAtomic_rejected_by_strictDet
-  AIRLean.Prove.DeterminismCert.strictDet_rejects_spec_with_floatAtomic
-  AIRLean.Prove.DeterminismCert.strictDet_sound
-  AIRLean.Prove.DeterminismCert.boundedFloatDet_sound
-  AIRLean.Prove.DeterminismCert.nondetWitness_refutes_det
-  AIRLean.Prove.DualAd.dualAd_tier_ne_bitExact
-  AIRLean.Prove.DualAd.dExpr_linear
-  AIRLean.Prove.DualAd.dExpr_product_rule
-  AIRLean.Prove.DualAd.dExpr_chain_exp
-  AIRLean.Prove.DualAd.dExpr_chain_inv
-  AIRLean.Prove.DualAd.dExpr_fma
-  AIRLean.Prove.DualAd.checkAdjointEquiv_sound
-  AIRLean.Prove.DualAd.linear_adjoint_verified
-  AIRLean.Prove.DualAd.quadratic_adjoint_verified
-  AIRLean.Prove.DualAd.rmsnorm_adjoint_verified
-  AIRLean.Prove.DualAd.rmsnorm_buggy_refuted
-  AIRLean.Prove.DualAd.swiglu_adjoint_verified
-  AIRLean.Prove.DualAd.softmax_adjoint_verified
-  AIRLean.Prove.ExecBudget.execBudget_pureExit_noSpin
-  AIRLean.Prove.ExecBudget.execBudget_step_bound_sound
-  AIRLean.Prove.FpExtract.extractFpExpr_deterministic
-  AIRLean.Prove.FpExtract.extractFpExpr_rejects_unsummarized_cycle
-  AIRLean.Prove.FpExtract.fpext_widening_exact
-  AIRLean.Prove.FpExtract.reduceSum_bound_sound
-  AIRLean.Prove.GuardAudit.guardAudit_zeroLen_underflow_caught
-  AIRLean.Prove.GuardAudit.guardAudit_signedBypass_caught
-  AIRLean.Prove.GuardAudit.guardAudit_complete_implies_inBounds
-  AIRLean.Prove.MultiDimBounds.multiDimBounds_inRange
-  AIRLean.Prove.MultiDimBounds.multiDimBounds_noWrap32
-  AIRLean.Prove.MultiDimBounds.multiDimBounds_noWrap64
-  AIRLean.Prove.MultiDimBounds.isContiguousStridesB_sound
-  AIRLean.Prove.MultiDimBounds.telescoping_contiguous_bound
-  AIRLean.Prove.OnlineSoftmax.osMax_assoc
-  AIRLean.Prove.OnlineSoftmax.osMerge_empty_left
-  AIRLean.Prove.OnlineSoftmax.osMerge_empty_right
-  AIRLean.Prove.OnlineSoftmax.osMerge_assoc
-  AIRLean.Prove.OnlineSoftmax.runSinglePass_append
-  AIRLean.Prove.OnlineSoftmax.splitKv_state_equiv_singlePass
-  AIRLean.Prove.OnlineSoftmax.splitKv_equiv_singlePass
-  AIRLean.Prove.OnlineSoftmax.runSinglePass_eq_twoPass
-  AIRLean.Prove.OnlineSoftmax.kStage_inflight_disjoint
-  AIRLean.Prove.OnlineSoftmax.kStage_slot_disjoint
-  AIRLean.Prove.OnlineSoftmax.kStage_getSlot_setSlot_same
-  AIRLean.Prove.OnlineSoftmax.kStage_getSlot_setSlot_ne
-  AIRLean.Prove.OnlineSoftmax.kStage_steadyStep_comm
-  AIRLean.Prove.OnlineSoftmax.kStage_equiv_unpipelined
-  AIRLean.Prove.RegionSlice.regionChain_sound
-  AIRLean.Prove.RegionSlice.checkRegionPlanB_sound
-  AIRLean.Prove.RepackRoundtrip.checkRepackRoundtrip_sound
-  AIRLean.Prove.RepackRoundtrip.repack_counterexample_valid
-  AIRLean.Prove.RepackRoundtrip.checkLaneBijection_injective
-  AIRLean.Prove.RepackRoundtrip.checkLaneBijection_inBounds
-  AIRLean.Prove.RepackRoundtrip.lane_collision_valid
-  AIRLean.Prove.RepackRoundtrip.validSimd4BitLayout_roundtrip
-  AIRLean.Prove.RepackRoundtrip.validSimd4BitLayout_bijection
-  AIRLean.Prove.RobustnessCert.robustnessCert_sound
-  AIRLean.Prove.ScalarEvol.scev_closedForm_eq
-  AIRLean.Prove.ScalarEvol.scev_invariant_addRec_eq
-  AIRLean.Prove.ScalarEvol.scev_gridStride_noWrap_sound
-  AIRLean.Prove.ScalarEvol.scev_tail_bound_sound
-  AIRLean.Prove.ScalarEvol.scev_gridStride_evalAt_inBounds
-  AIRLean.Prove.SliceMap.disjointRangesB_iff
-  AIRLean.Prove.SliceMap.readAt_disjoint_writeRange
-  AIRLean.Prove.SliceMap.readAt_hit_writeRange
-  AIRLean.Prove.SliceMap.readAt_disjoint_copyRange
-  AIRLean.Prove.SliceMap.readAt_hit_copyRange
-  AIRLean.Prove.SliceMap.sliceMap_frame_preserved
-  AIRLean.Prove.SliceMap.sliceMap_compose_frame_preserved
-  AIRLean.Prove.SpinDeadlock.checkObeDeadlock_sound
-  AIRLean.Prove.SpinDeadlock.backwardLookback_terminates
-  AIRLean.Prove.SpinDeadlock.checkWaitCycle_deadlock_sound
-  AIRLean.Prove.SpinDeadlock.boundedRetry_never_flagged
-  AIRLean.Prove.TgSliceAlias.tgSlices_disjoint_no_alias
-  AIRLean.Prove.TgSliceAlias.tgSliceOverlap_witness_sound
-  AIRLean.Sem.CollContract.collContract_violation_sound
-  AIRLean.Sem.CollContract.fullMask_satisfies_all_contracts
   AIRLean.Sem.CovTrace.covTrace_noninterfering
   AIRLean.Sem.CovTrace.runObserved_noninterfering
   AIRLean.Sem.CovTrace.covTrace_state_independent
-  AIRLean.Sem.MeshState.topology_arity_range
-  AIRLean.Sem.MeshState.mesh_benign_uniform_primCount_safe
-  AIRLean.Sem.MeshState.mesh_oob_vertex_detected
-  AIRLean.Sem.MeshState.mesh_primCount_overflow_detected
-  AIRLean.Sem.MeshState.mesh_conflicting_primCount_detected
-  AIRLean.Sem.MeshState.mesh_oob_index_detected
-  AIRLean.Sem.MeshState.object_unset_grid_detected
-  AIRLean.Sem.QuadUniform.quadFlow_join_comm
-  AIRLean.Sem.QuadUniform.quadFlow_join_assoc
-  AIRLean.Sem.QuadUniform.quadFlow_join_idem
-  AIRLean.Sem.QuadUniform.quadFlow_join_mono
-  AIRLean.Sem.QuadUniform.afterDiscard_deriv_definite_ub
-  AIRLean.Sem.QuadUniform.discard_then_deriv_definite_ub
-  AIRLean.Sem.QuadUniform.uniform_deriv_safe
-  AIRLean.Sem.QuadUniform.explicitLod_always_safe
-  AIRLean.Sem.QuantFormat.fp8UE4M3_nonnan
-  AIRLean.Sem.QuantFormat.fp8UE4M3_nonneg
-  AIRLean.Sem.QuantFormat.fp8UE4M3_finite
-  AIRLean.Sem.QuantFormat.fp8UE4M3_roundtrip
-  AIRLean.Sem.QuantFormat.ue4m3_vs_e4m3_differs_on_high_bit
-  AIRLean.Sem.QuantFormat.ue4m3_agrees_e4m3_low_finite
-  AIRLean.Sem.QuantFormat.fp6E2M3_nonnan
-  AIRLean.Sem.QuantFormat.fp6E3M2_nonnan
-  AIRLean.Sem.QuantFormat.fp6E2M3_finite
-  AIRLean.Sem.QuantFormat.fp6E3M2_finite
-  AIRLean.Sem.QuantFormat.mulF32_zero_right
-  AIRLean.Sem.QuantFormat.mulF32_zero_left
-  AIRLean.Sem.QuantFormat.addF32_zero_right
-  AIRLean.Sem.QuantFormat.quantFormat_scale_zero_preserves_zero
-  AIRLean.Sem.TexelRace.texelRace_disjoint_coords_safe
-  AIRLean.Sem.TexelRace.texelRace_barrierScope_sound
-  AIRLean.Sem.TexelRace.texelRace_unsync_detected
   AIRLean.Symb.Concolic.negateTraceAt_spec
   AIRLean.Symb.Concolic.negateTraceAt_none_of_ge
   AIRLean.Symb.Concolic.genNegatedPrefixes_sound
-  AIRLean.Symb.CubeTree.cubeTree_covers_all_assignments
-  AIRLean.Symb.CubeTree.cubeTree_complete_unsat
-  AIRLean.Symb.CubeTree.checkCubeTreeLratB_sound
-  AIRLean.Symb.NonTerm.run_add
-  AIRLean.Symb.NonTerm.run_cycle_mul
-  AIRLean.Symb.NonTerm.stateCycle_nonterminating
-  AIRLean.Symb.NonTerm.nonTermWitness_sound
-  AIRLean.Symb.PartialTg.partialTg_witness_oob
-  AIRLean.Symb.PartialTg.guarded_never_partial_oob
-  AIRLean.Symb.PartialTg.exact_fit_never_partial_oob
-  AIRLean.Symb.PartialTg.edgeTgActiveCount_lt_tpt
-  AIRLean.Taint.ConstTimeCheck.taintOnly_never_definite
-  AIRLean.Taint.ConstTimeCheck.twoRunWitness_branchLeak_sound
-  AIRLean.Taint.ConstTimeCheck.twoRunWitness_addrLeak_sound
-  AIRLean.Taint.ConstTimeCheck.selectRegression_sound
   AIRLean.Verdict.AbiLayout.airStructFromLayout_fields_fit
   AIRLean.Verdict.AbiLayout.checkStructAbi_sound
   AIRLean.Verdict.AbiLayout.checkStructAbiAll_sound
   AIRLean.Verdict.AbiLayout.checkStructAbi_reflexive
   AIRLean.Verdict.AbiLayout.dead_field_never_mismatches
   AIRLean.Verdict.AbiLayout.dead_trailing_no_stride_skew
-  AIRLean.Verdict.AlgoOracle.scanOracle_sound
-  AIRLean.Verdict.AlgoOracle.histogramOracle_conservation_sound
-  AIRLean.Verdict.AlgoOracle.compactOracle_sound
-  AIRLean.Verdict.CompilerTriangulate.triangulate_miscompile_witness
-  AIRLean.Verdict.CompilerTriangulate.triangulate_agree_iff
-  AIRLean.Verdict.CompilerTriangulate.triangulate_evaluator_drift_iff
-  AIRLean.Verdict.CompilerTriangulate.triangulate_disjoint
-  AIRLean.Verdict.CompilerTriangulate.triangulateFc_miscompile_witness
-  AIRLean.Verdict.CompilerTriangulate.triangulate_precond_fail_safe
-  AIRLean.Verdict.CompilerTriangulate.triangulateFc_precond_fail_safe
-  AIRLean.Verdict.CpuRefGate.cpuRefGate_mismatch_sound
   AIRLean.Verdict.CrossFrameworkGate.crossFramework_confirmed_sound
   AIRLean.Verdict.CrossFrameworkGate.crossFramework_no_peer_stays_suspect
   AIRLean.Verdict.CrossFrameworkGate.crossFramework_self_peer_rejected
   AIRLean.Verdict.CrossFrameworkGate.crossFramework_soft_kind_stays_suspect
-  AIRLean.Verdict.FastMathElision.strict_site_not_elided
-  AIRLean.Verdict.FastMathElision.strict_mode_never_elides
-  AIRLean.Verdict.FastMathElision.checkFastMathElision_definite_sound
-  AIRLean.Verdict.FrontierLint.frontierLint_never_definite
-  AIRLean.Verdict.LitmusGate.litmusGate_zero_fp_allowed
-  AIRLean.Verdict.LitmusGate.litmusGate_confirmed_requires_repro
-  AIRLean.Verdict.LitmusGate.litmusGate_single_run_never_confirmed
-  AIRLean.Verdict.LitmusGate.litmusGate_consistent_when_zero
-  AIRLean.Verdict.LitmusGate.litmusGate_mslViolation_confirmed
-  AIRLean.Verdict.LitmusGate.litmusGate_profileDrift_confirmed
-  AIRLean.Verdict.LitmusGate.litmusGate_confirmed_implies_violation_or_drift
-  AIRLean.Verdict.LitmusGate.litmusGate_corr_weak_confirmed
-  AIRLean.Verdict.MslUbLint.checkClampInt_sound
-  AIRLean.Verdict.MslUbLint.checkClampF32_sound
-  AIRLean.Verdict.MslUbLint.checkSmoothstepInt_sound
-  AIRLean.Verdict.MslUbLint.checkSmoothstepF32_sound
-  AIRLean.Verdict.MslUbLint.checkVectorLaneOob_sound
-  AIRLean.Verdict.MslUbLint.scanVectorLaneOob_sound
-  AIRLean.Verdict.MslUbLint.checkGridAttrTruncation_sound
-  AIRLean.Verdict.MslUbLint.checkConstantAddrspace64k_sound
-  AIRLean.Verdict.MslUbLint.checkMul24Truncation_sound
-  AIRLean.Verdict.MslUbLint.findCallCycleFrom_sound
-  AIRLean.Verdict.OptTraceGate.optTraceGate_rejects_unawaited
-  AIRLean.Verdict.OptTraceGate.optTraceGate_rejects_phantom
-  AIRLean.Verdict.OptTraceGate.optTraceGate_rejects_stale
-  AIRLean.Verdict.OptTraceGate.optTraceGate_rejects_receipt_mismatch
-  AIRLean.Verdict.OptTraceGate.optTraceGate_accept_sound
-  AIRLean.Verdict.PortabilityCheck.portabilityCheck_sound
-  AIRLean.Verdict.PortabilityCheck.portabilityCheckAll_sound
-  AIRLean.Verdict.PortabilityCheck.portabilityCheck_monotone_tg
-  AIRLean.Verdict.PortabilityCheck.portabilityCheck_monotone_tg_fail
-  AIRLean.Verdict.RepairHint.classifyDiff_zero_iff_eq
-  AIRLean.Verdict.RepairHint.classifyDiff_sound
-  AIRLean.Verdict.RepairHint.minimizeCounterexample_preserves_witness
-  AIRLean.Verdict.SortCheck.sortCheck_valid_perm_sorted
-  AIRLean.Verdict.SortCheck.sortCheck_inversion_witness_sound
-  AIRLean.Verdict.TileMaskLint.tileMaskLint_never_definite
-  AIRLean.Verdict.TileMaskLint.tileMaskLint_sound_dataflow
   -- Pure-Lean Core Engine headline theorems (Report, Engine, Rec, Hazard, IR, Util)
   AIRLean.Engine.CacheKey.evictPlan_respects_budget
   AIRLean.Engine.CacheKey.evictPlan_respects_budget_when_pinned_fits
@@ -2059,11 +1363,9 @@ end AxiomAudit
   AIRLean.Engine.Sampling.sampleTgs_nodup
   AIRLean.Engine.Sampling.sampleTgs_includes_origin_when_nonempty
   AIRLean.Engine.Sampling.sampleTgs_includes_last_corner
-  AIRLean.Engine.ShardMerge.Tier
   AIRLean.Engine.ShardMerge.preferFinding_rank_le_left
   AIRLean.Engine.ShardMerge.preferFinding_rank_le_right
   AIRLean.Engine.ShardMerge.preferFinding_key
-  AIRLean.Engine.ShardMerge.CoverageCounters
   AIRLean.Engine.ShardMerge.sumCoverage_append
   AIRLean.Engine.ShardMerge.shardMerge_tier_monotone
   AIRLean.Engine.ShardMerge.shardMerge_coverage_additive
@@ -2143,10 +1445,6 @@ end AxiomAudit
   AIRLean.Report.Formats.sarifLevel_confirmed_is_error
   AIRLean.Report.Formats.sarif_version_210
   AIRLean.Report.Formats.githubEscape_no_newline
-  AIRLean.Report.Osv.semverLt_irrefl
-  AIRLean.Report.Osv.semverLt_trans
-  AIRLean.Report.Osv.osv_schema_version_160
-  AIRLean.Report.Osv.checkInstalled_empty_clean
   AIRLean.Report.PatchGen.patchGen_barrier_inserts_call
   AIRLean.Report.PatchGen.patchGen_preserves_prefix
   AIRLean.Report.PatchGen.patchGen_guard_inserts_icmp
@@ -2187,7 +1485,6 @@ end AxiomAudit
   AIRLean.Native.MetalHost.parseShaderValidationDiagnostics_nonempty_iff
   AIRLean.Native.MetalHost.parseShaderValidationDiagnostics_sound
   AIRLean.Native.MetalHost.parseShaderValidationDiagnostics_empty
-  AIRLean.Native.MetalHost.LitmusRunSpec.toJson_has_kernel
   AIRLean.Native.MetalHost.MetalDeviceInfo.toJson_available
   AIRLean.Native.MetalToolchain.buildMetalArgs_contains_emit_llvm
   AIRLean.Native.MetalToolchain.buildMetalArgs_fastMath_flag
