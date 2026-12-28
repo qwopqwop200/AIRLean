@@ -81,10 +81,11 @@ Findings: 2
 
 ## Bugs found
 
-[docs/bugs.md](docs/bugs.md) tracks 49 public bugs across 6 libraries. That covers **41 benchmark re-detections** of known upstream bugs (Section B) and **8 new discoveries** (Section A, unreported or open when found †). Of the 8 new discoveries, **6 were found by differential fuzzing (`fuzz`)**, **1 by Stage A Metal Shader Validation (`gpu`)**, and **1 by Stage B AIR semantic evaluation (`sem`)**. Upstream, 3 are fixed on main (2 via independent refactors), 3 MLX PRs were closed unmerged, 1 PyTorch PR was closed stale, and 1 remains open. Differential fuzzing runs natively via `airlean fuzz` (`Fuzz.answerAll` + `FuzzGate` + `fuzzcheck` seals).
+[docs/bugs.md](docs/bugs.md) tracks 50 public bugs across 7 libraries. That covers **41 benchmark re-detections** of known upstream bugs (Section B) and **9 new discoveries** (Section A, unreported or open when found †). Of the 9 new discoveries, **6 were found by differential fuzzing (`fuzz`)**, **1 by Stage A Metal Shader Validation (`gpu`)**, and **2 by Stage B AIR semantic evaluation (`sem`)**. Upstream, 4 are fixed on main (2 directly merged, 2 via independent refactors), 3 MLX PRs were closed unmerged, 1 PyTorch PR was closed stale, and 1 remains open. Differential fuzzing runs natively via `airlean fuzz` (`Fuzz.answerAll` + `FuzzGate` + `fuzzcheck` seals).
 
 | Library | Representative bug | Found by (tier) | Upstream |
 |---|---|---|---|
+| ik_llama.cpp † | Metal `mul_mv_id` dispatches `IQ2_K` with 0-byte threadgroup memory (`shared_values` OOB write) | `sem` oob-write (`DEFINITE`) | [ik_llama.cpp#3265](https://github.com/ikawrakow/ik_llama.cpp/pull/3265) (fixed on main) |
 | PyTorch (MPS) † | `scatter_reduce` / `index_reduce` float-CAS drops signed-zero & subnormal updates | `fuzz` (`CONFIRMED`), `lint` (`DEFINITE`) | [pytorch#202890](https://github.com/pytorch/pytorch/pull/202890) (fixed on main) |
 | MLX † | nvfp4 `quantized_matmul` / `gather_qmm` column OOB read in partial 32-wide tiles | `gpu` (`CONFIRMED`) | [mlx#5107](https://github.com/ml-explore/mlx/pull/5107) (closed unmerged) |
 | mlx-lm | Fused `kl_div_loss` / `js_div_loss` missing barrier corrupts 17-25% of rows | `sem` race (`DEFINITE`) | [mlx-lm#2010](https://github.com/ml-explore/mlx-lm/pull/2010) (fixed on main) |
