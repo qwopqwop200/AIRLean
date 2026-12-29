@@ -37,7 +37,18 @@ def ruleIds : List (String × String) := [
   ("gpu-error", "Metal: the command buffer ended with MTLCommandBufferStatusError and a program-caused error code, and the program then used its buffers"),
   ("gpu-interp-mismatch", "MEASURED on M4 Pro: the GPU's result, the same in every run, differs from the Lean evaluator (which models M4 Pro float rounding, flush and math tables) on the same AIR with exact inputs"),
   ("format-signature", "MEASURED on M4 Pro: the stored bits are the other 16-bit float format's encoding of the expected value, as when a float to bfloat conversion stores half bits (docs/apple-gpu.md 4.8)"),
-  ("misaligned-merged-load", "MEASURED on M4 Pro: the GPU output is what merged misaligned loads give (docs/apple-gpu.md 3.4)")]
+  ("misaligned-merged-load", "MEASURED on M4 Pro: the GPU output is what merged misaligned loads give (docs/apple-gpu.md 3.4)"),
+  ("memoryless-load-store", "Metal: a memoryless render pass attachment (MTLStorageModeMemoryless) has no backing memory and cannot use MTLLoadActionLoad, MTLStoreActionStore, or MTLStoreActionStoreAndMultisampleResolve"),
+  ("msaa-resolve-conflict", "Metal: MSAA resolve attachment misconfiguration (multisampled attachment resolving into itself, resolve store action with no resolve texture, or single-sampled attachment with a resolve texture)"),
+  ("render-feedback-loop", "Metal: sampling a texture bound as an attachment of the same render pass without an intervening intra-pass memory barrier is undefined"),
+  ("render-compute-barrier", "Metal: a later compute encoder accessing an untracked resource stored by an earlier render pass in the same command buffer without an explicit fence or event synchronization edge is a data hazard"),
+  ("quad-derivative-after-discard", "MSL 6.9 / 6.12: executing quad derivatives (dfdx/dfdy/fwidth) or implicit-LOD texture samples after discard_fragment() has undefined quad-helper behavior"),
+  ("quad-derivative-divergent", "MSL 6.9 / 6.12: executing quad derivatives or implicit-LOD texture samples under non-uniform quad control flow (SUSPECT only)"),
+  ("mesh-output-oob", "Metal 3 mesh shaders: writing a vertex position, vertex data, primitive data, index slot, or primitive count outside the mesh parameter's declared maxVertices/maxPrimitives bounds is UB"),
+  ("mesh-prim-count-race", "Metal 3 mesh shaders: multiple threads unconditionally calling set_primitive_count with thread-varying counts in the entry block race on the mesh primitive count"),
+  ("rt-blas-tlas-hazard", "Metal raytracing: unsynchronized cross-encoder BLAS/TLAS acceleration structure build-to-build or build-to-dispatch access on an untracked acceleration structure"),
+  ("rt-scratch-race", "Metal raytracing: two acceleration structure operations sharing overlapping byte ranges of an untracked scratch buffer without synchronization"),
+  ("rt-ift-slot-oob", "Metal raytracing: indexing an intersection function table (MTLIntersectionFunctionTable) at a slot index >= capacity is out of bounds")]
 
 def ruleIdList : List String := ruleIds.map (·.1)
 

@@ -30,6 +30,10 @@ KINDS = frozenset({
     "use-after-free", "api-concurrent-use", "precision-loss", "infinite-loop", "non-resident",
     "outside-view-read", "layout-mismatch", "kernel-build-failed", "kernel-identity-mismatch",
     "unsupported",
+    "memoryless-load-store", "msaa-resolve-conflict", "render-feedback-loop",
+    "render-compute-barrier", "quad-derivative-after-discard", "quad-derivative-divergent",
+    "mesh-output-oob", "mesh-prim-count-race", "rt-blas-tlas-hazard", "rt-scratch-race",
+    "rt-ift-slot-oob",
 })
 NOT_RECORDED = (
     "this process is not recorded: AIRLean's recorder must be loaded when the program starts. "

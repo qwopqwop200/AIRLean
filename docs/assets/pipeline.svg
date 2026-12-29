@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="530" viewBox="0 0 1120 530" role="img" aria-labelledby="title desc">
-  <title id="title">AIRLean v2.0.0 Architecture Pipeline</title>
+  <title id="title">AIRLean v2.1.0 Architecture Pipeline</title>
   <desc id="desc">AIRLean records unmodified Metal programs via DYLD interposition, replays launches on the real GPU via metal_host.m outside Lean's TCB, and runs AIR evaluation, symbolic SAT checking, differential fuzzing, hazard analysis, and verdict decisions in compiled Lean 4 (airlean-bin).</desc>
 
   <defs>
@@ -167,6 +167,6 @@
     <text x="20" y="24" class="sans c-title" fill="#312E81">Sealed Findings, Coverage &amp; Reproducible Artifacts</text>
     <text x="20" y="44" class="mono muted" fill="#3730A3">CONFIRMED / DEFINITE + thread &amp; AIR line witness · findings-v1 JSON · SARIF · JUnit · Xcode · repro bundle · witness cert</text>
     <rect x="810" y="17" width="246" height="26" rx="13" fill="#FFFFFF" stroke="#818CF8"/>
-    <text x="933" y="34" text-anchor="middle" class="mono pill" fill="#3730A3">56 contracts / 1,419 audited thms</text>
+    <text x="933" y="34" text-anchor="middle" class="mono pill" fill="#3730A3">60 contracts / 1,427 audited thms</text>
   </g>
 </svg>

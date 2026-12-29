@@ -354,7 +354,7 @@ structure ExplainDoc where
   recording : String := ""
   seq : Int := 0
   kernel : String := ""
-  airleanVersion : String := "2.0.0"
+  airleanVersion : String := "2.1.0"
   finding : Option FindingInfo := none
   hit : Bool := true
   steps : List TraceStep := []

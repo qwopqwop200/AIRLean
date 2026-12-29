@@ -926,6 +926,8 @@ static long icb_record(id enc, RecEnc *e, RecICB *s, RecICmd *cm, NSUInteger i, 
             st->strides[k] = e->strides[k];
             st->bytes[k] = e->bytes[k];
             st->nilset[k] = e->nilset[k];
+            st->accelUids[k] = e->accelUids[k];
+            st->accelUntracked[k] = e->accelUntracked[k];
         } else {
             st->bufs[k] = cm->bufs[k];
             st->buf_uids[k] = cm->buf_uids[k];
@@ -2261,6 +2263,109 @@ MTLREC_INTERNAL void hook_blit_encoder_class(Class c) {
         if (outer) blit_copy_tensor_planes(self, src, sp, dst, dp);
         ((void (*)(id, SEL, id, id, id, NSInteger, id, id, id, NSInteger))_o)(self, _s, src, so, sd, sp, dst, dor, dd, dp);
         ENC_LEAVE;
+    });
+}
+
+// --------------------------------------------------------------------------- intersection function tables
+static void hook_ift_class(Class c) {
+    CLAIM_GUARD(@"ift", c);
+    HOOK(c, "setFunction:atIndex:", ^void(id self, id fn, NSUInteger idx) {
+        ENTER(_n);
+        if (outer && g_events_on) {
+            emit(@{@"ev": @"ift_set", @"uid": @(obj_uid(self)), @"slot": @(idx)});
+        }
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, fn, idx);
+        LEAVE;
+    });
+    HOOK(c, "setFunctions:withRange:", ^void(id self, const __unsafe_unretained id *fns, NSRange rg) {
+        ENTER(_n);
+        if (outer && g_events_on && rg.length > 0) {
+            long uid = obj_uid(self);
+            NSUInteger lim = MIN(rg.length, (NSUInteger)65536);
+            for (NSUInteger i = 0; i < lim; i++) {
+                if (i > NSUIntegerMax - rg.location) break;
+                emit(@{@"ev": @"ift_set", @"uid": @(uid), @"slot": @(rg.location + i)});
+            }
+        }
+        ((void (*)(id, SEL, const __unsafe_unretained id *, NSRange))_o)(self, _s, fns, rg);
+        LEAVE;
+    });
+    HOOK(c, "setOpaqueTriangleIntersectionFunctionWithSignature:atIndex:", ^void(id self, NSUInteger sig, NSUInteger idx) {
+        ENTER(_n);
+        if (outer && g_events_on) {
+            emit(@{@"ev": @"ift_set", @"uid": @(obj_uid(self)), @"slot": @(idx)});
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger))_o)(self, _s, sig, idx);
+        LEAVE;
+    });
+    HOOK(c, "setOpaqueTriangleIntersectionFunctionWithSignature:withRange:", ^void(id self, NSUInteger sig, NSRange rg) {
+        ENTER(_n);
+        if (outer && g_events_on && rg.length > 0) {
+            long uid = obj_uid(self);
+            NSUInteger lim = MIN(rg.length, (NSUInteger)65536);
+            for (NSUInteger i = 0; i < lim; i++) {
+                if (i > NSUIntegerMax - rg.location) break;
+                emit(@{@"ev": @"ift_set", @"uid": @(uid), @"slot": @(rg.location + i)});
+            }
+        }
+        ((void (*)(id, SEL, NSUInteger, NSRange))_o)(self, _s, sig, rg);
+        LEAVE;
+    });
+    HOOK(c, "setOpaqueCurveIntersectionFunctionWithSignature:atIndex:", ^void(id self, NSUInteger sig, NSUInteger idx) {
+        ENTER(_n);
+        if (outer && g_events_on) {
+            emit(@{@"ev": @"ift_set", @"uid": @(obj_uid(self)), @"slot": @(idx)});
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger))_o)(self, _s, sig, idx);
+        LEAVE;
+    });
+    HOOK(c, "setOpaqueCurveIntersectionFunctionWithSignature:withRange:", ^void(id self, NSUInteger sig, NSRange rg) {
+        ENTER(_n);
+        if (outer && g_events_on && rg.length > 0) {
+            long uid = obj_uid(self);
+            NSUInteger lim = MIN(rg.length, (NSUInteger)65536);
+            for (NSUInteger i = 0; i < lim; i++) {
+                if (i > NSUIntegerMax - rg.location) break;
+                emit(@{@"ev": @"ift_set", @"uid": @(uid), @"slot": @(rg.location + i)});
+            }
+        }
+        ((void (*)(id, SEL, NSUInteger, NSRange))_o)(self, _s, sig, rg);
+        LEAVE;
+    });
+}
+
+static void ift_created(id ift, id desc) {
+    if (!ift) return;
+    register_rid_kind(ift, RID_IFT);
+    if (g_events_on) {
+        NSUInteger cap = 0;
+        BOOL gotCap = NO;
+        @try {
+            if (desc && [desc respondsToSelector:@selector(functionCount)]) {
+                cap = [(MTLIntersectionFunctionTableDescriptor *)desc functionCount];
+                gotCap = YES;
+            }
+        } @catch (NSException *ex) { gotCap = NO; }
+        if (gotCap) {
+            emit(@{@"ev": @"ift_create", @"uid": @(obj_uid(ift)), @"capacity": @(cap)});
+        }
+    }
+    hook_ift_class(object_getClass(ift));
+}
+
+MTLREC_INTERNAL void hook_pso_ift_class(Class c) {
+    CLAIM_GUARD(@"pso_ift", c);
+    HOOK(c, "newIntersectionFunctionTableWithDescriptor:", ^void *(id self, id desc) {
+        ENTER(_n);
+        void *r = ((IMP_oo)_o)(self, _s, desc);
+        if (outer && r) ift_created((__bridge id)r, desc);
+        LEAVE; return r;
+    });
+    HOOK(c, "newIntersectionFunctionTableWithDescriptor:stage:", ^void *(id self, id desc, NSUInteger stage) {
+        ENTER(_n);
+        void *r = ((void *(*)(id, SEL, id, NSUInteger))_o)(self, _s, desc, stage);
+        if (outer && r) ift_created((__bridge id)r, desc);
+        LEAVE; return r;
     });
 }
 

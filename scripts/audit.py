@@ -850,7 +850,12 @@ PIPELINE_DECIDER_OWNERS: dict[str, frozenset[str]] = {
         "runStageAReplayIO",
         "runStageDDiffExecIO",
     }),
-    "hazardcheck": frozenset({"launchViolationToFindingWithSeal", "gpuErrorToFindingWithSeal"}),
+    "hazardcheck": frozenset({
+        "launchViolationToFindingWithSeal",
+        "gpuErrorToFindingWithSeal",
+        "renderFindingToFindingWithSeal",
+        "rtFindingToFindingWithSeal",
+    }),
 }
 
 # Exact allowlist of proved fail-closed status decider definitions permitted to mention `.passed`
@@ -1257,9 +1262,9 @@ def _check_cli_flag_wiring(root: Path) -> list[str]:
 
 # Minimum-count ratchets preventing silent deletion of theorems, headline contracts, tests, or mutants.
 # Baseline updated for v2.0.0 core-only slimming and Round-2 fixes.
-MIN_AXIOM_AUDIT_THEOREMS = 1419
-MIN_HEADLINE_STATEMENTS = 56
-MIN_TEST_FUNCTIONS = 69
+MIN_AXIOM_AUDIT_THEOREMS = 1427
+MIN_HEADLINE_STATEMENTS = 60
+MIN_TEST_FUNCTIONS = 74
 MIN_LEAN_MUTANTS = 67
 
 # Exact allowlist of `(rel_path, enclosing_decl)` permitted to use `catch _ =>` for non-cleanup

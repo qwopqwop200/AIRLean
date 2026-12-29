@@ -105,11 +105,38 @@ def symbRule (f : Finding) : Option String :=
   else semRule f
 
 def lintRule (f : Finding) : Option String :=
-  if f.kind != "float-cas-compare" || f.tier != DEFINITE then
-    some s!"the AIR lint gives only DEFINITE float-cas-compare, not {f.tier} {f.kind}"
-  else if !truthy (f.d "cmpxchg_line") || !truthy (f.d "predicate") then
-    some "float compare without its compare-exchange"
-  else none
+  if f.tier != DEFINITE then
+    some s!"the AIR lint gives only DEFINITE findings, not {f.tier} {f.kind}"
+  else match f.kind with
+  | "float-cas-compare" =>
+    if !truthy (f.d "cmpxchg_line") || !truthy (f.d "predicate") then
+      some "float compare without its compare-exchange"
+    else none
+  | "quad-derivative-after-discard" =>
+    if !truthy (f.d "callee") then
+      some "quad-derivative-after-discard without callee"
+    else match strictInt (f.d "discard_line") with
+      | some dl => if dl > 0 then none else some "quad-derivative-after-discard requires discard_line > 0"
+      | none => malformed "discard_line is not an integer"
+  | "quad-derivative-divergent" =>
+    some "quad-derivative-divergent is SUSPECT only"
+  | "mesh-output-oob" =>
+    if !truthy (f.d "callee") then
+      some "mesh-output-oob without callee"
+    else match strictInt (f.d "limit"), strictInt (f.d "index_val") with
+      | some lim, some iv =>
+        if lim < 0 then malformed "limit must be a non-negative integer"
+        else if iv < 0 || (if pyEq (f.d "callee") (.str "air.set_primitive_count_mesh") then iv > lim else iv ≥ lim) then none
+        else some s!"mesh-output-oob index_val {iv} is within limit {lim}"
+      | _, _ => malformed "limit or index_val is not an integer"
+  | "mesh-prim-count-race" =>
+    if !pyEq (f.d "callee") (.str "air.set_primitive_count_mesh") then
+      some "mesh-prim-count-race callee must be air.set_primitive_count_mesh"
+    else match strictInt (f.d "total_threads") with
+      | some tt => if tt > 1 then none else some "mesh-prim-count-race requires total_threads > 1"
+      | none => malformed "total_threads is not an integer"
+  | _ =>
+    some s!"the AIR lint does not recognize kind {f.kind}"
 
 def gridAxisWrap : Int := 4294967296
 def ceilDiv (a b : Int) : Int := -((-a) / b)
@@ -357,10 +384,40 @@ def fuzzRule (f : Finding) : Option String :=
      (.pred (fun f => match f.d "missing" with | .arr a => a.isEmpty | _ => false),
        msgConst "fuzzcheck reported missing evidence")] f
 
+def renderHazardKinds : List String :=
+  ["memoryless-load-store", "msaa-resolve-conflict", "render-feedback-loop", "render-compute-barrier"]
+
+def rtHazardKinds : List String :=
+  ["rt-blas-tlas-hazard", "rt-scratch-race", "rt-ift-slot-oob"]
+
+def hazardRenderRule (f : Finding) : Option String :=
+  if f.tier != DEFINITE || !renderHazardKinds.contains f.kind then
+    some s!"the render-pass checker gives only DEFINITE render hazard findings, not {f.tier} {f.kind}"
+  else if !pyEq (f.d "rule") (.str f.kind) then
+    some s!"render-pass finding rule must match kind {f.kind}"
+  else match strictInt (f.d "cb"), strictInt (f.d "enc"), strictInt (f.d "resource_uid") with
+    | some cb, some enc, some u =>
+      if cb < 0 || enc < 0 then malformed "cb and enc must be non-negative integers"
+      else if u > 0 then none
+      else some "render-pass finding requires resource_uid > 0"
+    | _, _, _ => malformed "cb, enc, or resource_uid is not an integer"
+
+def hazardRtRule (f : Finding) : Option String :=
+  if f.tier != DEFINITE || !rtHazardKinds.contains f.kind then
+    some s!"the raytracing checker gives only DEFINITE raytracing hazard findings, not {f.tier} {f.kind}"
+  else if !pyEq (f.d "rule") (.str f.kind) then
+    some s!"raytracing finding rule must match kind {f.kind}"
+  else match strictInt (f.d "cb"), strictInt (f.d "enc"), strictInt (f.d "resource_uid") with
+    | some cb, some enc, some u =>
+      if cb < 0 || enc < 0 then malformed "cb and enc must be non-negative integers"
+      else if u > 0 then none
+      else some "raytracing finding requires resource_uid > 0"
+    | _, _, _ => malformed "cb, enc, or resource_uid is not an integer"
+
 def rules : List (String × (Finding → Option String)) :=
   [("sem", semRule), ("tensor-op", tensorOpRule), ("symb", symbRule), ("lint", lintRule),
    ("launch", launchRule), ("hazard", hazardRule), ("hazard-sem", semRule),
-   ("hazard-launch", hazardLaunchRule), ("fuzz", fuzzRule),
+   ("hazard-launch", hazardLaunchRule), ("hazard-render", hazardRenderRule), ("hazard-rt", hazardRtRule), ("fuzz", fuzzRule),
    ("hazard-gpu-error", simpleRule
      (fun f => (f.kind == "gpu-error" && f.tier == CONFIRMED, s!"no rule gives {f.tier} {f.kind} from a failed command buffer"))
      [(.pred (fun f => inInts (f.d "error_code") programErrorCodes), fun f => s!"error code {pyStr (f.d "error_code")} is not one the program causes"),

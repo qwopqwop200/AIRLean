@@ -1,8 +1,10 @@
 # Static and formal analyses
 
 AIRLean's automatic `airlean analyze` / `airlean check` pipeline runs GPU replay (Stage A), compiled Lean 4 AIR
-evaluation (Stage B) with independent `airlean-check` witness replay and static `float-cas-compare` lint, and
-`.events.jsonl` launch-limit and GPU-error checks (`TraceExtract.lean`, sealed as `hazardcheck`). Symbolic all-threads
+evaluation (Stage B) with independent `airlean-check` witness replay and static AIR lints (`float-cas-compare`,
+fragment quad-uniformity, mesh output bounds and primitive-count races), plus `.events.jsonl` launch-limit, GPU-error,
+render-pass, and ray-tracing checks (`TraceExtract.lean`, `RenderPassCheck.lean`, `RaytraceCheck.lean`, sealed as
+`hazardcheck`). Symbolic all-threads
 execution (`--symbolic`, Stage C) and differential execution (`--diffexec`, Stage D) are opt-in flags on
 `analyze`/`check`. Multi-op pair ordering (`hazardcheck`), API checks (`apicheck`), static 32-bit address-overflow search
 (`overflowcheck`), NaN origin (`nancheck` / `airlean nan-origin`), `monitorcheck`, and `coveragecheck` are standalone
@@ -50,8 +52,8 @@ partial hardware. Specification-only rules keep their tier.
 | `sem` (Stage B) | Any (`DEFINITE`), OOB (`CONFIRMED`) | Modelled pipeline (`textures-bound`/`raytracing` and complete `function-table` allowed). OOB outside allocation, dead object, or `constant-write`. Distinct race threads. `CONFIRMED` needs `inputs_exact` + `gpu-validation` or `neighbour-fill` | `airlean-check` (22 replayable rules) |
 | `symb` (Stage C) | Any (`DEFINITE`), OOB (`CONFIRMED`) | Witness TG reproduced by Stage B (`witness_tg`, `symb_condition`) + `sem` rule | `leaneval --symb` / `symbcheck` |
 | `tensor-op` | `launch-limit` (`DEFINITE`), others as `sem` | Metal 4 `matmul2d` (incl. `_v3`) / `convolution2d` `scope_simdgroups != launch_simdgroups` (`Sem/Tensor.lean`) + `sem` rule | `airlean-check` |
-| `lint`, `launch`, `build-fail`, `kernel-identity` | `float-cas-compare`, `launch-limit`, `kernel-build-failed`, `kernel-identity-mismatch` (`DEFINITE`) | CAS line + `fcmp`. Grid axis `>= 2^32` with dropped TGs. Non-Apple `matched_exit`. Non-Apple non-lazy unambiguous 1-dispatch mismatch | `verdictcheck` |
-| `hazard*` | `dispatch-race` (`DEF`/`CONF`), `launch-limit` (`DEF`/`CONF`), `gpu-error` (`CONF`), `race`/`host-race`/`unwritten-read` (`DEF`) | Measured overlapping relation (`HazardRules.measured`), bytes that differ, pair replay for `CONFIRMED`. `tpt > limit` or TG `> tg_limit` (48/64 KiB). Error CB reused later. Guard-mode CPU read. Unwritten custom kernel bytes | `hazardcheck` (+ `airlean-check` for `hazard-sem`) |
+| `lint`, `launch`, `build-fail`, `kernel-identity` | `float-cas-compare`, `quad-derivative-after-discard`, `mesh-output-oob`, `mesh-prim-count-race`, `launch-limit`, `kernel-build-failed`, `kernel-identity-mismatch` (`DEFINITE`), `quad-derivative-divergent` (`SUSPECT`) | CAS line + `fcmp`. Same-block or unconditional entry-block discard before `dfdx`/`dfdy`/`fwidth` or implicit-LOD `2d`/`3d`/`2d_array`/`cube`/`cube_array` `sample` (`1d` excluded, cross-block conditional post-discard demoted to `SUSPECT` `quad-derivative-divergent`). Unconditional entry-block mesh intrinsic constant OOB index/count (`callee` + `limit`). Entry-block thread-varying `air.set_primitive_count_mesh` using effective 3D threadgroup dimensions (`effTgX`/`effTotalThreads > 1`). Grid axis `>= 2^32` with dropped TGs. Non-Apple `matched_exit`. Non-Apple non-lazy unambiguous 1-dispatch mismatch | `verdictcheck` |
+| `hazard*` | `dispatch-race` (`DEF`/`CONF`), `launch-limit` (`DEF`/`CONF`), `gpu-error` (`CONF`), `race`/`host-race`/`unwritten-read` (`DEF`), `memoryless-load-store`/`msaa-resolve-conflict`/`render-feedback-loop`/`render-compute-barrier` (`DEF`), `rt-blas-tlas-hazard`/`rt-scratch-race`/`rt-ift-slot-oob` (`DEF`) | Measured overlapping relation (`HazardRules.measured`), bytes that differ, pair replay for `CONFIRMED`. `tpt > limit` or TG `> tg_limit` (48/64 KiB). Error CB reused later. Guard-mode CPU read. Unwritten custom kernel bytes. Spec-based render pass / render-to-compute (`hazard-render`, full-level color feedback loops without `memoryBarrier` or `textureBarrier`, transitive fence + intra-CB `MTLEvent` sync) or ray-tracing (`hazard-rt`, separate `accel_untracked` vs `scratch_untracked`, exact `accelerationStructureSizesWithDescriptor:` scratch length, transitive fence + intra-CB `MTLEvent` sync) hazard with `resource_uid > 0` | `hazardcheck` (+ `airlean-check` for `hazard-sem`) |
 | `gpu-validation`, `gpu-nondeterminism`, `live-validation` | OOB/`stack-overflow`/`misaligned` (`CONF`), `race` (`CONF`) | `inputs_exact`, `raw`, non-stale replay, no ambiguous pointer fixups (`Verdict/StageA.lean`). Nondet requires `atomics == some false`, no validation OOB, and no fixups. `live-validation` requires `order = 0`, non-Apple, and unique code | `verdictcheck` |
 | `diffexec` (Stage D) | `gpu-interp-mismatch`, `misaligned` (`CONF`) | Uncapped exact mismatch, or `>= 2` format-signature hits without blocking caps (interpreter findings, atomics, fixups, tensor ops), or confirmed merged-load rounding | `verdictcheck` |
 | `api-*` (preview) | `use-after-free`, `api-concurrent-use`, `non-resident`, curated `api-validation` (`DEF`) | Unretained incomplete CB on deallocated buffer. Two distinct thread IDs. Exact GPU address + complete residency census (`apicheck` + `airlean-check`). Curated stderr message (`Api/ApiRules.lean`) | `apicheck` (+ `airlean-check`) |
@@ -62,11 +64,12 @@ Other finding kinds in `airlean/analyze.py` (`KINDS`) are `inactive-lane-read`, 
 `output-not-written`, `stack-overflow`, `undef-use`, `uninit-read`, `gpu-validation`, and non-bug `unsupported` stop
 records.
 
-### Rule IDs (34)
+### Rule IDs (45)
 
 Canonical list in [RuleIds.lean](../lean/AIRLean/Verdict/RuleIds.lean) (checked by `AIRLean.Sem.RuleIdsCited` and
 `native-suite`). The 22 `replay` rules replay in `airlean-check` (`Cmd/AirCheck.lean`, `Check/Replay.lean`). The `hw`
-rules are gated by `hwGate` on measured hardware profiles ([apple-gpu.md](apple-gpu.md)).
+rules are gated by `hwGate` on measured hardware profiles ([apple-gpu.md](apple-gpu.md)). Spec-based graphics, mesh,
+and ray-tracing rules (`core` / `SUSPECT`) apply on all chips.
 
 | Rule ID | Gate | Basis |
 |---|---|---|
@@ -104,6 +107,17 @@ rules are gated by `hwGate` on measured hardware profiles ([apple-gpu.md](apple-
 | `gpu-interp-mismatch` | `hw` | Deterministic GPU output differs from Lean evaluator on exact inputs |
 | `format-signature` | `hw` | Stored bits match the wrong 16-bit float format (`f16` vs `bf16`) |
 | `misaligned-merged-load` | `hw` | GPU output matches merged misaligned vector load rounding |
+| `memoryless-load-store` | `core` | `MTLStorageModeMemoryless` render attachment with load/store/store-and-resolve action |
+| `msaa-resolve-conflict` | `core` | MSAA attachment resolving into itself, missing resolve texture, or single-sampled resolve |
+| `render-feedback-loop` | `core` | Sampling a full-level (`level = 0`, `slice = 0`) color attachment in the same render pass without `memoryBarrier` or `textureBarrier` (read-only depth/stencil and non-zero mip/slice views excluded) |
+| `render-compute-barrier` | `core` | Later compute encoder accessing an untracked render-pass output without transitive fence or intra-CB `MTLEvent` synchronization |
+| `quad-derivative-after-discard` | `core` | MSL 6.12/6.13 same-block or unconditional entry-block `discard_fragment()` before `dfdx`/`dfdy`/`fwidth` or implicit-LOD `2d`/`3d`/`2d_array`/`cube`/`cube_array` `sample` (`1d` excluded) |
+| `quad-derivative-divergent` | `SUSPECT` | Quad derivative or implicit-LOD texture sample under non-uniform quad control flow or cross-block conditional post-discard |
+| `mesh-output-oob` | `core` | Unconditional entry-block Metal 3 mesh intrinsic constant index or count exceeding declared `maxVertices`/`maxPrimitives` |
+| `mesh-prim-count-race` | `core` | Unconditional entry-block thread-varying `set_primitive_count_mesh` using effective 3D threadgroup dimensions (`effTgX`/`effTotalThreads > 1`) |
+| `rt-blas-tlas-hazard` | `core` | Unsynchronized cross-encoder BLAS/TLAS build-to-build or build-to-dispatch access on `accel_untracked` AS without transitive fence or intra-CB `MTLEvent` synchronization |
+| `rt-scratch-race` | `core` | Overlapping byte ranges (from exact `accelerationStructureSizesWithDescriptor:` scratch length) of a `scratch_untracked` buffer without buffer barrier or transitive fence/`MTLEvent` sync |
+| `rt-ift-slot-oob` | `core` | `MTLIntersectionFunctionTable` slot index `>=` table capacity |
 
 ### Preview gate (14 entries)
 
@@ -147,6 +161,20 @@ False positives are fixed in the Lean evaluator or tier guards, never by filteri
 | Tensor extents, pointers, alignment, lint | `oob-tensor` checks exact PyTorch aten storage extents (`DEFINITE` at use). `pointerHolder` (`Rec/Case.lean`) avoids bogus pointer fixups in float/bool/narrow-int buffers. `gep-roundtrip` and element-aligned misaligned vectors (without Stage D confirmation) are capped at `SUSPECT`. `freeze` keeps inactive/stale garbage. `float-cas-compare` (`Verdict/Lint.lean`) is `DEFINITE`, while thread-dependent barrier lint (`BarrierLint.lean`) is `SUSPECT`. |
 | Apple code & sentinel guards | `/System/` libraries and callers run Stage A only (unless `--apple-air` is passed) and always cap at `SUSPECT` (`details.apple_code`). Exact-input Apple launches (`<= 256 MiB`, no GPU pointers) run 4 unvalidated replays in `metal_host.m` appending 16 KiB `A, B, A, B` guards to bound buffers. They emit `SUSPECT` `sentinel-guard` unless validation already flagged the kind. |
 | Grouping & SARIF controllability | Text and `--report` collapse `(tier, kind)` by first anchor. The anchor is the `dispatch-race` buffer, `race` partner line, witness thread pair, `SUSPECT` kernel family, or `(kernel, line)` (`Cmd/ReportCmd.lean`). `DEFINITE` OOBs carry `primitive` and single-byte `input_controllable` metadata for SARIF without changing tiers. |
+
+## Graphics, mesh, texture, and ray-tracing checks (v2.1.0)
+
+Spec-based graphics, mesh, texture, and ray-tracing checkers run in compiled Lean 4 without hardware-profile gating
+(texture `sample()` and ray-tracing intersection values still stay conservative `Lvl.apx` in Stage B, with M4 Pro
+precision measurements in [apple-gpu.md](apple-gpu.md)).
+
+| Domain | Producer & seal | Proved theorem | Rules & tiers |
+|---|---|---|---|
+| Render pass & render-to-compute hazards | `hazard-render`, sealed by `hazardcheck` | `RenderPassCheck.checkRenderPasses_sound` (`Hazard/RenderPassCheck.lean`) | `memoryless-load-store`, `msaa-resolve-conflict`, `render-feedback-loop` (`DEFINITE` for full-level color attachments without `memoryBarrier` or `textureBarrier`, with read-only depth/stencil and non-zero mip/slice views excluded), and `render-compute-barrier` (`DEFINITE`, checks transitive fence + intra-CB `MTLEvent` synchronization) |
+| Fragment quad-uniformity | `lint`, sealed by `verdictcheck` | `QuadUniform.findings_sound` (`Sem/QuadUniform.lean`) | `quad-derivative-after-discard` (`DEFINITE` for same-block or unconditional entry-block `discard_fragment()` before `air.dfdx*`/`air.dfdy*`/`air.fwidth*` or implicit-LOD `2d`/`3d`/`2d_array`/`cube`/`cube_array` `sample`, with `1d` excluded) and `quad-derivative-divergent` (`SUSPECT`, including cross-block conditional post-discard) |
+| Mesh shader output bounds & primitive-count race | `lint`, sealed by `verdictcheck` | `MeshCheck.findings_sound` (`Sem/MeshCheck.lean`) | `mesh-output-oob` (`DEFINITE` for unconditional entry-block constant OOB in `set_position_mesh`, `set_vertex_data_mesh.*`, `set_primitive_data_mesh.*`, `set_index_mesh`, and `set_primitive_count_mesh` against `!air.mesh_type_info` / `mesh<...>` limits) and `mesh-prim-count-race` (`DEFINITE`, unconditional entry-block thread-varying `set_primitive_count_mesh` using effective 3D threadgroup dimensions `effTgX`/`effTotalThreads`) |
+| Standalone ping-pong texture races | `sem` via `airlean kernel` | `AIRLean.Check.Replay.judge_confirmed` (`Check/Texture.lean`) | `race-texture` (`DEFINITE`, confirmed by `airlean-check`) |
+| Ray-tracing pipeline hazards | `hazard-rt`, sealed by `hazardcheck` | `RaytraceCheck.checkRaytrace_sound` (`Hazard/RaytraceCheck.lean`) | `rt-blas-tlas-hazard`, `rt-scratch-race` (separate `accel_untracked` vs `scratch_untracked` flags, exact `accelerationStructureSizesWithDescriptor:` scratch length, and transitive fence + intra-CB `MTLEvent` synchronization), and `rt-ift-slot-oob` (`DEFINITE`) |
 
 ## Stage B and Stage C symbolic execution
 

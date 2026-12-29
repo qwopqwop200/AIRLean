@@ -1548,3 +1548,12 @@ end AxiomAudit
   AIRLean.IR.CoreExec.icmpCore_sound
   AIRLean.IR.CoreExec.icastCore_sound
   AIRLean.IR.CoreExec.intBinCore_sound
+  -- Render pass, Quad uniformity, Mesh shader, and Raytracing spec checks
+  AIRLean.Hazard.RenderPassCheck.checkRenderPasses_sound
+  AIRLean.Hazard.RenderPassCheck.checkRenderPasses_clean_of_no_violation
+  AIRLean.Sem.QuadUniform.findings_sound
+  AIRLean.Sem.QuadUniform.no_quad_ops_clean
+  AIRLean.Sem.MeshCheck.findings_sound
+  AIRLean.Sem.MeshCheck.non_mesh_module_clean
+  AIRLean.Hazard.RaytraceCheck.checkRaytrace_sound
+  AIRLean.Hazard.RaytraceCheck.checkRaytrace_clean_of_no_violation

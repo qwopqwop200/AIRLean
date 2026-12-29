@@ -4,6 +4,8 @@ import AIRLean.Hazard.HeapAlias
 import AIRLean.Hazard.RemanenceDefs
 import AIRLean.Hazard.FrameRing
 import AIRLean.Hazard.HazardRules
+import AIRLean.Hazard.RenderPassCheckDefs
+import AIRLean.Hazard.RaytraceCheckDefs
 import AIRLean.Verdict.Assumptions
 import AIRLean.Verdict.HwProfiles
 import AIRLean.Verdict.JsonLax
@@ -24,6 +26,8 @@ namespace AIRLean.Hazard.TraceExtract
 
 open Lean AIRLean.JsonUtil AIRLean.Hazard.Ivs AIRLean.HeapAlias AIRLean.Hazard.Remanence
 open AIRLean.Hazard.FrameRing AIRLean.HazardRules
+open AIRLean.Hazard.RenderPassCheck
+open AIRLean.Hazard.RaytraceCheck
 open AIRLean.Verdict (truthy)
 
 /-! ## Interval & JSON helpers -/
@@ -153,6 +157,14 @@ structure ParsedTrace where
   guardEfaults : List Nat := []
   opaquePasses : List (Nat × Nat × String) := []
   frameSlots : List FrameSlotUse := []
+  renderPasses : List RenderPassInfo := []
+  renderFenceUpds : List (Nat × Nat × Nat × Nat) := []
+  renderFenceWaits : List (Nat × Nat × Nat × Nat) := []
+  accelOps : List AccelOpInfo := []
+  ifts : List IftInfo := []
+  iftAccs : List IftAccessInfo := []
+  rtDispatchReads : List RtDispatchRead := []
+  rtBarriers : List (Nat × Nat × Nat × Bool) := []
   mtl4 : Bool := false
   eventCount : Nat := 0
   deriving Repr, DecidableEq, Inhabited
@@ -192,6 +204,53 @@ private def parseTgMemSum : Json → Option Nat
   | j@(.num _) => asNat? j
   | .obj o => some (o.toList.foldl (fun acc (_, v) => acc + (asNat? v).getD 0) 0)
   | _ => none
+
+private def parseNatArrayField (j : Json) (ks : List String) : List Nat :=
+  match jFirst? j ks with
+  | some v => asNatList v
+  | none => []
+
+private def parseAttachmentJson (j : Json) : Option AttachmentInfo :=
+  (jNat? j "uid").map fun uid =>
+    { uid
+      slot := jStr j "slot"
+      loadAction := jNat j "load_action" (jNat j "loadAction")
+      storeAction := jNat j "store_action" (jNat j "storeAction")
+      storageMode := jNat j "storage_mode" (jNat j "storageMode")
+      resolveUid := jNat j "resolve_uid" (jNat j "resolveUid")
+      sampleCount := jNat j "sample_count" (jNat j "sampleCount" 1)
+      level := jNat j "level" 0
+      slice := jNat j "slice" 0 }
+
+private def parseReadTexRefJson (j : Json) : Option ReadTexRef :=
+  (jNat? j "uid").map fun uid =>
+    { uid
+      levelLo := jNat j "level_lo" (jNat j "levelLo" 0)
+      levelHi := jNat j "level_hi" (jNat j "levelHi" 1)
+      sliceLo := jNat j "slice_lo" (jNat j "sliceLo" 0)
+      sliceHi := jNat j "slice_hi" (jNat j "sliceHi" 1) }
+
+private def upsertRenderPass (ps : List RenderPassInfo) (cb enc n : Nat)
+    (f : RenderPassInfo → RenderPassInfo) : List RenderPassInfo :=
+  match ps with
+  | [] => [f { cb, enc, n }]
+  | p :: rest =>
+    if p.cb == cb && p.enc == enc then f p :: rest
+    else p :: upsertRenderPass rest cb enc n f
+
+private def upsertIft (ifts : List IftInfo) (info : IftInfo) : List IftInfo :=
+  upsertBy (·.uid) info.uid (fun
+    | none => info
+    | some cur =>
+      { uid := info.uid
+        capacity := if info.capacity > 0 then info.capacity else cur.capacity
+        setSlots := cur.setSlots ++ info.setSlots }) ifts
+
+private def recordIftSlot (ifts : List IftInfo) (uid slot : Nat) : List IftInfo :=
+  ifts.map fun info =>
+    if info.uid == uid then
+      if info.setSlots.contains slot then info else { info with setSlots := info.setSlots ++ [slot] }
+    else info
 
 /-- Ingest one parsed JSON event object into `ParsedTrace`. -/
 def ingestEvent (t : ParsedTrace) (e : Json) : ParsedTrace :=
@@ -235,16 +294,110 @@ def ingestEvent (t : ParsedTrace) (e : Json) : ParsedTrace :=
     let pso := jGet e "pso"
     let dynamicTg := match jGet e "dynamic_tg" with
       | .null => parseTgMemSum (jGet e "threadgroup_memory") | v => asNat? v
+    let cbId := jNat e "cb"
+    let encId := jNat e "enc"
+    let seq? := jNat? e "seq"
+    let kern := jStr e "kernel"
     let op : TraceOp := {
-      n, pid, enc := jNat e "enc", cb := jNat e "cb", kind := "dispatch",
-      seq := jNat? e "seq", kernel := jStr e "kernel",
+      n, pid, enc := encId, cb := cbId, kind := "dispatch",
+      seq := seq?, kernel := kern,
       bufs := (jArr e "bufs").filterMap parsePairUidBid,
       maxThreads := jNat pso "max_threads" (jNat e "max_threads"),
       staticTg := jNat pso "static_tg" (jNat e "static_tg"), dynamicTg,
       tpt := (jFirst? e ["threads_per_threadgroup", "threadgroup", "tpt"]).map (parseDim3 · (1, 1, 1)),
       grid := (jFirst? e ["grid"]).map (parseDim3 · (1, 1, 1)),
       dispatchKind := jStr e "dispatch_kind" "threads", icbCall := jNat? e "icb_call" }
-    { t with ops := t.ops ++ [op] }
+    let accelUids := parseNatArrayField e ["accel_uids", "accels"]
+    let untrackedAccelUids := parseNatArrayField e ["untracked_accel_uids", "untracked_uids"]
+    let rtReads' :=
+      if accelUids.isEmpty then t.rtDispatchReads
+      else t.rtDispatchReads ++ [{
+        n, cb := cbId, enc := encId, seq := seq?, kernel := kern,
+        accelUids, untrackedUids := untrackedAccelUids }]
+    { t with ops := t.ops ++ [op], rtDispatchReads := rtReads' }
+  | "render_pass" =>
+    let cbId := jNat e "cb"
+    let encId := jNat e "enc"
+    let atts := (jArr e "attachments").filterMap parseAttachmentJson
+    { t with renderPasses := upsertRenderPass t.renderPasses cbId encId n fun cur =>
+        { cur with attachments := cur.attachments ++ atts } }
+  | "render_draw" =>
+    let cbId := jNat e "cb"
+    let encId := jNat e "enc"
+    let readRanges := match jFirst? e ["read_tex_ranges", "readTexRanges"] with
+      | some v => ((asArr? v).getD []).filterMap parseReadTexRefJson
+      | none => []
+    let colorMask := match jFirst? e ["color_write_mask", "colorWriteMask"] with
+      | some v => (asNat? v).getD 0xFF
+      | none => 0xFF
+    let draw : RenderDrawInfo := {
+      n, seq := jNat? e "seq", kernel := jStr e "kernel",
+      readTexs := parseNatArrayField e ["read_texs", "readTexs", "textures_read"],
+      writeTexs := parseNatArrayField e ["write_texs", "writeTexs", "textures_written"],
+      bufs := parseNatArrayField e ["bufs", "buffers"],
+      readTexRanges := readRanges,
+      colorWriteMask := colorMask }
+    { t with renderPasses := upsertRenderPass t.renderPasses cbId encId n fun cur =>
+        { cur with draws := cur.draws ++ [draw] } }
+  | "render_barrier" =>
+    let cbId := jNat e "cb"
+    let encId := jNat e "enc"
+    let scopeBits := jNat e "scope" 0
+    let scopeBufs := jTruthy e "scope_buffers" || jTruthy e "scopeBuffers" || (scopeBits &&& 1 != 0)
+    let scopeTexs := jTruthy e "scope_textures" || jTruthy e "scopeTextures" || (scopeBits &&& 2 != 0)
+    let scopeRts := jTruthy e "scope_render_targets" || jTruthy e "scopeRenderTargets" || (scopeBits &&& 4 != 0)
+    let br : RenderBarrierInfo := {
+      n, scopeRenderTargets := scopeRts, scopeTextures := scopeTexs, scopeBuffers := scopeBufs,
+      res := parseNatArrayField e ["res", "resources"] }
+    { t with
+        renderPasses := upsertRenderPass t.renderPasses cbId encId n fun cur =>
+          { cur with barriers := cur.barriers ++ [br] },
+        rtBarriers := t.rtBarriers ++ [(cbId, encId, n, scopeBufs)] }
+  | "barrier" =>
+    let scopeBufs := match jNat? e "scope" with
+      | some sc => (sc &&& 1) != 0
+      | none =>
+        if (jGet? e "scope_buffers").isSome || (jGet? e "scopeBuffers").isSome then
+          jTruthy e "scope_buffers" || jTruthy e "scopeBuffers"
+        else true
+    { t with rtBarriers := t.rtBarriers ++ [(jNat e "cb", jNat e "enc", n, scopeBufs)] }
+  | "fence_upd" | "fence_update" =>
+    { t with renderFenceUpds := t.renderFenceUpds ++ [(jNat e "cb", jNat e "enc", jNat e "fence", n)] }
+  | "fence_wait" =>
+    { t with renderFenceWaits := t.renderFenceWaits ++ [(jNat e "cb", jNat e "enc", jNat e "fence", n)] }
+  | "accel_op" =>
+    let legacyUntracked := jTruthy e "untracked" || jStr e "hazard" == "untracked"
+    let accelUntracked := match jFirst? e ["accel_untracked", "accelUntracked"] with
+      | some v => truthy v
+      | none => legacyUntracked
+    let scratchUntracked := match jFirst? e ["scratch_untracked", "scratchUntracked"] with
+      | some v => truthy v
+      | none => legacyUntracked
+    let aop : AccelOpInfo := {
+      n, cb := jNat e "cb", enc := jNat e "enc", op := jStr e "op" "build",
+      accelUid := jNat e "accel_uid" (jNat e "accelUid" (jNat e "uid")),
+      srcUid := jNat e "src_uid" (jNat e "srcUid"),
+      scratchUid := jNat e "scratch_uid" (jNat e "scratchUid"),
+      scratchOff := jNat e "scratch_off" (jNat e "scratchOff"),
+      scratchLen := jNat e "scratch_len" (jNat e "scratchLen"),
+      refUids := parseNatArrayField e ["ref_uids", "refUids", "refs"],
+      accelUntracked, scratchUntracked }
+    { t with accelOps := t.accelOps ++ [aop] }
+  | "ift_create" =>
+    match jNat? e "uid" <|> jNat? e "ift_uid" with
+    | some uid =>
+      let info : IftInfo := {
+        uid, capacity := jNat e "capacity" (jNat e "max_count" (jNat e "size")),
+        setSlots := parseNatArrayField e ["set_slots", "setSlots"] }
+      { t with ifts := upsertIft t.ifts info }
+    | none => t
+  | "ift_set" =>
+    let uid := jNat e "ift_uid" (jNat e "iftUid" (jNat e "uid"))
+    let slot := jNat e "slot" (jNat e "index")
+    let acc : IftAccessInfo := {
+      n, cb := jNat e "cb", enc := jNat e "enc", seq := jNat? e "seq",
+      kernel := jStr e "kernel", iftUid := uid, slot }
+    { t with iftAccs := t.iftAccs ++ [acc], ifts := recordIftSlot t.ifts uid slot }
   | "blit" | "indirect_read" =>
     let isBlit := ev == "blit"
     let sz := jNat e "size"
@@ -800,7 +953,88 @@ def launchViolationToJson (v : LaunchViolation) : Json :=
     ("tier", .str (tierStr v.tier)), ("kernel", .str v.kernel), ("seq", .num v.seq), ("op_n", .num v.opN),
     ("observed", .num v.observed), ("limit", .num v.limit), ("api_limit", jOptNat v.apiLimit)]
 
-/-! ## 5. Recording-Level Hazard Assumptions Summary (`assumptions`) -/
+/-! ## 5. Render Pass & Raytracing Spec Hazard Extractors -/
+
+private def untrackedBufferUids (t : ParsedTrace) : List Nat :=
+  t.buffers.filterMap fun b => if b.untracked then some b.uid else none
+
+private def fenceSyncPairs (t : ParsedTrace) : List (Nat × Nat × Nat) :=
+  t.renderFenceUpds.flatMap fun (cb1, enc1, f1, n1) =>
+    if f1 == 0 then []
+    else t.renderFenceWaits.filterMap fun (cb2, enc2, f2, n2) =>
+      if cb1 == cb2 && f1 == f2 && enc1 != enc2 && n1 < n2 then some (cb1, enc1, enc2) else none
+
+private def traceEncoderPoints (t : ParsedTrace) : List (Nat × Nat × Nat) :=
+  (t.ops.map fun o => (o.cb, o.enc, o.n)) ++
+  (t.renderPasses.flatMap fun p => (p.cb, p.enc, p.n) :: p.draws.map fun d => (p.cb, p.enc, d.n)) ++
+  (t.accelOps.map fun a => (a.cb, a.enc, a.n)) ++
+  (t.rtDispatchReads.map fun d => (d.cb, d.enc, d.n)) ++
+  (t.iftAccs.map fun a => (a.cb, a.enc, a.n))
+
+private def dedupTriples (xs : List (Nat × Nat × Nat)) : List (Nat × Nat × Nat) :=
+  xs.foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
+
+private def eventSyncPairs (t : ParsedTrace) : List (Nat × Nat × Nat) :=
+  let pts := traceEncoderPoints t
+  let raw := t.signals.flatMap fun sig =>
+    match sig.cb with
+    | none => []
+    | some cb =>
+      t.waits.flatMap fun wt =>
+        if wt.cb == some cb && sig.event != 0 && sig.event == wt.event && sig.n < wt.n && sig.value >= wt.value then
+          let beforeEncs := (pts.filterMap fun (pcb, penc, pn) =>
+            if pcb == cb && pn < sig.n then some penc else none).eraseDups
+          let afterEncs := (pts.filterMap fun (pcb, penc, pn) =>
+            if pcb == cb && pn > wt.n then some penc else none).eraseDups
+          beforeEncs.flatMap fun e1 =>
+            afterEncs.filterMap fun e2 =>
+              if e1 != e2 then some (cb, e1, e2) else none
+        else []
+  dedupTriples raw
+
+private def fillKernelFromSeq (kernelBySeq : List (Nat × String)) (seq? : Option Nat) (k : String) : String :=
+  if !k.isEmpty then k
+  else match seq? with
+    | some s => resolveKernel kernelBySeq s ""
+    | none => ""
+
+/-- Extract deterministic render-pass attachment, feedback-loop, and render-to-compute
+    synchronization hazards via `AIRLean.Hazard.RenderPassCheck.checkRenderPasses`. -/
+def extractRenderPassHazards (t : ParsedTrace) (kernelBySeq : List (Nat × String) := []) : List RenderFinding :=
+  let untracked := untrackedBufferUids t
+  let passes : List RenderPassInfo := t.renderPasses.map fun p =>
+    { p with draws := p.draws.map fun d => { d with kernel := fillKernelFromSeq kernelBySeq d.seq d.kernel } }
+  let computes : List ComputeTouchInfo := t.ops.filterMap fun op =>
+    if op.kind != "dispatch" then none
+    else
+      let res := op.bufs.map Prod.fst
+      let untrackedRes := res.filter (untracked.contains ·)
+      some { cb := op.cb, enc := op.enc, n := op.n, seq := op.seq,
+             kernel := fillKernelFromSeq kernelBySeq op.seq op.kernel, res, untrackedRes }
+  let syncs : List SyncEdgeInfo := (dedupTriples (fenceSyncPairs t ++ eventSyncPairs t)).map fun (cb, fromEnc, toEnc) =>
+    { cb, fromEnc, toEnc }
+  RenderPassCheck.checkRenderPasses passes computes syncs
+
+/-- Extract deterministic raytracing scratch-buffer, BLAS/TLAS, and IFT slot hazards via
+    `AIRLean.Hazard.RaytraceCheck.checkRaytrace`. -/
+def extractRaytraceHazards (t : ParsedTrace) (kernelBySeq : List (Nat × String) := []) : List RtFinding :=
+  let untracked := untrackedBufferUids t
+  let ops : List AccelOpInfo := t.accelOps.map fun op =>
+    { op with
+      accelUntracked := op.accelUntracked || (op.accelUid != 0 && untracked.contains op.accelUid)
+      scratchUntracked := op.scratchUntracked || (op.scratchUid != 0 && untracked.contains op.scratchUid) }
+  let reads : List RtDispatchRead := t.rtDispatchReads.map fun d =>
+    let extra := d.accelUids.filter fun u => untracked.contains u && !d.untrackedUids.contains u
+    { d with kernel := fillKernelFromSeq kernelBySeq d.seq d.kernel, untrackedUids := d.untrackedUids ++ extra }
+  let iftAccs : List IftAccessInfo := t.iftAccs.map fun acc =>
+    { acc with kernel := fillKernelFromSeq kernelBySeq acc.seq acc.kernel }
+  let crossSyncs : List RtSyncEdge := (dedupTriples (fenceSyncPairs t ++ eventSyncPairs t)).map fun (cb, fromEnc, toEnc) =>
+    { cb, fromEnc, toEnc, n := 0, scopeBuffers := true }
+  let barSyncs : List RtSyncEdge := t.rtBarriers.map fun (cb, enc, bn, scBufs) =>
+    { cb, fromEnc := enc, toEnc := enc, n := bn, scopeBuffers := scBufs }
+  RaytraceCheck.checkRaytrace ops reads t.ifts iftAccs (crossSyncs ++ barSyncs)
+
+/-! ## 6. Recording-Level Hazard Assumptions Summary (`assumptions`) -/
 
 def hardwareAssumptionConstantsJson : Json :=
   Json.mkObj [("SIMD_WIDTH", .num 32), ("MAX_THREADS_PER_THREADGROUP", .num HazardRules.maxThreads),

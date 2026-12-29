@@ -55,7 +55,9 @@ def knownEventKinds : List String :=
     "present", "host_wait", "host_event", "host_signal", "argbuf_slot",
     "purgeable", "release", "buffer_free", "aliasable", "allocator_reset",
     "indirect_read", "sparse_map", "concurrent", "opaque_pass",
-    "ml_dispatch", "host_access", "guard_efault" ]
+    "ml_dispatch", "host_access", "guard_efault",
+    "render_pass", "render_draw", "render_barrier",
+    "accel_op", "ift_create", "ift_set" ]
 
 /-! ## Core Data Types -/
 

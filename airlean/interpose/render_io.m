@@ -12,6 +12,83 @@ static RecRenderEnc *render_enc_state(id enc) {
     return enc ? objc_getAssociatedObject(enc, kRenderEnc) : nil;
 }
 
+static RecTexSubres resolve_tex_subres(id<MTLTexture> tex) {
+    RecTexSubres r = {0, 0, 0, 0, 0};
+    if (!tex) return r;
+    NSUInteger baseLevel = 0, baseSlice = 0;
+    NSUInteger levelCount = 1, sliceCount = 1;
+    id<MTLTexture> cur = tex;
+    @try {
+        if ([tex respondsToSelector:@selector(mipmapLevelCount)]) {
+            NSUInteger mc = tex.mipmapLevelCount;
+            if (mc > 0) levelCount = mc;
+        }
+        if ([tex respondsToSelector:@selector(arrayLength)]) {
+            NSUInteger al = tex.arrayLength;
+            if (al > 0) sliceCount = al;
+        }
+        if ([tex respondsToSelector:@selector(textureType)]) {
+            MTLTextureType tt = tex.textureType;
+            if (tt == MTLTextureTypeCube || tt == MTLTextureTypeCubeArray) {
+                sliceCount *= 6;
+            }
+        }
+        for (int depth = 0; depth < 32; depth++) {
+            if (![cur respondsToSelector:@selector(parentTexture)]) break;
+            id<MTLTexture> parent = cur.parentTexture;
+            if (!parent) break;
+            if ([cur respondsToSelector:@selector(parentRelativeLevel)]) {
+                baseLevel += cur.parentRelativeLevel;
+            }
+            if ([cur respondsToSelector:@selector(parentRelativeSlice)]) {
+                baseSlice += cur.parentRelativeSlice;
+            }
+            cur = parent;
+        }
+    } @catch (NSException *ex) {}
+    // Keep the root MTLTexture's own UID rather than collapsing buffer-backed textures to their
+    // backing MTLBuffer UID so disjoint textures sub-allocated from one buffer never alias.
+    r.uid = (uint64_t)obj_uid(cur);
+    r.levelLo = (uint32_t)baseLevel;
+    r.levelHi = (uint32_t)(baseLevel + levelCount);
+    r.sliceLo = (uint32_t)baseSlice;
+    r.sliceHi = (uint32_t)(baseSlice + sliceCount);
+    return r;
+}
+
+static NSDictionary *render_pass_att_dict(MTLRenderPassAttachmentDescriptor *att, NSString *slot) {
+    if (!att) return nil;
+    id<MTLTexture> tex = nil;
+    id<MTLTexture> rtex = nil;
+    NSUInteger loadAct = 0, storeAct = 0, storageMode = 0, sampleCount = 1, level = 0, slice = 0;
+    @try {
+        tex = att.texture;
+        if (!tex) return nil;
+        loadAct = (NSUInteger)att.loadAction;
+        storeAct = (NSUInteger)att.storeAction;
+        storageMode = (NSUInteger)tex.storageMode;
+        rtex = att.resolveTexture;
+        sampleCount = tex.sampleCount ?: 1;
+        level = att.level;
+        slice = att.slice;
+    } @catch (NSException *ex) {
+        return nil;
+    }
+    RecTexSubres sr = resolve_tex_subres(tex);
+    RecTexSubres rsr = rtex ? resolve_tex_subres(rtex) : (RecTexSubres){0};
+    return @{
+        @"uid": @(sr.uid),
+        @"slot": slot,
+        @"load_action": @(loadAct),
+        @"store_action": @(storeAct),
+        @"storage_mode": @(storageMode),
+        @"resolve_uid": @(rsr.uid),
+        @"sample_count": @(sampleCount),
+        @"level": @((NSUInteger)sr.levelLo + level),
+        @"slice": @((NSUInteger)sr.sliceLo + slice),
+    };
+}
+
 static NSDictionary *render_pass_info(MTLRenderPassDescriptor *desc) {
     NSMutableDictionary *info = [NSMutableDictionary dictionary];
     NSMutableArray *colors = [NSMutableArray array];
@@ -100,6 +177,83 @@ static void render_snapshot_stage(id __strong *bufs, const NSUInteger *offs, con
     }
 }
 
+static uint8_t prov_color_write_mask(NSDictionary *prov) {
+    if (!prov) return 0;
+    NSNumber *m = prov[@"color_write_mask"];
+    if ([m isKindOfClass:[NSNumber class]]) {
+        return (uint8_t)(m.unsignedIntegerValue & 0xFFu);
+    }
+    return 0;
+}
+
+static NSUInteger render_collect_read_texs_locked(RecRenderEnc *e,
+                                                  uint64_t outUids[4 * MAXT],
+                                                  NSUInteger *outUidCount,
+                                                  RecTexSubres outRanges[4 * MAXT]) {
+    if (outUidCount) *outUidCount = 0;
+    if (!e || !e->hasTextures) return 0;
+    NSUInteger uidCnt = 0;
+    NSUInteger rngCnt = 0;
+    for (int st = 0; st < 4; st++) {
+        for (int i = 0; i < MAXT; i++) {
+            if (!e->rtexFresh[st][i]) continue;
+            RecTexSubres sr = e->rtexSubres[st][i];
+            if (!sr.uid) continue;
+            BOOL uidDup = NO;
+            for (NSUInteger k = 0; k < uidCnt; k++) {
+                if (outUids[k] == sr.uid) { uidDup = YES; break; }
+            }
+            if (!uidDup) outUids[uidCnt++] = sr.uid;
+            BOOL rngDup = NO;
+            for (NSUInteger k = 0; k < rngCnt; k++) {
+                if (outRanges[k].uid == sr.uid &&
+                    outRanges[k].levelLo == sr.levelLo &&
+                    outRanges[k].levelHi == sr.levelHi &&
+                    outRanges[k].sliceLo == sr.sliceLo &&
+                    outRanges[k].sliceHi == sr.sliceHi) {
+                    rngDup = YES;
+                    break;
+                }
+            }
+            if (!rngDup) outRanges[rngCnt++] = sr;
+        }
+    }
+    if (outUidCount) *outUidCount = uidCnt;
+    return rngCnt;
+}
+
+static void emit_render_draw_event(long cbid, long eid, BOOL hasSeq, long seq,
+                                   NSString *kname,
+                                   const uint64_t *readTexBuf, NSUInteger readTexCount,
+                                   const RecTexSubres *readTexRanges, NSUInteger readTexRangeCount,
+                                   uint8_t colorWriteMask) {
+    if (!g_events_on) return;
+    NSMutableArray *readTexUidArray = [NSMutableArray arrayWithCapacity:readTexCount];
+    for (NSUInteger k = 0; k < readTexCount; k++) [readTexUidArray addObject:@(readTexBuf[k])];
+    NSMutableArray *readTexRangeArray = [NSMutableArray arrayWithCapacity:readTexRangeCount];
+    for (NSUInteger k = 0; k < readTexRangeCount; k++) {
+        RecTexSubres sr = readTexRanges[k];
+        [readTexRangeArray addObject:@{
+            @"uid": @(sr.uid),
+            @"level_lo": @(sr.levelLo),
+            @"level_hi": @(sr.levelHi),
+            @"slice_lo": @(sr.sliceLo),
+            @"slice_hi": @(sr.sliceHi),
+        }];
+    }
+    NSMutableDictionary *ev = [@{
+        @"ev": @"render_draw",
+        @"cb": @(cbid),
+        @"enc": @(eid),
+        @"kernel": kname ?: @"",
+        @"read_texs": readTexUidArray,
+        @"read_tex_ranges": readTexRangeArray,
+        @"color_write_mask": @(colorWriteMask),
+    } mutableCopy];
+    if (hasSeq) ev[@"seq"] = @(seq);
+    emit(ev);
+}
+
 static void record_render_draw(id enc, NSString *drawKind, NSUInteger primType,
                                NSUInteger vStart, NSUInteger vCount, NSUInteger instCount,
                                NSInteger baseVertex, NSUInteger baseInstance,
@@ -109,6 +263,12 @@ static void record_render_draw(id enc, NSString *drawKind, NSUInteger primType,
     RecRenderEnc *e = render_enc_state(enc);
     if (!e) return;
     @autoreleasepool {
+        BOOL isMesh = [drawKind isEqualToString:@"mesh_threadgroups"] || [drawKind isEqualToString:@"mesh_threads"];
+        BOOL isZeroDraw = ([drawKind isEqualToString:@"indexed"] && indexCount == 0)
+            || (![drawKind isEqualToString:@"indexed"] && !isMesh && vCount == 0)
+            || (!isMesh && instCount == 0)
+            || (isMesh && (meshGrid.width == 0 || meshGrid.height == 0 || meshGrid.depth == 0 ||
+                           meshTpt.width == 0 || meshTpt.height == 0 || meshTpt.depth == 0));
         id pso = nil;
         RecCB *cb = nil;
         NSDictionary *passInfo = nil;
@@ -119,18 +279,30 @@ static void record_render_draw(id enc, NSString *drawKind, NSUInteger primType,
         NSUInteger voffs[MAXB] = {0}, vstrides[MAXB], foffs[MAXB] = {0}, ooffs[MAXB] = {0}, moffs[MAXB] = {0};
         NSData *vbytes[MAXB] = {0}, *fbytes[MAXB] = {0}, *obytes[MAXB] = {0}, *mbytes[MAXB] = {0};
         BOOL vnil[MAXB] = {0}, fnil[MAXB] = {0}, onil[MAXB] = {0}, mnil[MAXB] = {0};
+        long eid = 0;
+        uint64_t readTexBuf[4 * MAXT];
+        RecTexSubres readTexRanges[4 * MAXT];
+        NSUInteger readTexCount = 0;
+        NSUInteger readTexRangeCount = 0;
 
         os_unfair_lock_lock(&e->lock);
         pso = e->pso;
+        cb = e->cb;
+        eid = e->eid;
+        hasTextures = e->hasTextures;
+        readTexRangeCount = render_collect_read_texs_locked(e, readTexBuf, &readTexCount, readTexRanges);
         NSDictionary *prov = get_prov(pso);
         if (!prov) {
-            e->drawCount++;
+            if (!isZeroDraw) e->drawCount++;
             os_unfair_lock_unlock(&e->lock);
+            if (!isZeroDraw) {
+                emit_render_draw_event(cb ? cb->cbid : 0, eid, NO, 0, @"",
+                                       readTexBuf, readTexCount, readTexRanges, readTexRangeCount, 0);
+            }
             return;
         }
-        cb = e->cb;
         firstDraw = (e->drawCount == 0 && e->firstDrawClean);
-        e->drawCount++;
+        if (!isZeroDraw) e->drawCount++;
         passInfo = e->passInfo;
         hasViewport = e->hasViewport;
         viewport = e->viewport;
@@ -138,7 +310,6 @@ static void record_render_draw(id enc, NSString *drawKind, NSUInteger primType,
         cullMode = e->cullMode;
         hasWinding = e->hasWinding;
         frontFacingWinding = e->frontFacingWinding;
-        hasTextures = e->hasTextures;
         for (int i = 0; i < MAXB; i++) {
             vbufs[i] = e->vbufs[i]; voffs[i] = e->voffs[i]; vstrides[i] = e->vstrides[i];
             vbytes[i] = e->vbytes[i]; vnil[i] = e->vnil[i];
@@ -176,7 +347,6 @@ static void record_render_draw(id enc, NSString *drawKind, NSUInteger primType,
         }
         t_ignore_self_opaque = prev_ignore_opaque;
 
-        BOOL isMesh = [drawKind isEqualToString:@"mesh_threadgroups"] || [drawKind isEqualToString:@"mesh_threads"];
         NSMutableDictionary *render = [NSMutableDictionary dictionary];
         render[@"draw_kind"] = drawKind;
         render[@"primitive_type"] = @(primType);
@@ -261,6 +431,12 @@ static void record_render_draw(id enc, NSString *drawKind, NSUInteger primType,
         d[@"fmt"] = @(atoi(MTLREC_FORMAT_VERSION));
 
         write_line(&g_out, d);
+        if (!isZeroDraw) {
+            NSString *kname = [prov[@"kernel"] isKindOfClass:[NSString class]] ? prov[@"kernel"] : @"";
+            emit_render_draw_event(cb ? cb->cbid : 0, eid, YES, seq, kname,
+                                   readTexBuf, readTexCount, readTexRanges, readTexRangeCount,
+                                   prov_color_write_mask(prov));
+        }
         if (cb) {
             for (id<MTLBuffer> b in touched) touch(cb, b);
         }
@@ -269,15 +445,53 @@ static void record_render_draw(id enc, NSString *drawKind, NSUInteger primType,
 
 static void render_bump_draw(id self) {
     RecRenderEnc *e = render_enc_state(self);
-    if (e) { os_unfair_lock_lock(&e->lock); e->drawCount++; os_unfair_lock_unlock(&e->lock); }
+    if (!e) return;
+    id pso = nil;
+    RecCB *cb = nil;
+    long eid = 0;
+    uint64_t readTexBuf[4 * MAXT];
+    RecTexSubres readTexRanges[4 * MAXT];
+    NSUInteger readTexCount = 0;
+    NSUInteger readTexRangeCount = 0;
+    os_unfair_lock_lock(&e->lock);
+    e->drawCount++;
+    if (g_events_on) {
+        pso = e->pso;
+        cb = e->cb;
+        eid = e->eid;
+        readTexRangeCount = render_collect_read_texs_locked(e, readTexBuf, &readTexCount, readTexRanges);
+    }
+    os_unfair_lock_unlock(&e->lock);
+    if (g_events_on) {
+        NSDictionary *prov = get_prov(pso);
+        NSString *kname = [prov[@"kernel"] isKindOfClass:[NSString class]] ? prov[@"kernel"] : @"";
+        emit_render_draw_event(cb ? cb->cbid : 0, eid, NO, 0, kname,
+                               readTexBuf, readTexCount, readTexRanges, readTexRangeCount,
+                               prov_color_write_mask(prov));
+    }
 }
+static void render_bump_opaque_draw(id self) {
+    RecRenderEnc *e = render_enc_state(self);
+    if (!e) return;
+    os_unfair_lock_lock(&e->lock);
+    e->drawCount++;
+    os_unfair_lock_unlock(&e->lock);
+}
+
 static void hook_render_encoder_class(Class c) {
     CLAIM_GUARD(@"renderencoder", c);
     HOOK(c, "setRenderPipelineState:", ^void(id self, id pso) {
         ENTER(_n);
         if (outer) {
             RecRenderEnc *e = render_enc_state(self);
-            if (e) { os_unfair_lock_lock(&e->lock); e->pso = pso; os_unfair_lock_unlock(&e->lock); }
+            if (e) {
+                os_unfair_lock_lock(&e->lock);
+                if (e->pso && pso != e->pso) {
+                    memset(e->rtexFresh, 0, sizeof(e->rtexFresh));
+                }
+                e->pso = pso;
+                os_unfair_lock_unlock(&e->lock);
+            }
         }
         ((void (*)(id, SEL, id))_o)(self, _s, pso);
         LEAVE;
@@ -575,17 +789,27 @@ static void hook_render_encoder_class(Class c) {
         ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))_o)(self, _s, p, len, idx);
         LEAVE;
     });
-    // ---- textures (marks render draw inexact if unrecorded textures are bound)
+    // ---- textures (marks render draw inexact if unrecorded textures are bound, and tracks UIDs for hazard tracing)
     static const char *const texSels[] = {
         "setVertexTexture:atIndex:", "setFragmentTexture:atIndex:",
         "setObjectTexture:atIndex:", "setMeshTexture:atIndex:",
     };
     for (size_t i = 0; i < 4; i++) {
+        size_t stage = i;
         HOOK(c, texSels[i], ^void(id self, id tex, NSUInteger idx) {
             ENTER(_n);
-            if (outer && tex) {
+            if (outer) {
                 RecRenderEnc *e = render_enc_state(self);
-                if (e) { os_unfair_lock_lock(&e->lock); e->hasTextures = YES; os_unfair_lock_unlock(&e->lock); }
+                if (e) {
+                    RecTexSubres sr = tex ? resolve_tex_subres((id<MTLTexture>)tex) : (RecTexSubres){0};
+                    os_unfair_lock_lock(&e->lock);
+                    if (tex) e->hasTextures = YES;
+                    if (idx < MAXT) {
+                        e->rtexSubres[stage][idx] = sr;
+                        e->rtexFresh[stage][idx] = (sr.uid != 0);
+                    }
+                    os_unfair_lock_unlock(&e->lock);
+                }
             }
             ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, tex, idx);
             LEAVE;
@@ -596,17 +820,125 @@ static void hook_render_encoder_class(Class c) {
         "setObjectTextures:withRange:", "setMeshTextures:withRange:",
     };
     for (size_t i = 0; i < 4; i++) {
+        size_t stage = i;
         HOOK(c, texRangeSels[i], ^void(id self, const __unsafe_unretained id *ts, NSRange rg) {
             ENTER(_n);
-            if (outer && ts && rg.length > 0) {
-                NSUInteger lim = MIN(rg.length, (NSUInteger)256);
-                for (NSUInteger k = 0; k < lim; k++)
-                    if (ts[k]) { RecRenderEnc *e = render_enc_state(self); if (e) { os_unfair_lock_lock(&e->lock); e->hasTextures = YES; os_unfair_lock_unlock(&e->lock); } break; }
+            if (outer && rg.length > 0) {
+                RecRenderEnc *e = render_enc_state(self);
+                if (e) {
+                    BOOL anyTex = NO;
+                    RecTexSubres srs[MAXT];
+                    NSUInteger trackLim = (rg.location < MAXT) ? MIN(rg.length, (NSUInteger)(MAXT - rg.location)) : 0;
+                    NSUInteger scanLim = MIN(rg.length, (NSUInteger)256);
+                    for (NSUInteger k = 0; k < trackLim; k++) {
+                        id t = ts ? ts[k] : nil;
+                        if (t) {
+                            anyTex = YES;
+                            srs[k] = resolve_tex_subres((id<MTLTexture>)t);
+                        } else {
+                            srs[k] = (RecTexSubres){0};
+                        }
+                    }
+                    if (!anyTex && ts) {
+                        for (NSUInteger k = trackLim; k < scanLim; k++) {
+                            if (ts[k]) { anyTex = YES; break; }
+                        }
+                    }
+                    os_unfair_lock_lock(&e->lock);
+                    if (anyTex) e->hasTextures = YES;
+                    for (NSUInteger k = 0; k < trackLim; k++) {
+                        e->rtexSubres[stage][rg.location + k] = srs[k];
+                        e->rtexFresh[stage][rg.location + k] = (srs[k].uid != 0);
+                    }
+                    os_unfair_lock_unlock(&e->lock);
+                }
             }
             ((void (*)(id, SEL, const __unsafe_unretained id *, NSRange))_o)(self, _s, ts, rg);
             LEAVE;
         });
     }
+    // ---- barriers & fences (ordering trace)
+    HOOK(c, "textureBarrier", ^void(id self) {
+        ENTER(_n);
+        if (outer && g_events_on) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) {
+                long cbid = e->cb ? e->cb->cbid : 0;
+                emit(@{@"ev": @"render_barrier", @"cb": @(cbid), @"enc": @(e->eid),
+                       @"scope": @((NSUInteger)MTLBarrierScopeRenderTargets), @"res": @[]});
+            }
+        }
+        ((void (*)(id, SEL))_o)(self, _s);
+        LEAVE;
+    });
+    HOOK(c, "memoryBarrierWithScope:afterStages:beforeStages:", ^void(id self, NSUInteger scope, NSUInteger afterSt, NSUInteger beforeSt) {
+        ENTER(_n);
+        if (outer && g_events_on) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) {
+                long cbid = e->cb ? e->cb->cbid : 0;
+                emit(@{@"ev": @"render_barrier", @"cb": @(cbid), @"enc": @(e->eid),
+                       @"scope": @(scope), @"res": @[]});
+            }
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, scope, afterSt, beforeSt);
+        LEAVE;
+    });
+    HOOK(c, "memoryBarrierWithResources:count:afterStages:beforeStages:", ^void(id self, const __unsafe_unretained id *rs, NSUInteger cnt, NSUInteger afterSt, NSUInteger beforeSt) {
+        ENTER(_n);
+        if (outer && g_events_on) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) {
+                long cbid = e->cb ? e->cb->cbid : 0;
+                NSMutableArray *resUids = [NSMutableArray array];
+                if (rs) {
+                    NSUInteger lim = MIN(cnt, (NSUInteger)4096);
+                    for (NSUInteger i = 0; i < lim; i++) {
+                        id r = rs[i];
+                        if (!r) continue;
+                        if ([r conformsToProtocol:@protocol(MTLTexture)]) {
+                            RecTexSubres sr = resolve_tex_subres((id<MTLTexture>)r);
+                            [resUids addObject:@(sr.uid)];
+                        } else if ([r conformsToProtocol:@protocol(MTLBuffer)]) {
+                            register_buffer((id<MTLBuffer>)r);
+                            RecBufTag *tag = objc_getAssociatedObject(r, kTag);
+                            [resUids addObject:@(tag ? tag->uid : obj_uid(r))];
+                        } else {
+                            [resUids addObject:@(obj_uid(r))];
+                        }
+                    }
+                }
+                emit(@{@"ev": @"render_barrier", @"cb": @(cbid), @"enc": @(e->eid),
+                       @"scope": @0, @"res": resUids});
+            }
+        }
+        ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, rs, cnt, afterSt, beforeSt);
+        LEAVE;
+    });
+    HOOK(c, "updateFence:afterStages:", ^void(id self, id f, NSUInteger afterSt) {
+        ENTER(_n);
+        if (outer && g_events_on && f) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) {
+                long cbid = e->cb ? e->cb->cbid : 0;
+                emit(@{@"ev": @"fence_update", @"cb": @(cbid), @"enc": @(e->eid), @"fence": @(obj_uid(f))});
+            }
+        }
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, f, afterSt);
+        LEAVE;
+    });
+    HOOK(c, "waitForFence:beforeStages:", ^void(id self, id f, NSUInteger beforeSt) {
+        ENTER(_n);
+        if (outer && g_events_on && f) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) {
+                long cbid = e->cb ? e->cb->cbid : 0;
+                emit(@{@"ev": @"fence_wait", @"cb": @(cbid), @"enc": @(e->eid), @"fence": @(obj_uid(f))});
+            }
+        }
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, f, beforeSt);
+        LEAVE;
+    });
     // ---- viewport & raster state
     HOOK(c, "setViewport:", ^void(id self, MTLViewport vp) {
         ENTER(_n);
@@ -712,29 +1044,45 @@ static void hook_render_encoder_class(Class c) {
         LEAVE;
     });
     // Indirect/tile/patch/ICB render commands may write buffers: bump drawCount so firstDrawClean clears.
-#define HOOK_RENDER_BUMP(SELSTR, SIG, ARGS, CALL) \
-    HOOK(c, SELSTR, ^void ARGS { ENTER(_n); if (outer) render_bump_draw(self); ((void (*)SIG)_o) CALL; LEAVE; })
-    HOOK_RENDER_BUMP("drawPrimitives:indirectBuffer:indirectBufferOffset:",
-        (id, SEL, NSUInteger, id, NSUInteger), (id self, NSUInteger pt, id ib, NSUInteger off), (self, _s, pt, ib, off));
-    HOOK_RENDER_BUMP("drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:",
+#define HOOK_RENDER_BUMP_COND(SELSTR, SIG, ARGS, COND, CALL) \
+    HOOK(c, SELSTR, ^void ARGS { ENTER(_n); if (outer && (COND)) render_bump_draw(self); ((void (*)SIG)_o) CALL; LEAVE; })
+    HOOK_RENDER_BUMP_COND("drawPrimitives:indirectBuffer:indirectBufferOffset:",
+        (id, SEL, NSUInteger, id, NSUInteger), (id self, NSUInteger pt, id ib, NSUInteger off),
+        YES, (self, _s, pt, ib, off));
+    HOOK_RENDER_BUMP_COND("drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:",
         (id, SEL, NSUInteger, NSUInteger, id, NSUInteger, id, NSUInteger),
         (id self, NSUInteger pt, NSUInteger it, id ibuf, NSUInteger ioff, id ind, NSUInteger indOff),
-        (self, _s, pt, it, ibuf, ioff, ind, indOff));
-    HOOK_RENDER_BUMP("drawMeshThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:",
-        (id, SEL, id, NSUInteger, MTLSize, MTLSize), (id self, id ind, NSUInteger indOff, MTLSize ot, MTLSize mt), (self, _s, ind, indOff, ot, mt));
-    HOOK_RENDER_BUMP("dispatchThreadsPerTile:", (id, SEL, MTLSize), (id self, MTLSize sz), (self, _s, sz));
-    HOOK_RENDER_BUMP("executeCommandsInBuffer:withRange:", (id, SEL, id, NSRange), (id self, id icb, NSRange rg), (self, _s, icb, rg));
-    HOOK_RENDER_BUMP("executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:",
-        (id, SEL, id, id, NSUInteger), (id self, id icb, id ib, NSUInteger off), (self, _s, icb, ib, off));
-    HOOK_RENDER_BUMP("drawPatches:patchStart:patchCount:patchIndexBuffer:patchIndexBufferOffset:instanceCount:baseInstance:",
+        YES, (self, _s, pt, it, ibuf, ioff, ind, indOff));
+    HOOK_RENDER_BUMP_COND("drawMeshThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:",
+        (id, SEL, id, NSUInteger, MTLSize, MTLSize), (id self, id ind, NSUInteger indOff, MTLSize ot, MTLSize mt),
+        (mt.width > 0 && mt.height > 0 && mt.depth > 0), (self, _s, ind, indOff, ot, mt));
+    HOOK(c, "dispatchThreadsPerTile:", ^void(id self, MTLSize sz) {
+        ENTER(_n);
+        if (outer && (sz.width > 0 && sz.height > 0 && sz.depth > 0)) render_bump_opaque_draw(self);
+        ((void (*)(id, SEL, MTLSize))_o)(self, _s, sz);
+        LEAVE;
+    });
+    HOOK(c, "executeCommandsInBuffer:withRange:", ^void(id self, id icb, NSRange rg) {
+        ENTER(_n);
+        if (outer && rg.length > 0) render_bump_opaque_draw(self);
+        ((void (*)(id, SEL, id, NSRange))_o)(self, _s, icb, rg);
+        LEAVE;
+    });
+    HOOK(c, "executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:", ^void(id self, id icb, id ib, NSUInteger off) {
+        ENTER(_n);
+        if (outer) render_bump_opaque_draw(self);
+        ((void (*)(id, SEL, id, id, NSUInteger))_o)(self, _s, icb, ib, off);
+        LEAVE;
+    });
+    HOOK_RENDER_BUMP_COND("drawPatches:patchStart:patchCount:patchIndexBuffer:patchIndexBufferOffset:instanceCount:baseInstance:",
         (id, SEL, NSUInteger, NSUInteger, NSUInteger, id, NSUInteger, NSUInteger, NSUInteger),
         (id self, NSUInteger ncp, NSUInteger ps, NSUInteger pc, id pib, NSUInteger pio, NSUInteger ic, NSUInteger bi),
-        (self, _s, ncp, ps, pc, pib, pio, ic, bi));
-    HOOK_RENDER_BUMP("drawIndexedPatches:patchStart:patchCount:patchIndexBuffer:patchIndexBufferOffset:controlPointIndexBuffer:controlPointIndexBufferOffset:instanceCount:baseInstance:",
+        (pc > 0 && ic > 0), (self, _s, ncp, ps, pc, pib, pio, ic, bi));
+    HOOK_RENDER_BUMP_COND("drawIndexedPatches:patchStart:patchCount:patchIndexBuffer:patchIndexBufferOffset:controlPointIndexBuffer:controlPointIndexBufferOffset:instanceCount:baseInstance:",
         (id, SEL, NSUInteger, NSUInteger, NSUInteger, id, NSUInteger, id, NSUInteger, NSUInteger, NSUInteger),
         (id self, NSUInteger ncp, NSUInteger ps, NSUInteger pc, id pib, NSUInteger pio, id cib, NSUInteger cio, NSUInteger ic, NSUInteger bi),
-        (self, _s, ncp, ps, pc, pib, pio, cib, cio, ic, bi));
-#undef HOOK_RENDER_BUMP
+        (pc > 0 && ic > 0), (self, _s, ncp, ps, pc, pib, pio, cib, cio, ic, bi));
+#undef HOOK_RENDER_BUMP_COND
     HOOK(c, "endEncoding", ^void(id self) {
         ENTER(_n);
         ((void (*)(id, SEL))_o)(self, _s);
@@ -753,22 +1101,42 @@ static void render_encoder_created(id enc, id cb, id desc) {
     UNLOCK;
     e->lock = OS_UNFAIR_LOCK_INIT;
     for (int i = 0; i < MAXB; i++) e->vstrides[i] = NOSTRIDE;
+    NSMutableArray *atts = g_events_on ? [NSMutableArray array] : nil;
     if ([desc isKindOfClass:[MTLRenderPassDescriptor class]]) {
         MTLRenderPassDescriptor *rpd = (MTLRenderPassDescriptor *)desc;
         e->passInfo = render_pass_info(rpd);
         @try {
             for (NSUInteger i = 0; i < 8; i++) {
-                id<MTLTexture> tex = rpd.colorAttachments[i] ? rpd.colorAttachments[i].texture : nil;
+                MTLRenderPassColorAttachmentDescriptor *ca = rpd.colorAttachments[i];
+                id<MTLTexture> tex = ca ? ca.texture : nil;
                 id tb = tex ? texture_buffer(tex) : nil;
                 if (tb && e->cb) touch(e->cb, tb);
+                if (atts && ca) {
+                    NSDictionary *ad = render_pass_att_dict(ca, [NSString stringWithFormat:@"color%lu", (unsigned long)i]);
+                    if (ad) [atts addObject:ad];
+                }
             }
-            id<MTLTexture> dtex = rpd.depthAttachment ? rpd.depthAttachment.texture : nil;
+            MTLRenderPassDepthAttachmentDescriptor *da = rpd.depthAttachment;
+            id<MTLTexture> dtex = da ? da.texture : nil;
             id dtb = dtex ? texture_buffer(dtex) : nil;
             if (dtb && e->cb) touch(e->cb, dtb);
-            id<MTLTexture> stex = rpd.stencilAttachment ? rpd.stencilAttachment.texture : nil;
+            if (atts && da) {
+                NSDictionary *ad = render_pass_att_dict(da, @"depth");
+                if (ad) [atts addObject:ad];
+            }
+            MTLRenderPassStencilAttachmentDescriptor *sa = rpd.stencilAttachment;
+            id<MTLTexture> stex = sa ? sa.texture : nil;
             id stb = stex ? texture_buffer(stex) : nil;
             if (stb && e->cb) touch(e->cb, stb);
+            if (atts && sa) {
+                NSDictionary *ad = render_pass_att_dict(sa, @"stencil");
+                if (ad) [atts addObject:ad];
+            }
         } @catch (NSException *ex) {}
+    }
+    if (g_events_on) {
+        long cbid = e->cb ? e->cb->cbid : 0;
+        emit(@{@"ev": @"render_pass", @"cb": @(cbid), @"enc": @(e->eid), @"attachments": atts ?: @[]});
     }
     objc_setAssociatedObject(enc, kRenderEnc, e, OBJC_ASSOCIATION_RETAIN);
     hook_render_encoder_class(object_getClass(enc));
@@ -808,7 +1176,7 @@ MTLREC_INTERNAL void hook_cb_class(Class c) {
             void *r = ((IMP_o)_o)(self, _s);
             if (outer && r) {
                 opaque_encoder(self, kind);
-                if ([kind isEqualToString:@"accel"]) hook_accel_encoder_class(object_getClass((__bridge id)r));
+                if ([kind isEqualToString:@"accel"]) accel_encoder_created((__bridge id)r, self);
             }
             LEAVE; return r;
         });
@@ -820,7 +1188,7 @@ MTLREC_INTERNAL void hook_cb_class(Class c) {
             void *r = ((IMP_oo)_o)(self, _s, desc);
             if (outer && r) {
                 opaque_encoder(self, kind);
-                if ([kind isEqualToString:@"accel"]) hook_accel_encoder_class(object_getClass((__bridge id)r));
+                if ([kind isEqualToString:@"accel"]) accel_encoder_created((__bridge id)r, self);
             }
             LEAVE; return r;
         });

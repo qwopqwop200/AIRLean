@@ -253,6 +253,10 @@ MTLREC_INTERNAL void set_buf(id enc, id buf, NSUInteger off, NSUInteger stride, 
     [e->rtIftSlots removeIndex:idx];
     e->rtIft = (e->rtIftSlots.count > 0);
     [e->rtAccels removeObjectForKey:@(idx)];
+    LOCK;
+    e->accelUids[idx] = 0;
+    e->accelUntracked[idx] = NO;
+    UNLOCK;
     if (buf) {
         register_buffer(buf);
         e->buf_uids[idx] = buf_pend_key_existing(buf);
@@ -272,6 +276,10 @@ MTLREC_INTERNAL void set_bytes(id enc, const void *p, NSUInteger len, NSUInteger
     [e->rtIftSlots removeIndex:idx];
     e->rtIft = (e->rtIftSlots.count > 0);
     [e->rtAccels removeObjectForKey:@(idx)];
+    LOCK;
+    e->accelUids[idx] = 0;
+    e->accelUntracked[idx] = NO;
+    UNLOCK;
 }
 MTLREC_INTERNAL const void *kAccelDesc = &kAccelDesc;
 
@@ -710,26 +718,134 @@ MTLREC_INTERNAL void record_accel_build(id accel, id desc) {
     UNLOCK;
 }
 
+@implementation RecAccelEnc
+@end
+
+static const void *kAccelEnc = &kAccelEnc;
+
+MTLREC_INTERNAL void accel_encoder_created(id enc, id cb) {
+    if (!enc) return;
+    RecCB *s = cb_state(cb);
+    RecAccelEnc *ae = [RecAccelEnc new];
+    ae->cbid = s ? s->cbid : 0;
+    LOCK;
+    ae->eid = ++g_objid;
+    UNLOCK;
+    objc_setAssociatedObject(enc, kAccelEnc, ae, OBJC_ASSOCIATION_RETAIN);
+    hook_accel_encoder_class(object_getClass(enc));
+}
+
+static BOOL is_res_untracked(id res) {
+    if (!res) return NO;
+    @try {
+        if (![res respondsToSelector:@selector(hazardTrackingMode)]) return NO;
+        MTLHazardTrackingMode hz = [(id<MTLResource>)res hazardTrackingMode];
+        return (hz == MTLHazardTrackingModeUntracked) ||
+               (hz == MTLHazardTrackingModeDefault &&
+                [res respondsToSelector:@selector(heap)] &&
+                [(id<MTLResource>)res heap] != nil);
+    } @catch (NSException *ex) {
+        return NO;
+    }
+}
+
+static void emit_accel_op(id enc, NSString *op, id dst, id src, id desc, id scratch, NSUInteger off) {
+    if (!g_events_on) return;
+    RecAccelEnc *ae = enc ? objc_getAssociatedObject(enc, kAccelEnc) : nil;
+    long cbid = ae ? ae->cbid : 0;
+    long eid = ae ? ae->eid : 0;
+    NSMutableArray *refUids = [NSMutableArray array];
+    NSUInteger scratchLen = 0;
+    @try {
+        if (desc && [desc isKindOfClass:[MTLInstanceAccelerationStructureDescriptor class]]) {
+            NSArray *insts = ((MTLInstanceAccelerationStructureDescriptor *)desc).instancedAccelerationStructures;
+            for (id a in insts) {
+                if (a) [refUids addObject:@(obj_uid(a))];
+            }
+        }
+    } @catch (NSException *ex) {}
+    BOOL prevOurs = t_ours;
+    @try {
+        id<MTLDevice> dev = (dst && [dst respondsToSelector:@selector(device)])
+            ? [(id<MTLResource>)dst device]
+            : ((scratch && [scratch respondsToSelector:@selector(device)])
+               ? [(id<MTLResource>)scratch device] : nil);
+        if (scratch && dev && desc && [dev respondsToSelector:@selector(accelerationStructureSizesWithDescriptor:)]) {
+            t_ours = YES;
+            MTLAccelerationStructureSizes sz =
+                [dev accelerationStructureSizesWithDescriptor:(MTLAccelerationStructureDescriptor *)desc];
+            t_ours = prevOurs;
+            if ([op isEqualToString:@"build"]) scratchLen = sz.buildScratchBufferSize;
+            else if ([op isEqualToString:@"refit"]) scratchLen = sz.refitScratchBufferSize;
+            else scratchLen = 0;
+            if (scratchLen > 0 && [scratch respondsToSelector:@selector(length)]) {
+                NSUInteger slen = [(id<MTLBuffer>)scratch length];
+                NSUInteger avail = (slen > off) ? (slen - off) : 0;
+                if (scratchLen > avail) scratchLen = avail;
+            }
+        }
+    } @catch (NSException *ex) {
+        scratchLen = 0;
+    } @finally {
+        t_ours = prevOurs;
+    }
+    BOOL accelUntracked = is_res_untracked(dst);
+    BOOL scratchUntracked = is_res_untracked(scratch);
+    long scratchUid = 0;
+    if (scratch) {
+        if ([scratch conformsToProtocol:@protocol(MTLBuffer)]) {
+            register_buffer((id<MTLBuffer>)scratch);
+            RecBufTag *buf_tag = objc_getAssociatedObject(scratch, kTag);
+            scratchUid = buf_tag ? buf_tag->uid : obj_uid(scratch);
+        } else {
+            scratchUid = obj_uid(scratch);
+        }
+    }
+    emit(@{
+        @"ev": @"accel_op",
+        @"cb": @(cbid),
+        @"enc": @(eid),
+        @"op": op,
+        @"accel_uid": @(dst ? obj_uid(dst) : 0),
+        @"src_uid": @(src ? obj_uid(src) : 0),
+        @"scratch_uid": @(scratchUid),
+        @"scratch_off": @(off),
+        @"scratch_len": @(scratchLen),
+        @"ref_uids": refUids,
+        @"accel_untracked": @(accelUntracked),
+        @"scratch_untracked": @(scratchUntracked),
+    });
+}
+
 MTLREC_INTERNAL void hook_accel_encoder_class(Class c) {
     CLAIM_GUARD(@"accel_enc", c);
     HOOK(c, "buildAccelerationStructure:descriptor:scratchBuffer:scratchBufferOffset:",
          ^void(id self, id accel, id desc, id scratch, NSUInteger off) {
         ENTER(_n);
-        if (outer) record_accel_build(accel, desc);
+        if (outer) {
+            record_accel_build(accel, desc);
+            if (g_events_on) emit_accel_op(self, @"build", accel, nil, desc, scratch, off);
+        }
         ((void (*)(id, SEL, id, id, id, NSUInteger))_o)(self, _s, accel, desc, scratch, off);
         LEAVE;
     });
     HOOK(c, "refitAccelerationStructure:descriptor:destination:scratchBuffer:scratchBufferOffset:",
          ^void(id self, id src, id desc, id dst, id scratch, NSUInteger off) {
         ENTER(_n);
-        if (outer) record_accel_build(dst ?: src, desc);
+        if (outer) {
+            record_accel_build(dst ?: src, desc);
+            if (g_events_on) emit_accel_op(self, @"refit", dst ?: src, src, desc, scratch, off);
+        }
         ((void (*)(id, SEL, id, id, id, id, NSUInteger))_o)(self, _s, src, desc, dst, scratch, off);
         LEAVE;
     });
     HOOK(c, "refitAccelerationStructure:descriptor:destination:scratchBuffer:scratchBufferOffset:options:",
          ^void(id self, id src, id desc, id dst, id scratch, NSUInteger off, NSUInteger opts) {
         ENTER(_n);
-        if (outer) record_accel_build(dst ?: src, desc);
+        if (outer) {
+            record_accel_build(dst ?: src, desc);
+            if (g_events_on) emit_accel_op(self, @"refit", dst ?: src, src, desc, scratch, off);
+        }
         ((void (*)(id, SEL, id, id, id, id, NSUInteger, NSUInteger))_o)(self, _s, src, desc, dst, scratch, off, opts);
         LEAVE;
     });
@@ -737,18 +853,45 @@ MTLREC_INTERNAL void hook_accel_encoder_class(Class c) {
         "copyAccelerationStructure:toAccelerationStructure:",
         "copyAndCompactAccelerationStructure:toAccelerationStructure:",
     };
+    static const char *const copyOps[] = {"copy", "compact"};
     for (size_t i = 0; i < 2; i++) {
+        NSString *op = [NSString stringWithUTF8String:copyOps[i]];
         HOOK(c, copySels[i], ^void(id self, id src, id dst) {
             ENTER(_n);
-            if (outer && src && dst) {
-                register_rid_kind(src, RID_ACCEL);
-                register_rid_kind(dst, RID_ACCEL);
-                LOCK; objc_setAssociatedObject(dst, kAccelDesc, objc_getAssociatedObject(src, kAccelDesc), OBJC_ASSOCIATION_RETAIN); UNLOCK;
+            if (outer) {
+                if (src && dst) {
+                    register_rid_kind(src, RID_ACCEL);
+                    register_rid_kind(dst, RID_ACCEL);
+                    LOCK; objc_setAssociatedObject(dst, kAccelDesc, objc_getAssociatedObject(src, kAccelDesc), OBJC_ASSOCIATION_RETAIN); UNLOCK;
+                }
+                if (g_events_on) emit_accel_op(self, op, dst, src, nil, nil, 0);
             }
             ((void (*)(id, SEL, id, id))_o)(self, _s, src, dst);
             LEAVE;
         });
     }
+    HOOK(c, "updateFence:", ^void(id self, id f) {
+        ENTER(_n);
+        if (outer && g_events_on && f) {
+            RecAccelEnc *ae = objc_getAssociatedObject(self, kAccelEnc);
+            long cbid = ae ? ae->cbid : 0;
+            long eid = ae ? ae->eid : 0;
+            emit(@{@"ev": @"fence_update", @"cb": @(cbid), @"enc": @(eid), @"fence": @(obj_uid(f))});
+        }
+        ((void (*)(id, SEL, id))_o)(self, _s, f);
+        LEAVE;
+    });
+    HOOK(c, "waitForFence:", ^void(id self, id f) {
+        ENTER(_n);
+        if (outer && g_events_on && f) {
+            RecAccelEnc *ae = objc_getAssociatedObject(self, kAccelEnc);
+            long cbid = ae ? ae->cbid : 0;
+            long eid = ae ? ae->eid : 0;
+            emit(@{@"ev": @"fence_wait", @"cb": @(cbid), @"enc": @(eid), @"fence": @(obj_uid(f))});
+        }
+        ((void (*)(id, SEL, id))_o)(self, _s, f);
+        LEAVE;
+    });
 }
 
 MTLREC_INTERNAL void rt_bind_accel(id enc, id obj, NSUInteger idx) {
@@ -759,9 +902,13 @@ MTLREC_INTERNAL void rt_bind_accel(id enc, id obj, NSUInteger idx) {
     [e->rtIftSlots removeIndex:idx];
     e->rtIft = (e->rtIftSlots.count > 0);
     if (obj) {
+        uint64_t auid = (uint64_t)obj_uid(obj);
+        BOOL auntracked = is_res_untracked(obj);
         if (!e->rtSlots) e->rtSlots = [NSMutableIndexSet indexSet];
         [e->rtSlots addIndex:idx];
         LOCK;
+        e->accelUids[idx] = auid;
+        e->accelUntracked[idx] = auntracked;
         NSDictionary *cd = objc_getAssociatedObject(obj, kAccelDesc);
         UNLOCK;
         if (cd) {
@@ -771,6 +918,10 @@ MTLREC_INTERNAL void rt_bind_accel(id enc, id obj, NSUInteger idx) {
             [e->rtAccels removeObjectForKey:@(idx)];
         }
     } else {
+        LOCK;
+        e->accelUids[idx] = 0;
+        e->accelUntracked[idx] = NO;
+        UNLOCK;
         [e->rtSlots removeIndex:idx];
         [e->rtAccels removeObjectForKey:@(idx)];
     }
@@ -782,6 +933,10 @@ MTLREC_INTERNAL void rt_bind(id enc, id obj, NSUInteger idx) {
     e->bufs[idx] = nil; e->buf_uids[idx] = 0; e->bytes[idx] = nil; e->nilset[idx] = NO;
     vft_unbind(e, idx);
     [e->rtAccels removeObjectForKey:@(idx)];
+    LOCK;
+    e->accelUids[idx] = 0;
+    e->accelUntracked[idx] = NO;
+    UNLOCK;
     if (obj) {
         if (!e->rtSlots) e->rtSlots = [NSMutableIndexSet indexSet];
         [e->rtSlots addIndex:idx];
@@ -2161,6 +2316,29 @@ MTLREC_INTERNAL void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize gr
         } @catch (NSException *ex) {}
         NSMutableDictionary *ev = [@{@"ev": @"dispatch", @"seq": @(seq), @"enc": @(e->eid),
                                      @"cb": @(cb ? cb->cbid : 0), @"bufs": refs, @"pso": pso} mutableCopy];
+        uint64_t snapAccelUids[MAXB];
+        BOOL snapAccelUntracked[MAXB];
+        LOCK;
+        memcpy(snapAccelUids, e->accelUids, sizeof(snapAccelUids));
+        memcpy(snapAccelUntracked, e->accelUntracked, sizeof(snapAccelUntracked));
+        UNLOCK;
+        NSMutableArray *accelUids = nil;
+        NSMutableArray *untrackedAccelUids = nil;
+        for (int i = 0; i < MAXB; i++) {
+            uint64_t u = snapAccelUids[i];
+            if (!u) continue;
+            if (!accelUids) accelUids = [NSMutableArray array];
+            NSNumber *un = @(u);
+            if (![accelUids containsObject:un]) [accelUids addObject:un];
+            if (snapAccelUntracked[i]) {
+                if (!untrackedAccelUids) untrackedAccelUids = [NSMutableArray array];
+                if (![untrackedAccelUids containsObject:un]) [untrackedAccelUids addObject:un];
+            }
+        }
+        if (accelUids.count) {
+            ev[@"accel_uids"] = accelUids;
+            ev[@"untracked_accel_uids"] = untrackedAccelUids ?: @[];
+        }
         if (t_icb_call) ev[@"icb_call"] = @(t_icb_call);
         if (t_icb_pend) ev[@"icb_pending"] = @[@(t_icb_cmd), @(t_icb_cmd + 1)];
         emit(ev);

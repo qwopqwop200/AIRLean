@@ -41,10 +41,10 @@ launcher, `pytest --airlean`, `airlean/interpose/` launcher, and `pyhook/` tenso
 
 | Component | Scale | Contents & role |
 |---|---|---|
-| Lean 4 workspace (`lean/`) | `390` `.lean` files (`142,249` lines), with `350` (`130,700` lines) under `lean/AIRLean/`, `33` (`7,490` lines) under `lean/Cmd/`, and `2` (`1,121` lines) under `lean/CmdTest/` | Pipeline, evaluators, Stage C symbolic engine, hazard/API/overflow/fuzz checkers, reporting, and proof library ([lean.md](lean.md)). |
-| `airlean-bin` (`AirleanBin`) | `239` reachable `.lean` files (`82,743` lines), `20` subcommands | Bundled stripped in the `macosx_15_0_arm64` wheel. Hosts `cli`, `nativecli`, `metallibparse`, verdict-sealing deciders (`verdictcheck`, `airlean-check`, `hazardcheck`, `apicheck`, `symbcheck`, `fuzzcheck`, `overflowcheck`, `leaneval`), `coveragecheck`, `nancheck`, `monitorcheck`, and 6 Core Engine subcommands (`reportcmd` 12 ops, `enginecmd` 9 ops, `reccmd` 8 ops, `hazardextcmd` 12 ops, `explainperfcmd` 6 ops, `utilcmd` 11 ops). That is `58` JSON-RPC ops total including `ping` (`52` non-ping). |
+| Lean 4 workspace (`lean/`) | `398` `.lean` files (`146,798` lines), with `358` (`134,858` lines) under `lean/AIRLean/`, `33` (`7,510` lines) under `lean/Cmd/`, and `2` (`1,466` lines) under `lean/CmdTest/` | Pipeline, evaluators, Stage C symbolic engine, hazard/API/overflow/fuzz checkers, reporting, and proof library ([lean.md](lean.md)). |
+| `airlean-bin` (`AirleanBin`) | `243` reachable `.lean` files (`85,032` lines), `20` subcommands | Bundled stripped in the `macosx_15_0_arm64` wheel. Hosts `cli`, `nativecli`, `metallibparse`, verdict-sealing deciders (`verdictcheck`, `airlean-check`, `hazardcheck`, `apicheck`, `symbcheck`, `fuzzcheck`, `overflowcheck`, `leaneval`), `coveragecheck`, `nancheck`, `monitorcheck`, and 6 Core Engine subcommands (`reportcmd` 12 ops, `enginecmd` 9 ops, `reccmd` 8 ops, `hazardextcmd` 12 ops, `explainperfcmd` 6 ops, `utilcmd` 11 ops). That is `58` JSON-RPC ops total including `ping` (`52` non-ping). |
 | `airlean-test` (`AirleanTest`) | `13` subcommands, `16` native suites | Standalone test runners plus `native-suite` (`lean/CmdTest/`, built `-O0`). Not shipped in wheels. |
-| Python boundary (`airlean/`) | `11` `.py` files (`3,596` lines), stdlib-only | Frozen CLI/SDK entrypoints, POSIX shim & SHA-256 stamp checker (`lean.py`), `pytest --airlean`, `airlean/interpose/` (`9` `.m` units + `internal.h`, `14,653` lines), and `pyhook/`. |
+| Python boundary (`airlean/`) | `11` `.py` files (`3,600` lines), stdlib-only | Frozen CLI/SDK entrypoints, POSIX shim & SHA-256 stamp checker (`lean.py`), `pytest --airlean`, `airlean/interpose/` (`9` `.m` units + `internal.h`, `15,353` lines), and `pyhook/`. |
 | Metal host & profiles | `lean/ffi/metal_host.m` (`2,747` lines), `8` `lean/profiles/*.json` | Standalone Objective-C GPU host outside Lean's TCB (called over `IO.Process` JSON) and chip profiles synced to `Verdict/HwProfiles.lean`. |
 | Tests & scripts | `tests/`, `5` scripts | `tests/{conftest,test_airlean}.py`, `tests/api-v1.json`, `tests/fixtures/regress/`, `scripts/{preflight.sh,audit.py,lean_verify.py,release.py,sync_hw_profiles.py}` + `tsan_stress.m`. |
 
@@ -78,12 +78,12 @@ REC (.jsonl, .meta.jsonl, .events.jsonl, .gpu.jsonl, .blobs)
 Per-launch pipeline (`Pipeline.lean` & `Cmd/NativeChecks.lean`):
   +-> Stage A: Metal GPU compute replay (`MetalHost.runReplay` -> `metal_host.m --replay`)
   |     Metal Shader Validation (`Verdict.StageA`) + `--repeats` nondeterminism (default 3)
-  +-> Stage B: Lean 4 AIR evaluator (`LeanEval.run`) + static float-CAS lint (`Verdict.Lint`)
+  +-> Stage B: Lean 4 AIR evaluator (`LeanEval.run`) + static AIR lints (`Verdict.Lint`, `Sem/QuadUniform`, `Sem/MeshCheck`)
   |     preserves `function_constants`, `threadgroup_memory`, `pointer_fixups`, extents, views
   +-> Stage C (`--symbolic`): `LeanEval.symb` all-threads SAT/LRAT check
   +-> Stage D (`--diffexec`): `LeanEval.dxRun` + `Verdict.StageD` GPU-vs-interpreter diff
   v
-Inter-dispatch launch-limit & GPU-error checks (`Hazard/TraceExtract.lean` on `.events.jsonl`)
+Inter-dispatch launch-limit, GPU-error, render-pass & ray-tracing checks (`Hazard/TraceExtract.lean`, `RenderPassCheck.lean`, `RaytraceCheck.lean` on `.events.jsonl`)
   v
 Fail-closed verdict gating (`Pipeline.gateAndSealFindings`):
   Verdict.Guards (`violation`, preview `gate`, `hwGateWith`, `assumptionGateJson`, `known`)
@@ -122,7 +122,7 @@ share one AIR semantics.
 | `A-MEM` | Race-free kernels run sequentially consistently | MSL 6.10.1 (no published Apple formal memory model) |
 | `A-FP` | Safe-mode float arithmetic is correctly rounded | IEEE 754, GPU differential tests |
 | `A-SAME` | Analyzed AIR is the AIR that ran | Shipped `.metallib` SHA-256 manifest + bitcode hash (`Rec/Metallib.lean`). A mismatch exits `4` |
-| `A-LEAN` / `A-LEANC` | Lean kernel, 3 standard axioms, compiler & runtime | `AxiomAudit.lean` (`1,419` theorems, `72,452` constants), `StatementsAudit.lean` (`56` headline contracts), `leanchecker` |
+| `A-LEAN` / `A-LEANC` | Lean kernel, 3 standard axioms, compiler & runtime | `AxiomAudit.lean` (`1,427` theorems, `73,900` constants), `StatementsAudit.lean` (`60` headline contracts), `leanchecker` |
 | `A-JSON` / `A-STALE` | Host-to-Lean wire JSON and binary freshness | Native reader (`Rec/`), `tests/test_airlean.py`, SHA-256 `.airlean` bundle stamps |
 | `A-BACK` | Apple's AIR-to-GPU backend preserves semantics | Differential testing only (Stage D, [apple-gpu.md](apple-gpu.md)) |
 

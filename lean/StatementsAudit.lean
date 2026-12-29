@@ -552,8 +552,12 @@ def checkerInternalHeadNames : List String :=
   , "AIRLean.Check.SyncRace.SyncDataRace"
   , "AIRLean.CmdOrder.M4Ord"
   , "AIRLean.CmdOrder.Plus"
+  , "AIRLean.Hazard.RaytraceCheck.RtSpecViolation"
+  , "AIRLean.Hazard.RenderPassCheck.RenderSpecViolation"
   , "AIRLean.Overflow.Found"
+  , "AIRLean.Sem.MeshCheck.MeshFindingHolds"
   , "AIRLean.Sem.Monitor.Basis.Holds"
+  , "AIRLean.Sem.QuadUniform.QuadFindingHolds"
   , "AIRLean.Verdict.Lint.Holds"
   ]
 
@@ -878,3 +882,8 @@ end StatementsAudit
   AIRLean.CmdOrder.definite_sound
   AIRLean.Symb.SymEval.concrete_sound_of_check_opt
   AIRLean.Sem.FinderBridgeSound.mrun_findings_sound
+  -- Render pass, Quad uniformity, Mesh shader, and Raytracing spec soundness
+  AIRLean.Hazard.RenderPassCheck.checkRenderPasses_sound
+  AIRLean.Sem.QuadUniform.findings_sound
+  AIRLean.Sem.MeshCheck.findings_sound
+  AIRLean.Hazard.RaytraceCheck.checkRaytrace_sound

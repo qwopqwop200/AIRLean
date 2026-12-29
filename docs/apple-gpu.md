@@ -76,6 +76,18 @@ affects correctness findings).
 epoch, and TG mod-32 word conflicts (strides 32 and 64 on 160 TGs x 1024 threads were slowest by a wide margin). It
 leaves bank conflicts and occupancy to Xcode (`export --gputrace`).
 
+### Graphics, texture filtering, and ray-tracing measurements (M4 Pro)
+
+Live hardware measurements on Apple M4 Pro (`Apple9`, macOS 27.2 `26B123`, Metal `32023.922`, `MEASURED (one-off)`).
+These measurements apply to M4 Pro only. Unprofiled chips stay capped at `SUSPECT`, and texture or ray-tracing value
+semantics remain conservative `Lvl.apx` in Stage B.
+
+| Subsystem | Measured M4 Pro behaviour (`26B123`, `32023.922`) | AIRLean handling |
+|---|---|---|
+| Fragment `discard_fragment()` & helper lanes | On a 4x4 render target discarding even `x` lanes (`x % 2 == 0`): `pre_atomics = 16`, `post_atomics = 8`, `leaked_discarded_writes = 0`, `active_writes = 8`, `surviving_dfdx_eq_1 = 8/8`, `surviving_dfdy_eq_1 = 8/8` (`dfdx = 1.0000`, `dfdy = 1.0000`). Discarded lanes demote cleanly to helper lanes without leaking `device` stores or atomics on M4 Pro. | MSL §6.12/§6.13 still makes post-discard derivatives UB across GPUs. `Sem/QuadUniform.lean` flags post-discard derivatives and implicit-LOD samples as `DEFINITE` (`quad-derivative-after-discard`) and divergent quad derivatives as `SUSPECT` (`quad-derivative-divergent`). |
+| Texture `sample()` linear filtering & sRGB decode LUT | `R8Unorm` 2x1 linear sweep (256 points in `[0.25, 0.75]`): `linear_max_abs_err = 0.00196078` (`~1/510`, 8-bit sub-texel weight quantization, `256/256` distinct levels). `RGBA8Unorm_sRGB` 256-entry decode vs IEEE sRGB formula: `srgb_max_abs_err = 0.00012206` at byte `80` (GPU `0.08034188` vs IEEE `0.08021982`, `~2^-13` hardware LUT quantization). | `sample()`/`gather()` stay `Lvl.apx` (`SUSPECT`) on all chips. Intra-TG `race-texture` (including standalone `airlean kernel` ping-pong texture races) reaches `DEFINITE`. |
+| Apple9 hardware ray-tracing core | 100 rays along a shared triangle diagonal `(0,0,5)-(1,1,5)`: `100/100` hits (`tri0 = 0`, `tri1 = 100`, watertight with zero edge cracks). Exact coplanar duplicate triangles at `z = 10` pick the deterministic lowest-ID winner (`tri2`). Angled ray intersection distance `t` vs FP64 Moller-Trumbore reference: `angled_t = 5.03115273` vs `ref_t = 5.03115304` (`abs_err = 3.18e-7`, `1` ULP in FP32). | Ray-tracing intersection outputs stay `Lvl.apx`. Spec-based BLAS/TLAS, scratch-buffer, and IFT slot-bound checks (`Hazard/RaytraceCheck.lean`) reach `DEFINITE` via `hazardcheck`. |
+
 ## Arithmetic, math ULP, and compiler quirks
 
 GPU outputs are compared bit-for-bit against single-rounded binary64 references (with and without FTZ). Default `mathFloatingPointFunctions` is fast even under `-fmetal-math-mode=safe` (`air.fast_sqrt`/`fast_rsqrt`/`fast_exp`).

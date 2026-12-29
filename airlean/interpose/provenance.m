@@ -1057,7 +1057,9 @@ static NSDictionary *vertex_descriptor_dict(MTLVertexDescriptor *vd) {
 }
 
 MTLREC_INTERNAL void render_pso_created(id pso, MTLRenderPipelineDescriptor *desc, NSString *img) {
-    if (!pso || !desc) return;
+    if (!pso) return;
+    hook_pso_ift_class(object_getClass(pso));
+    if (!desc) return;
     NSMutableDictionary *p = [NSMutableDictionary dictionary];
     p[@"stage"] = @"render";
     NSDictionary *vp = render_fn_prov(desc.vertexFunction, img);
@@ -1073,26 +1075,44 @@ MTLREC_INTERNAL void render_pso_created(id pso, MTLRenderPipelineDescriptor *des
     NSDictionary *vd = vertex_descriptor_dict(desc.vertexDescriptor);
     if (vd) p[@"vertex_descriptor"] = vd;
     NSMutableArray *colors = [NSMutableArray array];
+    uint8_t colorWriteMask = 0;
+    BOOL rasterEnabled = NO;
+    BOOL hasFrag = NO;
     @try {
+        rasterEnabled = desc.isRasterizationEnabled;
+        hasFrag = (desc.fragmentFunction != nil);
         for (NSUInteger i = 0; i < 8; i++) {
             MTLRenderPipelineColorAttachmentDescriptor *ca = desc.colorAttachments[i];
             if (!ca || ca.pixelFormat == MTLPixelFormatInvalid) continue;
-            [colors addObject:@{@"index": @(i), @"pixel_format": @((NSUInteger)ca.pixelFormat)}];
+            MTLColorWriteMask wm = ca.writeMask;
+            [colors addObject:@{
+                @"index": @(i),
+                @"pixel_format": @((NSUInteger)ca.pixelFormat),
+                @"write_mask": @((NSUInteger)wm),
+            }];
+            if (rasterEnabled && hasFrag && wm != MTLColorWriteMaskNone) {
+                colorWriteMask |= (uint8_t)(1u << i);
+            }
         }
     } @catch (NSException *ex) {}
+    if (!rasterEnabled || !hasFrag) colorWriteMask = 0;
     NSMutableDictionary *pipe = [NSMutableDictionary dictionary];
     pipe[@"color_attachments"] = colors;
+    pipe[@"color_write_mask"] = @(colorWriteMask);
     pipe[@"depth_attachment_pixel_format"] = @((NSUInteger)desc.depthAttachmentPixelFormat);
     pipe[@"stencil_attachment_pixel_format"] = @((NSUInteger)desc.stencilAttachmentPixelFormat);
     pipe[@"raster_sample_count"] = @(desc.rasterSampleCount ?: 1);
-    pipe[@"rasterization_enabled"] = @(desc.isRasterizationEnabled);
+    pipe[@"rasterization_enabled"] = @(rasterEnabled);
     pipe[@"input_primitive_topology"] = @((NSUInteger)desc.inputPrimitiveTopology);
+    p[@"color_write_mask"] = @(colorWriteMask);
     p[@"pipeline"] = pipe;
     set_prov(pso, p);
 }
 
 MTLREC_INTERNAL void mesh_pso_created(id pso, id descObj, NSString *img) {
-    if (!pso || !descObj) return;
+    if (!pso) return;
+    hook_pso_ift_class(object_getClass(pso));
+    if (!descObj) return;
     if (@available(macOS 13.0, *)) {
         MTLMeshRenderPipelineDescriptor *desc = (MTLMeshRenderPipelineDescriptor *)descObj;
         NSMutableDictionary *p = [NSMutableDictionary dictionary];
@@ -1110,22 +1130,38 @@ MTLREC_INTERNAL void mesh_pso_created(id pso, id descObj, NSString *img) {
                 if (primary[k]) p[k] = primary[k];
         }
         NSMutableArray *colors = [NSMutableArray array];
+        uint8_t colorWriteMask = 0;
+        BOOL rasterEnabled = NO;
+        BOOL hasFrag = NO;
         @try {
+            rasterEnabled = desc.isRasterizationEnabled;
+            hasFrag = (desc.fragmentFunction != nil);
             for (NSUInteger i = 0; i < 8; i++) {
                 MTLRenderPipelineColorAttachmentDescriptor *ca = desc.colorAttachments[i];
                 if (!ca || ca.pixelFormat == MTLPixelFormatInvalid) continue;
-                [colors addObject:@{@"index": @(i), @"pixel_format": @((NSUInteger)ca.pixelFormat)}];
+                MTLColorWriteMask wm = ca.writeMask;
+                [colors addObject:@{
+                    @"index": @(i),
+                    @"pixel_format": @((NSUInteger)ca.pixelFormat),
+                    @"write_mask": @((NSUInteger)wm),
+                }];
+                if (rasterEnabled && hasFrag && wm != MTLColorWriteMaskNone) {
+                    colorWriteMask |= (uint8_t)(1u << i);
+                }
             }
         } @catch (NSException *ex) {}
+        if (!rasterEnabled || !hasFrag) colorWriteMask = 0;
         NSMutableDictionary *pipe = [NSMutableDictionary dictionary];
         pipe[@"color_attachments"] = colors;
+        pipe[@"color_write_mask"] = @(colorWriteMask);
         pipe[@"depth_attachment_pixel_format"] = @((NSUInteger)desc.depthAttachmentPixelFormat);
         pipe[@"stencil_attachment_pixel_format"] = @((NSUInteger)desc.stencilAttachmentPixelFormat);
         pipe[@"raster_sample_count"] = @(desc.rasterSampleCount ?: 1);
-        pipe[@"rasterization_enabled"] = @(desc.isRasterizationEnabled);
+        pipe[@"rasterization_enabled"] = @(rasterEnabled);
         pipe[@"payload_memory_length"] = @(desc.payloadMemoryLength);
         pipe[@"max_total_threads_per_object_threadgroup"] = @(desc.maxTotalThreadsPerObjectThreadgroup);
         pipe[@"max_total_threads_per_mesh_threadgroup"] = @(desc.maxTotalThreadsPerMeshThreadgroup);
+        p[@"color_write_mask"] = @(colorWriteMask);
         p[@"pipeline"] = pipe;
         set_prov(pso, p);
     }
@@ -1199,6 +1235,10 @@ MTLREC_INTERNAL void vft_bind(RecEnc *e, id table, NSUInteger idx) {
     [e->rtIftSlots removeIndex:idx];
     e->rtIft = (e->rtIftSlots.count > 0);
     [e->rtAccels removeObjectForKey:@(idx)];
+    LOCK;
+    e->accelUids[idx] = 0;
+    e->accelUntracked[idx] = NO;
+    UNLOCK;
     NSMutableDictionary *b = objc_getAssociatedObject(e, kVftBind);
     if (!b) {
         if (!table) { e->tables = NO; return; }
@@ -1237,16 +1277,11 @@ MTLREC_INTERNAL void put_function_tables(NSMutableDictionary *d, RecEnc *e, long
 
 MTLREC_INTERNAL void hook_pso_class(Class c) {
     CLAIM_GUARD(@"pso", c);
+    hook_pso_ift_class(c);
     HOOK(c, "newVisibleFunctionTableWithDescriptor:", ^void *(id self, MTLVisibleFunctionTableDescriptor *desc) {
         ENTER(_n);
         void *r = ((void *(*)(id, SEL, id))_o)(self, _s, desc);
         if (outer && r) vft_created((__bridge id)r, self, desc.functionCount);
-        LEAVE; return r;
-    });
-    HOOK(c, "newIntersectionFunctionTableWithDescriptor:", ^void *(id self, id desc) {
-        ENTER(_n);
-        void *r = ((void *(*)(id, SEL, id))_o)(self, _s, desc);
-        if (outer && r) register_rid_kind((__bridge id)r, RID_IFT);
         LEAVE; return r;
     });
     HOOK(c, "functionHandleWithFunction:", ^void *(id self, id fn) {
