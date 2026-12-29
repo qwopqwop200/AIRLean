@@ -15,7 +15,7 @@ and are tested or measured. A TCB defect can invalidate a verdict while every th
 ## Build layout and proof separation
 
 `lean/` is a Lean 4.34.1 Lake project (`version = "2.1.0"`) with zero external dependencies (no
-Mathlib). It has `398` `.lean` files (`146,798` lines) total, with `358` files (`134,858` lines) under
+Mathlib). It has `398` `.lean` files (`146,815` lines) total, with `358` files (`134,875` lines) under
 `lean/AIRLean/`, `33` files (`7,510` lines) under `lean/Cmd/`, and `2` files (`1,466` lines) under
 `lean/CmdTest/`.
 
@@ -28,7 +28,7 @@ cd lean && lake exe airlean-test native-suite  # 16 compiled native Lean suites
 
 `lean/lakefile.toml` builds two multicall executables.
 
-- `airlean-bin` (`defaultTargets`, `243` reachable files / `85,032` lines, `20` subcommands in
+- `airlean-bin` (`defaultTargets`, `243` reachable files / `85,049` lines, `20` subcommands in
   `airlean.lean.PROD_SUBCMDS`) bundles verdict-sealing deciders (`verdictcheck`, `airlean-check`,
   `hazardcheck`, `apicheck`, `symbcheck`, `fuzzcheck`, `overflowcheck`, `leaneval`), evaluator and
   audit subcommands (`coveragecheck`, `nancheck`, `monitorcheck`, `metallibparse`), `6` Core Engine
@@ -53,11 +53,11 @@ Metal/OS FFI lives outside Lean's TCB in standalone Objective-C `lean/ffi/metal_
 - **`StatementsAudit.lean`** checks the **`60` headline soundness contracts** (locked in
   `docs/audit/statements.toml`), **`56` `Trust.citedTheorems`** (Phase 4 runs `checkStatement` on
   all `56`, which includes `AIRLean.Verdict.decideTier_unknown_source_suspect`, which replaced
-  `violation_unknown_source`), **`27,631` core theorems** (`TrustedClosure`), **`17,073` user
+  `violation_unknown_source`), **`27,640` core theorems** (`TrustedClosure`), **`17,080` user
   theorems** (non-vacuity/non-tautology, with the tightened struct-projection wrapper guard), and
   **`1,120` `Cmd` constants**.
 - **`AxiomAudit.lean`** checks **`1,427` axiom-audited theorems** (small helper and CLI-parser
-  lemmas in addition to headline soundness contracts) and **`73,900` library constants** against
+  lemmas in addition to headline soundness contracts) and **`73,910` library constants** against
   only `propext`, `Classical.choice`, and `Quot.sound`.
 
 CI (`Lean proofs` in `.github/workflows/ci.yml`) runs `scripts/audit.py --forbidden lean`,
@@ -116,7 +116,7 @@ search heuristics or CaDiCaL, whose wrong answers are rejected or exit `4`).
 
 | Layer | Proved in Lean | Trusted / tested |
 |---|---|---|
-| Kernel & runtime | `AxiomAudit.lean` (`1,427` theorems, `73,900` constants), `StatementsAudit.lean` (`60` headline contracts, `1,120` `Cmd` constants), `leanchecker` | Lean 4 kernel, 3 standard axioms (`propext`, `Classical.choice`, `Quot.sound`), Lean compiler & `libleanshared.dylib` (`0` `extern`/`unsafe`/`implemented_by`) |
+| Kernel & runtime | `AxiomAudit.lean` (`1,427` theorems, `73,910` constants), `StatementsAudit.lean` (`60` headline contracts, `1,120` `Cmd` constants), `leanchecker` | Lean 4 kernel, 3 standard axioms (`propext`, `Classical.choice`, `Quot.sound`), Lean compiler & `libleanshared.dylib` (`0` `extern`/`unsafe`/`implemented_by`) |
 | AIR extraction | `Rec/Metallib.lean` `MTLB` slice bounds + SHA-256 manifest & `bitcode_sha256` verification | Apple `metal` compiler and `metal-opt -S` disassembler (runtime MSL trusts `metal`) |
 | Capture & GPU host | `Rec/{ReaderProof,Sha256Proof,Blobs,DeciderCert,Cert}` (path confinement, `.blobs` headers/shuffles, overlay bounds, SHA-256, certs) | `airlean/interpose/`, standalone `lean/ffi/metal_host.m` (outside Lean TCB), macOS/Metal driver & silicon, filesystem/gzip/LZ4 I/O |
 | Parser & evaluator | `IR/ParseProof.lean` (lexer fuel/determinism, `CanonTy`, `parseModule` WF), `MonitorSound`, `FinderSound*`, `recheckParVerdict_definite_agreed` | Full LLVM 14 grammar parity, concrete `EvalDriver.runTg` parity against GPU (`native-suite`, `test_airlean.py`, `crosscheck`), inter-stage facts |
@@ -124,9 +124,9 @@ search heuristics or CaDiCaL, whose wrong answers are rejected or exit `4`).
 
 ## Theorem inventory
 
-Every constant in `AIRLean` (`1,427` listed theorems including helper lemmas, `73,900` constants)
+Every constant in `AIRLean` (`1,427` listed theorems including helper lemmas, `73,910` constants)
 uses only the 3 standard axioms. `StatementsAudit.lean` checks `60` headline `Prop` contracts, `56`
-`Trust.citedTheorems`, `27,631` core theorems (`TrustedClosure`), `17,073` user theorems, and
+`Trust.citedTheorems`, `27,640` core theorems (`TrustedClosure`), `17,080` user theorems, and
 `1,120` `Cmd` constants.
 
 | Family | Modules | Headline guarantees |
@@ -196,14 +196,14 @@ cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean Statemen
   `addAndCompile`, `addDeclWithoutChecking`, `bv_decide`, `csimp`, `implemented_by`, `extern`,
   `unsafe`, and `debug.*`. Under `lean/AIRLean/`, `0` `sorry`, `0` `partial def` (`6` `partial def`s
   remain in `lean/Cmd/`), and `0` `register_simp_attr` are enforced.
-- `lean/AxiomAudit.lean` verifies `1,427` listed theorems (including helper lemmas) and `73,900`
+- `lean/AxiomAudit.lean` verifies `1,427` listed theorems (including helper lemmas) and `73,910`
   library constants in `AIRLean` against only `propext`, `Classical.choice`, and `Quot.sound`.
 - `lean/StatementsAudit.lean` audits `60` headline `Prop` contracts (`AIRLEAN_DUMP_STATEMENT_CONTRACTS=1`
   dumps JSON), `1,120` `Cmd` constants (3 axioms only), all 6 Lean 4 codegen-hook
   `PersistentEnvExtension`s (`exportAttr.ext`, `regularInitAttr.ext`, `builtinInitAttr.ext`,
   `Compiler.LCNF.passManagerExt`, `Compiler.LCNF.Simp.ConstantFold.folderExt`,
-  `Compiler.LCNF.postponedCompileDeclsExt`), `TrustedClosure` on `27,631` core theorems (no
-  dependency on `Cmd.*`, `AirleanBin`, or `IO`), `17,073` user theorems (non-vacuity/non-tautology,
+  `Compiler.LCNF.postponedCompileDeclsExt`), `TrustedClosure` on `27,640` core theorems (no
+  dependency on `Cmd.*`, `AirleanBin`, or `IO`), `17,080` user theorems (non-vacuity/non-tautology,
   with the tightened struct-projection wrapper guard), and all `56`
   `Verdict.Trust.citedTheorems` (Phase 4 runs `checkStatement` on all `56`, with
   `AIRLean.Verdict.decideTier_unknown_source_suspect` replacing `violation_unknown_source`).

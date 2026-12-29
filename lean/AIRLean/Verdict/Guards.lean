@@ -908,6 +908,23 @@ theorem hazard_pass (f : Finding) (hs : source f = .str "hazard") (ha : appleCod
   have hall := firstFail_eq_none h
   simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq, beq_iff_eq] at hall; grind
 
+theorem lint_float_cas_pass (f : Finding) (hs : source f = .str "lint") (ha : appleCode f = false)
+    (hk : f.kind = "float-cas-compare") (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE)
+    (h : violation f = none) :
+    f.tier = DEFINITE ∧ truthy (f.d "cmpxchg_line") = true ∧ truthy (f.d "predicate") = true := by
+  rw [violation_rule f "lint" lintRule ht ha hs (by simp [rules])] at h
+  unfold lintRule at h
+  split at h
+  · cases h
+  · rename_i htier
+    have hdef : f.tier = DEFINITE := by simpa [bne_iff_ne] using htier
+    simp only [hk] at h
+    split at h
+    · cases h
+    · rename_i hcm
+      simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hcm
+      exact ⟨hdef, hcm.1, hcm.2⟩
+
 theorem HardwareProfile.supports_unmeasured (p : HardwareProfile) (f : Finding)
     (hm : usesMeasuredEvidence f = false) : p.supports f = true := by
   simp only [usesMeasuredEvidence, usesMeasuredRule, usesMeasuredSource, Bool.or_eq_false_iff] at hm

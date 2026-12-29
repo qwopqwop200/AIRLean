@@ -12,7 +12,7 @@ invariants.
 `lean/lakefile.toml` (`version = "2.1.0"`) builds three libraries (`AIRLean`, `Cmd`, and `CmdTest`
 with `-O0` for fast C compilation) and two multicall binaries.
 
-- `airlean-bin` (`lean/AirleanBin.lean`, `defaultTargets`, `243` reachable files / `85,032` lines)
+- `airlean-bin` (`lean/AirleanBin.lean`, `defaultTargets`, `243` reachable files / `85,049` lines)
   dispatches `20` subcommands (`airlean.lean.PROD_SUBCMDS`): `cli`, `nativecli`, `verdictcheck`,
   `coveragecheck`, `hazardcheck`, `nancheck`, `apicheck`, `symbcheck`, `fuzzcheck`,
   `overflowcheck`, `airlean-check`, `monitorcheck`, `leaneval`, `metallibparse`, `reportcmd`,
@@ -26,8 +26,8 @@ with `-O0` for fast C compilation) and two multicall binaries.
 cd lean && lake build                              # AIRLean proofs + airlean-bin
 cd lean && lake build airlean-test                 # airlean-test (including native-suite)
 cd lean && lake exe airlean-test native-suite      # 16 compiled native Lean suites
-cd lean && lake env lean AxiomAudit.lean           # 1,427 theorems, 73,900 constants
-cd lean && lake env lean StatementsAudit.lean      # 60 headlines, 56 cited, 27,631 core, 17,073 user, 1,120 Cmd
+cd lean && lake env lean AxiomAudit.lean           # 1,427 theorems, 73,910 constants
+cd lean && lake env lean StatementsAudit.lean      # 60 headlines, 56 cited, 27,640 core, 17,080 user, 1,120 Cmd
 python3 scripts/audit.py --forbidden lean          # scans all 398 .lean files + lakefile.toml
 ```
 
