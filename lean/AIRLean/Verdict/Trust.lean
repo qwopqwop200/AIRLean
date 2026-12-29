@@ -100,6 +100,10 @@ def citedTheorems : List String := [
   "AIRLean.Verdict.gridLosses_wrap",
   "AIRLean.Symb.SymEval.concrete_sound_of_check_opt",
   "AIRLean.Verdict.Lint.findings_sound",
+  "AIRLean.Sem.QuadUniform.findings_sound",
+  "AIRLean.Sem.MeshCheck.findings_sound",
+  "AIRLean.Hazard.RenderPassCheck.checkRenderPasses_sound",
+  "AIRLean.Hazard.RaytraceCheck.checkRaytrace_sound",
   "AIRLean.HazardRules.race_definite",
   "AIRLean.CmdOrder.verdictFast_sound",
   "AIRLean.HazardRules.Launch.threads_definite",
@@ -159,10 +163,11 @@ private def staticTrustTable : List (String × String × List String × Bool × 
     ["AIRLean.ApiRules.residency_complete", "AIRLean.Check.Replay.judgeNonResident_confirmed"],
     false, ["A-OBS", "A-RES", "A-ACCESS"]),
   ("launch", "verdictcheck", ["AIRLean.Verdict.launch_pass", "AIRLean.Verdict.gridLosses_wrap"], true, []),
-  ("lint", "verdictcheck", ["AIRLean.Verdict.Lint.findings_sound"], true, []),
   ("hazard", "hazardcheck", ["AIRLean.HazardRules.race_definite", "AIRLean.CmdOrder.verdictFast_sound"], true, []),
   ("hazard-launch", "hazardcheck",
     ["AIRLean.HazardRules.Launch.threads_definite", "AIRLean.HazardRules.Launch.tgmem_definite"], true, []),
+  ("hazard-render", "hazardcheck", ["AIRLean.Hazard.RenderPassCheck.checkRenderPasses_sound"], true, ["A-OBS", "A-CMD"]),
+  ("hazard-rt", "hazardcheck", ["AIRLean.Hazard.RaytraceCheck.checkRaytrace_sound"], true, ["A-OBS", "A-CMD"]),
   ("hazard-gpu-error", "hazardcheck", ["AIRLean.HazardRules.gpu_error_confirmed"], true, []),
   ("hazard-host", "hazardcheck", ["AIRLean.HazardRules.host_definite"], true, []),
   ("hazard-unwritten", "hazardcheck", ["AIRLean.HazardRules.unwritten_definite"], true, []),
@@ -213,6 +218,14 @@ private def semEntry (kind rule : String) : List String × Bool :=
   | some (_, none, defThms, r) => (defThms, r)
   | none => (semDefaultTheorems, false)
 
+private def lintTheorems (kind : String) : List String :=
+  if kind == "quad-derivative-after-discard" || kind == "quad-derivative-divergent" then
+    ["AIRLean.Sem.QuadUniform.findings_sound"]
+  else if kind == "mesh-output-oob" || kind == "mesh-prim-count-race" then
+    ["AIRLean.Sem.MeshCheck.findings_sound"]
+  else
+    ["AIRLean.Verdict.Lint.findings_sound"]
+
 def forFinding (source kind rule : String) : TrustRecord :=
   let a := ruleAssumptions source rule
   match source with
@@ -222,6 +235,8 @@ def forFinding (source kind rule : String) : TrustRecord :=
   | "symb" =>
     mkTrust source rule "symbcheck" ["AIRLean.Symb.SymEval.concrete_sound_of_check_opt"]
       (if rule == "symbolic-sizes" then ["A-LLVM14", "A-HOST-CONTRACT"] else ["A-LLVM14"])
+  | "lint" =>
+    mkTrust source rule "verdictcheck" (lintTheorems kind) a
   | _ => match staticTrustTable.find? (·.1 == source) with
     | some (_, decider, thms, useRuleA, extra) => mkTrust source rule decider thms (if useRuleA then a ++ extra else extra)
     | none => mkTrust source rule "verdictcheck" ["AIRLean.Verdict.decideTier_unknown_source_suspect"] a
@@ -322,9 +337,17 @@ theorem refineTriggerStates_preserves_triggered (rf : RuntimeFacts)
     (id, .triggered) ∈ refineTriggerStates rf states :=
   List.mem_map.mpr ⟨(id, .triggered), hmem, by simp [refineOne_preserves_triggered rf id hact]⟩
 
+private theorem lintTheorems_ok (kind : String) :
+    lintTheorems kind ≠ [] ∧ ∀ t ∈ lintTheorems kind, t ∈ citedTheorems := by
+  unfold lintTheorems
+  split
+  · decide
+  · split <;> decide
+
 theorem forFinding_decider_nonempty (source kind rule : String) :
     (forFinding source kind rule).decider ≠ "" := by
   unfold forFinding; dsimp only; split
+  · simp [mkTrust]
   · simp [mkTrust]
   · simp [mkTrust]
   · cases hf : staticTrustTable.find? (·.1 == source) with
@@ -336,6 +359,7 @@ theorem forFinding_theorems_nonempty (source kind rule : String) :
   unfold forFinding; dsimp only; split
   · exact (semEntry_thms_ok kind rule).1
   · simp [mkTrust]
+  · exact (lintTheorems_ok kind).1
   · cases hf : staticTrustTable.find? (·.1 == source) with
     | none => simp [mkTrust]
     | some e => exact (staticTrustTable_ok e (List.mem_of_find?_eq_some hf)).2.1
@@ -345,6 +369,7 @@ theorem forFinding_theorems_in_cited (source kind rule : String) :
   unfold forFinding; dsimp only; split
   · exact (semEntry_thms_ok kind rule).2
   · dsimp only [mkTrust]; decide
+  · exact (lintTheorems_ok kind).2
   · cases hf : staticTrustTable.find? (·.1 == source) with
     | none => dsimp only [mkTrust]; decide
     | some e => exact (staticTrustTable_ok e (List.mem_of_find?_eq_some hf)).2.2.1
@@ -360,6 +385,7 @@ theorem forFinding_assumptions_known (source kind rule : String) :
     · exact hrep
     · exact hrace
   · dsimp only [mkTrust]; apply all_known_eraseDups; split <;> decide
+  · exact all_known_eraseDups ha
   · cases hf : staticTrustTable.find? (·.1 == source) with
     | none => exact all_known_eraseDups ha
     | some e =>

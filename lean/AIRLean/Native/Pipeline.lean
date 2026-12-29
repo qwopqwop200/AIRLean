@@ -10,7 +10,11 @@ import AIRLean.Rec.Case
 import AIRLean.Rec.FinderCase
 import AIRLean.Rec.Sha256
 import AIRLean.Hazard.TraceExtract
+import AIRLean.Hazard.RenderPassCheckDefs
+import AIRLean.Hazard.RaytraceCheckDefs
 import AIRLean.Sem.EvalDriver
+import AIRLean.Sem.QuadUniformDefs
+import AIRLean.Sem.MeshCheckDefs
 import AIRLean.Coverage.Rules
 import AIRLean.Engine.ShardMerge
 import AIRLean.Engine.FindingsCore
@@ -331,7 +335,7 @@ def PipelineResult.toJson (r : PipelineResult) : Json :=
   let suppressedCnt := (r.findings.filter (·.suppressed)).length
   let base := Json.mkObj ([
     ("schema", .str "airlean-findings"),
-    ("airlean_version", .str "2.0.0"),
+    ("airlean_version", .str "2.1.0"),
     ("recording", .str r.recording),
     ("status", .str r.status.toString),
     ("exit_code", .num r.exitCode),
@@ -1177,8 +1181,15 @@ def enrichFindingForAirCheck (fj : Json) : Json :=
   let fact1 := (["use_line", "align", "scope_simdgroups", "launch_simdgroups",
       "texture", "coord", "lod", "slice", "other_line"]).foldl (fun acc k => copyIfMissing acc extra k) fact
   let fact2 := copyIfMissing fact1 race "other_line"
-  let core1 := core.setObjVal! "fact" fact2
-  match jStrNE? core1 "address", jStrNE? race "alloc" <|> jStrNE? fact2 "alloc" <|> jStrNE? extra "alloc" with
+  let fact3 := match jGet? extra "texture" <|> jGet? fact "texture" with
+    | some texObj@(.obj _) =>
+      let f0 := match jGet? texObj "index" with
+        | some idx@(.num _) => fact2.setObjVal! "texture" idx
+        | _ => fact2
+      (["coord", "lod", "slice"]).foldl (fun acc k => copyIfMissing acc texObj k) f0
+    | _ => fact2
+  let core1 := core.setObjVal! "fact" fact3
+  match jStrNE? core1 "address", jStrNE? race "alloc" <|> jStrNE? fact3 "alloc" <|> jStrNE? extra "alloc" with
   | none, some a => core1.setObjVal! "address" (.str a)
   | _, _ => core1
 
@@ -1373,6 +1384,69 @@ def verifyStageCFindingsWithSealsIO (symJson : Json) (defaultKernel : String)
       seals := seals.push srec
   pure (fs.toList, seals.toList)
 
+private def synthTexType (typeName : String) : Nat :=
+  let s := typeName.trimAscii.toString.toLower
+  if s.contains "texture1d_array" then 1
+  else if s.contains "texture1d" then 0
+  else if s.contains "texture2d_ms_array" || s.contains "depth2d_ms_array" then 8
+  else if s.contains "texture2d_ms" || s.contains "depth2d_ms" then 4
+  else if s.contains "texture2d_array" || s.contains "depth2d_array" then 3
+  else if s.contains "texturecube_array" || s.contains "depthcube_array" then 6
+  else if s.contains "texturecube" || s.contains "depthcube" then 5
+  else if s.contains "texture3d" then 7
+  else if s.contains "texture_buffer" then 9
+  else if s.contains "depth2d" then 2
+  else 2
+
+private def synthTexSampleCount (mtype : Nat) : Nat :=
+  if mtype == 4 || mtype == 8 then 4 else 1
+
+private def synthTexFormatAndBpp (typeName : String) : Nat × Nat :=
+  let s := typeName.trimAscii.toString.toLower
+  if s.contains "depth" then (252, 4)
+  else
+    let inner := match s.splitOn "<" with
+      | _ :: rest :: _ => String.ofList (rest.toList.takeWhile fun c => c != ',' && c != '>')
+      | _ => ""
+    let elem := inner.trimAscii.toString
+    if elem == "half" then (115, 8)
+    else if elem == "uint" || elem == "uint32_t" then (123, 16)
+    else if elem == "int" || elem == "int32_t" then (124, 16)
+    else if elem == "ushort" || elem == "uint16_t" then (113, 8)
+    else if elem == "short" || elem == "int16_t" then (114, 8)
+    else if elem == "uchar" || elem == "uint8_t" then (73, 4)
+    else if elem == "char" || elem == "int8_t" then (74, 4)
+    else (125, 16)
+
+private def synthTexDims (mtype : Nat) (sampleGrid : Nat × Nat × Nat) : Nat × Nat × Nat :=
+  let (sx, sy, sz) := sampleGrid
+  let w := max 16 sx
+  let h := if mtype == 0 || mtype == 1 || mtype == 9 then 1 else max 16 sy
+  let d := if mtype == 7 then max 4 sz else 1
+  (w, h, d)
+
+private def isWritableTexArg (ka : AIRLean.IR.KernelArg) : Bool :=
+  ka.access == some "write" || ka.access == some "read_write"
+
+/-- Byte size of the synthetic backing buffer allocated for a texture arg in `buildSyntheticCaseDir` (0 if none). -/
+def synthTexBackingBytes (ka : AIRLean.IR.KernelArg) (sampleGrid : Nat × Nat × Nat) : Nat :=
+  if ka.kind != .texture || ka.unused then 0
+  else
+    let mtype := synthTexType ka.typeName
+    if isWritableTexArg ka || mtype != 2 then 0
+    else
+      let (_, bpp) := synthTexFormatAndBpp ka.typeName
+      let (w, h, _) := synthTexDims mtype sampleGrid
+      h * (w * bpp)
+
+/-- Effective active threadgroup dimensions `(effTx, effTy, effTz)`:
+    under `dispatchKind == "threads"`, clamped per-axis to `(min gx tx, min gy ty, min gz tz)`;
+    under `"threadgroups"` (or render/mesh), uses `(tx, ty, tz)`. -/
+def effectiveThreadgroupDims (dispatchKind : String) (grid tpt : Nat × Nat × Nat) : Nat × Nat × Nat :=
+  let (gx, gy, gz) := grid
+  let (tx, ty, tz) := tpt
+  if dispatchKind == "threads" then (min gx tx, min gy ty, min gz tz) else (tx, ty, tz)
+
 /-- Build a synthetic `AIRLean.Rec.Dispatch` + raw line + `bytesOf` for independent `airlean-check`
     witness replay of standalone `airlean kernel` and `airlean fuzz` runs. -/
 def buildSyntheticDispatchForAirCheck (mod : AIRLean.IR.Module) (kernel : String)
@@ -1382,53 +1456,97 @@ def buildSyntheticDispatchForAirCheck (mod : AIRLean.IR.Module) (kernel : String
     AIRLean.Rec.Dispatch × Json × (AIRLean.Rec.Binding → AIRLean.Check.Replay.Bytes) :=
   let (gx, gy, gz) := parseDim3List grid (16, 1, 1)
   let (tx, ty, tz) := parseDim3List tpt (min gx 16, 1, 1)
+  let sampleGrid := if dispatchKind == "threadgroups" then (gx * tx, gy * ty, gz * tz) else (gx, gy, gz)
   let bufs : Array AIRLean.Rec.Binding :=
     (bufData.map fun (idx, bs) => {
       index := Int.ofNat idx, length := bs.size, offset := 0,
       bufferId := s!"synth_b{idx}", allocLength := some bs.size,
       valid := exact, data := some (.bytes bs)
     }).toArray
+  let (texEntries, texResources, texResData) : Array Json × Array AIRLean.Rec.Binding × List (String × ByteArray) :=
+    match mod.kernels.find? (·.name == kernel) with
+    | none => (#[], #[], [])
+    | some ki =>
+      ki.args.foldl (fun (ts, rs, rd) ka =>
+        if ka.kind != .texture || ka.unused then (ts, rs, rd)
+        else
+          let idx := ka.location.getD ts.size
+          let mtype := synthTexType ka.typeName
+          let (fmt, bpp) := synthTexFormatAndBpp ka.typeName
+          let (w, h, depth) := synthTexDims mtype sampleGrid
+          let writable := isWritableTexArg ka
+          let baseFields : List (String × Json) := [
+            ("index", .num idx), ("type", .num mtype), ("pixel_format", .num fmt),
+            ("width", .num w), ("height", .num h), ("depth", .num depth),
+            ("mipmap_levels", .num 1), ("array_length", .num 1),
+            ("sample_count", .num (synthTexSampleCount mtype))]
+          if !writable && mtype == 2 then
+            let bpr := w * bpp
+            let sz := h * bpr
+            let bid := s!"synth_tex{idx}"
+            let zeros := ByteArray.mk (Array.replicate sz 0)
+            let te := Json.mkObj (baseFields ++ [
+              ("buffer", .str bid), ("buffer_offset", .num 0), ("bytes_per_row", .num bpr)])
+            let rb : AIRLean.Rec.Binding := {
+              index := -1, length := sz, offset := 0, bufferId := bid,
+              allocLength := some sz, valid := exact, data := some (.bytes zeros),
+              resident := some "texture" }
+            (ts.push te, rs.push rb, (bid, zeros) :: rd)
+          else
+            (ts.push (Json.mkObj baseFields), rs, rd)) (#[], #[], [])
   let d : AIRLean.Rec.Dispatch := {
     pid := 0, epoch := 0, seq := 0, kernel, libraryKind := "source",
     libraryPath := none, source := none, dispatchKind,
     grid := #[gx, gy, gz], tpt := #[tx, ty, tz], commandBuffer := 0,
-    origin := "synthetic", buffers := bufs, resources := #[],
+    origin := "synthetic", buffers := bufs, resources := texResources,
     bytesArgs := #[], fixupTargets := #[], indirectArgs := none
   }
-  let rawLine := Json.mkObj [
+  let rawLine := Json.mkObj ([
     ("kernel", .str kernel),
     ("dispatch_kind", .str dispatchKind),
     ("function_constants", fcJson),
     ("threadgroup_memory", tgMemJson)
-  ]
+  ] ++ (if texEntries.isEmpty then [] else [("textures", .arr texEntries)]))
   let bytesOf (b : AIRLean.Rec.Binding) : AIRLean.Check.Replay.Bytes :=
-    match bufData.lookup b.index.toNat with
-    | some bs => { data := some bs, before := none, exact }
-    | none => { data := none, before := none, exact }
+    if b.index >= 0 then
+      match bufData.lookup b.index.toNat with
+      | some bs => { data := some bs, before := none, exact }
+      | none => { data := none, before := none, exact }
+    else
+      match texResData.lookup b.bufferId with
+      | some bs => { data := some bs, before := none, exact }
+      | none => { data := none, before := none, exact }
   (d, rawLine, bytesOf)
 
-/-- Run the Lean static AIR float-CAS lint (`AIRLean.Verdict.Lint`) on a parsed module and
-    return findings plus matching `verdictcheck` `lint` seals. -/
+/-- Run Lean static AIR lints (`AIRLean.Verdict.Lint`, `AIRLean.Sem.QuadUniform`,
+    `AIRLean.Sem.MeshCheck`) on a parsed module and return findings plus matching
+    `verdictcheck` `lint` seals for definite findings. -/
 def lintModuleWithSeals (mod : AIRLean.IR.Module) (kernel? : Option String := none)
     (seq? : Option Nat := none) (codeTag : String := "")
-    (nonce? : Option String := none) (dispatchKey? : Option String := none) :
+    (nonce? : Option String := none) (dispatchKey? : Option String := none)
+    (tgX : Nat := 1) (tgY : Nat := 1) (tgZ : Nat := 1)
+    (extraQuadKernel? : Option String := none)
+    (allowDefiniteMesh : Bool := true)
+    (runMesh : Bool := true) :
     List PipelineFinding × List AIRLean.Verdict.Seal.Record :=
+  let totalThreads := tgX * tgY * tgZ
   let apple := isAppleCodeTag codeTag
-  let raw : List AIRLean.Verdict.Lint.CasFinding := AIRLean.Verdict.Lint.findings mod
-  let matched : List AIRLean.Verdict.Lint.CasFinding := match kernel? with
-    | some k => raw.filter fun (cf : AIRLean.Verdict.Lint.CasFinding) => cf.function == k
-    | none => raw
-  let pairs := matched.map fun (cf : AIRLean.Verdict.Lint.CasFinding) =>
+  let extraCodeKvs : List (String × Json) :=
+    (if codeTag.isEmpty then [] else [("code", Json.str codeTag)]) ++
+    (if apple then [("apple_code", Json.bool true)] else [])
+  let rawCas : List AIRLean.Verdict.Lint.CasFinding := AIRLean.Verdict.Lint.findings mod
+  let matchedCas : List AIRLean.Verdict.Lint.CasFinding := match kernel? with
+    | some k => rawCas.filter fun (cf : AIRLean.Verdict.Lint.CasFinding) => cf.function == k
+    | none => rawCas
+  let casPairs : List (PipelineFinding × Option AIRLean.Verdict.Seal.Record) := matchedCas.map fun cf =>
     let kname := cf.function
     let pred := AIRLean.Verdict.Lint.predName cf.pred
     let tr := AIRLean.Verdict.Trust.forFindingWith "lint" "float-cas-compare" "float-cas-compare"
-    let detKvs : List (String × Json) := [
+    let det := Json.mkObj ([
       ("source", Json.str "lint"), ("rule", Json.str "float-cas-compare"),
       ("cmpxchg_line", Json.num cf.cmpxchgLine), ("predicate", Json.str pred),
       ("trust", tr.toJson)
-    ] ++ (if codeTag.isEmpty then [] else [("code", Json.str codeTag)])
-      ++ (if apple then [("apple_code", Json.bool true)] else [])
-    let det := Json.mkObj detKvs
+    ] ++ extraCodeKvs)
     let pf : PipelineFinding := ({
       tier := .definite, kind := "float-cas-compare", kernel := kname,
       rule := "float-cas-compare", line := cf.line,
@@ -1441,15 +1559,74 @@ def lintModuleWithSeals (mod : AIRLean.IR.Module) (kernel? : Option String := no
       tier := AIRLean.Verdict.Seal.DEFINITE, kernel := kname, line := some cf.line,
       nonce := nonce?, dispatchKey := dispatchKey?
     }
-    (pf, srec)
-  (pairs.map Prod.fst, pairs.map Prod.snd)
+    (pf, some srec)
+  let rawQuad : List AIRLean.Sem.QuadUniform.QuadFinding := AIRLean.Sem.QuadUniform.findings mod
+  let matchedQuad : List AIRLean.Sem.QuadUniform.QuadFinding := match kernel? with
+    | some k => rawQuad.filter fun qf => qf.function == k || extraQuadKernel?.any (qf.function == ·)
+    | none => rawQuad
+  let quadPairs : List (PipelineFinding × Option AIRLean.Verdict.Seal.Record) := matchedQuad.map fun qf =>
+    let tr := AIRLean.Verdict.Trust.forFindingWith "lint" qf.kind qf.rule
+    let det := Json.mkObj ([
+      ("source", Json.str "lint"), ("rule", Json.str qf.rule),
+      ("callee", Json.str qf.callee), ("trust", tr.toJson)
+    ] ++ jOptField "discard_line" (fun n => Json.num n) qf.discardLine ++ extraCodeKvs)
+    let tier : Tier := if qf.definite then .definite else .suspect
+    let pf : PipelineFinding := ({
+      tier, kind := qf.kind, kernel := qf.function,
+      rule := qf.rule, line := qf.line, message := qf.message,
+      source := "lint", seq := seq?, details := det,
+      nonce := nonce?, dispatchKey := dispatchKey? : PipelineFinding
+    }).withFingerprint
+    let srec? : Option AIRLean.Verdict.Seal.Record :=
+      if qf.definite && qf.line > 0 then
+        some {
+          decider := "verdictcheck", source := "lint", kind := qf.kind,
+          tier := AIRLean.Verdict.Seal.DEFINITE, kernel := qf.function,
+          line := some qf.line, rule := qf.rule, nonce := nonce?, dispatchKey := dispatchKey?
+        }
+      else none
+    (pf, srec?)
+  let rawMesh : List AIRLean.Sem.MeshCheck.MeshFinding :=
+    if runMesh then AIRLean.Sem.MeshCheck.findings mod tgX tgY tgZ else []
+  let matchedMesh : List AIRLean.Sem.MeshCheck.MeshFinding := match kernel? with
+    | some k => rawMesh.filter fun mf => mf.function == k
+    | none => rawMesh
+  let meshPairs : List (PipelineFinding × Option AIRLean.Verdict.Seal.Record) := matchedMesh.map fun mf =>
+    let tr := AIRLean.Verdict.Trust.forFindingWith "lint" mf.kind mf.rule
+    let det := Json.mkObj ([
+      ("source", Json.str "lint"), ("rule", Json.str mf.rule),
+      ("callee", Json.str mf.callee), ("limit", Json.num mf.limit),
+      ("total_threads", Json.num totalThreads), ("trust", tr.toJson)
+    ] ++ jOptField "index_val" (fun n => Json.num n) mf.indexVal ++ extraCodeKvs)
+    let tier : Tier := if allowDefiniteMesh then .definite else .suspect
+    let pf : PipelineFinding := ({
+      tier, kind := mf.kind, kernel := mf.function,
+      rule := mf.rule, line := mf.line, message := mf.message,
+      source := "lint", seq := seq?, details := det,
+      nonce := nonce?, dispatchKey := dispatchKey? : PipelineFinding
+    }).withFingerprint
+    let srec? : Option AIRLean.Verdict.Seal.Record :=
+      if allowDefiniteMesh && mf.line > 0 then
+        some {
+          decider := "verdictcheck", source := "lint", kind := mf.kind,
+          tier := AIRLean.Verdict.Seal.DEFINITE, kernel := mf.function,
+          line := some mf.line, rule := mf.rule, nonce := nonce?, dispatchKey := dispatchKey?
+        }
+      else none
+    (pf, srec?)
+  let allPairs := casPairs ++ quadPairs ++ meshPairs
+  (allPairs.map Prod.fst, allPairs.filterMap Prod.snd)
 
-/-- Run static AIR float-CAS lint and return findings and seals (seals are logged post-gate via `logVerifiedSealsIO`). -/
+/-- Run static AIR lints and return findings and seals (seals are logged post-gate via `logVerifiedSealsIO`). -/
 def lintModuleWithSealsIO (mod : AIRLean.IR.Module) (kernel? : Option String := none)
     (seq? : Option Nat := none) (codeTag : String := "")
-    (nonce? : Option String := none) (dispatchKey? : Option String := none) :
+    (nonce? : Option String := none) (dispatchKey? : Option String := none)
+    (tgX : Nat := 1) (tgY : Nat := 1) (tgZ : Nat := 1)
+    (extraQuadKernel? : Option String := none)
+    (allowDefiniteMesh : Bool := true)
+    (runMesh : Bool := true) :
     IO (List PipelineFinding × List AIRLean.Verdict.Seal.Record) :=
-  pure (lintModuleWithSeals mod kernel? seq? codeTag nonce? dispatchKey?)
+  pure (lintModuleWithSeals mod kernel? seq? codeTag nonce? dispatchKey? tgX tgY tgZ extraQuadKernel? allowDefiniteMesh runMesh)
 
 private def mkAllocJson (allocId idx space sz : Nat) (kind fname : String)
     (generated : Array Json := #[]) : Json :=
@@ -1487,7 +1664,8 @@ private def writeCaseJson (dir : System.FilePath) (mod : AIRLean.IR.Module)
     (kernel dispatchKind : String) (grid tg tpg : Nat × Nat × Nat)
     (maxTgs seed maxSteps : Nat) (allocs bindings : Array Json)
     (fcJson : Json := Json.mkObj []) (tgMemJson : Json := Json.mkObj [])
-    (nax : Bool := false) (naxCoopVerified : Bool := false) (naxConvVerified : Bool := false) : IO Unit := do
+    (nax : Bool := false) (naxCoopVerified : Bool := false) (naxConvVerified : Bool := false)
+    (textureArgs : Array Json := #[]) : IO Unit := do
   let sampleGrid := if dispatchKind == "threadgroups" then
       (grid.1 * tg.1, grid.2.1 * tg.2.1, grid.2.2 * tg.2.2)
     else grid
@@ -1495,7 +1673,7 @@ private def writeCaseJson (dir : System.FilePath) (mod : AIRLean.IR.Module)
     { x := sampleGrid.1, y := sampleGrid.2.1, z := sampleGrid.2.2 } { x := tg.1, y := tg.2.1, z := tg.2.2 } maxTgs
   let tgJson : Array Json := sampled.toArray.map fun d => Json.arr #[.num d.x, .num d.y, .num d.z]
   let d3 (t : Nat × Nat × Nat) : Json := Json.arr #[.num t.1, .num t.2.1, .num t.2.2]
-  let caseObj := Json.mkObj [
+  let caseObj := Json.mkObj ([
     ("format", .num 1), ("air", .str "kernel.ll"), ("kernel", .str kernel),
     ("dispatch", .str dispatchKind), ("grid", d3 grid), ("threadgroup_size", d3 tg),
     ("threadgroups_per_grid", d3 tpg), ("threadgroups", .arr tgJson),
@@ -1504,7 +1682,7 @@ private def writeCaseJson (dir : System.FilePath) (mod : AIRLean.IR.Module)
     ("options", mkCaseOptionsJson mod nax naxCoopVerified naxConvVerified),
     ("function_constants", fcJson), ("threadgroup_memory", tgMemJson),
     ("allocs", .arr allocs), ("bindings", .arr bindings), ("findings_only", .bool true)
-  ]
+  ] ++ (if textureArgs.isEmpty then [] else [("texture_args", .arr textureArgs)]))
   IO.FS.writeFile (dir / "case.json") caseObj.compress
 
 private def identTokens (s : String) : List String :=
@@ -1609,6 +1787,9 @@ def buildSyntheticCaseDir (workDir llPath kernel : String)
     let mut allocs : Array Json := #[]
     let mut bindings : Array Json := #[]
     let mut dispBufs : Array Json := #[]
+    let mut dispResources : Array Json := #[]
+    let mut dispTexs : Array Json := #[]
+    let mut caseTexArgs : Array Json := #[]
     let mut snapshots : Array Json := #[]
     let mut allocId : Nat := 0
     for ka in ki.args do
@@ -1625,18 +1806,66 @@ def buildSyntheticCaseDir (workDir llPath kernel : String)
           ("data_valid", .bool true)])
         snapshots := snapshots.push (Json.arr #[.str "buffers", .num allocId, .str "data", .str fname])
         allocId := allocId + 1
+    for ka in ki.args do
+      if ka.kind == .texture then
+        let idx := ka.location.getD dispTexs.size
+        let tname := s!"texture({idx}) '{ka.name}'"
+        if ka.unused then
+          caseTexArgs := caseTexArgs.push (Json.mkObj [
+            ("arg", .num ka.index), ("index", .num idx), ("name", .str tname),
+            ("bound", .bool false), ("described", .bool false)])
+        else
+          let mtype := synthTexType ka.typeName
+          let scount := synthTexSampleCount mtype
+          let (fmt, bpp) := synthTexFormatAndBpp ka.typeName
+          let (w, h, depth) := synthTexDims mtype sampleGrid
+          let writable := isWritableTexArg ka
+          let baseDispFields : List (String × Json) := [
+            ("index", .num idx), ("type", .num mtype), ("pixel_format", .num fmt),
+            ("width", .num w), ("height", .num h), ("depth", .num depth),
+            ("mipmap_levels", .num 1), ("array_length", .num 1), ("sample_count", .num scount)]
+          let baseCaseFields : List (String × Json) := [
+            ("arg", .num ka.index), ("name", .str tname), ("bound", .bool true), ("described", .bool true),
+            ("type", .num mtype), ("pixel_format", .num fmt),
+            ("width", .num w), ("height", .num h), ("depth", .num depth),
+            ("mipmap_levels", .num 1), ("array_length", .num 1), ("sample_count", .num scount)]
+          if !writable && mtype == 2 then
+            let bpr := w * bpp
+            let sz := h * bpr
+            let bid := s!"synth_tex{idx}"
+            let fname := s!"a{allocId}.bin"
+            IO.FS.writeBinFile (dir / fname) (ByteArray.mk (Array.replicate sz 0))
+            allocs := allocs.push (Json.mkObj [
+              ("id", .num allocId), ("name", .str s!"resource {bid}"), ("kind", .str "buffer"),
+              ("space", .num 1), ("size", .num sz), ("file", .str fname),
+              ("generated", .arr #[]), ("stale", .arr #[]), ("resource", .bool true)])
+            let resIdx := dispResources.size
+            dispResources := dispResources.push (Json.mkObj [
+              ("index", .num (-1 : Int)), ("length", .num sz), ("offset", .num 0),
+              ("buffer_id", .str bid), ("alloc_length", .num sz),
+              ("data_valid", .bool true), ("resident", .str "texture")])
+            snapshots := snapshots.push (Json.arr #[.str "resources", .num resIdx, .str "data", .str fname])
+            dispTexs := dispTexs.push (Json.mkObj (baseDispFields ++ [
+              ("buffer", .str bid), ("buffer_offset", .num 0), ("bytes_per_row", .num bpr)]))
+            caseTexArgs := caseTexArgs.push (Json.mkObj (baseCaseFields ++ [
+              ("back", Json.mkObj [("alloc", .num allocId), ("offset", .num 0), ("bytes_per_row", .num bpr)])]))
+            allocId := allocId + 1
+          else
+            dispTexs := dispTexs.push (Json.mkObj baseDispFields)
+            caseTexArgs := caseTexArgs.push (Json.mkObj (baseCaseFields ++ [("back", .null)]))
     writeCaseJson dir mod kernel dispatchKind (gx, gy, gz) (tx, ty, tz)
-      tpg maxTgs seed maxSteps allocs bindings fcJson tgMemJson nax naxCoopVerified naxConvVerified
+      tpg maxTgs seed maxSteps allocs bindings fcJson tgMemJson nax naxCoopVerified naxConvVerified caseTexArgs
     let sampled := AIRLean.Engine.Sampling.sampleTgs
       { x := sampleGrid.1, y := sampleGrid.2.1, z := sampleGrid.2.2 } { x := tx, y := ty, z := tz } maxTgs
     let tgJson : Array Json := sampled.toArray.map fun dim => Json.arr #[.num dim.x, .num dim.y, .num dim.z]
     let d3 (t : Nat × Nat × Nat) : Json := Json.arr #[.num t.1, .num t.2.1, .num t.2.2]
-    let dispJson := Json.mkObj [
+    let dispJson := Json.mkObj ([
       ("kernel", .str kernel), ("library_kind", .str "source"), ("origin", .str "synthetic"),
       ("dispatch_kind", .str dispatchKind), ("grid", d3 (gx, gy, gz)),
       ("threads_per_threadgroup", d3 (tx, ty, tz)), ("buffers", .arr dispBufs),
-      ("resources", .arr #[]), ("bytes_args", .arr #[]), ("pointer_fixups", .arr #[]),
-      ("function_constants", fcJson), ("threadgroup_memory", tgMemJson)]
+      ("resources", .arr dispResources), ("bytes_args", .arr #[]), ("pointer_fixups", .arr #[]),
+      ("function_constants", fcJson), ("threadgroup_memory", tgMemJson)
+    ] ++ (if dispTexs.isEmpty then [] else [("textures", .arr dispTexs)]))
     IO.FS.writeFile (dir / "dispatch.json") (dispJson.compress ++ "\n")
     let launchJson := Json.mkObj [
       ("air", .str "kernel.ll"), ("kernel", .str kernel), ("dispatch", .str "dispatch.json"),
@@ -1731,6 +1960,54 @@ private def gpuErrorToFindingWithSeal (r : AIRLean.Hazard.TraceExtract.GpuErrorR
   let seal? : Option AIRLean.Verdict.Seal.Record := if AIRLean.Verdict.Seal.isStrong tier.toString then
       some { decider := "hazardcheck", source := "hazard-gpu-error", kind := "gpu-error",
              tier := tier.toString, kernel := r.kernel, rule := r.classification.errorClass,
+             nonce := nonce?, dispatchKey := dispatchKey? }
+    else none
+  (pf, seal?)
+
+private def renderFindingToFindingWithSeal (rf : AIRLean.Hazard.RenderPassCheck.RenderFinding)
+    (codeTag : String := "")
+    (nonce? : Option String := none) (dispatchKey? : Option String := none) :
+    PipelineFinding × Option AIRLean.Verdict.Seal.Record :=
+  let apple := isAppleCodeTag codeTag
+  let tr := AIRLean.Verdict.Trust.forFindingWith "hazard-render" rf.kind rf.rule
+  let det := Json.mkObj ([
+    ("source", .str "hazard-render"), ("rule", .str rf.rule),
+    ("cb", .num rf.cb), ("enc", .num rf.enc),
+    ("resource_uid", .num rf.resourceUid), ("trust", tr.toJson)
+  ] ++ (if codeTag.isEmpty then [] else [("code", .str codeTag)])
+    ++ (if apple then [("apple_code", .bool true)] else []))
+  let pf : PipelineFinding := ({
+    tier := .definite, kind := rf.kind, kernel := rf.kernel, rule := rf.rule,
+    message := rf.message, source := "hazard-render", seq := rf.seq, details := det,
+    nonce := nonce?, dispatchKey := dispatchKey? : PipelineFinding
+  }).withFingerprint
+  let seal? : Option AIRLean.Verdict.Seal.Record := if rf.resourceUid > 0 then
+      some { decider := "hazardcheck", source := "hazard-render", kind := rf.kind,
+             tier := AIRLean.Verdict.Seal.DEFINITE, kernel := rf.kernel, rule := rf.rule,
+             nonce := nonce?, dispatchKey := dispatchKey? }
+    else none
+  (pf, seal?)
+
+private def rtFindingToFindingWithSeal (rf : AIRLean.Hazard.RaytraceCheck.RtFinding)
+    (codeTag : String := "")
+    (nonce? : Option String := none) (dispatchKey? : Option String := none) :
+    PipelineFinding × Option AIRLean.Verdict.Seal.Record :=
+  let apple := isAppleCodeTag codeTag
+  let tr := AIRLean.Verdict.Trust.forFindingWith "hazard-rt" rf.kind rf.rule
+  let det := Json.mkObj ([
+    ("source", .str "hazard-rt"), ("rule", .str rf.rule),
+    ("cb", .num rf.cb), ("enc", .num rf.enc), ("op_n", .num rf.opN), ("other_n", .num rf.otherN),
+    ("resource_uid", .num rf.resourceUid), ("trust", tr.toJson)
+  ] ++ (if codeTag.isEmpty then [] else [("code", .str codeTag)])
+    ++ (if apple then [("apple_code", .bool true)] else []))
+  let pf : PipelineFinding := ({
+    tier := .definite, kind := rf.kind, kernel := rf.kernel, rule := rf.rule,
+    message := rf.message, source := "hazard-rt", seq := rf.seq, details := det,
+    nonce := nonce?, dispatchKey := dispatchKey? : PipelineFinding
+  }).withFingerprint
+  let seal? : Option AIRLean.Verdict.Seal.Record := if rf.resourceUid > 0 then
+      some { decider := "hazardcheck", source := "hazard-rt", kind := rf.kind,
+             tier := AIRLean.Verdict.Seal.DEFINITE, kernel := rf.kernel, rule := rf.rule,
              nonce := nonce?, dispatchKey := dispatchKey? }
     else none
   (pf, seal?)
@@ -2401,13 +2678,29 @@ private structure DispatchRunOut where
   stageDErr : Bool := false
   notAnalysedEntry? : Option (String × String) := none
 
+private structure DispatchWorkItem where
+  factIdx : Nat
+  rawJson : Json
+  disp : AIRLean.Rec.Dispatch
+  llRes? : Option (Except String String)
+  workDir : String
+  runDiffThis : Bool
+  totalTgs : Nat
+  dispOptsExact : Bool
+  codeTagOverride? : Option String
+  gpuRefused? : Option String
+  fragLlRes? : Option (Except String String) := none
+  fragCodeTag? : Option String := none
+
 private def analyzeSingleDispatchIO (rawJson : Json) (dMat : AIRLean.Rec.Dispatch)
     (matErrs : List String)
     (llRes? : Option (Except String String)) (workDir : String) (opts : PipelineOpts)
     (gpuEnabled : Bool) (runDiffexec : Bool) (totalTgs : Nat) (allExact : Bool)
     (runNonce? : Option String) (nax : Bool) (naxCoopVerified : Bool) (naxConvVerified : Bool)
     (recPath? : Option String := none) (codeTagOverride? : Option String := none)
-    (gpuRefused? : Option String := none) :
+    (gpuRefused? : Option String := none)
+    (fragLlRes? : Option (Except String String) := none)
+    (fragCodeTag? : Option String := none) :
     IO DispatchRunOut := do
   let mut findings : Array PipelineFinding := #[]
   let mut seals : Array AIRLean.Verdict.Seal.Record := #[]
@@ -2419,6 +2712,23 @@ private def analyzeSingleDispatchIO (rawJson : Json) (dMat : AIRLean.Rec.Dispatc
   let codeTag := codeTagOverride?.getD (match dMat.libraryPath with | some p => "lib:" ++ p | none => "")
   let dispKey? : Option String := some s!"{dMat.pid}:{dMat.epoch}:{dMat.seq}"
   let fixupCount := (jArr rawJson "pointer_fixups").length
+  let rawHasZero (xs : Array Nat) : Bool := !xs.isEmpty && xs.any (· == 0)
+  let isZeroLaunch := rawHasZero dMat.grid || rawHasZero dMat.tpt
+  let renderObj := jGet rawJson "render"
+  let isRenderStage := jStr rawJson "stage" == "render" || dMat.dispatchKind == "render"
+  let fragKernel? : Option String :=
+    jStrNE? (jGet renderObj "fragment_function") "kernel"
+  let drawKind := jStr renderObj "draw_kind"
+  let hasObjectFn := match jGet? renderObj "object_function" with
+    | some .null | none => false
+    | some _ => true
+  let grid3 := parseDim3List dMat.grid.toList (1, 1, 1)
+  let tpt3 := parseDim3List dMat.tpt.toList (1, 1, 1)
+  let effKind := if drawKind == "mesh_threads" && !hasObjectFn then "threads" else dMat.dispatchKind
+  let (effTx, effTy, effTz) := effectiveThreadgroupDims effKind grid3 tpt3
+  let extraQuad? : Option String :=
+    if fragLlRes?.isSome then none
+    else if isRenderStage || fragKernel?.isSome then fragKernel? else none
   let mkFact (how unsup err : String) (ll : Bool) (run : Nat) (replay : Option String)
       (timeLimited : Bool := false) (exactOk : Bool := allExact) :
       AIRLean.Coverage.Fact :=
@@ -2440,6 +2750,14 @@ private def analyzeSingleDispatchIO (rawJson : Json) (dMat : AIRLean.Rec.Dispatc
     | some (.ok llPath) =>
       match ← buildRecordedCaseDir rawJson dMat workDir llPath opts nax naxCoopVerified naxConvVerified with
       | .error e =>
+        if !isZeroLaunch && (isRenderStage || fragKernel?.isSome) then
+          match ← (try Except.ok <$> IO.FS.readBinFile llPath catch ioErr => pure (.error (toString ioErr))) with
+          | .ok airBs =>
+            if let .ok mod := AIRLean.IR.Parse.parseModule airBs then
+              let (lintFs, lintSeals) ← lintModuleWithSealsIO mod (some dMat.kernel) (some dMat.seq) codeTag runNonce? dispKey? effTx effTy effTz extraQuad? (!hasObjectFn)
+              findings := findings ++ lintFs.toArray
+              seals := seals ++ lintSeals.toArray
+          | .error ioErr => notes := notes.push s!"render lint read failed for {dMat.kernel}: {ioErr}"
         if e.startsWith "unsupported: " then pure ("case", (e.drop 13).toString, "", true, 0, false, allExact)
         else
           toolErrors := toolErrors.push s!"case build failed for {dMat.kernel}: {e}"
@@ -2447,9 +2765,10 @@ private def analyzeSingleDispatchIO (rawJson : Json) (dMat : AIRLean.Rec.Dispatc
       | .ok (caseDir, mod) =>
         caseDir? := some (caseDir, mod)
         atomics? := (AIRLean.Verdict.StageD.Code.ofModule mod dMat.kernel).atomics
-        let (lintFs, lintSeals) ← lintModuleWithSealsIO mod (some dMat.kernel) (some dMat.seq) codeTag runNonce? dispKey?
-        findings := findings ++ lintFs.toArray
-        seals := seals ++ lintSeals.toArray
+        if !isZeroLaunch then
+          let (lintFs, lintSeals) ← lintModuleWithSealsIO mod (some dMat.kernel) (some dMat.seq) codeTag runNonce? dispKey? effTx effTy effTz extraQuad? (!hasObjectFn)
+          findings := findings ++ lintFs.toArray
+          seals := seals ++ lintSeals.toArray
         let (howB, uB, erB, rtB, tlB, exB) ← if !opts.sem then pure ("", "", "", 0, false, allExact)
           else match ← runStageBOnCaseDir caseDir with
             | .error e =>
@@ -2510,6 +2829,26 @@ private def analyzeSingleDispatchIO (rawJson : Json) (dMat : AIRLean.Rec.Dispatc
             toolErrors := toolErrors.push s!"Stage C error for {dMat.kernel}: {e}"
             notes := notes.push s!"symbolic check skipped for {dMat.kernel}: {e}"
         pure (howB, uB, erB, true, rtB, tlB, exB)
+  if !isZeroLaunch then
+    if let some fragKernel := fragKernel? then
+      match fragLlRes? with
+      | some (.ok fragLlPath) =>
+        let fCodeTag := fragCodeTag?.getD codeTag
+        match ← (try Except.ok <$> IO.FS.readBinFile fragLlPath catch ioErr => pure (.error (toString ioErr))) with
+        | .ok fragBs =>
+          match AIRLean.IR.Parse.parseModule fragBs with
+          | .ok fragMod =>
+            let (fragFs, fragSeals) ← lintModuleWithSealsIO fragMod (some fragKernel) (some dMat.seq) fCodeTag runNonce? dispKey? effTx effTy effTz none false false
+            findings := findings ++ fragFs.toArray
+            seals := seals ++ fragSeals.toArray
+          | .error pe =>
+            notes := notes.push s!"fragment AIR parse failed for {fragKernel}: line {pe.line}: {pe.msg}"
+        | .error ioErr =>
+          notes := notes.push s!"fragment lint read failed for {fragKernel}: {ioErr}"
+      | some (.error fe) =>
+        if !fe.startsWith "unsupported: Apple code: " then
+          notes := notes.push s!"fragment AIR unavailable for {fragKernel}: {fe}"
+      | none => pure ()
   let mut stageAReplayed := false; let mut stageAErr := gpuEnabled && !matErrs.isEmpty; let mut stageAValHits := 0
   let mut stageALinkedSkip := false
   let mut stageADevice := ""; let mut stageAGpuFamily := ""
@@ -2685,6 +3024,7 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
   let cacheDir := (runTmpDir / "aircache").toString
   let mut airCache : Std.HashMap String (Except String String) := {}
   let mut kernelBySeq : List (Nat × String) := []
+  let mut codeTagBySeq : List (Nat × String) := []
   let mut notAnalysedEntries : Array (String × String) := #[]
   let mut recGapsEmpty : Bool := false
   let recOpenRes : Except String AIRLean.Rec.Recording ←
@@ -2715,7 +3055,15 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
         pure #[({ kind := "gap-check-error", detail := toString e } : AIRLean.Rec.Gap)]
     recGapsEmpty := recGaps.isEmpty
     kernelBySeq := dispatches.toList.map fun (_, d) => (d.seq, d.kernel)
-    let mut workItems : Array (Nat × Json × AIRLean.Rec.Dispatch × Option (Except String String) × String × Bool × Nat × Bool × Option String × Option String) := #[]
+    codeTagBySeq := dispatches.toList.map fun (rawJson, d) =>
+      let tag := match d.libraryPath with
+        | some p => "lib:" ++ p
+        | none =>
+          match jStrNE? (jGet (jGet rawJson "render") "fragment_function") "library_path" with
+          | some p => "lib:" ++ p
+          | none => ""
+      (d.seq, tag)
+    let mut workItems : Array DispatchWorkItem := #[]
     let mut dispIdx : Nat := 0
     for (rawJson, d) in dispatches do
       let curIdx := dispIdx; dispIdx := dispIdx + 1
@@ -2779,19 +3127,19 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
         covFacts := covFacts.push { sel := .chosen, rep := none, skipped := !preExact, replay := none }
         continue
       let needAir := opts.sem || opts.symbolic || runDiffThis
+      let getOrBuildAir (key : String) (build : String → IO (Except String String))
+          (cache : Std.HashMap String (Except String String)) :
+          IO (Except String String × Std.HashMap String (Except String String)) := do
+        match cache[key]? with
+        | some cached => pure (cached, cache)
+        | none =>
+          let itemDir := s!"{cacheDir}/k{cache.size}"
+          try IO.FS.createDirAll itemDir
+          catch e =>
+            return (.error s!"cannot create AIR cache directory '{itemDir}': {e}", cache)
+          let res ← build itemDir
+          pure (res, cache.insert key res)
       let (llRes?, airCache') ← if !needAir then pure (none, airCache) else do
-        let getOrBuildAir (key : String) (build : String → IO (Except String String))
-            (cache : Std.HashMap String (Except String String)) :
-            IO (Except String String × Std.HashMap String (Except String String)) := do
-          match cache[key]? with
-          | some cached => pure (cached, cache)
-          | none =>
-            let itemDir := s!"{cacheDir}/k{cache.size}"
-            try IO.FS.createDirAll itemDir
-            catch e =>
-              return (.error s!"cannot create AIR cache directory '{itemDir}': {e}", cache)
-            let res ← build itemDir
-            pure (res, cache.insert key res)
         let (r, c') ← match d.source, d.libraryPath with
           | some srcTxt, _ =>
             let keyHash := AIRLean.Rec.Sha256.hex (AIRLean.Rec.Sha256.hash (srcTxt ++ "\x00" ++ compileOptsJson.compress).toUTF8)
@@ -2813,18 +3161,112 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
           | none, none => pure (.error "unsupported: no source or library path recorded", airCache)
         pure (some r, c')
       airCache := airCache'
+      let renderObj := jGet rawJson "render"
+      let fragObj := jGet renderObj "fragment_function"
+      let fragKernel? := jStrNE? fragObj "kernel"
+      let mut fragLlRes? : Option (Except String String) := none
+      let mut fragCodeTag? : Option String := none
+      if needAir then
+        if let some fragKernel := fragKernel? then
+          let fragOwnSource? : Option String ←
+            match jStrNE? fragObj "source" with
+            | some s => pure (some s)
+            | none =>
+              match jGet? fragObj "source_blob" with
+              | some v =>
+                match AIRLean.Rec.blobId s!"dispatch seq {d.seq} fragment_function" v, rec.store with
+                | .ok bid, some store =>
+                  try
+                    let bs ← store.read bid 0 (← store.size bid)
+                    match String.fromUTF8? bs with
+                    | some t => pure (some t)
+                    | none =>
+                      notes := notes.push s!"fragment_function source_blob for {d.kernel} is not valid UTF-8"
+                      pure none
+                  catch e =>
+                    notes := notes.push s!"fragment_function source_blob read failed for {d.kernel}: {e}"
+                    pure none
+                | .error msg, _ =>
+                  notes := notes.push s!"invalid fragment_function source_blob for {d.kernel}: {msg}"
+                  pure none
+                | .ok _, none =>
+                  notes := notes.push s!"fragment_function source_blob for {d.kernel} requires blob store"
+                  pure none
+              | none => pure none
+          let fragOwnLibPath? := jStrNE? fragObj "library_path"
+          let needSeparateSource := fragOwnSource?.isSome && fragOwnSource? != d.source
+          let needSeparateOwnLib := fragOwnSource?.isNone && fragOwnLibPath?.isSome && fragOwnLibPath? != d.libraryPath
+          let needSeparateSharedLib := fragOwnSource?.isNone && d.source.isNone && fragKernel != d.kernel
+          if needSeparateSource then
+            if let some fSrc := fragOwnSource? then
+              let fragCoJson := match jGet? fragObj "compile_options" with
+                | some v@(.obj _) => v
+                | _ => compileOptsJson
+              let (fragCo?, _) := AIRLean.Native.MetalHost.compileOptionsOfJsonMap fragCoJson
+              let (fragFlags, _) := compileOptionsToFlagsChecked fragCo?
+              let keyHash := AIRLean.Rec.Sha256.hex (AIRLean.Rec.Sha256.hash (fSrc ++ "\x00" ++ fragCoJson.compress).toUTF8)
+              let (fr, c'') ← getOrBuildAir ("src:" ++ keyHash)
+                (fun itemDir => do
+                  let mp := s!"{itemDir}/kernel.metal"; let lp := s!"{itemDir}/kernel.ll"
+                  IO.FS.writeFile mp fSrc
+                  (·.map fun _ => lp) <$> compileMetalToLl mp lp fragFlags opts.untrusted) airCache
+              airCache := c''
+              fragLlRes? := some fr
+              fragCodeTag? := some ""
+          else if needSeparateOwnLib || needSeparateSharedLib then
+            let targetLib? := fragOwnLibPath? <|> d.libraryPath
+            match targetLib? with
+            | none =>
+              fragLlRes? := some (.error "unsupported: fragment library path unresolved")
+            | some fragLibPath =>
+              if isAppleCodePath fragLibPath && !opts.appleAir then
+                fragLlRes? := some (.error "unsupported: Apple code: Apple system library skipped (pass --apple-air to inspect)")
+                fragCodeTag? := some ("lib:" ++ fragLibPath)
+              else
+                let resolvedFragLib := AIRLean.Rec.resolveLibraryPath fragLibPath recPath
+                let libsDir := (System.FilePath.mk recPath).parent.getD (System.FilePath.mk ".") / "libs"
+                let (safeFragLib?, fragRefused?) ←
+                  if opts.untrusted then
+                    match ← AIRLean.Rec.confineLibsPath libsDir resolvedFragLib fragLibPath with
+                    | .error msg =>
+                      if !untrusted.contains msg then untrusted := untrusted.push msg
+                      pure (none, some msg)
+                    | .ok safeLib => pure (some safeLib, none)
+                  else
+                    pure (some resolvedFragLib, none)
+                match fragRefused?, safeFragLib? with
+                | some msg, _ =>
+                  fragLlRes? := some (.error s!"unsupported: {msg}")
+                | none, some safeLib =>
+                  fragCodeTag? := some ("lib:" ++ safeLib.toString)
+                  let fragCoJson := match jGet? fragObj "compile_options" with
+                    | some v@(.obj _) => v
+                    | _ => compileOptsJson
+                  let (fragCo?, _) := AIRLean.Native.MetalHost.compileOptionsOfJsonMap fragCoJson
+                  let (fragFlags, _) := compileOptionsToFlagsChecked fragCo?
+                  let (fr, c'') ← getOrBuildAir s!"lib:{safeLib.toString}:{fragKernel}"
+                    (fun itemDir => extractAirFromPath safeLib.toString itemDir (some fragKernel) fragFlags opts.untrusted) airCache
+                  airCache := c''
+                  fragLlRes? := some fr
+                | none, none =>
+                  fragLlRes? := some (.error "unsupported: fragment library path unresolved")
       let factIdx := covFacts.size
       covFacts := covFacts.push { sel := .chosen, rep := none, skipped := !dispOptsExact, replay := none }
-      workItems := workItems.push (factIdx, rawJson, d, llRes?, (runTmpDir / s!"pipe-{factIdx}-{d.seq}").toString, runDiffThis, totalTgs, dispOptsExact, codeTagOverride?, gpuRefused?)
+      workItems := workItems.push {
+        factIdx, rawJson, disp := d, llRes?,
+        workDir := (runTmpDir / s!"pipe-{factIdx}-{d.seq}").toString,
+        runDiffThis, totalTgs, dispOptsExact, codeTagOverride?, gpuRefused?,
+        fragLlRes?, fragCodeTag?
+      }
     let mut runOutputs : Array (Nat × DispatchRunOut) := #[]
     if h1 : workItems.size == 1 then
-      let (factIdx, rawJson, d, llRes?, workDir, runDiffThis, totalTgs, dispOptsExact, codeTagOverride?, gpuRefused?) := workItems[0]'(by have := beq_iff_eq.mp h1; omega)
+      let item := workItems[0]'(by have := beq_iff_eq.mp h1; omega)
       -- Materialize buffer bytes right before executing this single dispatch.
-      let (dMat, matErrs) ← materializeDispatch rec d
-      let allExact := recordedReplayInputsExact dMat && matErrs.isEmpty && dispOptsExact
-      let o ← analyzeSingleDispatchIO rawJson dMat matErrs llRes? workDir opts gpuEnabled runDiffThis totalTgs allExact
-        runNonce? nax naxCoopVerified naxConvVerified (some recPath) codeTagOverride? gpuRefused?
-      runOutputs := runOutputs.push (factIdx, o)
+      let (dMat, matErrs) ← materializeDispatch rec item.disp
+      let allExact := recordedReplayInputsExact dMat && matErrs.isEmpty && item.dispOptsExact
+      let o ← analyzeSingleDispatchIO item.rawJson dMat matErrs item.llRes? item.workDir opts gpuEnabled item.runDiffThis item.totalTgs allExact
+        runNonce? nax naxCoopVerified naxConvVerified (some recPath) item.codeTagOverride? item.gpuRefused? item.fragLlRes? item.fragCodeTag?
+      runOutputs := runOutputs.push (item.factIdx, o)
     else if workItems.size > 1 then
       let batchSize := if gpuEnabled then 1 else max 1 opts.workers
       let mut start : Nat := 0
@@ -2834,13 +3276,13 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
         let mut tasks : Array (Nat × Task (Except IO.Error DispatchRunOut)) := #[]
         for idx in [start:stop] do
           if hIdx : idx < workItems.size then
-            let (factIdx, rawJson, d, llRes?, workDir, runDiffThis, totalTgs, dispOptsExact, codeTagOverride?, gpuRefused?) := workItems[idx]
-            let (dMat, matErrs) ← materializeDispatch rec d
-            let allExact := recordedReplayInputsExact dMat && matErrs.isEmpty && dispOptsExact
+            let item := workItems[idx]
+            let (dMat, matErrs) ← materializeDispatch rec item.disp
+            let allExact := recordedReplayInputsExact dMat && matErrs.isEmpty && item.dispOptsExact
             let t ← IO.asTask (prio := .dedicated)
-              (analyzeSingleDispatchIO rawJson dMat matErrs llRes? workDir opts gpuEnabled runDiffThis totalTgs allExact
-                runNonce? nax naxCoopVerified naxConvVerified (some recPath) codeTagOverride? gpuRefused?)
-            tasks := tasks.push (factIdx, t)
+              (analyzeSingleDispatchIO item.rawJson dMat matErrs item.llRes? item.workDir opts gpuEnabled item.runDiffThis item.totalTgs allExact
+                runNonce? nax naxCoopVerified naxConvVerified (some recPath) item.codeTagOverride? item.gpuRefused? item.fragLlRes? item.fragCodeTag?)
+            tasks := tasks.push (item.factIdx, t)
         for (factIdx, t) in tasks do
           match t.get with
           | .ok o => runOutputs := runOutputs.push (factIdx, o)
@@ -2872,21 +3314,32 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
       | .ok trace =>
         eventsParseOk := true
         -- Only mark ordering checked when the trace has exactly 1 GPU operation and exactly 1 dispatch,
-        -- zero recording/validation gaps, and unsharded full visibility.
+        -- zero recording/validation gaps, zero opaque passes, no unobserved Metal 4 queues, and unsharded visibility.
         orderingChecked := trace.ops.length == 1 && kernelBySeq.length == 1 &&
-          valRep.gaps.isEmpty && recGapsEmpty && opts.shard.isNone
+          valRep.gaps.isEmpty && recGapsEmpty && opts.shard.isNone &&
+          trace.opaquePasses.isEmpty && !trace.mtl4
         if !orderingChecked then
           if trace.ops.isEmpty then
             notes := notes.push "inter-dispatch ordering incomplete: events trace contains 0 operations"
+          else if !trace.opaquePasses.isEmpty then
+            notes := notes.push s!"inter-dispatch ordering incomplete: {trace.opaquePasses.length} opaque pass(es) in events trace"
+          else if trace.mtl4 then
+            notes := notes.push "inter-dispatch ordering incomplete: Metal 4 queues observed in events trace"
           else if kernelBySeq.length > 1 && trace.ops.length ≤ 1 then
             notes := notes.push s!"inter-dispatch ordering incomplete: {kernelBySeq.length} dispatch(es) recorded but only {trace.ops.length} op(s) in events trace"
           else
             notes := notes.push s!"inter-dispatch ordering incomplete ({trace.ops.length} ops in events trace; pair ordering requires hazardcheck)"
         let launchViols := AIRLean.Hazard.TraceExtract.extractLaunchViolations trace
         let gpuErrs := AIRLean.Hazard.TraceExtract.extractGpuErrors trace kernelBySeq
+        let renderHazards := AIRLean.Hazard.TraceExtract.extractRenderPassHazards trace kernelBySeq
+        let rtHazards := AIRLean.Hazard.TraceExtract.extractRaytraceHazards trace kernelBySeq
         let remObs := AIRLean.Hazard.TraceExtract.extractRemanence trace
         let ringObs := AIRLean.Hazard.TraceExtract.extractFrameRing trace trace.frameSlots
         let assumptions := AIRLean.Hazard.TraceExtract.buildHazardAssumptions trace
+        let resolveCodeTag (seq? : Option Nat) : String :=
+          match seq? with
+          | some s => (codeTagBySeq.lookup s).getD ""
+          | none => ""
         for v in launchViols do
           let key := (v.seq, v.opN, v.rule)
           if !seenLaunchViols.contains key then
@@ -2898,8 +3351,17 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
           let (pf, s?) := gpuErrorToFindingWithSeal ge runNonce? (some s!"gpu-error:{ge.classification.cb}")
           rawFindings := rawFindings.push pf
           if let some s := s? then emittedSeals := emittedSeals.push s
+        for rh in renderHazards do
+          let (pf, s?) := renderFindingToFindingWithSeal rh (resolveCodeTag rh.seq) runNonce? (some s!"render:{rh.cb}:{rh.enc}:{rh.rule}:{rh.resourceUid}")
+          rawFindings := rawFindings.push pf
+          if let some s := s? then emittedSeals := emittedSeals.push s
+        for rth in rtHazards do
+          let (pf, s?) := rtFindingToFindingWithSeal rth (resolveCodeTag rth.seq) runNonce? (some s!"rt:{rth.cb}:{rth.enc}:{rth.opN}:{rth.rule}:{rth.resourceUid}")
+          rawFindings := rawFindings.push pf
+          if let some s := s? then emittedSeals := emittedSeals.push s
         hazardSummary? := some (Json.mkObj [
           ("launch_violations", .num launchViols.length), ("gpu_errors", .num gpuErrs.length),
+          ("render_pass_hazards", .num renderHazards.length), ("raytrace_hazards", .num rtHazards.length),
           ("remanence_obligations", .num remObs.length), ("frame_ring_obligations", .num ringObs.length),
           ("ordering_checked", .bool orderingChecked),
           ("has_guard_efault", .bool assumptions.hasGuardEfault),
@@ -2938,7 +3400,8 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
     stageD := decideReplayStageStatus effectiveDiffexec
       (hasActiveFor (· == "diffexec")) stageDCompared stageDTotal stageDErrors,
     interDispatch := decideInterDispatchStatus (!opts.noHazard)
-      (hasActiveFor (fun s => s == "launch" || s == "hazard" || s == "hazard-launch" || s == "hazard-gpu-error"))
+      (hasActiveFor (fun s => s == "launch" || s == "hazard" || s == "hazard-launch" ||
+        s == "hazard-gpu-error" || s == "hazard-render" || s == "hazard-rt"))
       hasEvents eventsParseOk orderingChecked
   }
   let gpuReplaySummary? : Option Json :=

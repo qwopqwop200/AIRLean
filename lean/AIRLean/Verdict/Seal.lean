@@ -62,7 +62,7 @@ def allowed (c : Claim) : List (String × String) :=
   | "op-cpu-check" | "kernel-identity" => [("verdictcheck", c.source)]
   | "api-lifetime" | "api-concurrent" | "api-validation" => [("apicheck", c.source)]
   | "hazard" | "hazard-launch" | "hazard-gpu-error" | "hazard-host"
-  | "hazard-unwritten" => [("hazardcheck", c.source)]
+  | "hazard-unwritten" | "hazard-render" | "hazard-rt" => [("hazardcheck", c.source)]
   | "fuzz" => [("fuzzcheck", "fuzz"), ("verdictcheck", "observed")]
   | "overflow" => [("overflowcheck", "overflow")]
   | "observed" | "gpu-error" | "worker-crash" | "metamorphic" | "boundary-rows"
@@ -72,7 +72,7 @@ def allowed (c : Claim) : List (String × String) :=
 
 def kernelOptional (source : String) : Bool :=
   ["api-lifetime", "api-concurrent", "hazard", "hazard-launch", "hazard-gpu-error",
-   "hazard-host", "hazard-unwritten", "fuzz", "observed", "gpu-error", "worker-crash",
+   "hazard-host", "hazard-unwritten", "hazard-render", "hazard-rt", "fuzz", "observed", "gpu-error", "worker-crash",
    "metamorphic", "boundary-rows", "large-stride", "large-tensor", "ggml", "harness",
    "call-order", "random-invariant", "ggml-exact", "fused-dag", "cross-framework"].contains source
 

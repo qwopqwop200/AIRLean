@@ -479,7 +479,7 @@ def event? (texs : Array Tex) (e : ThreadEvent) :
             else if isRead then some (some (t.idx, coord, lod, sl, false, none, false))
             else match ((pos.lookup "value").bind (args[·]?)).bind (encodeLanesFull f s) with
               | some bs => some (some (t.idx, coord, lod, sl, true, some bs, false))
-              | none => some none
+              | none => some (some (t.idx, coord, lod, sl, true, none, false))
       else if let some aop := texAtomicOp? op then
         match modelledAtomic t aop tname quals args with
         | .error _ => some none

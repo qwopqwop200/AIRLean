@@ -643,7 +643,7 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant('guards-tensorop-scope', 'verdict', 'lean/AIRLean/Verdict/Guards.lean', 'verdictcheck',
            'else if sc == lc then', 'else if false then', 'accepts tensor-op-scope launch-limit when scope matches launch SIMD-groups'),
     Mutant('guards-lint-cmpxchg', 'verdict', 'lean/AIRLean/Verdict/Guards.lean', 'verdictcheck',
-           'else if !truthy (f.d "cmpxchg_line") || !truthy (f.d "predicate") then', 'else if false then', 'accepts float-cas-compare DEFINITE without cmpxchg_line or predicate'),
+           'if !truthy (f.d "cmpxchg_line") || !truthy (f.d "predicate") then', 'if false then', 'accepts float-cas-compare DEFINITE without cmpxchg_line or predicate'),
     Mutant('guards-symb-witness', 'verdict', 'lean/AIRLean/Verdict/Guards.lean', 'verdictcheck',
            'if f.tier == DEFINITE && (f.d "witness_tg" == .null || !truthy (f.d "symb_condition")) then', 'if false then', 'accepts symbolic DEFINITE without witness_tg and symb_condition'),
     Mutant('buildfail-apple-guard', 'verdict', 'lean/AIRLean/Verdict/BuildFail.lean', 'verdictcheck',

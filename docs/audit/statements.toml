@@ -32,8 +32,12 @@ checker_internal_heads = [
   "AIRLean.Check.SyncRace.SyncDataRace",
   "AIRLean.CmdOrder.M4Ord",
   "AIRLean.CmdOrder.Plus",
+  "AIRLean.Hazard.RaytraceCheck.RtSpecViolation",
+  "AIRLean.Hazard.RenderPassCheck.RenderSpecViolation",
   "AIRLean.Overflow.Found",
+  "AIRLean.Sem.MeshCheck.MeshFindingHolds",
   "AIRLean.Sem.Monitor.Basis.Holds",
+  "AIRLean.Sem.QuadUniform.QuadFindingHolds",
   "AIRLean.Verdict.Lint.Holds",
 ]
 
@@ -1036,3 +1040,55 @@ name = "h"
 category = "decider-output"
 source = "decoder: Lean `Bitcode.decode` succeeded on input `bytes`"
 type = "AIRLean.IR.Bitcode.decode bytes = Except.ok m"
+
+# ---------------------------------------------------------------------------
+# Render Pass, Quad Uniformity, Mesh Shader & Raytracing Spec Soundness
+# ---------------------------------------------------------------------------
+
+[[theorem]]
+name = "AIRLean.Hazard.RenderPassCheck.checkRenderPasses_sound"
+module = "AIRLean.Hazard.RenderPassCheck"
+category = "hazard"
+required_conclusion = "Every finding returned by `checkRenderPasses` witnesses a genuine Metal API render pass or render-to-compute specification violation (`RenderSpecViolation`)."
+
+[[theorem.hypothesis]]
+name = "hf"
+category = "decider-output"
+source = "decider: finding `f` was emitted by Lean `RenderPassCheck.checkRenderPasses`"
+type = "f ∈ AIRLean.Hazard.RenderPassCheck.checkRenderPasses passes computes syncs"
+
+[[theorem]]
+name = "AIRLean.Sem.QuadUniform.findings_sound"
+module = "AIRLean.Sem.QuadUniform"
+category = "sem"
+required_conclusion = "Every reported `QuadFinding` corresponds to a real quad-operation call in a function of `m`, and every `definite = true` finding is backed by a same-block earlier `air.discard_fragment` or an unconditional entry-block `air.discard_fragment` at its reported `discardLine`."
+
+[[theorem.hypothesis]]
+name = "hx"
+category = "decider-output"
+source = "decider: finding `x` was emitted by Lean `QuadUniform.findings`"
+type = "x ∈ AIRLean.Sem.QuadUniform.findings m"
+
+[[theorem]]
+name = "AIRLean.Sem.MeshCheck.findings_sound"
+module = "AIRLean.Sem.MeshCheck"
+category = "sem"
+required_conclusion = "Every reported `MeshFinding` corresponds to an unconditional entry-block mesh output intrinsic call violating declared `MeshLimits` or racing unconditionally on `set_primitive_count_mesh` with a strictly thread-varying SSA value under `tgX * tgY * tgZ > 1`."
+
+[[theorem.hypothesis]]
+name = "hx"
+category = "decider-output"
+source = "decider: finding `x` was emitted by Lean `MeshCheck.findings`"
+type = "x ∈ AIRLean.Sem.MeshCheck.findings m tgX tgY tgZ"
+
+[[theorem]]
+name = "AIRLean.Hazard.RaytraceCheck.checkRaytrace_sound"
+module = "AIRLean.Hazard.RaytraceCheck"
+category = "hazard"
+required_conclusion = "Every finding emitted by `checkRaytrace` witnesses a genuine Metal raytracing specification violation (`RtSpecViolation`)."
+
+[[theorem.hypothesis]]
+name = "hf"
+category = "decider-output"
+source = "decider: finding `f` was emitted by Lean `RaytraceCheck.checkRaytrace`"
+type = "f ∈ AIRLean.Hazard.RaytraceCheck.checkRaytrace ops reads ifts iftAccs syncs"

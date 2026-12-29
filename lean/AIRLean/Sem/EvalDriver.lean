@@ -360,7 +360,7 @@ def setupTextures (case : Json) (L : Layout) (kfn : Function) (ki : KernelInfo) 
     let (s', h) := newAlloc s (.buffer idx) as 0 (some .empty) (name := s!"texture({idx})")
     s := s'; args := args.set! ka.index (.val (.ptr as h))
     let mut t : AIRLean.Check.Texture.Tex :=
-      { alloc := h.alloc, name := ← str e "name", bound := jBool e "bound", described := jBool e "described",
+      { alloc := h.alloc, idx, name := ← str e "name", bound := jBool e "bound", described := jBool e "described",
         type := jNat e "type", fmt := jNat e "pixel_format",
         size := #[jNat e "width", jNat e "height", jNat e "depth"], mips := jNat e "mipmap_levels" 1,
         slices := jNat e "array_length" 1, samples := jNat e "sample_count" 1 }
@@ -518,7 +518,8 @@ def allocaNames (mod : Module) : Std.HashMap Nat String := Id.run do
 
 /-- A finding in the `leandiff` result format (`kind tier line thread other_thread fact`) plus `extra`. -/
 def findingJson (names : Std.HashMap Nat String) (info : Std.HashMap Nat Finder.AInfo)
-    (allocas : Std.HashMap Nat String) (ovf : Array String) (f : Finder.Fnd) : Json :=
+    (allocas : Std.HashMap Nat String) (ovf : Array String) (f : Finder.Fnd)
+    (tex : Array AIRLean.Check.Texture.Tex := #[]) : Json :=
   let name (a : Nat) := (names.get? a).getD s!"allocation {a}"
   let allocName (a : Nat) (al : Option Nat) (afterRet : Bool := false) :=
     match al with
@@ -572,8 +573,10 @@ def findingJson (names : Std.HashMap Nat String) (info : Std.HashMap Nat Finder.
       ("offset", f.offset), ("bytes", f.bytes), ("lines", jNatArr f.lines),
       ("origin", jOpt (fun o => Json.mkObj [("alloc", allocName o.alloc o.allocaLine), ("offset", o.off),
           ("bytes", o.bytes), ("size", allocSize o.alloc o.allocaLine o.allocaSize)]) f.origin),
-      ("texture", jOpt (fun (k, coord, lod, sl) => Json.mkObj [("index", k), ("coord", jNatArr coord.toList),
-          ("lod", lod), ("slice", sl)]) f.texture)])]
+      ("texture", jOpt (fun (k, coord, lod, sl) =>
+          let tidx := ((tex[k]?).map (·.idx)).getD k
+          Json.mkObj [("index", tidx), ("coord", jNatArr coord.toList),
+            ("lod", lod), ("slice", sl)]) f.texture)])]
 
 /-- Raw GPU address finding (`Finder.rawAcc`): adjusts `fact` and `extra` of `findingJson`. -/
 def rawJson (st : Stored) (j : Json) (f : Finder.Fnd) : Json :=
@@ -1843,7 +1846,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
   if r.order.any fun k => (r.found.get? k).any fun f => f.origin.any (st.holders.contains ·.alloc) then
     return .error "a value read from a view of an MTLBuffer"
   let findings := r.order.filterMap fun k => (r.found.get? k).map fun f =>
-    let j := findingJson names info prep.allocas r.ovf f
+    let j := findingJson names info prep.allocas r.ovf f s.tex
     let j := match f.race with | some i => if i.tmpl.name == "tg_sg" then divergentJson mod j f.line i.rline else j | none => j
     if f.raw.isSome then rawJson st j f else j
   let cutAt := g.cut.back?.bind (ran[·]?)

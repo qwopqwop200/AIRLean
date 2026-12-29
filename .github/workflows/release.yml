@@ -124,10 +124,14 @@ jobs:
           ans = leanexe.ask_json("verdictcheck", "wheel smoke test", [{"op": "tables"}])[0]
           print(len(leanexe.EXES), "Lean executables current; bundled cadical:", cad_sha[:12], ans.keys())
           '
-      - name: Generate SBOM and SHA-256 checksums
+      - name: Generate Homebrew formula, SBOM, and SHA-256 checksums
         run: |
           ver=$(uv run --no-project --python 3.12 python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
           mkdir -p release-meta
+          uv run --no-project --python 3.12 python scripts/release.py homebrew \
+            --wheel "dist/airlean-${ver}-py3-none-macosx_15_0_arm64.whl" \
+            --output release-meta/airlean.rb
+          ruby -c release-meta/airlean.rb
           uv run --no-project --python 3.12 python scripts/release.py sbom \
             --artifacts-dir dist \
             --artifacts-dir release-meta \

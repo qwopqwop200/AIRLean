@@ -375,7 +375,20 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
     let mut emittedSeals : List AIRLean.Verdict.Seal.Record := []
     let mut extras : List (String × Json) := []
     let mut toolFailures : List String := []
-    let (lintFs, lintSeals) ← lintModuleWithSealsIO mod (some targetKernel) none "" runNonce? (some s!"kernel:{targetKernel}:lint")
+    let dim3 (xs : List Nat) (fb : Nat × Nat × Nat) : Nat × Nat × Nat := match xs with
+      | [x] => (max 1 x, 1, 1) | [x, y] => (max 1 x, max 1 y, 1)
+      | x :: y :: z :: _ => (max 1 x, max 1 y, max 1 z) | [] => fb
+    let cdiv (a b : Nat) := if b == 0 then 1 else max 1 ((a + b - 1) / b)
+    let sweepTgs := if tgSweep then [[1, 1, 1], [32, 1, 1], [64, 1, 1], [128, 1, 1], [256, 1, 1]]
+      else [if tg.isEmpty then [16, 1, 1] else tg]
+    let runGrid := if grid.isEmpty then [16, 1, 1] else grid
+    let (gx, gy, gz) := dim3 runGrid (16, 1, 1)
+    let (lintTx, lintTy, lintTz) : Nat × Nat × Nat := sweepTgs.foldl (fun (bx, by_, bz) curTg =>
+      let tpt3 := dim3 curTg (min gx 16, 1, 1)
+      let (ex, ey, ez) := effectiveThreadgroupDims dispatchKind (gx, gy, gz) tpt3
+      if ex * ey * ez > bx * by_ * bz then (ex, ey, ez) else (bx, by_, bz)) (1, 1, 1)
+    let (lintFs, lintSeals) ← lintModuleWithSealsIO mod (some targetKernel) none "" runNonce?
+      (some s!"kernel:{targetKernel}:lint") lintTx lintTy lintTz
     findings := findings ++ lintFs
     emittedSeals := emittedSeals ++ lintSeals
     if autoHarness then
@@ -412,18 +425,11 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
         | .error e =>
           matrixRows := matrixRows.push (Json.mkObj [("std", .str st), ("ok", .bool false), ("error", .str e)])
       extras := extras ++ [("msl_matrix", .arr matrixRows)]
-    let dim3 (xs : List Nat) (fb : Nat × Nat × Nat) : Nat × Nat × Nat := match xs with
-      | [x] => (max 1 x, 1, 1) | [x, y] => (max 1 x, max 1 y, 1)
-      | x :: y :: z :: _ => (max 1 x, max 1 y, max 1 z) | [] => fb
-    let cdiv (a b : Nat) := if b == 0 then 1 else max 1 ((a + b - 1) / b)
-    let sweepTgs := if tgSweep then [[1, 1, 1], [32, 1, 1], [64, 1, 1], [128, 1, 1], [256, 1, 1]]
-      else [if tg.isEmpty then [16, 1, 1] else tg]
-    let runGrid := if grid.isEmpty then [16, 1, 1] else grid
-    let (gx, gy, gz) := dim3 runGrid (16, 1, 1)
     let maxSynthThreads : Nat := 16 * 1024 * 1024
     let maxSynthBufBytes : Nat := 64 * 1024 * 1024
     for curTg in sweepTgs do
       let (tx, ty, tz) := dim3 curTg (min gx 16, 1, 1)
+      let sampleGrid := if dispatchKind == "threadgroups" then (gx * tx, gy * ty, gz * tz) else (gx, gy, gz)
       let totalThreads := if dispatchKind == "threadgroups" then gx * tx * gy * ty * gz * tz else gx * gy * gz
       if totalThreads > maxSynthThreads then
         return (2, errJson s!"kernel: --grid total threads {totalThreads} exceeds synthetic cap {maxSynthThreads}")
@@ -437,6 +443,11 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
               return (2, errJson s!"kernel: synthetic buffer allocation exceeds 64 MiB cap (requested {totBytes + sz} bytes)")
             totBytes := totBytes + sz
             aid := aid + 1
+          else if ka.kind == .texture && !ka.unused then
+            let sz := synthTexBackingBytes ka sampleGrid
+            if sz > maxSynthBufBytes || totBytes + sz > maxSynthBufBytes then
+              return (2, errJson s!"kernel: synthetic buffer allocation exceeds 64 MiB cap (requested {totBytes + sz} bytes)")
+            totBytes := totBytes + sz
     let mut stageBRan := false; let mut stageBIncomplete := false
     let mut stageCRan := false; let mut stageCIncomplete := false
     let mut allCkNotes : Array String := #[]
@@ -512,12 +523,21 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
       else
         caseDirs := caseDirs.push (curTg, none)
     if !allCkNotes.isEmpty then extras := extras ++ [("aircheck_notes", jStrArr allCkNotes.toList)]
+    let hasTexSampOrRt : Bool :=
+      match mod.kernels.find? (·.name == targetKernel) with
+      | some ki => ki.args.any fun ka => ka.kind == .texture || ka.kind == .sampler || ka.kind == .raytracing
+      | none => false
+    let mut gpuSkipNotes : List String := []
     let mut stageATotal := if !noGpu || diffexec then sweepTgs.length else 0
     let mut stageAReplayed := 0; let mut stageAErrors := 0; let mut stageAValHits := 0
     let mut stageDTotal := if diffexec then sweepTgs.length else 0
     let mut stageDCompared := 0; let mut stageDErrors := 0
     let mut gpuDeviceName := ""; let mut gpuFamilyName := ""
-    if (!noGpu || diffexec) && !noGpuSet then
+    if (!noGpu || diffexec) && !noGpuSet && hasTexSampOrRt then
+      let skipMsg := "Stage A/D GPU replay skipped: standalone `airlean kernel` does not synthesize GPU texture, sampler, or raytracing bindings"
+      gpuSkipNotes := [skipMsg]
+      extras := extras ++ [("gpu_replay_note", .str skipMsg)]
+    else if (!noGpu || diffexec) && !noGpuSet then
       match gpuInfo? with
       | none =>
         match ← runMetalHostInfo hostBin? with
@@ -549,7 +569,7 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
             let atomics? := (AIRLean.Verdict.StageD.Code.ofModule mod targetKernel).atomics
             let (fcs, fcsOk) := AIRLean.Native.MetalHost.functionConstantsOfJsonMap fcJson
             let (tgMem, tgMemOk) := AIRLean.Native.MetalHost.tgMemOfJsonMap tgMemJson
-            let inputsExact := fcsOk && tgMemOk
+            let inputsExact := fcsOk && tgMemOk && !hasTexSampOrRt
             let mut rIdx := 0
             for (curTg, caseDir?) in caseDirs do
               let (tx, ty, tz) := dim3 curTg (min gx 16, 1, 1)
@@ -640,7 +660,7 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
     let notAnalysedArr : Array Json :=
       if !stageBRan && !noSem then #[Json.mkObj [("kernel", .str targetKernel), ("reason", .str "not analysed")]]
       else #[]
-    let notesList := allCkNotes.toList ++ gateNotes ++ untrusted
+    let notesList := allCkNotes.toList ++ gpuSkipNotes ++ gateNotes ++ untrusted
     let covJson := Json.mkObj [
       ("launches", .num sweepTgs.length), ("full", .num fullLaunches),
       ("sampled", .num sampledLaunches), ("time_limited", .num 0),
@@ -654,7 +674,7 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
     pure (clampCheckExitCode exitNat, Json.mkObj ([
       ("ok", .bool (exitNat == 0)), ("schema", .str "airlean-findings"),
       ("schema_version", .num findingsV1SchemaVersion),
-      ("airlean_version", .str "2.0.0"),
+      ("airlean_version", .str "2.1.0"),
       ("path", .str metalOrLibPath), ("kernel", .str targetKernel), ("exit_code", .num exitNat),
       ("notes", jStrArr notesList), ("stats", statsJson), ("coverage", covJson),
       ("not_analysed", .arr notAnalysedArr),
@@ -1421,7 +1441,7 @@ def runStreamIO (argsJson : Json) (pipeOpts? : Option PipelineOpts := none) : IO
   pure (clampCheckExitCode worstExit, Json.mkObj [
     ("ok", .bool (worstExit == 0)),
     ("schema", .str "airlean-findings"), ("schema_version", .num findingsV1SchemaVersion),
-    ("airlean_version", .str "2.0.0"),
+    ("airlean_version", .str "2.1.0"),
     ("dir", .str dirPath), ("processed", .num plan.toProcess.length),
     ("segments_analysed", .num plan.toProcess.length),
     ("dropped", .num plan.toDrop.length),

@@ -63,6 +63,10 @@ import AIRLean.Hazard.HazardWalk
 import AIRLean.Hazard.HazardWhy
 import AIRLean.Hazard.HeapAlias
 import AIRLean.Hazard.Ivs
+import AIRLean.Hazard.RaytraceCheck
+import AIRLean.Hazard.RaytraceCheckDefs
+import AIRLean.Hazard.RenderPassCheck
+import AIRLean.Hazard.RenderPassCheckDefs
 
 -- IR
 import AIRLean.IR.Bitcode
@@ -193,6 +197,8 @@ import AIRLean.Sem.MathTab
 import AIRLean.Sem.Mem
 import AIRLean.Sem.MemShadowSound
 import AIRLean.Sem.MemShadowOverlaySound
+import AIRLean.Sem.MeshCheck
+import AIRLean.Sem.MeshCheckDefs
 import AIRLean.Sem.Monitor
 import AIRLean.Sem.MonitorAddr
 import AIRLean.Sem.MonitorDriver
@@ -202,6 +208,8 @@ import AIRLean.Sem.PackedFloat
 import AIRLean.Sem.Paged
 import AIRLean.Sem.PerfFacts
 import AIRLean.Sem.PyRandom
+import AIRLean.Sem.QuadUniform
+import AIRLean.Sem.QuadUniformDefs
 import AIRLean.Sem.RaceDet
 import AIRLean.Sem.RaceDetSound
 import AIRLean.Sem.Raytracing

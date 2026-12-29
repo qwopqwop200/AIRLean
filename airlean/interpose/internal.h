@@ -153,6 +153,7 @@
 #define MTLREC_INTERNAL __attribute__((visibility("hidden")))
 
 #define MAXB 32
+#define MAXT 128
 
 // Recording format written here (lean/AIRLean/Rec/Recording.lean reads it; its FORMAT_VERSION must be the
 // same): in the meta start line, and its major as "fmt" on every
@@ -272,6 +273,8 @@ MTLREC_INTERNAL @interface RecEnc : NSObject {
     NSMutableIndexSet *rtSlots; // buffer indices holding intersection function tables / accel structs
     NSMutableIndexSet *rtIftSlots; // buffer indices holding non-nil intersection function tables
     NSMutableDictionary *rtAccels; // NSNumber(index) -> captured acceleration structure descriptor
+    uint64_t accelUids[MAXB];  // bound MTLAccelerationStructure obj_uids per buffer slot
+    BOOL accelUntracked[MAXB]; // whether each bound acceleration structure is untracked
     BOOL rtIft;                // non-nil intersection function table bound on this encoder
     BOOL stageIn;              // setStageInRegion: called on this encoder
     NSHashTable *used;         // weak pointer-identity set of resources from useResource(s):usage:
@@ -335,6 +338,14 @@ MTLREC_INTERNAL @interface RecRSet : NSObject {
 }
 @end
 
+typedef struct {
+    uint64_t uid;
+    uint32_t levelLo;
+    uint32_t levelHi;
+    uint32_t sliceLo;
+    uint32_t sliceHi;
+} RecTexSubres;
+
 MTLREC_INTERNAL @interface RecRenderEnc : NSObject {
 @public
     id pso;
@@ -356,6 +367,8 @@ MTLREC_INTERNAL @interface RecRenderEnc : NSObject {
     NSData *__strong mbytes[MAXB];
     BOOL mnil[MAXB];
     BOOL hasTextures;
+    RecTexSubres rtexSubres[4][MAXT];
+    BOOL rtexFresh[4][MAXT];
     NSDictionary *passInfo;
     BOOL hasViewport;
     MTLViewport viewport;
@@ -369,6 +382,13 @@ MTLREC_INTERNAL @interface RecRenderEnc : NSObject {
     __weak id cbObj;
     long eid;
     os_unfair_lock lock;
+}
+@end
+
+MTLREC_INTERNAL @interface RecAccelEnc : NSObject {
+@public
+    long cbid;
+    long eid;
 }
 @end
 
@@ -719,6 +739,7 @@ MTLREC_INTERNAL void enc_event(id enc, NSString *ev, NSDictionary *extra);
 MTLREC_INTERNAL void set_buf(id enc, id buf, NSUInteger off, NSUInteger stride, NSUInteger idx);
 MTLREC_INTERNAL void set_bytes(id enc, const void *p, NSUInteger len, NSUInteger stride, NSUInteger idx);
 MTLREC_INTERNAL void record_accel_build(id accel, id desc);
+MTLREC_INTERNAL void accel_encoder_created(id enc, id cb);
 MTLREC_INTERNAL void hook_accel_encoder_class(Class c);
 MTLREC_INTERNAL void rt_bind_accel(id enc, id obj, NSUInteger idx);
 MTLREC_INTERNAL void rt_bind(id enc, id obj, NSUInteger idx);
@@ -797,6 +818,7 @@ MTLREC_INTERNAL void hook_texture_blits(Class c);
 MTLREC_INTERNAL void hook_icb_blits(Class c);
 MTLREC_INTERNAL void hook_compute_encoder_class(Class c);
 MTLREC_INTERNAL void hook_blit_encoder_class(Class c);
+MTLREC_INTERNAL void hook_pso_ift_class(Class c);
 // metal4.m
 MTLREC_INTERNAL void mtl4_blit_op(RecEnc *e);
 MTLREC_INTERNAL BOOL mtl4_copy(id enc, RecEnc *e, uint64_t addr, NSUInteger words, id seq, NSDictionary *extra);

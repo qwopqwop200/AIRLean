@@ -5,6 +5,15 @@ AIRLean classifies platforms into three tiers. `tested` means the test suite pas
 `SUSPECT`. `unsupported` means it does not run or AIRLean refuses. Only `main` and the latest `2.x`
 release are supported ([Support windows](#support-windows)).
 
+## Additions in v2.1.0
+
+`2.1.0` adds spec-based render pass and render-to-compute hazard checks (`hazard-render`), fragment
+quad-uniformity checks (`quad-derivative-after-discard`, `quad-derivative-divergent`), mesh shader
+output bounds and primitive-count race checks (`mesh-output-oob`, `mesh-prim-count-race`),
+standalone `airlean kernel` ping-pong texture race checks (`race-texture`), and ray-tracing pipeline
+hazard checks (`hazard-rt`). All additions are 100% backward compatible with `2.x` CLI flags,
+JSON schemas, recordings, Python exports, and C exports.
+
 ## Breaking changes in v2.0.0
 
 v2.0.0 removed standalone v1.x specification, trace, and JSON-RPC checkers to focus only on
@@ -129,7 +138,7 @@ AIRLean runs offline by default and collects zero telemetry:
 - Recordings, caches, and findings stay local under `out/`, `~/Library/Caches/airlean`, or
   `$AIRLEAN_OUT`.
 - Network calls occur only when explicitly fetching external tools (`xcodebuild
-  -downloadComponent MetalToolchain` or `pip`/`uv` install).
+  -downloadComponent MetalToolchain` or `brew`/`pip`/`uv` install).
 
 ## Stability
 
@@ -138,12 +147,12 @@ AIRLean follows `MAJOR.MINOR.PATCH` versioning. In `2.x`, these contracts are pi
 
 | Contract | Version | Specification | Pinned by |
 |---|---|---|---|
-| CLI commands, flags, pytest plugin (`--airlean*`), exit codes `0`-`4` | package version (`2.0.0`) | [usage.md](usage.md), [usage.md#exit-codes](usage.md#exit-codes) | `tests/api-v1.json`, `tests/test_airlean.py` |
+| CLI commands, flags, pytest plugin (`--airlean*`), exit codes `0`-`4` | package version (`2.1.0`) | [usage.md](usage.md), [usage.md#exit-codes](usage.md#exit-codes) | `tests/api-v1.json`, `tests/test_airlean.py` |
 | Findings JSON (`--json`) | `schema_version` 1 | [schema/findings-v1.json](schema/findings-v1.json), [analyses.md](analyses.md) | `docs/schema/findings-v1.json`, `tests/test_airlean.py` |
-| Active auxiliary JSON (`doctor`, `explain`, `diff`, `stream`, `diagnostics`) | `schema_version` 1 (v2.0.0 CLI shapes) | `docs/schema/*-v1.json` | `docs/schema/*-v1.json`, `tests/test_airlean.py` |
+| Active auxiliary JSON (`doctor`, `explain`, `diff`, `stream`, `diagnostics`) | `schema_version` 1 (v2.1.0 CLI shapes) | `docs/schema/*-v1.json` | `docs/schema/*-v1.json`, `tests/test_airlean.py` |
 | Hardware profiles (`lean/profiles/*.json`) | `schema_version` 1 | [schema/hw-profile-v1.json](schema/hw-profile-v1.json) | `scripts/sync_hw_profiles.py --check` |
 | Recording format | `format_version` 2.5 (reads `0`, `1.x`, `2.x`) | [architecture.md](architecture.md) | [schema/recording-v2.json](schema/recording-v2.json), `native-suite` |
-| Python API (`airlean.__all__`) & C exports (`mtlrec_*`) | package version (`2.0.0`) | [usage.md](usage.md) | `tests/api-v1.json`, `tests/test_airlean.py` |
+| Python API (`airlean.__all__`) & C exports (`mtlrec_*`) | package version (`2.1.0`) | [usage.md](usage.md) | `tests/api-v1.json`, `tests/test_airlean.py` |
 
 Outputs without a schema (`airlean perf`, witness certificates, `rec pack` manifests) are
 provisional in `2.x`. Historical v1.x schema files (`osv-v1.json`, `prove-v1.json`,

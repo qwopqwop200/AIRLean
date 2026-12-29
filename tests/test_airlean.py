@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import gzip
+import hashlib
 import importlib
 import inspect
 import json
@@ -2575,12 +2576,12 @@ def test_r4_kernel_and_stream_json_have_findings_v1_required_fields(tmp_path: Pa
 
 def test_r4_release_script_smoke(capsys: pytest.CaptureFixture[str]) -> None:
     """Round-4 release check: `scripts/release.py` imports cleanly, parses CLI args, emits
-    CycloneDX 1.5 SBOM metadata, and carries zero stale `.rb`/`.vsix` packaging text."""
+    CycloneDX 1.5 SBOM metadata, supports `homebrew`, and carries zero stale `.vsix`/`vscode` text."""
     import importlib.util
 
     rel_path = ROOT / "scripts" / "release.py"
     src = rel_path.read_text(encoding="utf-8")
-    for stale in (".rb", ".vsix", "homebrew", "vscode"):
+    for stale in (".vsix", "vscode"):
         assert stale not in src.lower(), f"stale token {stale!r} in scripts/release.py"
 
     spec = importlib.util.spec_from_file_location("airlean_release_smoke", rel_path)
@@ -2589,7 +2590,8 @@ def test_r4_release_script_smoke(capsys: pytest.CaptureFixture[str]) -> None:
     spec.loader.exec_module(mod)
 
     assert mod.main(["--help"]) == 0
-    assert "usage: release.py" in capsys.readouterr().err
+    help_err = capsys.readouterr().err
+    assert "usage: release.py" in help_err and "homebrew" in help_err
     assert mod.main(["unknown-cmd"]) == 2
     assert isinstance(mod.resolve_source_date_epoch(ROOT), int)
     rewritten = mod.rewrite_readme_for_pypi("[doc](docs/usage.md)", "v2.0.0")
@@ -2968,3 +2970,731 @@ def test_docs_prose_quality_guard_catches_slop_and_passes_repo(tmp_path: Path) -
     assert "3+ consecutive sentences repeat opener" in joined, joined
     assert "`+ `" in joined, joined
     assert not any(":12:" in e or ":14:" in e for e in errs), errs
+
+
+# --- v2.1.0 E2E buggy/fixed tests ---
+
+
+@pytest.mark.toolchain
+def test_v21_standalone_texture_pingpong_race_buggy_and_fixed(tmp_path: Path) -> None:
+    """Standalone `airlean kernel` proves a DEFINITE `race-texture` on a read/write texture
+    ping-pong without a texture barrier and reports 0 findings once `mem_texture` barrier is added."""
+    metal = tmp_path / "tex_pingpong.metal"
+    metal.write_text(
+        "#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "kernel void tex_race_buggy(\n"
+        "    texture2d<float, access::read_write> tex [[texture(0)]],\n"
+        "    uint2 gid [[thread_position_in_grid]]) {\n"
+        "  float4 v = tex.read(gid);\n"
+        "  tex.write(v + 1.0f, uint2(gid.x ^ 1u, gid.y));\n"
+        "}\n"
+        "kernel void tex_race_fixed(\n"
+        "    texture2d<float, access::read_write> tex [[texture(0)]],\n"
+        "    uint2 gid [[thread_position_in_grid]]) {\n"
+        "  float4 v = tex.read(gid);\n"
+        "  threadgroup_barrier(mem_flags::mem_texture);\n"
+        "  tex.write(v + 1.0f, uint2(gid.x ^ 1u, gid.y));\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    rb = _run_cli(
+        "kernel", str(metal), "--kernel", "tex_race_buggy",
+        "--grid", "8,1,1", "--threadgroup", "8,1,1", "--no-gpu", "--json",
+    )
+    assert rb.returncode == 1, f"expected rc=1 for tex_race_buggy:\n{rb.stdout}\n{rb.stderr}"
+    jb = json.loads(rb.stdout.strip().splitlines()[-1])
+    buggy_findings = jb.get("findings") or []
+    assert any(
+        f.get("tier") == "definite"
+        and f.get("kind") == "race"
+        and (f.get("rule") == "race-texture" or (f.get("details") or {}).get("rule") == "race-texture")
+        for f in buggy_findings
+    ), jb
+
+    rf = _run_cli(
+        "kernel", str(metal), "--kernel", "tex_race_fixed",
+        "--grid", "8,1,1", "--threadgroup", "8,1,1", "--no-gpu", "--json",
+    )
+    assert rf.returncode == 0, f"expected rc=0 for tex_race_fixed:\n{rf.stdout}\n{rf.stderr}"
+    jf = json.loads(rf.stdout.strip().splitlines()[-1])
+    assert jf.get("findings") == [], jf
+
+
+@pytest.mark.toolchain
+def test_v21_quad_uniform_and_mesh_check_buggy_and_fixed(tmp_path: Path) -> None:
+    """Standalone `airlean kernel --std metal3.1` catches unconditional post-discard quad derivatives
+    and implicit-LOD 2D sampling (while ignoring 1D and explicit-LOD samples), unconditional entry-block
+    mesh output OOB writes (while ignoring conditional OOB), and multi-thread mesh primitive-count
+    races (while ignoring effective 1-thread launches)."""
+    metal = tmp_path / "quad_mesh_v21.metal"
+    metal.write_text(
+        "#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "struct FragIn {\n"
+        "  float4 pos [[position]];\n"
+        "  float2 uv;\n"
+        "};\n"
+        "fragment float4 frag_buggy(\n"
+        "    FragIn in [[stage_in]],\n"
+        "    texture2d<float> tex [[texture(0)]],\n"
+        "    sampler s [[sampler(0)]]) {\n"
+        "  discard_fragment();\n"
+        "  float dx = dfdx(in.uv.x);\n"
+        "  float4 c = tex.sample(s, in.uv);\n"
+        "  return c + float4(dx);\n"
+        "}\n"
+        "fragment float4 frag_1d_clean(\n"
+        "    FragIn in [[stage_in]],\n"
+        "    texture1d<float> tex1d [[texture(0)]],\n"
+        "    sampler s [[sampler(0)]]) {\n"
+        "  discard_fragment();\n"
+        "  return tex1d.sample(s, in.uv.x);\n"
+        "}\n"
+        "fragment float4 frag_fixed(\n"
+        "    FragIn in [[stage_in]],\n"
+        "    texture2d<float> tex [[texture(0)]],\n"
+        "    sampler s [[sampler(0)]]) {\n"
+        "  discard_fragment();\n"
+        "  return tex.sample(s, in.uv, level(0.0f));\n"
+        "}\n"
+        "fragment float4 frag_cond_suspect(\n"
+        "    FragIn in [[stage_in]],\n"
+        "    constant int& mode [[buffer(0)]]) {\n"
+        "  if (mode == 999) {\n"
+        "    discard_fragment();\n"
+        "    return float4(dfdx(in.uv.x), 0.0f, 0.0f, 1.0f);\n"
+        "  }\n"
+        "  return float4(1.0f, 0.0f, 0.0f, 1.0f);\n"
+        "}\n"
+        "vertex float4 vert_pass(uint vid [[vertex_id]]) {\n"
+        "  return float4(float(vid), 0.0f, 0.0f, 1.0f);\n"
+        "}\n"
+        "struct MVert {\n"
+        "  float4 pos [[position]];\n"
+        "};\n"
+        "struct MPrim {\n"
+        "  float4 color;\n"
+        "};\n"
+        "using TriMesh = mesh<MVert, MPrim, 4, 2, topology::triangle>;\n"
+        "[[mesh]] void mesh_oob_buggy(TriMesh out_mesh) {\n"
+        "  MVert v;\n"
+        "  v.pos = float4(0.0f, 0.0f, 0.0f, 1.0f);\n"
+        "  out_mesh.set_vertex(4, v);\n"
+        "  out_mesh.set_primitive_count(3);\n"
+        "}\n"
+        "[[mesh]] void mesh_cond_clean(\n"
+        "    TriMesh outMesh,\n"
+        "    constant uint& count [[buffer(0)]]) {\n"
+        "  if (count > 10u) {\n"
+        "    outMesh.set_index(10, 10);\n"
+        "  }\n"
+        "}\n"
+        "[[mesh]] void mesh_race_buggy(\n"
+        "    TriMesh out_mesh,\n"
+        "    uint lid [[thread_index_in_threadgroup]]) {\n"
+        "  out_mesh.set_primitive_count(lid + 1u);\n"
+        "}\n"
+        "[[mesh]] void mesh_fixed(\n"
+        "    TriMesh out_mesh,\n"
+        "    uint lid [[thread_index_in_threadgroup]]) {\n"
+        "  if (lid == 0u) {\n"
+        "    MVert v;\n"
+        "    v.pos = float4(0.0f, 0.0f, 0.0f, 1.0f);\n"
+        "    out_mesh.set_vertex(0, v);\n"
+        "    out_mesh.set_vertex(1, v);\n"
+        "    out_mesh.set_vertex(2, v);\n"
+        "    out_mesh.set_index(0, 0);\n"
+        "    out_mesh.set_index(1, 1);\n"
+        "    out_mesh.set_index(2, 2);\n"
+        "    out_mesh.set_primitive_count(1u);\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    def _run_shader(name: str, extra: tuple[str, ...] = ()) -> tuple[int, dict]:
+        r = _run_cli(
+            "kernel", str(metal), "--kernel", name, "--std", "metal3.1",
+            "--no-gpu", "--json", *extra,
+        )
+        return r.returncode, json.loads(r.stdout.strip().splitlines()[-1])
+
+    rc_fb, j_fb = _run_shader("frag_buggy")
+    assert rc_fb == 1, j_fb
+    fb_def = [
+        f for f in (j_fb.get("findings") or [])
+        if f.get("tier") == "definite" and f.get("kind") == "quad-derivative-after-discard"
+    ]
+    fb_callees = [(f.get("details") or {}).get("callee", "") for f in fb_def]
+    assert [c for c in fb_callees if c.startswith("air.dfdx")], (fb_callees, j_fb)
+    assert [c for c in fb_callees if c.startswith("air.sample_texture_2d")], (fb_callees, j_fb)
+
+    rc_f1, j_f1 = _run_shader("frag_1d_clean")
+    assert rc_f1 == 0, j_f1
+    assert j_f1.get("findings") == [], j_f1
+
+    rc_ff, j_ff = _run_shader("frag_fixed")
+    assert rc_ff == 0, j_ff
+    assert j_ff.get("findings") == [], j_ff
+
+    rc_fcs, j_fcs = _run_shader("frag_cond_suspect")
+    assert rc_fcs == 0, j_fcs
+    fcs_def = [f for f in (j_fcs.get("findings") or []) if f.get("tier") == "definite"]
+    assert fcs_def == [], f"conditional non-entry block must not emit DEFINITE: {j_fcs}"
+    fcs_susp = [
+        f for f in (j_fcs.get("findings") or [])
+        if f.get("tier") == "suspect" and f.get("kind") == "quad-derivative-divergent"
+    ]
+    assert fcs_susp, f"expected SUSPECT quad-derivative-divergent: {j_fcs}"
+
+    rc_mo, j_mo = _run_shader("mesh_oob_buggy")
+    assert rc_mo == 1, j_mo
+    mo_callees = {
+        (f.get("details") or {}).get("callee", "")
+        for f in (j_mo.get("findings") or [])
+        if f.get("tier") == "definite" and f.get("kind") == "mesh-output-oob"
+    }
+    assert {"air.set_position_mesh", "air.set_primitive_count_mesh"}.issubset(mo_callees), (mo_callees, j_mo)
+
+    rc_mc, j_mc = _run_shader("mesh_cond_clean")
+    assert rc_mc == 0, j_mc
+    assert j_mc.get("findings") == [], j_mc
+
+    rc_mr1, j_mr1 = _run_shader("mesh_race_buggy", ("--grid", "1,1,1", "--threadgroup", "16,1,1"))
+    assert rc_mr1 == 0, j_mr1
+    assert j_mr1.get("findings") == [], j_mr1
+
+    rc_mr4, j_mr4 = _run_shader("mesh_race_buggy", ("--grid", "4,1,1", "--threadgroup", "4,1,1"))
+    assert rc_mr4 == 1, j_mr4
+    mr4_def = [
+        f for f in (j_mr4.get("findings") or [])
+        if f.get("tier") == "definite" and f.get("kind") == "mesh-prim-count-race"
+    ]
+    assert len(mr4_def) == 1, j_mr4
+    assert (mr4_def[0].get("details") or {}).get("callee") == "air.set_primitive_count_mesh", j_mr4
+
+    rc_mf, j_mf = _run_shader("mesh_fixed", ("--grid", "8,1,1", "--threadgroup", "8,1,1"))
+    assert rc_mf == 0, j_mf
+    assert j_mf.get("findings") == [], j_mf
+
+    # Round 2 E2E: .metallib render recording with separate vertex + fragment functions must still run
+    # QuadUniform on fragment_function; and drawMeshThreads with meshGrid=(1,1,1), meshTpt=(32,1,1)
+    # must clamp threadgroup dims so 1-thread mesh launches do not false-positive mesh-prim-count-race.
+    air_path = tmp_path / "quad_mesh_v21.air"
+    metallib_path = tmp_path / "quad_mesh_v21.metallib"
+    rc_air = subprocess.run(
+        ["xcrun", "-sdk", "macosx", "metal", "-std=metal3.1", "-c", str(metal), "-o", str(air_path)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert rc_air.returncode == 0, rc_air.stderr
+    rc_lib = subprocess.run(
+        ["xcrun", "-sdk", "macosx", "metallib", str(air_path), "-o", str(metallib_path)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert rc_lib.returncode == 0, rc_lib.stderr
+
+    rec_mlib = tmp_path / "render_mlib.jsonl"
+    rec_mlib.write_text(
+        json.dumps({
+            "seq": 0, "stage": "render", "dispatch_kind": "render",
+            "kernel": "vert_pass", "library_path": str(metallib_path),
+            "grid": [3, 1, 1], "threads_per_threadgroup": [1, 1, 1],
+            "buffers": [],
+            "render": {
+                "draw_kind": "primitives",
+                "fragment_function": {"kernel": "frag_buggy", "library_path": str(metallib_path)},
+            },
+        }) + "\n" + json.dumps({
+            "seq": 1, "stage": "render", "dispatch_kind": "render",
+            "kernel": "mesh_race_buggy", "library_path": str(metallib_path),
+            "grid": [1, 1, 1], "threads_per_threadgroup": [32, 1, 1],
+            "buffers": [],
+            "render": {"draw_kind": "mesh_threads"},
+        }) + "\n",
+        encoding="utf-8",
+    )
+    r_mlib = _run_cli("analyze", str(rec_mlib), "--no-gpu", "--no-hazard", "--json")
+    assert r_mlib.returncode == 1, f"expected rc=1 for metallib frag_buggy:\n{r_mlib.stdout}\n{r_mlib.stderr}"
+    j_mlib = json.loads(r_mlib.stdout.strip().splitlines()[-1])
+    mlib_defs = [f for f in (j_mlib.get("findings") or []) if f.get("tier") == "definite"]
+    assert any(
+        f.get("kind") == "quad-derivative-after-discard" and f.get("seq") == 0 for f in mlib_defs
+    ), f"expected DEFINITE quad-derivative-after-discard on .metallib fragment shader: {j_mlib}"
+    assert not any(
+        f.get("kind") == "mesh-prim-count-race" and f.get("seq") == 1 for f in mlib_defs
+    ), f"drawMeshThreads (1,1,1) with tpt (32,1,1) must clamp to 1 thread (no race): {j_mlib}"
+
+
+def test_v21_render_pass_and_raytrace_hazards_buggy_and_fixed(tmp_path: Path) -> None:
+    """`airlean analyze --no-gpu --no-sem --allow-empty --json` reports all 7 DEFINITE render-pass
+    and raytracing hazard kinds using exact Obj-C interposer event schemas (validated cleanly by
+    `airlean rec validate`), and 0 findings on the clean, synchronized counterpart."""
+    expected_kinds = {
+        "memoryless-load-store",
+        "msaa-resolve-conflict",
+        "render-feedback-loop",
+        "render-compute-barrier",
+        "rt-scratch-race",
+        "rt-blas-tlas-hazard",
+        "rt-ift-slot-oob",
+    }
+
+    buggy_rec = tmp_path / "buggy_rp_rt.jsonl"
+    buggy_rec.write_text("", encoding="utf-8")
+    buggy_events = [
+        {"ev": "cb", "n": 1, "cb": 1, "q": 1},
+        {"ev": "buffer", "n": 2, "uid": 40, "len": 1024, "hazard": "untracked"},
+        {"ev": "buffer", "n": 3, "uid": 500, "len": 4096, "hazard": "untracked"},
+        {"ev": "buffer", "n": 4, "uid": 100, "len": 4096, "hazard": "untracked"},
+        {
+            "ev": "render_pass", "n": 5, "cb": 1, "enc": 1,
+            "attachments": [
+                {
+                    "uid": 10, "slot": "color0", "storage_mode": 3, "load_action": 1,
+                    "store_action": 0, "resolve_uid": 0, "sample_count": 1, "level": 0, "slice": 0,
+                },
+                {
+                    "uid": 20, "slot": "color1", "storage_mode": 2, "load_action": 0,
+                    "store_action": 2, "resolve_uid": 0, "sample_count": 4, "level": 0, "slice": 0,
+                },
+                {
+                    "uid": 30, "slot": "color2", "storage_mode": 0, "load_action": 0,
+                    "store_action": 1, "resolve_uid": 0, "sample_count": 1, "level": 0, "slice": 0,
+                },
+                {
+                    "uid": 40, "slot": "color3", "storage_mode": 0, "load_action": 0,
+                    "store_action": 1, "resolve_uid": 0, "sample_count": 1, "level": 0, "slice": 0,
+                },
+            ],
+        },
+        {"ev": "render_draw", "n": 6, "cb": 1, "enc": 1, "seq": 1, "kernel": "frag_fb", "read_texs": [30]},
+        {"ev": "dispatch", "n": 10, "cb": 1, "enc": 2, "seq": 2, "kernel": "comp_post", "bufs": [["b40", 40]]},
+        {
+            "ev": "accel_op", "n": 11, "cb": 1, "enc": 3, "op": "build", "accel_uid": 100,
+            "src_uid": 0, "scratch_uid": 500, "scratch_off": 0, "scratch_len": 256,
+            "ref_uids": [], "accel_untracked": True, "scratch_untracked": True,
+        },
+        {
+            "ev": "accel_op", "n": 12, "cb": 1, "enc": 3, "op": "build", "accel_uid": 101,
+            "src_uid": 0, "scratch_uid": 500, "scratch_off": 128, "scratch_len": 256,
+            "ref_uids": [], "accel_untracked": True, "scratch_untracked": True,
+        },
+        {
+            "ev": "accel_op", "n": 13, "cb": 1, "enc": 4, "op": "build", "accel_uid": 200,
+            "src_uid": 0, "scratch_uid": 0, "scratch_off": 0, "scratch_len": 0,
+            "ref_uids": [100], "accel_untracked": True, "scratch_untracked": False,
+        },
+        {"ev": "ift_create", "n": 14, "uid": 300, "capacity": 4},
+        {"ev": "ift_set", "n": 15, "cb": 1, "enc": 5, "seq": 3, "kernel": "rt_trace", "uid": 300, "slot": 4},
+        {
+            "ev": "dispatch", "n": 16, "cb": 1, "enc": 5, "seq": 3, "kernel": "rt_trace",
+            "accel_uids": [100], "untracked_accel_uids": [100],
+        },
+    ]
+    (tmp_path / "buggy_rp_rt.jsonl.events.jsonl").write_text(
+        "\n".join(json.dumps(e) for e in buggy_events) + "\n",
+        encoding="utf-8",
+    )
+
+    rvb = _run_cli("rec", "validate", str(buggy_rec))
+    assert rvb.returncode == 0, f"buggy trace failed rec validate:\n{rvb.stdout}\n{rvb.stderr}"
+    jvb = json.loads(rvb.stdout.strip().splitlines()[-1])
+    assert jvb["valid"] is True and jvb["clean"] is True, jvb
+    assert jvb["error_count"] == 0 and jvb["gap_count"] == 0, jvb
+
+    rb = _run_cli("analyze", str(buggy_rec), "--no-gpu", "--no-sem", "--allow-empty", "--json")
+    assert rb.returncode == 1, f"expected rc=1 for buggy_rp_rt:\n{rb.stdout}\n{rb.stderr}"
+    jb = json.loads(rb.stdout.strip().splitlines()[-1])
+    def_findings = [f for f in (jb.get("findings") or []) if f.get("tier") == "definite"]
+    def_kinds = {f.get("kind") for f in def_findings}
+    assert def_kinds == expected_kinds, (def_kinds ^ expected_kinds, jb)
+    blas_hazards = [f for f in def_findings if f.get("kind") == "rt-blas-tlas-hazard"]
+    assert len(blas_hazards) >= 2, (blas_hazards, jb)
+    blas_msgs = [f.get("message", "") for f in blas_hazards]
+    assert any("references accel 100" in m for m in blas_msgs), blas_hazards
+    assert any("reads accel 100" in m for m in blas_msgs), blas_hazards
+
+    fixed_rec = tmp_path / "fixed_rp_rt.jsonl"
+    fixed_rec.write_text("", encoding="utf-8")
+    fixed_events = [
+        {"ev": "cb", "n": 1, "cb": 1, "q": 1},
+        {"ev": "buffer", "n": 2, "uid": 40, "len": 1024, "hazard": "untracked"},
+        {"ev": "buffer", "n": 3, "uid": 41, "len": 1024, "hazard": "untracked"},
+        {"ev": "buffer", "n": 4, "uid": 501, "len": 4096, "hazard": "tracked"},
+        {"ev": "buffer", "n": 5, "uid": 100, "len": 4096, "hazard": "untracked"},
+        {
+            "ev": "render_pass", "n": 6, "cb": 1, "enc": 1,
+            "attachments": [
+                {
+                    "uid": 10, "slot": "color0", "storage_mode": 0, "load_action": 1,
+                    "store_action": 1, "resolve_uid": 0, "sample_count": 1, "level": 0, "slice": 0,
+                },
+                {
+                    "uid": 20, "slot": "color1", "storage_mode": 2, "load_action": 0,
+                    "store_action": 2, "resolve_uid": 21, "sample_count": 4, "level": 0, "slice": 0,
+                },
+                {
+                    "uid": 30, "slot": "color2", "storage_mode": 0, "load_action": 0,
+                    "store_action": 1, "resolve_uid": 0, "sample_count": 1, "level": 0, "slice": 0,
+                },
+                {
+                    "uid": 40, "slot": "color3", "storage_mode": 0, "load_action": 0,
+                    "store_action": 1, "resolve_uid": 0, "sample_count": 1, "level": 0, "slice": 0,
+                },
+                {
+                    "uid": 35, "slot": "depth", "storage_mode": 2, "load_action": 2,
+                    "store_action": 0, "resolve_uid": 0, "sample_count": 1, "level": 0, "slice": 0,
+                },
+            ],
+        },
+        # Read-only depth attachment read without barrier -> no render-feedback-loop
+        {"ev": "render_draw", "n": 7, "cb": 1, "enc": 1, "seq": 1, "kernel": "frag_depth", "read_texs": [35]},
+        # Color attachment read after MTLBarrierScopeRenderTargets (scope=4) -> no render-feedback-loop
+        {"ev": "render_barrier", "n": 8, "cb": 1, "enc": 1, "scope": 4, "res": []},
+        {"ev": "render_draw", "n": 9, "cb": 1, "enc": 1, "seq": 2, "kernel": "frag_fb", "read_texs": [30]},
+        # 2-hop transitive fence (enc 1 -> enc 2 -> enc 3) synchronizing render -> compute
+        {"ev": "fence_update", "n": 10, "cb": 1, "enc": 1, "fence": 900},
+        {"ev": "fence_wait", "n": 11, "cb": 1, "enc": 2, "fence": 900},
+        {"ev": "fence_update", "n": 12, "cb": 1, "enc": 2, "fence": 901},
+        {"ev": "fence_wait", "n": 13, "cb": 1, "enc": 3, "fence": 901},
+        {"ev": "dispatch", "n": 14, "cb": 1, "enc": 3, "seq": 3, "kernel": "comp_post", "bufs": [["b40", 40]]},
+        # Tracked scratch + untracked accel with overlapping scratch ranges -> no rt-scratch-race
+        {
+            "ev": "accel_op", "n": 15, "cb": 1, "enc": 4, "op": "build", "accel_uid": 100,
+            "src_uid": 0, "scratch_uid": 501, "scratch_off": 0, "scratch_len": 256,
+            "ref_uids": [], "accel_untracked": True, "scratch_untracked": False,
+        },
+        {
+            "ev": "accel_op", "n": 16, "cb": 1, "enc": 4, "op": "build", "accel_uid": 101,
+            "src_uid": 0, "scratch_uid": 501, "scratch_off": 128, "scratch_len": 256,
+            "ref_uids": [], "accel_untracked": True, "scratch_untracked": False,
+        },
+        # 2-hop transitive fence (enc 4 -> enc 5 -> enc 6) synchronizing BLAS -> TLAS -> RT dispatch
+        {"ev": "fence_update", "n": 17, "cb": 1, "enc": 4, "fence": 902},
+        {"ev": "fence_wait", "n": 18, "cb": 1, "enc": 5, "fence": 902},
+        {
+            "ev": "accel_op", "n": 19, "cb": 1, "enc": 5, "op": "build", "accel_uid": 200,
+            "src_uid": 0, "scratch_uid": 0, "scratch_off": 0, "scratch_len": 0,
+            "ref_uids": [100], "accel_untracked": True, "scratch_untracked": False,
+        },
+        {"ev": "fence_update", "n": 20, "cb": 1, "enc": 5, "fence": 903},
+        {"ev": "ift_create", "n": 21, "uid": 300, "capacity": 4},
+        {"ev": "fence_wait", "n": 22, "cb": 1, "enc": 6, "fence": 903},
+        {"ev": "ift_set", "n": 23, "cb": 1, "enc": 6, "seq": 4, "kernel": "rt_trace", "uid": 300, "slot": 3},
+        {
+            "ev": "dispatch", "n": 24, "cb": 1, "enc": 6, "seq": 4, "kernel": "rt_trace",
+            "accel_uids": [100], "untracked_accel_uids": [100],
+        },
+        # MTLEvent (signal + wait) synchronizing render -> compute in cb=2
+        {"ev": "cb", "n": 25, "cb": 2, "q": 1},
+        {
+            "ev": "render_pass", "n": 26, "cb": 2, "enc": 10,
+            "attachments": [
+                {
+                    "uid": 41, "slot": "color0", "storage_mode": 0, "load_action": 2,
+                    "store_action": 1, "resolve_uid": 0, "sample_count": 1, "level": 0, "slice": 0,
+                },
+            ],
+        },
+        {"ev": "signal", "n": 27, "cb": 2, "event": 700, "value": 1},
+        {"ev": "wait", "n": 28, "cb": 2, "event": 700, "value": 1},
+        {"ev": "dispatch", "n": 29, "cb": 2, "enc": 11, "seq": 5, "kernel": "comp_ev", "bufs": [["b41", 41]]},
+        # Round 2 counterexamples: (1) sample_count=4, resolve_uid==uid, store_action=0 (DontCare);
+        # (2) disjoint mip view read_tex_ranges (level 1 vs color0 level 0); (3) color_write_mask=0;
+        # (4) tracked BLAS (accel_untracked=False) + untracked TLAS (accel_untracked=True).
+        {"ev": "cb", "n": 30, "cb": 3, "q": 1},
+        {
+            "ev": "render_pass", "n": 31, "cb": 3, "enc": 20,
+            "attachments": [
+                {
+                    "uid": 60, "slot": "color0", "storage_mode": 2, "load_action": 2,
+                    "store_action": 0, "resolve_uid": 60, "sample_count": 4, "level": 0, "slice": 0,
+                },
+                {
+                    "uid": 61, "slot": "color1", "storage_mode": 0, "load_action": 2,
+                    "store_action": 1, "resolve_uid": 0, "sample_count": 1, "level": 0, "slice": 0,
+                },
+            ],
+        },
+        {
+            "ev": "render_draw", "n": 32, "cb": 3, "enc": 20, "seq": 6, "kernel": "frag_mip",
+            "color_write_mask": 2,
+            "read_texs": [61],
+            "read_tex_ranges": [{"uid": 61, "level_lo": 1, "level_hi": 2, "slice_lo": 0, "slice_hi": 1}],
+        },
+        {
+            "ev": "render_draw", "n": 33, "cb": 3, "enc": 20, "seq": 7, "kernel": "frag_nowrite",
+            "color_write_mask": 0,
+            "read_texs": [61],
+            "read_tex_ranges": [{"uid": 61, "level_lo": 0, "level_hi": 1, "slice_lo": 0, "slice_hi": 1}],
+        },
+        {
+            "ev": "accel_op", "n": 34, "cb": 3, "enc": 21, "op": "build", "accel_uid": 110,
+            "src_uid": 0, "scratch_uid": 0, "scratch_off": 0, "scratch_len": 0,
+            "ref_uids": [], "accel_untracked": False, "scratch_untracked": False,
+        },
+        {
+            "ev": "accel_op", "n": 35, "cb": 3, "enc": 22, "op": "build", "accel_uid": 210,
+            "src_uid": 0, "scratch_uid": 0, "scratch_off": 0, "scratch_len": 0,
+            "ref_uids": [110], "accel_untracked": True, "scratch_untracked": False,
+        },
+    ]
+    (tmp_path / "fixed_rp_rt.jsonl.events.jsonl").write_text(
+        "\n".join(json.dumps(e) for e in fixed_events) + "\n",
+        encoding="utf-8",
+    )
+
+    rvf = _run_cli("rec", "validate", str(fixed_rec))
+    assert rvf.returncode == 0, f"fixed trace failed rec validate:\n{rvf.stdout}\n{rvf.stderr}"
+    jvf = json.loads(rvf.stdout.strip().splitlines()[-1])
+    assert jvf["valid"] is True and jvf["clean"] is True, jvf
+    assert jvf["error_count"] == 0 and jvf["gap_count"] == 0, jvf
+
+    rf = _run_cli("analyze", str(fixed_rec), "--no-gpu", "--no-sem", "--allow-empty", "--json")
+    assert rf.returncode == 0, f"expected rc=0 for fixed_rp_rt:\n{rf.stdout}\n{rf.stderr}"
+    jf = json.loads(rf.stdout.strip().splitlines()[-1])
+    assert jf.get("findings") == [], jf
+
+
+def test_v21_homebrew_formula_valid_and_generator(tmp_path: Path) -> None:
+    """`Formula/airlean.rb` is valid Ruby with `preserve_rpath`, `caveats`, and a real SHA-256;
+    `scripts/release.py homebrew` supports `--version`/`--sha256` and `--wheel`, rejects malformed
+    inputs (including trailing newlines); and `airlean.KINDS` includes all 11 v2.1 kinds."""
+    v21_kinds = {
+        "memoryless-load-store", "msaa-resolve-conflict", "render-feedback-loop",
+        "render-compute-barrier", "quad-derivative-after-discard", "quad-derivative-divergent",
+        "mesh-output-oob", "mesh-prim-count-race", "rt-blas-tlas-hazard",
+        "rt-scratch-race", "rt-ift-slot-oob",
+    }
+    assert v21_kinds.issubset(airlean.KINDS), v21_kinds - airlean.KINDS
+
+    formula = ROOT / "Formula" / "airlean.rb"
+    assert formula.is_file(), f"missing {formula}"
+    text = formula.read_text(encoding="utf-8")
+    assert "class Airlean < Formula" in text, text
+    assert "using: :nounzip" in text, text
+    assert "preserve_rpath" in text, text
+    assert "def caveats" in text, text
+    assert "depends_on arch: :arm64" in text, text
+    assert "depends_on macos: :sequoia" in text, text
+    assert "doctor" in text, text
+    m = re.search(r'^\s*sha256\s+"([0-9a-f]{64})"\s*$', text, re.M)
+    assert m is not None, f"expected real 64-hex sha256 in {formula}:\n{text}"
+    assert len(set(m.group(1))) > 4, f"placeholder-like sha256 in {formula}: {m.group(1)}"
+
+    r_chk = subprocess.run(["ruby", "-c", str(formula)], capture_output=True, text=True, timeout=30)
+    assert r_chk.returncode == 0, f"ruby -c failed on {formula}:\n{r_chk.stdout}\n{r_chk.stderr}"
+
+    test_sha = "0123456789abcdef" * 4
+    out_rb = tmp_path / "airlean.rb"
+    r_gen = subprocess.run(
+        [
+            sys.executable, str(ROOT / "scripts" / "release.py"), "homebrew",
+            "--version", "2.1.0", "--sha256", test_sha, "-o", str(out_rb),
+        ],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_gen.returncode == 0, f"release.py homebrew failed:\n{r_gen.stdout}\n{r_gen.stderr}"
+    gen_txt = out_rb.read_text(encoding="utf-8")
+    assert "v2.1.0/airlean-2.1.0-py3-none-macosx_15_0_arm64.whl" in gen_txt, gen_txt
+    assert f'sha256 "{test_sha}"' in gen_txt, gen_txt
+    assert "preserve_rpath" in gen_txt, gen_txt
+    assert "def caveats" in gen_txt, gen_txt
+
+    r_gen_chk = subprocess.run(["ruby", "-c", str(out_rb)], capture_output=True, text=True, timeout=30)
+    assert r_gen_chk.returncode == 0, f"ruby -c failed on generated formula:\n{r_gen_chk.stdout}\n{r_gen_chk.stderr}"
+
+    # Verify `--wheel` version & SHA-256 inference
+    dummy_whl = tmp_path / "airlean-2.1.0-py3-none-macosx_15_0_arm64.whl"
+    dummy_bytes = b"PK\x05\x06" + b"\x00" * 18
+    dummy_whl.write_bytes(dummy_bytes)
+    expected_whl_sha = hashlib.sha256(dummy_bytes).hexdigest()
+    out_whl_rb = tmp_path / "airlean_whl.rb"
+    r_whl = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "release.py"), "homebrew", "--wheel", str(dummy_whl), "-o", str(out_whl_rb)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_whl.returncode == 0, f"--wheel failed:\n{r_whl.stdout}\n{r_whl.stderr}"
+    whl_txt = out_whl_rb.read_text(encoding="utf-8")
+    assert f'sha256 "{expected_whl_sha}"' in whl_txt, whl_txt
+    assert 'version "2.1.0"' in whl_txt, whl_txt
+
+    # Verify negative rejection (trailing newline & bad SHA)
+    for bad_args in (
+        ["--version", "2.1.0\n", "--sha256", test_sha],
+        ["--version", "2.1.0", "--sha256", "deadbeef"],
+    ):
+        r_bad = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "release.py"), "homebrew", *bad_args, "-o", str(tmp_path / "bad.rb")],
+            capture_output=True, text=True, timeout=30,
+        )
+        assert r_bad.returncode == 2, (bad_args, r_bad.returncode, r_bad.stdout, r_bad.stderr)
+
+
+@pytest.mark.gpu
+def test_v21_gpu_interposer_render_accel_ift_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live GPU interposer test: records a Metal binary exercising a render pass (memoryless +
+    color attachments, textureBarrier, drawPrimitives, updateFence/waitForFence), a 1-triangle BLAS
+    acceleration structure build + updateFence, and an MTLIntersectionFunctionTable (capacity 2,
+    slot 0), then verifies real `.events.jsonl` emission, `rec validate`, and clean `analyze`."""
+    dylib = recorder.ensure_built()
+    monkeypatch.setenv("AIRLEAN_RECORDER_DYLIB", str(dylib))
+
+    src = tmp_path / "metal_v21_probe.mm"
+    bin_path = tmp_path / "metal_v21_probe"
+    src.write_text(
+        "#import <Foundation/Foundation.h>\n"
+        "#import <Metal/Metal.h>\n"
+        "#include <cstdio>\n"
+        "int main() {\n"
+        "  @autoreleasepool {\n"
+        "    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();\n"
+        "    if (!dev) { std::fprintf(stderr, \"no Metal device\\n\"); return 10; }\n"
+        "    id<MTLCommandQueue> q = [dev newCommandQueue];\n"
+        "    NSString *msl = @\"#include <metal_stdlib>\\n\"\n"
+        "      \"using namespace metal;\\n\"\n"
+        "      \"vertex float4 v_main(uint vid [[vertex_id]]) {\\n\"\n"
+        "      \"  float2 pts[3] = {float2(-0.5f, -0.5f), float2(0.5f, -0.5f), float2(0.0f, 0.5f)};\\n\"\n"
+        "      \"  return float4(pts[vid % 3], 0.0f, 1.0f);\\n\"\n"
+        "      \"}\\n\"\n"
+        "      \"struct FragOut { float4 c0 [[color(0)]]; float4 c1 [[color(1)]]; };\\n\"\n"
+        "      \"fragment FragOut f_main() {\\n\"\n"
+        "      \"  FragOut o; o.c0 = float4(1, 0, 0, 1); o.c1 = float4(0, 1, 0, 1); return o;\\n\"\n"
+        "      \"}\\n\"\n"
+        "      \"kernel void k_rt(device uint *out [[buffer(0)]]) { out[0] = 42u; }\\n\";\n"
+        "    NSError *err = nil;\n"
+        "    id<MTLLibrary> lib = [dev newLibraryWithSource:msl options:nil error:&err];\n"
+        "    if (!lib) { std::fprintf(stderr, \"lib err: %s\\n\", err.localizedDescription.UTF8String); return 11; }\n"
+        "    id<MTLFunction> vfn = [lib newFunctionWithName:@\"v_main\"];\n"
+        "    id<MTLFunction> ffn = [lib newFunctionWithName:@\"f_main\"];\n"
+        "    id<MTLFunction> kfn = [lib newFunctionWithName:@\"k_rt\"];\n"
+        "    MTLRenderPipelineDescriptor *rpDesc = [MTLRenderPipelineDescriptor new];\n"
+        "    rpDesc.vertexFunction = vfn;\n"
+        "    rpDesc.fragmentFunction = ffn;\n"
+        "    rpDesc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;\n"
+        "    rpDesc.colorAttachments[1].pixelFormat = MTLPixelFormatBGRA8Unorm;\n"
+        "    id<MTLRenderPipelineState> rpso = [dev newRenderPipelineStateWithDescriptor:rpDesc error:&err];\n"
+        "    if (!rpso) { std::fprintf(stderr, \"rpso err: %s\\n\", err.localizedDescription.UTF8String); return 12; }\n"
+        "    id<MTLComputePipelineState> cpso = [dev newComputePipelineStateWithFunction:kfn error:&err];\n"
+        "    if (!cpso) { std::fprintf(stderr, \"cpso err: %s\\n\", err.localizedDescription.UTF8String); return 13; }\n"
+        "\n"
+        "    // 1. Intersection Function Table (capacity = 2, slot 0 populated)\n"
+        "    MTLIntersectionFunctionTableDescriptor *iftDesc = [MTLIntersectionFunctionTableDescriptor new];\n"
+        "    iftDesc.functionCount = 2;\n"
+        "    id<MTLIntersectionFunctionTable> ift = [cpso newIntersectionFunctionTableWithDescriptor:iftDesc];\n"
+        "    if (!ift) { std::fprintf(stderr, \"ift nil\\n\"); return 14; }\n"
+        "    [ift setOpaqueTriangleIntersectionFunctionWithSignature:MTLIntersectionFunctionSignatureNone atIndex:0];\n"
+        "\n"
+        "    // 2. 1-triangle BLAS + scratch buffer\n"
+        "    float verts[9] = {0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};\n"
+        "    id<MTLBuffer> vbuf = [dev newBufferWithBytes:verts length:sizeof(verts) options:MTLResourceStorageModeShared];\n"
+        "    MTLAccelerationStructureTriangleGeometryDescriptor *geo =\n"
+        "        [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];\n"
+        "    geo.vertexBuffer = vbuf;\n"
+        "    geo.vertexStride = 3 * sizeof(float);\n"
+        "    geo.triangleCount = 1;\n"
+        "    MTLPrimitiveAccelerationStructureDescriptor *accelDesc =\n"
+        "        [MTLPrimitiveAccelerationStructureDescriptor descriptor];\n"
+        "    accelDesc.geometryDescriptors = @[geo];\n"
+        "    MTLAccelerationStructureSizes sizes = [dev accelerationStructureSizesWithDescriptor:accelDesc];\n"
+        "    id<MTLAccelerationStructure> blas = [dev newAccelerationStructureWithSize:sizes.accelerationStructureSize];\n"
+        "    NSUInteger scratchBytes = sizes.buildScratchBufferSize > 0 ? sizes.buildScratchBufferSize : 256;\n"
+        "    id<MTLBuffer> scratch = [dev newBufferWithLength:scratchBytes options:MTLResourceStorageModePrivate];\n"
+        "\n"
+        "    // 3. Render pass textures (color + valid memoryless)\n"
+        "    MTLTextureDescriptor *cDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm\n"
+        "                                                                                     width:16 height:16 mipmapped:NO];\n"
+        "    cDesc.storageMode = MTLStorageModePrivate;\n"
+        "    cDesc.usage = MTLTextureUsageRenderTarget;\n"
+        "    id<MTLTexture> colorTex = [dev newTextureWithDescriptor:cDesc];\n"
+        "    MTLTextureDescriptor *mDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm\n"
+        "                                                                                     width:16 height:16 mipmapped:NO];\n"
+        "    mDesc.storageMode = MTLStorageModeMemoryless;\n"
+        "    mDesc.usage = MTLTextureUsageRenderTarget;\n"
+        "    id<MTLTexture> memlessTex = [dev newTextureWithDescriptor:mDesc];\n"
+        "\n"
+        "    id<MTLFence> fence1 = [dev newFence];\n"
+        "    id<MTLFence> fence2 = [dev newFence];\n"
+        "    id<MTLCommandBuffer> cb = [q commandBuffer];\n"
+        "\n"
+        "    // Encoder A: BLAS build + updateFence\n"
+        "    id<MTLAccelerationStructureCommandEncoder> aenc = [cb accelerationStructureCommandEncoder];\n"
+        "    [aenc buildAccelerationStructure:blas descriptor:accelDesc scratchBuffer:scratch scratchBufferOffset:0];\n"
+        "    [aenc updateFence:fence1];\n"
+        "    [aenc endEncoding];\n"
+        "\n"
+        "    // Encoder B: render pass with memoryless (Clear/DontCare) + color, waitForFence, textureBarrier, draw, updateFence\n"
+        "    MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];\n"
+        "    rpd.colorAttachments[0].texture = colorTex;\n"
+        "    rpd.colorAttachments[0].loadAction = MTLLoadActionClear;\n"
+        "    rpd.colorAttachments[0].storeAction = MTLStoreActionStore;\n"
+        "    rpd.colorAttachments[1].texture = memlessTex;\n"
+        "    rpd.colorAttachments[1].loadAction = MTLLoadActionClear;\n"
+        "    rpd.colorAttachments[1].storeAction = MTLStoreActionDontCare;\n"
+        "    id<MTLRenderCommandEncoder> renc = [cb renderCommandEncoderWithDescriptor:rpd];\n"
+        "    [renc waitForFence:fence1 beforeStages:MTLRenderStageVertex];\n"
+        "    [renc setRenderPipelineState:rpso];\n"
+        "    [renc textureBarrier];\n"
+        "    [renc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];\n"
+        "    [renc updateFence:fence2 afterStages:MTLRenderStageFragment];\n"
+        "    [renc endEncoding];\n"
+        "\n"
+        "    [cb commit];\n"
+        "    [cb waitUntilCompleted];\n"
+        "    if (cb.status != MTLCommandBufferStatusCompleted) {\n"
+        "      std::fprintf(stderr, \"cb status=%ld err=%s\\n\", (long)cb.status,\n"
+        "                   cb.error ? cb.error.localizedDescription.UTF8String : \"none\");\n"
+        "      return 15;\n"
+        "    }\n"
+        "    return 0;\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    r_cc = subprocess.run(
+        [
+            "clang++", "-std=c++17", "-fobjc-arc",
+            "-framework", "Foundation", "-framework", "Metal",
+            str(src), "-o", str(bin_path),
+        ],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert r_cc.returncode == 0, f"clang++ failed:\n{r_cc.stdout}\n{r_cc.stderr}"
+
+    rec_path = tmp_path / "v21_live.jsonl"
+    r_rec = _run_cli("record", str(rec_path), "--", str(bin_path))
+    assert r_rec.returncode == 0, f"airlean record failed:\n{r_rec.stdout}\n{r_rec.stderr}"
+
+    ev_path = tmp_path / "v21_live.jsonl.events.jsonl"
+    assert ev_path.is_file(), f"missing {ev_path}"
+    events = [json.loads(ln) for ln in ev_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    by_ev: dict[str, list[dict]] = {}
+    for e in events:
+        by_ev.setdefault(e.get("ev", ""), []).append(e)
+
+    for required in ("render_pass", "render_draw", "render_barrier", "fence_update", "accel_op", "ift_create", "ift_set"):
+        assert by_ev.get(required), f"missing {required!r} in recorded events: {sorted(by_ev)}"
+
+    accel_ops = by_ev["accel_op"]
+    assert any(
+        "accel_untracked" in a and "scratch_untracked" in a and (a.get("scratch_len") or 0) > 0
+        for a in accel_ops
+    ), accel_ops
+    assert any(i.get("capacity") == 2 for i in by_ev["ift_create"]), by_ev["ift_create"]
+    assert any(s.get("slot") == 0 for s in by_ev["ift_set"]), by_ev["ift_set"]
+
+    r_val = _run_cli("rec", "validate", str(rec_path))
+    assert r_val.returncode == 0, f"rec validate failed:\n{r_val.stdout}\n{r_val.stderr}"
+    j_val = json.loads(r_val.stdout.strip().splitlines()[-1])
+    assert j_val["valid"] is True and j_val["clean"] is True, j_val
+    assert j_val["error_count"] == 0 and j_val["gap_count"] == 0, j_val
+
+    r_ana = _run_cli("analyze", str(rec_path), "--no-gpu", "--no-sem", "--allow-empty", "--json")
+    assert r_ana.returncode == 0, f"airlean analyze failed:\n{r_ana.stdout}\n{r_ana.stderr}"
+    j_ana = json.loads(r_ana.stdout.strip().splitlines()[-1])
+    assert j_ana.get("findings") == [], j_ana

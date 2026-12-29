@@ -1,14 +1,14 @@
 # Usage
 
-CLI, configuration, Python API, and CI reference for AIRLean v2.0.0. For stage internals and verdicts, see [architecture.md](architecture.md) and [analyses.md](analyses.md). For contributor workflows, see [developer.md](developer.md).
+CLI, configuration, Python API, and CI reference for AIRLean v2.1.0. For stage internals and verdicts, see [architecture.md](architecture.md) and [analyses.md](analyses.md). For contributor workflows, see [developer.md](developer.md).
 
 | Stage | What it runs in `airlean analyze` / `airlean check` | Primary flags |
 |---|---|---|
 | Stage A | Automatic. Replays recorded launches on Apple GPU under Metal shader validation and repeat checks | `--no-gpu`, `--repeats N` |
-| Stage B | Automatic. Evaluates compiled AIR in Lean 4 (`leaneval`) with independent `airlean-check` witness replay and static `float-cas-compare` lint | `--no-sem`, `--max-steps N`, `--max-per-kernel N` |
+| Stage B | Automatic. Evaluates compiled AIR in Lean 4 (`leaneval`) with independent `airlean-check` witness replay and static AIR lints (`float-cas-compare`, fragment quad-uniformity, mesh checks) | `--no-sem`, `--max-steps N`, `--max-per-kernel N` |
 | Stage C | Opt-in. Symbolic all-threads checking (`leaneval --symb` / `symbcheck`) on partial Stage B launches | `--symbolic` |
 | Stage D | Opt-in. Differential execution comparing GPU output (`metal_host.m`) against `leaneval` | `--diffexec`, `--no-diffexec`, `--diffexec-max N` |
-| `.events.jsonl` checks | Automatic. Launch-limit & GPU-error extraction (`TraceExtract.lean`, sealed as `hazardcheck`). Full multi-op pair ordering is NOT run automatically | `--no-hazard` |
+| `.events.jsonl` checks | Automatic. Launch-limit, GPU-error, render-pass, and ray-tracing checks (`TraceExtract.lean`, `RenderPassCheck.lean`, `RaytraceCheck.lean`, sealed as `hazardcheck`). Full multi-op pair ordering is NOT run automatically | `--no-hazard` |
 
 Standalone `airlean-bin` decider subcommands (invoked explicitly, not run automatically by `airlean analyze`/`check`) are `hazardcheck` (multi-op pair ordering), `apicheck`, `overflowcheck`, `nancheck` (`airlean nan-origin`), `monitorcheck`, and `coveragecheck`.
 
@@ -20,11 +20,23 @@ Standalone `airlean-bin` decider subcommands (invoked explicitly, not run automa
 
 | Install method | Lean binaries | Default output root | Notes |
 |---|---|---|---|
-| macOS arm64 wheel | Bundled stripped `airlean-bin` + shims + CaDiCaL (SHA-256 stamped, no `elan`), plus `airlean-metal-host` (arm64 Mach-O) | `~/Library/Caches/airlean` | `airlean setup --lean` verifies bundled hashes |
+| macOS arm64 wheel (`uv`/`pip`) | Bundled stripped `airlean-bin` + shims + CaDiCaL (SHA-256 stamped, no `elan`), plus `airlean-metal-host` (arm64 Mach-O) | `~/Library/Caches/airlean` | `airlean setup --lean` verifies bundled hashes |
+| Homebrew tap | Prebuilt `macosx_15_0_arm64` release wheel installed into a Homebrew `python@3.12` venv (no `elan`) | `~/Library/Caches/airlean` | `Formula/airlean.rb` tracks the latest published GitHub Release |
 | Source checkout | Built locally via `airlean setup --lean` (requires `elan`) | `out/` | Re-run `airlean setup --lean` after `lean/` edits. Stale/missing binaries exit `4` |
 | Other wheel / sdist | None | `~/Library/Caches/airlean` | Every analysis command exits `4` |
 
-Install from a source checkout and verify the host:
+Install via Homebrew or `uv`/`pip` (prebuilt `macosx_15_0_arm64` release wheel, no `elan` needed):
+
+```bash
+# Homebrew tap (installs the release wheel into a Homebrew python@3.12 virtualenv)
+brew tap qwopqwop200/airlean https://github.com/qwopqwop200/AIRLean
+brew install airlean
+
+# Or PyPI wheel via uv
+uv venv --python 3.12 .venv && source .venv/bin/activate && uv pip install airlean
+```
+
+Or install from a source checkout and verify the host:
 
 ```bash
 uv venv --python 3.12 .venv
@@ -312,7 +324,7 @@ jobs:
 | `upload-sarif` | `"true"` | Upload SARIF 2.1.0 via `github/codeql-action/upload-sarif` (`security-events: write`) |
 | `python-version` | `"3.12"` | Non-system Python provisioned via `uv` for AIRLean |
 | `extra-args` | `""` | Extra `analyze` flags (`--allow-empty` also forwards to `record`) |
-| `airlean-version` | `""` | Package specifier (empty = latest `airlean`, or e.g. `2.0.0`, `.`) |
+| `airlean-version` | `""` | Package specifier (empty = latest `airlean`, or e.g. `2.1.0`, `.`) |
 | `sarif-category` | `"airlean"` | SARIF upload category (use distinct values in matrix jobs) |
 | `working-directory` | `"."` | Directory where `record` and `analyze` run |
 | `no-gpu` | `"auto"` | `auto` checks `doctor --json` and passes `--no-gpu` when no Apple GPU exists. `true`/`false` forces it |

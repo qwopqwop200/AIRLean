@@ -1,11 +1,15 @@
 import Lean.Data.Json
 import AIRLean.IR.Parse
+import AIRLean.Hazard.RaytraceCheckDefs
+import AIRLean.Hazard.RenderPassCheckDefs
 import AIRLean.JsonUtil
 import AIRLean.Overflow.ShiftAlignCheck
 import AIRLean.Prove.FastDivmodDefs
 import AIRLean.Prove.PrecisionGate
 import AIRLean.Sem.AffineRun
 import AIRLean.Sem.Float
+import AIRLean.Sem.MeshCheckDefs
+import AIRLean.Sem.QuadUniformDefs
 import AIRLean.Sem.ReplayPrefix
 import AIRLean.Symb.Congruence
 import AIRLean.Symb.DiffBound
@@ -266,6 +270,347 @@ private def checkAbstractDomains (_ : Unit) : Bool :=
   (Pow2Abs.exact 3).join (.exact 5) == .anyPow2 && (Pow2Abs.exact 4).join (.exact 4) == .exact 4 &&
   (StrideMod.toCongruence 4 1).disjointB (StrideMod.toCongruence 8 3) && !(StrideMod.toCongruence 4 1).disjointB (StrideMod.toCongruence 8 5)
 
+-- 6a. v2.1.0 checkers (RenderPassCheck, QuadUniform, MeshCheck, RaytraceCheck) buggy/fixed pairs
+open AIRLean.IR AIRLean.Hazard.RenderPassCheck AIRLean.Hazard.RaytraceCheck AIRLean.Sem.QuadUniform AIRLean.Sem.MeshCheck in
+private def checkV21Checkers (_ : Unit) : Bool :=
+  -- 1. RenderPassCheck.checkRenderPasses (buggy vs fixed)
+  let rpPassBuggy : RenderPassInfo := {
+    cb := 1, enc := 1, n := 1,
+    attachments := [
+      { uid := 10, slot := "color0", storageMode := 3, loadAction := 1, storeAction := 0 },
+      { uid := 20, slot := "color1", storageMode := 2, sampleCount := 4, storeAction := 2, resolveUid := 0 },
+      { uid := 30, slot := "color2", storageMode := 0, loadAction := 0, storeAction := 1 },
+      { uid := 40, slot := "color3", storageMode := 0, loadAction := 0, storeAction := 1 }
+    ],
+    draws := [{ n := 5, seq := some 1, kernel := "frag_fb", readTexs := [30] }],
+    barriers := [] }
+  let rpCompBuggy : ComputeTouchInfo := {
+    cb := 1, enc := 2, n := 10, seq := some 2, kernel := "comp_post",
+    res := [40], untrackedRes := [40] }
+  let rpBuggy := checkRenderPasses [rpPassBuggy] [rpCompBuggy] []
+  let rpPassFixed : RenderPassInfo := {
+    cb := 1, enc := 1, n := 1,
+    attachments := [
+      { uid := 10, slot := "color0", storageMode := 0, loadAction := 1, storeAction := 1 },
+      { uid := 20, slot := "color1", storageMode := 2, sampleCount := 4, storeAction := 2, resolveUid := 21 },
+      { uid := 30, slot := "color2", storageMode := 0, loadAction := 0, storeAction := 1 },
+      { uid := 40, slot := "color3", storageMode := 0, loadAction := 0, storeAction := 1 }
+    ],
+    draws := [{ n := 5, seq := some 1, kernel := "frag_fb", readTexs := [30] }],
+    barriers := [{ n := 3, scopeRenderTargets := true }] }
+  let rpFixed := checkRenderPasses [rpPassFixed] [rpCompBuggy] [{ cb := 1, fromEnc := 1, toEnc := 2 }]
+  -- Round 1 RenderPassCheck counterexamples:
+  -- read-only depth attachment read, multi-mip attachment (level = 1),
+  -- single-sampled attachment with resolveUid != 0 and storeAction = 1 (Store),
+  -- and 2-hop transitive fence (enc1 -> enc2 -> enc3).
+  let rpDepthRo : RenderPassInfo := {
+    cb := 2, enc := 1, n := 1,
+    attachments := [
+      { uid := 50, slot := "depth", storageMode := 2, loadAction := 1, storeAction := 0 },
+      { uid := 51, slot := "color0", storageMode := 2, loadAction := 0, storeAction := 1, level := 1 },
+      { uid := 52, slot := "color1", storageMode := 2, sampleCount := 1, resolveUid := 99, storeAction := 1 }
+    ],
+    draws := [{ n := 5, seq := some 10, kernel := "frag_ro", readTexs := [50, 51] }],
+    barriers := [] }
+  let rpCompHop : ComputeTouchInfo := {
+    cb := 2, enc := 3, n := 10, seq := some 11, kernel := "comp_hop",
+    res := [51], untrackedRes := [51] }
+  let rpHopSyncs : List SyncEdgeInfo := [
+    { cb := 2, fromEnc := 1, toEnc := 2 },
+    { cb := 2, fromEnc := 2, toEnc := 3 }]
+  let rpCounterexamplesClean := checkRenderPasses [rpDepthRo] [rpCompHop] rpHopSyncs
+  -- Round 2 RenderPassCheck counterexamples & positive subresource overlap:
+  -- MSAA self-resolve with storeAction = 0 (DontCare) -> 0 msaa-resolve-conflict;
+  -- disjoint readTexRanges (levelLo=1, levelHi=2 vs attachment level=0) -> 0 render-feedback-loop;
+  -- colorWriteMask = 0 (MTLColorWriteMaskNone) -> 0 render-feedback-loop;
+  -- overlapping readTexRanges (levelLo=0, levelHi=8 vs attachment level=2) with colorWriteMask = 1 -> 1 render-feedback-loop.
+  let rpR2Clean : RenderPassInfo := {
+    cb := 3, enc := 1, n := 1,
+    attachments := [
+      { uid := 60, slot := "color0", storageMode := 2, sampleCount := 4, resolveUid := 60, storeAction := 0 },
+      { uid := 61, slot := "color1", storageMode := 2, loadAction := 0, storeAction := 1, level := 0, slice := 0 },
+      { uid := 62, slot := "color2", storageMode := 2, loadAction := 0, storeAction := 1, level := 0, slice := 0 }
+    ],
+    draws := [
+      { n := 5, seq := some 20, kernel := "frag_disj",
+        readTexs := [61],
+        readTexRanges := [{ uid := 61, levelLo := 1, levelHi := 2, sliceLo := 0, sliceHi := 1 }],
+        colorWriteMask := 0xFF },
+      { n := 6, seq := some 21, kernel := "frag_nomask",
+        readTexs := [62],
+        readTexRanges := [{ uid := 62, levelLo := 0, levelHi := 1, sliceLo := 0, sliceHi := 1 }],
+        colorWriteMask := 0 }
+    ],
+    barriers := [] }
+  let rpR2Overlap : RenderPassInfo := {
+    cb := 4, enc := 1, n := 1,
+    attachments := [
+      { uid := 63, slot := "color0", storageMode := 2, loadAction := 0, storeAction := 1, level := 2, slice := 0 }
+    ],
+    draws := [
+      { n := 5, seq := some 22, kernel := "frag_ovlp",
+        readTexs := [63],
+        readTexRanges := [{ uid := 63, levelLo := 0, levelHi := 8, sliceLo := 0, sliceHi := 1 }],
+        colorWriteMask := 1 }
+    ],
+    barriers := [] }
+  let rpR2CleanFs := checkRenderPasses [rpR2Clean] [] []
+  let rpR2OverlapFs := checkRenderPasses [rpR2Overlap] [] []
+  let rpOk :=
+    rpBuggy.length == 4 &&
+    ["memoryless-load-store", "msaa-resolve-conflict", "render-feedback-loop", "render-compute-barrier"].all
+      (fun k => rpBuggy.any (·.kind == k)) &&
+    rpFixed.isEmpty &&
+    rpCounterexamplesClean.isEmpty &&
+    rpR2CleanFs.isEmpty &&
+    rpR2OverlapFs.length == 1 &&
+    rpR2OverlapFs.all (fun f => f.kind == "render-feedback-loop" && f.resourceUid == 63)
+  -- 2. QuadUniform.findings (buggy vs fixed + Round 1 counterexamples)
+  let i1 := Ty.int 1; let i8 := Ty.int 8; let i32 := Ty.int 32; let f32 := Ty.float .float
+  let p32 := Ty.ptr i32 1
+  let sampleArgs (explicitLod : Int) : List Value :=
+    [.local "tex" p32, .local "s" p32, .local "uv" f32, .int i1 0, .int i32 0, .int i1 explicitLod]
+  let quadBuggyMod := mk1FnMod "frag_buggy" [{ ty := f32, name := "x" }] #[
+    vIns (.call "air.discard_fragment" .void [] []) 10,
+    ins (some "dx") f32 (.call "air.dfdx.f32" .void [.local "x" f32] []) 11,
+    ins (some "smp") f32 (.call "air.sample_texture_2d.v4f32" .void (sampleArgs 0) []) 12,
+    vIns (.ret none) 13]
+  let quadFixedMod := mk1FnMod "frag_fixed" [{ ty := f32, name := "x" }] #[
+    ins (some "dx0") f32 (.call "air.dfdx.f32" .void [.local "x" f32] []) 5,
+    vIns (.call "air.discard_fragment" .void [] []) 10,
+    ins (some "smp1") f32 (.call "air.sample_texture_2d.v4f32" .void (sampleArgs 1) []) 11,
+    ins (some "smp2") f32 (.call "air.sample_texture_2d_grad.v4f32" .void (sampleArgs 0) []) 12,
+    vIns (.ret none) 13]
+  let quad1dMod := mk1FnMod "frag_1d" [{ ty := f32, name := "x" }] #[
+    vIns (.call "air.discard_fragment" .void [] []) 10,
+    ins (some "smp1d") f32 (.call "air.sample_texture_1d.v4f32" .void (sampleArgs 0) []) 11,
+    vIns (.ret none) 12]
+  let quadCondDiscMod : Module := {
+    functions := [{
+      name := "frag_cond_disc", ret := .void,
+      params := [{ ty := f32, name := "x" }],
+      blocks := #[
+        { label := "entry", instrs := #[
+            ins (some "c") i1 (.fcmp .olt (.local "x" f32) (.zero f32)) 5,
+            vIns (.condbr (.local "c" i1) "disc" "merge") 6] },
+        { label := "disc", instrs := #[
+            vIns (.call "air.discard_fragment" .void [] []) 7,
+            vIns (.br "merge") 8] },
+        { label := "merge", instrs := #[
+            ins (some "dx") f32 (.call "air.dfdx.f32" .void [.local "x" f32] []) 9,
+            vIns (.ret none) 10] }
+      ] }] }
+  let quadNonEntryDiscMod : Module := {
+    functions := [{
+      name := "frag_non_entry_disc", ret := .void,
+      params := [{ ty := f32, name := "x" }],
+      blocks := #[
+        { label := "entry", instrs := #[
+            ins (some "c") i1 (.fcmp .olt (.local "x" f32) (.zero f32)) 5,
+            vIns (.condbr (.local "c" i1) "cond" "done") 6] },
+        { label := "cond", instrs := #[
+            vIns (.call "air.discard_fragment" .void [] []) 7,
+            ins (some "dx") f32 (.call "air.dfdx.f32" .void [.local "x" f32] []) 8,
+            vIns (.br "done") 9] },
+        { label := "done", instrs := #[vIns (.ret none) 10] }
+      ] }] }
+  let quadEntryDiscCondDfdxMod : Module := {
+    functions := [{
+      name := "frag_entry_disc_cond_dfdx", ret := .void,
+      params := [{ ty := f32, name := "x" }],
+      blocks := #[
+        { label := "entry", instrs := #[
+            vIns (.call "air.discard_fragment" .void [] []) 5,
+            ins (some "c") i1 (.fcmp .olt (.local "x" f32) (.zero f32)) 6,
+            vIns (.condbr (.local "c" i1) "then" "done") 7] },
+        { label := "then", instrs := #[
+            ins (some "dx") f32 (.call "air.dfdx.f32" .void [.local "x" f32] []) 8,
+            vIns (.br "done") 9] },
+        { label := "done", instrs := #[vIns (.ret none) 10] }
+      ] }] }
+  let quadBuggy := AIRLean.Sem.QuadUniform.findings quadBuggyMod
+  let quadFixed := AIRLean.Sem.QuadUniform.findings quadFixedMod
+  let quad1d := AIRLean.Sem.QuadUniform.findings quad1dMod
+  let quadCondDisc := AIRLean.Sem.QuadUniform.findings quadCondDiscMod
+  let quadNonEntryDisc := AIRLean.Sem.QuadUniform.findings quadNonEntryDiscMod
+  let quadEntryDiscCondDfdx := AIRLean.Sem.QuadUniform.findings quadEntryDiscCondDfdxMod
+  let quadOk :=
+    quadBuggy.length == 2 &&
+    quadBuggy.all (fun f => f.definite && f.kind == "quad-derivative-after-discard" && f.discardLine == some 10) &&
+    quadBuggy.any (·.callee == "air.dfdx.f32") &&
+    quadBuggy.any (·.callee == "air.sample_texture_2d.v4f32") &&
+    quadFixed.isEmpty &&
+    quad1d.isEmpty &&
+    !quadCondDisc.isEmpty &&
+    quadCondDisc.all (fun f => !f.definite && f.kind == "quad-derivative-divergent") &&
+    !quadNonEntryDisc.isEmpty &&
+    quadNonEntryDisc.all (fun f => !f.definite && f.kind == "quad-derivative-divergent") &&
+    !quadEntryDiscCondDfdx.isEmpty &&
+    quadEntryDiscCondDfdx.all (fun f => !f.definite && f.kind == "quad-derivative-divergent")
+  -- 3. MeshCheck.findings (buggy OOB + prim-count race vs fixed in-bounds + uint8 + guarded lid == 0 + Round 1 counterexamples)
+  let mkMeshKi (nm : String) (maxV maxP : Nat) (extra : List KernelArg := []) : KernelInfo :=
+    let meshArg : KernelArg :=
+      { index := 0, kind := .builtin, builtin := some "air.mesh",
+        typeName := s!"mesh<MVert, MPrim, {maxV}, {maxP}, triangle>" }
+    { name := nm, args := meshArg :: extra }
+  let meshOobMod := mk1FnMod "mesh_oob" [{ ty := p32, name := "m" }] #[
+    vIns (.call "air.set_position_mesh" .void [.local "m" p32, .int i32 4, .zero f32] []) 10,
+    vIns (.call "air.set_index_mesh" .void [.local "m" p32, .int i32 6, .int i8 0] []) 11,
+    vIns (.call "air.set_primitive_count_mesh" .void [.local "m" p32, .int i32 3] []) 12,
+    vIns (.ret none) 13] [mkMeshKi "mesh_oob" 4 2]
+  let lidArg : KernelArg := { index := 1, kind := .builtin, builtin := some "air.thread_index_in_threadgroup" }
+  let tposArg : KernelArg := { index := 1, kind := .builtin, builtin := some "air.thread_position_in_threadgroup" }
+  let meshRaceMod := mk1FnMod "mesh_race" [{ ty := p32, name := "m" }, { ty := i32, name := "lid" }] #[
+    ins (some "cnt") i32 (.bin .add (.local "lid" i32) (.int i32 1)) 20,
+    vIns (.call "air.set_primitive_count_mesh" .void [.local "m" p32, .local "cnt" i32] []) 21,
+    vIns (.ret none) 22] [mkMeshKi "mesh_race" 4 64 [lidArg]]
+  let meshCondOobMod : Module := {
+    kernels := [mkMeshKi "mesh_cond_oob" 4 2 [lidArg]],
+    functions := [{
+      name := "mesh_cond_oob", ret := .void,
+      params := [{ ty := p32, name := "m" }, { ty := i32, name := "lid" }],
+      blocks := #[
+        { label := "entry", instrs := #[
+            ins (some "c") i1 (.icmp .eq (.local "lid" i32) (.int i32 99)) 1,
+            vIns (.condbr (.local "c" i1) "then" "done") 2] },
+        { label := "then", instrs := #[
+            vIns (.call "air.set_position_mesh" .void [.local "m" p32, .int i32 4, .zero f32] []) 3,
+            vIns (.br "done") 4] },
+        { label := "done", instrs := #[vIns (.ret none) 5] }
+      ] }] }
+  let meshXPosRaceMod := mk1FnMod "mesh_xpos" [{ ty := p32, name := "m" }, { ty := i32, name := "tid" }] #[
+    vIns (.call "air.set_primitive_count_mesh" .void [.local "m" p32, .local "tid" i32] []) 25,
+    vIns (.ret none) 26] [mkMeshKi "mesh_xpos" 4 64 [tposArg]]
+  let meshFixedMod : Module := {
+    kernels := [mkMeshKi "mesh_fixed" 256 2 [lidArg]],
+    functions := [{
+      name := "mesh_fixed", ret := .void,
+      params := [{ ty := p32, name := "m" }, { ty := i32, name := "lid" }],
+      blocks := #[
+        { label := "entry", instrs := #[
+            ins (some "is0") i1 (.icmp .eq (.local "lid" i32) (.int i32 0)) 28,
+            vIns (.condbr (.local "is0" i1) "then" "done") 29] },
+        { label := "then", instrs := #[
+            vIns (.call "air.set_position_mesh" .void [.local "m" p32, .int i32 200, .zero f32] []) 30,
+            vIns (.call "air.set_index_mesh" .void [.local "m" p32, .int i32 5, .int i8 (-56)] []) 31,
+            vIns (.call "air.set_primitive_count_mesh" .void [.local "m" p32, .int i32 2] []) 32,
+            vIns (.br "done") 33] },
+        { label := "done", instrs := #[vIns (.ret none) 34] }
+      ] }] }
+  let meshShadowArgMod := mk1FnMod "mesh_shadow_arg"
+    [{ ty := p32, name := "buf" }, { ty := p32, name := "m" }]
+    #[vIns (.call "air.set_position_mesh" .void [.local "m" p32, .int i32 3, .zero f32] []) 40,
+      vIns (.ret none) 41]
+    [{ name := "mesh_shadow_arg",
+       args := [
+         { index := 0, kind := .buffer, addressSpace := some 1,
+           typeName := "ns::mesh<A, B, 2, 1, triangle>*" },
+         { index := 1, kind := .builtin, builtin := some "air.mesh",
+           typeName := "metal::mesh<MVert, MPrim, 64, 32, triangle>" }
+       ] }]
+  let meshOobFs := AIRLean.Sem.MeshCheck.findings meshOobMod 1 1 1
+  let meshRaceFs := AIRLean.Sem.MeshCheck.findings meshRaceMod 32 1 1
+  let meshFixedFs := AIRLean.Sem.MeshCheck.findings meshFixedMod 32 1 1
+  let meshCondOobFs := AIRLean.Sem.MeshCheck.findings meshCondOobMod 1 1 1
+  let meshXPosYOnlyFs := AIRLean.Sem.MeshCheck.findings meshXPosRaceMod 1 16 1
+  let meshXPosXAxisFs := AIRLean.Sem.MeshCheck.findings meshXPosRaceMod 16 1 1
+  let meshShadowArgFs := AIRLean.Sem.MeshCheck.findings meshShadowArgMod 1 1 1
+  let meshOk :=
+    meshOobFs.length == 3 &&
+    meshOobFs.all (·.kind == "mesh-output-oob") &&
+    meshOobFs.map (·.line) == [10, 11, 12] &&
+    meshRaceFs.length == 1 &&
+    meshRaceFs.all (fun f => f.kind == "mesh-prim-count-race" && f.line == 21) &&
+    meshFixedFs.isEmpty &&
+    meshCondOobFs.isEmpty &&
+    meshXPosYOnlyFs.isEmpty &&
+    meshXPosXAxisFs.length == 1 &&
+    meshXPosXAxisFs.all (fun f => f.kind == "mesh-prim-count-race" && f.line == 25) &&
+    !(meshShadowArgFs.any (·.kind == "mesh-output-oob")) &&
+    meshShadowArgFs.isEmpty
+  -- 4. RaytraceCheck.checkRaytrace (buggy vs fixed + Round 1 counterexamples)
+  let rtOp1 : AccelOpInfo := {
+    n := 1, cb := 1, enc := 1, op := "build", accelUid := 100,
+    scratchUid := 500, scratchOff := 0, scratchLen := 256,
+    accelUntracked := true, scratchUntracked := true }
+  let rtOp2Buggy : AccelOpInfo := {
+    n := 2, cb := 1, enc := 1, op := "build", accelUid := 101,
+    scratchUid := 500, scratchOff := 128, scratchLen := 256,
+    accelUntracked := true, scratchUntracked := true }
+  let rtOp3 : AccelOpInfo := {
+    n := 3, cb := 1, enc := 2, op := "build", accelUid := 200,
+    refUids := [100], accelUntracked := true, scratchUntracked := false }
+  let rtDisp : RtDispatchRead := {
+    n := 4, cb := 1, enc := 3, seq := some 5, kernel := "rt_trace",
+    accelUids := [100], untrackedUids := [100] }
+  let rtIfts : List IftInfo := [{ uid := 300, capacity := 4 }]
+  let rtIftBad : List IftAccessInfo := [{ n := 5, cb := 1, enc := 3, seq := some 5, kernel := "rt_trace", iftUid := 300, slot := 4 }]
+  let rtBuggy := checkRaytrace [rtOp1, rtOp2Buggy, rtOp3] [rtDisp] rtIfts rtIftBad []
+  let rtOp2Fixed : AccelOpInfo := { rtOp2Buggy with scratchOff := 256 }
+  let rtIftGood : List IftAccessInfo := [{ n := 5, cb := 1, enc := 3, seq := some 5, kernel := "rt_trace", iftUid := 300, slot := 3 }]
+  let rtSyncs : List RtSyncEdge := [{ cb := 1, fromEnc := 1, toEnc := 2 }, { cb := 1, fromEnc := 1, toEnc := 3 }]
+  let rtFixed := checkRaytrace [rtOp1, rtOp2Fixed, rtOp3] [rtDisp] rtIfts rtIftGood rtSyncs
+  -- Round 1 RaytraceCheck counterexamples:
+  -- tracked scratch + untracked accel -> no rt-scratch-race;
+  -- tracked accel + untracked scratch -> no rt-blas-tlas-hazard;
+  -- unsynced build -> compact (srcUid) -> rt-blas-tlas-hazard;
+  -- 2-hop transitive sync (enc1 -> enc2 -> enc3) -> [].
+  let rtTrackedScratch1 : AccelOpInfo := {
+    n := 1, cb := 2, enc := 1, op := "build", accelUid := 400,
+    scratchUid := 600, scratchOff := 0, scratchLen := 256,
+    accelUntracked := true, scratchUntracked := false }
+  let rtTrackedScratch2 : AccelOpInfo := {
+    n := 2, cb := 2, enc := 1, op := "build", accelUid := 401,
+    scratchUid := 600, scratchOff := 0, scratchLen := 256,
+    accelUntracked := true, scratchUntracked := false }
+  let rtNoScratchRace := checkRaytrace [rtTrackedScratch1, rtTrackedScratch2] [] [] [] []
+  let rtTrackedAccel1 : AccelOpInfo := {
+    n := 1, cb := 3, enc := 1, op := "build", accelUid := 410,
+    scratchUid := 610, scratchOff := 0, scratchLen := 256,
+    accelUntracked := false, scratchUntracked := true }
+  let rtTrackedAccel2 : AccelOpInfo := {
+    n := 2, cb := 3, enc := 2, op := "build", accelUid := 411,
+    refUids := [410], accelUntracked := false, scratchUntracked := true }
+  let rtNoBlasHazard := checkRaytrace [rtTrackedAccel1, rtTrackedAccel2] [] [] [] []
+  let rtCompactBuild : AccelOpInfo := {
+    n := 1, cb := 4, enc := 1, op := "build", accelUid := 420,
+    accelUntracked := true, scratchUntracked := false }
+  let rtCompactOp : AccelOpInfo := {
+    n := 2, cb := 4, enc := 3, op := "compact", accelUid := 421, srcUid := 420,
+    accelUntracked := true, scratchUntracked := false }
+  let rtCompactUnsynced := checkRaytrace [rtCompactBuild, rtCompactOp] [] [] [] []
+  let rtCompactTwoHopSynced := checkRaytrace [rtCompactBuild, rtCompactOp] [] [] [] [
+    { cb := 4, fromEnc := 1, toEnc := 2 },
+    { cb := 4, fromEnc := 2, toEnc := 3 }]
+  -- Round 2 RaytraceCheck counterexamples:
+  -- tracked BLAS (accelUntracked=false) + untracked TLAS (accelUntracked=true) -> 0 rt-blas-tlas-hazard;
+  -- iftUid == 0 -> 0 rt-ift-slot-oob.
+  let rtTrackedBlas : AccelOpInfo := {
+    n := 1, cb := 5, enc := 1, op := "build", accelUid := 430,
+    accelUntracked := false, scratchUntracked := false }
+  let rtUntrackedTlas : AccelOpInfo := {
+    n := 2, cb := 5, enc := 2, op := "build", accelUid := 431, refUids := [430],
+    accelUntracked := true, scratchUntracked := false }
+  let rtTrackedBlasUntrackedTlas := checkRaytrace [rtTrackedBlas, rtUntrackedTlas] [] [] [] []
+  let rtZeroIftFs := checkRaytrace [] [] [{ uid := 0, capacity := 0 }]
+    [{ n := 1, cb := 5, enc := 1, seq := some 9, kernel := "rt_zero_ift", iftUid := 0, slot := 4 }] []
+  let rtOk :=
+    rtBuggy.length == 4 &&
+    (rtBuggy.filter (·.kind == "rt-scratch-race")).length == 1 &&
+    (rtBuggy.filter (·.kind == "rt-blas-tlas-hazard")).length == 2 &&
+    (rtBuggy.filter (·.kind == "rt-ift-slot-oob")).length == 1 &&
+    rtFixed.isEmpty &&
+    !(rtNoScratchRace.any (·.kind == "rt-scratch-race")) &&
+    !(rtNoBlasHazard.any (·.kind == "rt-blas-tlas-hazard")) &&
+    rtCompactUnsynced.length == 1 &&
+    rtCompactUnsynced.all (·.kind == "rt-blas-tlas-hazard") &&
+    rtCompactTwoHopSynced.isEmpty &&
+    !(rtTrackedBlasUntrackedTlas.any (·.kind == "rt-blas-tlas-hazard")) &&
+    rtTrackedBlasUntrackedTlas.isEmpty &&
+    !(rtZeroIftFs.any (·.kind == "rt-ift-slot-oob")) &&
+    rtZeroIftFs.isEmpty
+  rpOk && quadOk && meshOk && rtOk
+
 -- 6. checkers-corollaries
 open AIRLean.IR AIRLean.Overflow AIRLean.Verdict.FeatureCheck in
 private def checkCheckersCorollaries (_ : Unit) : Bool :=
@@ -301,7 +646,7 @@ private def checkCheckersCorollaries (_ : Unit) : Bool :=
     ({ globals := [{ name := "g_closure", ty := .int 32, as := 8, init := none, isConst := false }] }, some false, none, some false, none, none, some false, false),
     (mk1FnMod "k_asm" [] #[vIns (.call "asm" (.func .void [] false) [] []) 9, vIns (.ret none) 10], some false, none, some false, none, none, some false, false),
     (mk1FnMod "k_i2p" [{ ty := .int 64, name := "raw" }] #[ins (some "p") (.ptr i32 1) (.cast .inttoptr (.local "raw" (.int 64)) (.ptr i32 1)) 11, vIns (.ret none) 12], some true, some false, some false, some false, some true, none, false)]
-  shiftOk && isClean cleanMod &&
+  shiftOk && isClean cleanMod && checkV21Checkers () &&
   featCases.all fun (m, sb, sc, pr, ov, na, allS, dqEmpty) =>
     let s := checkModuleFeatures m
     optEq s.stageB sb && optEq s.stageC sc && optEq s.prove pr && optEq s.overflow ov && optEq s.nan na && optEq s.allSupported allS && s.disqualifiers.isEmpty == dqEmpty

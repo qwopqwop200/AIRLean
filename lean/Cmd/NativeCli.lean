@@ -401,7 +401,7 @@ def mainCli (args : List String) : IO UInt32 := do
   match AIRLean.Native.CliArgs.parseCliArgs args with
   | .error e => IO.eprintln s!"airlean: {e}"; pure 2
   | .ok cmd =>
-    if cmd.showVersion then IO.println "airlean 2.0.0"; return 0
+    if cmd.showVersion then IO.println "airlean 2.1.0"; return 0
     if cmd.showHelp then IO.println (AIRLean.Native.CliArgs.renderHelp cmd.cmdPath); return 0
     if let .error e := validateNumericFlags cmd then
       IO.eprintln s!"airlean: {e}"; return 2
