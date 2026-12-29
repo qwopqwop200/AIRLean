@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import Std.Sync.Mutex
 import AIRLean.JsonUtil
 import AIRLean.IR.Dump
 import AIRLean.IR.Parse
@@ -86,6 +87,7 @@ structure Setup where
   mem : Mem := {}
   globals : Std.HashMap String Val := {}
   tgAllocs : Array Nat := #[]
+  ibAllocs : Array Nat := #[]
   tgSizes : Std.HashMap Nat Nat := {}
   caseIds : Std.HashMap Nat Nat := {}
   created : Array Nat := #[]
@@ -95,6 +97,7 @@ structure Setup where
   fcDefined : Std.HashMap Nat Bool := {}
   rtHandles : Std.HashSet Nat := {}
   sparse : Std.HashMap Nat Sparse.Spec := {}
+  autoSparse : Std.HashSet Nat := {}
   limit : Nat := 0
   tex : Array AIRLean.Check.Texture.Tex := #[]
   generated : Bool := false
@@ -203,8 +206,81 @@ private def natPair (r : Json) : E (Nat × Nat) := do
 private def ptrSpace (L : Layout) (p : Param) (d : Nat) : Nat :=
   match L.resolve p.ty with | .ptr _ as => as | _ => d
 
-private def addCaseAlloc (s : Setup) (idx k : Nat) (a : Json) (data : ByteArray) : E (Setup × Ptr) := do
-  let (s', q) := newAlloc s (.buffer idx) (← nat a "space") data.size (some data) (name := s!"a{k}") (pyName := ← str a "name")
+private def autoSparseMinBytes : Nat := 524_288
+private def autoSparsePage : Nat := 65536
+
+private def autoSparseLimit (sp : Sparse.Spec) : Nat :=
+  max 1 ((sp.size + sp.page - 1) / sp.page)
+
+private def pinnedCaseAllocs (case : Json) : Std.HashSet Nat := Id.run do
+  let mut pinned : Std.HashSet Nat := {}
+  for sl in (case.getObjValAs? (Array (Array Int)) "slots").toOption.getD #[] do
+    if let some h := sl[0]? then
+      if h ≥ 0 then pinned := pinned.insert h.toNat
+  for e in jArr case "texture_args" do
+    if let some sl := (e.getObjValAs? (Array Nat) "slot").toOption then
+      if let some h := sl[0]? then pinned := pinned.insert h
+    if let .ok bk@(.obj _) := e.getObjVal? "back" then
+      if let some k := jNat? bk "alloc" then pinned := pinned.insert k
+  for a in jArr case "allocs" do
+    if let some v := (a.getObjValAs? (Array Nat) "view").toOption then
+      if let (some k, some h) := (jNat? a "id", v[0]?) then
+        if pinned.contains h || pinned.contains k then
+          pinned := (pinned.insert h).insert k
+  return pinned
+
+private def autoSparseShadow (sp : Sparse.Spec) (lim : Nat)
+    (gens stales uninits : Array (Nat × Nat)) : Shadow.MemSh :=
+  let tmpl (k : Nat) : ByteArray := Id.run do
+    let (lo, hi) := sp.bounds k
+    let mut b := Sparse.bytesOf (hi - lo) Shadow.fInit
+    for (g0, g1) in gens do
+      let a0 := max lo g0; let a1 := min hi g1
+      if a0 < a1 then b := Shadow.setBytes b (a0 - lo) (a1 - lo) 0xFF Shadow.fGen
+    for (s0, s1) in stales do
+      let a0 := max lo s0; let a1 := min hi s1
+      if a0 < a1 then b := Shadow.setBytes b (a0 - lo) (a1 - lo) 0xFF Shadow.fStale
+    for (u0, u1) in uninits do
+      let a0 := max lo u0; let a1 := min hi u1
+      if a0 < a1 then b := Shadow.setBytes b (a0 - lo) (a1 - lo) 0 0
+    return b
+  { size := sp.size, st := .empty, pg := some (Paged.new sp.size sp.page lim tmpl) }
+
+private def addCaseAlloc (files : Files) (s : Setup) (idx k : Nat) (a : Json)
+    (autoSparse : Bool := false) (pinned : Std.HashSet Nat := {}) : E (Setup × Ptr) := do
+  let space ← nat a "space"
+  let pyName ← str a "name"
+  let sz ← nat a "size"
+  let viewHolderPinned := ((a.getObjValAs? (Array Nat) "view").toOption.bind (·[0]?)).any pinned.contains
+  if autoSparse && !pinned.contains k && !viewHolderPinned && sz > autoSparseMinBytes && (jGet? a "sparse").isNone then
+    match jStr? a "file" with
+    | some f =>
+      let data ← files f
+      if data.size > autoSparseMinBytes then
+        let (s', q) := newAlloc s (.buffer idx) space 0 (name := s!"a{k}") (pyName := pyName)
+        let spec : Sparse.Spec := {
+          size := data.size, page := autoSparsePage, seed := "", gen := #[],
+          windows := #[(0, data, 1)], ext := none
+        }
+        return ({ s' with caseIds := s'.caseIds.insert k q.alloc, created := s'.created.push k,
+                          sparse := s'.sparse.insert q.alloc spec,
+                          autoSparse := s'.autoSparse.insert q.alloc }, q)
+      else
+        let (s', q) := newAlloc s (.buffer idx) space data.size (some data) (name := s!"a{k}") (pyName := pyName)
+        return ({ s' with caseIds := s'.caseIds.insert k q.alloc, created := s'.created.push k,
+                          init := s'.init.insert k data }, q)
+    | none =>
+      if (jGet? a "view").isSome then
+        let (s', q) := newAlloc s (.buffer idx) space 0 (name := s!"a{k}") (pyName := pyName)
+        let spec : Sparse.Spec := {
+          size := sz, page := autoSparsePage, seed := "", gen := #[],
+          windows := #[], ext := none
+        }
+        return ({ s' with caseIds := s'.caseIds.insert k q.alloc, created := s'.created.push k,
+                          sparse := s'.sparse.insert q.alloc spec,
+                          autoSparse := s'.autoSparse.insert q.alloc }, q)
+  let data ← allocBytes files a
+  let (s', q) := newAlloc s (.buffer idx) space data.size (some data) (name := s!"a{k}") (pyName := pyName)
   pure ({ s' with caseIds := s'.caseIds.insert k q.alloc, created := s'.created.push k, init := s'.init.insert k data }, q)
 
 /-- A sparse buffer of the case (`leandiff._sparse`). -/
@@ -218,14 +294,77 @@ def sparseSpec (files : Files) (size : Nat) (j : Json) : E Sparse.Spec := do
            | .ok (.arr _) => do pure (some (← natPair (← fld j "ext")))
            | _ => pure none }
 
+private def isImageblockArg (ka : KernelArg) : Bool :=
+  let hit (s : String) := s == "air.imageblock" || s == "air.imageblock_data" ||
+    s == "air.explicit_imageblock" || s == "air.implicit_imageblock"
+  ka.builtin.any hit || ka.raw.any hit
+
+private def ibScanMaxStride (mod : Module) (L : Layout) : Nat := Id.run do
+  let tyBytes (t : Ty) : Nat :=
+    match L.resolve t with
+    | .int 8 | .void => 0
+    | rt => match (L.info rt).toOption with
+      | some info => max info.alloc info.size
+      | none => 0
+  let mut best : Nat := 64
+  for fn in mod.functions do
+    for blk in fn.blocks do
+      for ins in blk.instrs do
+        match ins.op with
+        | .call callee _ args _ =>
+          if callee == "air.imageblock_data" || callee.startsWith "air.imageblock_data." then
+            match L.resolve ins.ty with
+            | .ptr elem _ => best := max best (tyBytes elem)
+            | _ => pure ()
+          else if callee.startsWith "air.load.implicit_imageblock." then
+            best := max best (tyBytes ins.ty)
+          else if callee.startsWith "air.store.implicit_imageblock." then
+            for a in args do
+              match L.resolve (Eval.valTy a) with
+              | .ptr .. => pure ()
+              | t => best := max best (tyBytes t)
+        | _ => pure ()
+  return best
+
+private def imageblockSize (case : Json) (mod : Module) (L : Layout) (ka : KernelArg) (p : Param) : Nat :=
+  let pixels := match jGet? case "threadgroup_size" with
+    | some (.arr a) =>
+      let n (i : Nat) := (a[i]?.bind (·.getNat?.toOption)).getD 1
+      max 1 (n 0 * n 1 * max 1 (n 2))
+    | _ => 1024
+  let argStride := match ka.typeSize with
+    | some n => if n > 0 then n else 64
+    | none => match L.resolve p.ty with
+      | .ptr elem _ =>
+        match elem with
+        | .int 8 | .void => 64
+        | _ => ((L.info elem).toOption.map (·.alloc)).filter (· > 0) |>.getD 64
+      | _ => 64
+  let maxPixelStride := max argStride (ibScanMaxStride mod L)
+  let minNeeded := max 1 (pixels * maxPixelStride)
+  match jNat? case "imageblock_size" <|> ka.bufferSize with
+  | some sz => if sz > 0 then max sz minNeeded else max 16384 minNeeded
+  | none => minNeeded
+
 /-- Kernel arguments (`Machine._setup_args`): threadgroup arguments first, then buffers in argument order. -/
 def setupArgs (files : Files) (case : Json) (mod : Module) (L : Layout) (kfn : Function)
-    (ki : KernelInfo) (s : Setup) : E (Setup × Array Arg) := do
+    (ki : KernelInfo) (s : Setup) (autoSparse : Bool := false)
+    (pinned : Std.HashSet Nat := {}) : E (Setup × Array Arg) := do
   let params := kfn.params.toArray
   let mut args : Array Arg ← params.mapM fun p => do pure (.val (← ok (Eval.build mod zeroLeaf 32 p.ty)))
   let (tm, allocs, binds) := (← fld case "threadgroup_memory", ← arr case "allocs", ← arr case "bindings")
   let mut s := s
   let mut bufs : Array KernelArg := #[]
+  let allocImageblock (s : Setup) (ka : KernelArg) (p : Param) : E (Setup × Arg) := do
+    let idx := ka.location.getD ka.index
+    let size := imageblockSize case mod L ka p
+    let (s', q) := newAlloc s .threadgroup 3 size (some (zeros size))
+      (name := s!"imageblock({idx})") (pyName := s!"imageblock({idx}) '{ka.name}'")
+    let s' := { s' with ibAllocs := s'.ibAllocs.push q.alloc, tgSizes := s'.tgSizes.insert q.alloc size }
+    let arg ← match L.resolve p.ty with
+      | .ptr _ pas => pure (.val (.ptr pas q))
+      | pty => pure (.approxVal (← ok (Eval.build mod zeroLeaf 32 pty)))
+    pure (s', arg)
   for ka in ki.args do
     let some p := params[ka.index]? | unsupported "kernel argument index"
     match ka.kind with
@@ -240,7 +379,10 @@ def setupArgs (files : Files) (case : Json) (mod : Module) (L : Layout) (kfn : F
       args := args.set! ka.index (.val (.ptr (ptrSpace L p 3) q))
     | .builtin =>
       let (nm, pty) := (ka.builtin.getD "", L.resolve p.ty)
-      if Render.isApproxBuiltin nm then
+      if isImageblockArg ka then
+        let (s', arg) ← allocImageblock s ka p
+        s := s'; args := args.set! ka.index arg
+      else if Render.isApproxBuiltin nm || nm == "air.sample_mask" || nm == "air.sample_mask_in" then
         args := args.set! ka.index (.approxVal (← ok (Eval.build mod zeroLeaf 32 pty)))
       else if Render.isHandleBuiltin nm then
         -- `air.payload` (`object_data`, IR `addrspace(6)`) maps to shared space 3.
@@ -259,7 +401,13 @@ def setupArgs (files : Files) (case : Json) (mod : Module) (L : Layout) (kfn : F
       let (s', q) := newAlloc s (.buffer idx) as 0 (some .empty) (name := s!"raytracing({idx})") (pyName := s!"raytracing({idx}) '{ka.name}'")
       s := if isAccel then { s' with rtHandles := s'.rtHandles.insert q.alloc } else s'
       args := args.set! ka.index (.val (.ptr as q))
-    | .other => if !ka.unused then unsupported s!"kernel argument kind of {ka.name}"
+    | .other =>
+      if isImageblockArg ka then
+        let (s', arg) ← allocImageblock s ka p
+        s := s'; args := args.set! ka.index arg
+      else if ka.raw.any fun r => Render.isApproxBuiltin r || r == "air.sample_mask" || r == "air.sample_mask_in" then
+        args := args.set! ka.index (.approxVal (← ok (Eval.build mod zeroLeaf 32 (L.resolve p.ty))))
+      else if !ka.unused then unsupported s!"kernel argument kind of {ka.name}"
   for ka in bufs do
     let (as, idx) := (ptrSpace L params[ka.index]! 1, ka.location.getD 0)
     match binds.find? fun b => jNat? b "index" == some idx with
@@ -284,7 +432,7 @@ def setupArgs (files : Files) (case : Json) (mod : Module) (L : Layout) (kfn : F
                            limit := ← nat sp "limit" }
             args := args.set! ka.index (.val (.ptr as ⟨q.alloc, off⟩))
             continue
-          let (s', q) ← addCaseAlloc s idx k a (← allocBytes files a)
+          let (s', q) ← addCaseAlloc files s idx k a autoSparse pinned
           s := s'; pure q.alloc
       args := args.set! ka.index (.val (.ptr as ⟨id, off⟩))
   pure (s, args)
@@ -292,12 +440,13 @@ def setupArgs (files : Files) (case : Json) (mod : Module) (L : Layout) (kfn : F
 /-! ## Stored pointers and views of one MTLBuffer (docs/developer.md) -/
 
 /-- Buffers only pointers stored in memory reach, plus view holders, made in case order. -/
-def setupResources (files : Files) (case : Json) (s : Setup) : E Setup := do
+def setupResources (files : Files) (case : Json) (s : Setup) (autoSparse : Bool := false)
+    (pinned : Std.HashSet Nat := {}) : E Setup := do
   let allocs ← arr case "allocs"
   let mut s := s
   for a in allocs do
     unless jBool a "resource" || (jGet? a "holder").isSome do continue
-    let (s', _) ← addCaseAlloc s 0 (← nat a "id") a (← allocBytes files a)
+    let (s', _) ← addCaseAlloc files s 0 (← nat a "id") a autoSparse pinned
     s := s'
   unless s.created == Array.range allocs.size do
     unsupported s!"case allocations created in another order: {s.created}"
@@ -345,7 +494,24 @@ def stored (case : Json) (s : Setup) : E Stored := do
 def Stored.at? (st : Stored) (p : Int) : Option Ptr :=
   (st.gpu.find? fun (lo, hi, _, _) => lo ≤ p && p < hi).map fun (lo, _, id, start) => ⟨id, p - lo - start⟩
 
-/-- Texture arguments (`texture.setup`, case key `texture_args`). -/
+private def parseTexEntry (s : Setup) (e : Json) (alloc idx : Nat) : E AIRLean.Check.Texture.Tex := do
+  let mut t : AIRLean.Check.Texture.Tex :=
+    { alloc, idx, name := jStr e "name" s!"texture({idx})", bound := jBool e "bound", described := jBool e "described",
+      type := jNat e "type", fmt := jNat e "pixel_format",
+      size := #[jNat e "width", jNat e "height", jNat e "depth"], mips := jNat e "mipmap_levels" 1,
+      slices := jNat e "array_length" 1, samples := jNat e "sample_count" 1 }
+  if let .ok bk@(.obj _) := e.getObjVal? "back" then
+    let bad {α : Type} : E α := unsupported s!"{t.name}: its backing"
+    let (k, off, bpr) := (← nat bk "alloc", ← nat bk "offset", ← nat bk "bytes_per_row")
+    let (some id, some f, some data) := (s.caseIds.get? k, AIRLean.Check.Texture.format? t.fmt, s.init.get? k) | bad
+    if t.size[0]! == 0 || t.size[1]! == 0 || bpr == 0 then bad
+    let span := (t.size[1]! - 1) * bpr + t.size[0]! * f.bpp
+    let some a := s.mem.get? id | bad
+    if off + span > data.size then bad
+    t := { t with back := some (⟨a.as, id, off⟩, bpr, data.extract off (off + span)) }
+  pure t
+
+/-- Texture arguments (`texture.setup`, case key `texture_args`), including bindless `slot` entries. -/
 def setupTextures (case : Json) (L : Layout) (kfn : Function) (ki : KernelInfo) (s : Setup)
     (args : Array Arg) : E (Setup × Array Arg) := do
   let (params, es) := (kfn.params.toArray, jArr case "texture_args")
@@ -359,27 +525,30 @@ def setupTextures (case : Json) (L : Layout) (kfn : Function) (ki : KernelInfo) 
     let idx := ka.location.getD 0
     let (s', h) := newAlloc s (.buffer idx) as 0 (some .empty) (name := s!"texture({idx})")
     s := s'; args := args.set! ka.index (.val (.ptr as h))
-    let mut t : AIRLean.Check.Texture.Tex :=
-      { alloc := h.alloc, idx, name := ← str e "name", bound := jBool e "bound", described := jBool e "described",
-        type := jNat e "type", fmt := jNat e "pixel_format",
-        size := #[jNat e "width", jNat e "height", jNat e "depth"], mips := jNat e "mipmap_levels" 1,
-        slices := jNat e "array_length" 1, samples := jNat e "sample_count" 1 }
-    if let .ok bk@(.obj _) := e.getObjVal? "back" then
-      let bad {α : Type} : E α := unsupported s!"{t.name}: its backing"
-      let (k, off, bpr) := (← nat bk "alloc", ← nat bk "offset", ← nat bk "bytes_per_row")
-      let (some id, some f, some data) := (s.caseIds.get? k, AIRLean.Check.Texture.format? t.fmt, s.init.get? k) | bad
-      if t.size[0]! == 0 || t.size[1]! == 0 || bpr == 0 then bad
-      let span := (t.size[1]! - 1) * bpr + t.size[0]! * f.bpp
-      let some a := s.mem.get? id | bad
-      if off + span > data.size then bad
-      t := { t with back := some (⟨a.as, id, off⟩, bpr, data.extract off (off + span)) }
+    let t ← parseTexEntry s e h.alloc idx
+    s := { s with tex := s.tex.push t }
+  -- Bindless texture handles patched into argument-buffer slots (`"slot": [holderAlloc, byteOffset]`).
+  for e in es do
+    let some sl := (e.getObjValAs? (Array Nat) "slot").toOption | continue
+    let (some h, some pos) := (sl[0]?, sl[1]?) | continue
+    let some hid := s.caseIds.get? h | continue
+    let some a := s.mem.get? hid | continue
+    if pos + 8 > a.data.size then continue
+    let idx := (jNat? e "index").getD s.tex.size
+    let (s', q) := newAlloc s (.buffer idx) 1 0 (some .empty) (name := s!"bindless_texture({idx})")
+    let some addr := q.toAddr? | continue
+    let a' := a.put pos (putLE ⟨Array.replicate 8 0⟩ 0 addr 8) (a.state.extract pos (pos + 8)) 8
+    s := { s' with mem := { allocs := s'.mem.allocs.set! (hid - firstId) a' }, init := s'.init.insert h a'.data }
+    let t ← parseTexEntry s e q.alloc idx
     s := { s with tex := s.tex.push t }
   pure (s, args)
 
-/-- Fresh threadgroup memory: zero bytes, uninitialised. -/
-def freshTg (s : Setup) (m : Mem) : R Mem :=
-  s.tgAllocs.foldlM (fun m id =>
+/-- Fresh threadgroup memory: zero bytes, uninitialised for `tgAllocs` and initialised for `ibAllocs`. -/
+def freshTg (s : Setup) (m : Mem) : R Mem := do
+  let m ← s.tgAllocs.foldlM (fun m id =>
     Concrete.setBytes m (id - firstId) (fun d => zeros d.size) (fun st => zeros st.size) (some true)) m
+  s.ibAllocs.foldlM (fun m id =>
+    Concrete.setBytes m (id - firstId) (fun d => zeros d.size) (fun st => ⟨Array.replicate st.size stInit⟩) (some true)) m
 
 def coords (d : Dim3) : Json := Json.arr #[d.x, d.y, d.z]
 
@@ -701,7 +870,8 @@ def writtenRoots (mod : Module) (gv : String → Option Val) (f : Function) : Op
             | .lifetime _ => pure []
             | .memOp _ => pure (args.take 1)
             | _ =>
-              if name.startsWith "llvm.lifetime" || readOnlyName name || texReadName name then pure []
+              if name.startsWith "llvm.lifetime" || name.startsWith "llvm.experimental.noalias" ||
+                 name.startsWith "air.get_imageblock_" || readOnlyName name || texReadName name then pure []
               else pure (args.filter fun a => AIRLean.IR.Lower.valueTy a matches .ptr ..)
         | _ => pure []
       for p in ptrs do out := out ++ (← roots p)
@@ -752,6 +922,7 @@ structure Case where
   prep : Prepared
   rcp? : Option ByteArray := none
   math? : Option MathTab.Tab := none
+  draw : Render.DrawCtx := {}
 
 /-- Plan post-first GEP indices into constant offset + `(reg, stride)` terms. -/
 def gepTerms (L : Layout) (t : Ty) (idx : List Opnd) : Option (Int × List (Opnd × Nat)) := do
@@ -786,25 +957,42 @@ def flatGeps (L : Layout) (prog : Prog) : Prog :=
       match flat with | some op => { i with op } | none => i
     | _ => i } }
 
+structure LruCache (κ α : Type) [BEq κ] [Hashable κ] where
+  map : Std.HashMap κ (Nat × α) := {}
+  clock : Nat := 0
+
+def LruCache.empty {κ α : Type} [BEq κ] [Hashable κ] : LruCache κ α := {}
+
+instance {κ α : Type} [BEq κ] [Hashable κ] : Nonempty (LruCache κ α) := ⟨{}⟩
+
 private def lruCap : Nat := 256
 
-private def lruGet {κ α : Type} [BEq κ] (ref : IO.Ref (Array (κ × α))) (key : κ) : IO (Option α) := do
-  let a ← ref.get
-  let some idx := a.findIdx? (·.1 == key) | return none
-  let some entry := a[idx]? | return none
-  if idx + 1 < a.size then ref.set ((a.eraseIdx! idx).push entry)
-  pure (some entry.2)
+private def lruGet {κ α : Type} [BEq κ] [Hashable κ] (mtx : Std.Mutex (LruCache κ α)) (key : κ) : IO (Option α) :=
+  mtx.atomically do
+    modifyGet fun c =>
+      match c.map.get? key with
+      | none => (none, c)
+      | some (_, v) =>
+        let clk := c.clock + 1
+        (some v, { map := c.map.insert key (clk, v), clock := clk })
 
-private def lruPut {κ α : Type} [BEq κ] (ref : IO.Ref (Array (κ × α))) (key : κ) (val : α) : IO Unit :=
-  ref.modify fun a =>
-    let a' := match a.findIdx? (·.1 == key) with
-      | some idx => a.eraseIdx! idx | none => if a.size ≥ lruCap then a.extract 1 a.size else a
-    a'.push (key, val)
+private def lruPut {κ α : Type} [BEq κ] [Hashable κ] (mtx : Std.Mutex (LruCache κ α)) (key : κ) (val : α) : IO Unit :=
+  mtx.atomically do
+    modify fun c =>
+      let clk := c.clock + 1
+      let m :=
+        if c.map.contains key || c.map.size < lruCap then c.map
+        else
+          match c.map.fold (init := (none : Option (κ × Nat))) fun best k (t, _) =>
+            match best with
+            | none => some (k, t)
+            | some (_, bt) => if t < bt then some (k, t) else best
+          with
+          | some (evKey, _) => c.map.erase evKey
+          | none => c.map
+      { map := m.insert key (clk, val), clock := clk }
 
-abbrev AirKey := String × Nat × Int × UInt32 × String × String
-
-/-- Parsed AIR modules cached per `(path, size, mtime, sha256, kernel)`, LRU 256. -/
-initialize airCache : IO.Ref (Array (AirKey × Module)) ← IO.mkRef #[]
+abbrev AirKey := String × String
 
 /-- Canonical SHA-256 fingerprint of `s.globals`, function constants, and multi-fill pattern. -/
 def globalsFingerprint (globals : Std.HashMap String Val) (fcs : Json) (fill : String) : String :=
@@ -812,25 +1000,57 @@ def globalsFingerprint (globals : Std.HashMap String Val) (fcs : Json) (fill : S
     match v with | .ptr as p => s!"{k}:p{as}:{p.alloc}:{p.off}" | _ => s!"{k}:{reprStr v}"
   sha256Hex s!"{String.intercalate ";" entries.toList}|{fcs.compress}|{fill}".toUTF8
 
-abbrev PrepKey := AirKey × Bool × Option String × Option (Bool × Bool) × String
+/-- Content digest of a `MathTab.Tab` covering `hasExp2`, `tableFtz`, `raw`, and `exp2T`. -/
+def mathTabDigest (t : MathTab.Tab) : Bool × Bool × UInt64 × UInt64 := Id.run do
+  let mut h1 : UInt64 := 0xcbf29ce484222325
+  let mut h2 : UInt64 := 0x84222325cbf29ce4
+  let flags : UInt64 := (if t.hasExp2 then 1 else 0) ||| (if t.tableFtz then 2 else 0)
+  h1 := (h1 ^^^ flags) * 0x100000001b3
+  h2 := (h2 + flags + 0x9e3779b97f4a7c15) * 0xbf58476d1ce4e5b9
+  h1 := (h1 ^^^ t.raw.size.toUInt64) * 0x100000001b3
+  h2 := (h2 + t.raw.size.toUInt64 + 0x9e3779b97f4a7c15) * 0xbf58476d1ce4e5b9
+  for i in [0:t.raw.size] do
+    let x := (t.raw[i]!).toUInt64
+    h1 := (h1 ^^^ x) * 0x100000001b3
+    h2 := (h2 ^^^ (x <<< ((i &&& 7) * 8).toUInt64)) * 0x9e3779b97f4a7c15 + 1
+  h1 := (h1 ^^^ t.exp2T.size.toUInt64) * 0x100000001b3
+  h2 := (h2 + t.exp2T.size.toUInt64 + 0x9e3779b97f4a7c15) * 0xbf58476d1ce4e5b9
+  for i in [0:t.exp2T.size] do
+    let x := (t.exp2T[i]!).toUInt64
+    h1 := (h1 ^^^ x) * 0x100000001b3
+    h2 := (h2 ^^^ (x <<< ((i &&& 7) * 8).toUInt64)) * 0x9e3779b97f4a7c15 + 1
+  return (t.hasExp2, t.tableFtz, h1, h2)
 
-/-- Cached static analysis bundles (`Prepared`), by `(airKey, ftz, rcpDigest?, mathFlags?, globalsFp)`, LRU 256. -/
-initialize prepCache : IO.Ref (Array (PrepKey × Prepared)) ← IO.mkRef #[]
+abbrev PrepKey := AirKey × Bool × Option String × Option (Bool × Bool × UInt64 × UInt64) × String
 
-/-- Parse what `kernel` uses of AIR file `path` (`Kernel.parseKernel`), cached in `airCache`. -/
-def parseAir (path : System.FilePath) (kernel : String) : E (AirKey × Module) := do
-  let (md, bytes) := (← path.metadata, ← IO.FS.readBinFile path)
-  let key : AirKey := (path.toString, md.byteSize.toNat, md.modified.sec, md.modified.nsec, sha256Hex bytes, kernel)
-  if let some m := ← lruGet airCache key then return (key, m)
+/-- Locally-scoped thread-safe LRU cache handle for parsed AIR modules and `Prepared` bundles. -/
+structure EvalCache where
+  air  : Std.Mutex (LruCache AirKey Module)
+  prep : Std.Mutex (LruCache PrepKey Prepared)
+
+def EvalCache.new : IO EvalCache := do
+  pure {
+    air  := ← Std.Mutex.new LruCache.empty
+    prep := ← Std.Mutex.new LruCache.empty
+  }
+
+/-- Parse what `kernel` uses of AIR file `path` (`Kernel.parseKernel`), optionally cached in `cache?`. -/
+def parseAir (path : System.FilePath) (kernel : String) (cache? : Option EvalCache := none) : E (AirKey × Module) := do
+  let bytes ← IO.FS.readBinFile path
+  let key : AirKey := (sha256Hex bytes, kernel)
+  if let some c := cache? then
+    if let some m := ← lruGet c.air key then return (key, m)
   match Kernel.parseKernel bytes kernel with
-  | .ok m => lruPut airCache key m; pure (key, m)
+  | .ok m =>
+    if let some c := cache? then lruPut c.air key m
+    pure (key, m)
   | .error e => unsupported s!"parse error at line {e.line}: {e.msg}"
 
 /-- Read a launch directory (`launch.json` via `Rec.FinderCase`) or case directory (`case.json`). -/
-def readCase (dir : System.FilePath) : E (Json × Files × Module × Json × AirKey) := do
+def readCase (dir : System.FilePath) (cache? : Option EvalCache := none) : E (Json × Files × Module × Json × AirKey) := do
   if ← (dir / "launch.json").pathExists then
     let run ← liftExcept (Json.parse (← IO.FS.readFile (dir / "launch.json")))
-    let (key, mod) ← parseAir (dir / (← str run "air")) (← str run "kernel")
+    let (key, mod) ← parseAir (dir / (← str run "air")) (← str run "kernel") cache?
     match ← (AIRLean.Rec.FinderCase.build dir mod).toBaseIO with
     | .ok (.ok (c, fs, info)) =>
       let files : Files := fun k => match fs.find? (·.1 == k) with
@@ -839,7 +1059,7 @@ def readCase (dir : System.FilePath) : E (Json × Files × Module × Json × Air
     | .ok (.error e) => unsupported s!"case: {e}"
     | .error e => stop (errJson s!"cannot read the launch: {e}")
   let case ← liftExcept (Json.parse (← IO.FS.readFile (dir / "case.json")))
-  let (key, mod) ← parseAir (dir / (← str case "air")) (← str case "kernel")
+  let (key, mod) ← parseAir (dir / (← str case "air")) (← str case "kernel") cache?
   pure (case, fun k => IO.FS.readBinFile (dir / k), mod, .null, key)
 
 /-- Build concrete + fast-div + math-table + texture-sampler + raytracing `Ops`. -/
@@ -849,7 +1069,8 @@ def makeOps (mod : Module) (L : Layout) (ftz : Bool) (rcp? : Option ByteArray) (
   let ops := match rcp? with
     | some t => { ops with fbin := fun op fl k x y => match op, x, y with
         | .fdiv, .flt _ a, .flt _ b =>
-          if fl.contains FastDiv.fastFlag then pure (.flt k (FastDiv.fdiv t a b)) else ops.fbin op fl k x y
+          let isFast := match fl with | [] => false | f :: rest => f == FastDiv.fastFlag || rest.contains FastDiv.fastFlag
+          if isFast then pure (.flt k (FastDiv.fdiv t a b)) else ops.fbin op fl k x y
         | _, _, _ => ops.fbin op fl k x y }
     | none => ops
   let ops := match math? with | some t => MathTab.ops t ftz ops | none => ops
@@ -865,9 +1086,43 @@ def prepareProg (L : Layout) (ops : Ops Concrete.Priv) (mod : Module) (gv : Stri
   let (prog0, rules) := ApproxRules.withRules prog0 (ftz && rcp?.isSome)
   (match math? with | some t => MathTab.markProg ftz prog0 t.hasExp2 t.tableFtz | none => prog0, rules, needRcp)
 
-def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
-    (math? : Option MathTab.Tab := none) : E Case := do
-  let (case, files, mod, info, airKey) ← readCase dir
+private def drawCtxOf (case : Json) (files : Files) : E Render.DrawCtx := do
+  let ro := (jGet? case "render").getD (.obj {})
+  let optNat (k : String) (d : Nat) : Nat := ((jNat? case k).orElse fun () => jNat? ro k).getD d
+  let optInt (k : String) (d : Int) : Int := ((jInt? case k).orElse fun () => jInt? ro k).getD d
+  let drawKind := ((jStr? case "draw_kind").orElse fun () => jStr? ro "draw_kind").getD ""
+  let indexed := drawKind == "indexed"
+  let vertexIdTainted := jBool case "vertex_id_tainted" || jBool ro "vertex_id_tainted"
+  let ib? ← match (jGet? case "index_buffer").orElse fun () => jGet? ro "index_buffer" with
+    | some ib@(.obj _) =>
+      let valid := jBool ib "data_valid"
+      let clamp (bs : ByteArray) : ByteArray :=
+        match jNat? ib "length" with
+        | some len => bs.extract 0 (min bs.size len)
+        | none => bs
+      match jStr? ib "data" with
+      | some b64 => match AIRLean.Rec.Codec.base64 b64 with
+        | .ok bs => pure (some (clamp bs, valid))
+        | .error _ => pure none
+      | none => match jStr? ib "file" with
+        | some f =>
+          let bs ← files f
+          pure (some (clamp bs, valid))
+        | none => pure none
+    | _ => pure none
+  pure {
+    indexed,
+    vertexStart := optNat "vertex_start" 0,
+    baseVertex := optInt "base_vertex" 0,
+    baseInstance := optNat "base_instance" 0,
+    indexType := optNat "index_type" 1,
+    indexBuf? := ib?,
+    vertexIdTainted := vertexIdTainted || (indexed && !(ib?.any (·.2)))
+  }
+
+def loadCore (case : Json) (files : Files) (mod : Module) (info : Json) (airSha256 : String)
+    (rcp? : Option ByteArray := none) (math? : Option MathTab.Tab := none)
+    (allowAutoSparse : Bool := false) (cache? : Option EvalCache := none) : E Case := do
   let (kernel, opts) := (← str case "kernel", ← fld case "options")
   let (ftz, nax) := (← liftExcept (reqBool opts "ftz"), jBool opts "nax")
   let (naxCoopVerified, naxConvVerified) := (nax && jBool opts "nax_coop_verified", nax && jBool opts "nax_conv2d_verified")
@@ -876,16 +1131,24 @@ def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
   let some kfn := mod.function? kernel | unsupported s!"kernel {kernel} not defined"
   let some ki := mod.kernels.find? (·.name == kernel) | unsupported s!"kernel {kernel} not in !air.kernel"
   let (fcs, fill) := (← fld case "function_constants", jStr case "fill")
+  let autoSparse := allowAutoSparse && jBool case "findings_only" && jBool case "no_memory" &&
+    jNat case "tg_threads" 1 ≤ 1 &&
+    (jGet? case "diffexec").isNone && (jGet? case "access").isNone && !RaceDet.usesAtomics mod
+  let pinned := if autoSparse then pinnedCaseAllocs case else {}
+  let draw ← drawCtxOf case files
   let s ← setupGlobals mod L ops fcs {} fill
-  let (s, args) ← setupArgs files case mod L kfn ki s
-  let s ← setupResources files case s >>= writeSlots case
+  let (s, args) ← setupArgs files case mod L kfn ki s autoSparse pinned
+  let s ← setupResources files case s autoSparse pinned >>= writeSlots case
   let (s, args) ← setupTextures case L kfn ki { s with generated := jBool info "generated" } args
   let s := if jBool case "no_memory" then { s with init := {} } else s
   let gv (n : String) : Option Val :=
     s.globals.get? n <|> (if (mod.function? n).isSome then some (.ptr 0 ⟨Eval.unlinkedFnAlloc, 0⟩) else none)
-  let prepKey : PrepKey := (airKey, ftz, rcp?.map sha256Hex, math?.map fun t => (t.hasExp2, t.tableFtz),
+  let prepKey : PrepKey := ((airSha256, kernel), ftz, rcp?.map sha256Hex, math?.map mathTabDigest,
     globalsFingerprint s.globals fcs fill)
-  let prep ← match ← lruGet prepCache prepKey with
+  let cachedPrep? ← match cache?, airSha256.isEmpty with
+    | some c, false => lruGet c.prep prepKey
+    | _, _ => pure none
+  let prep ← match cachedPrep? with
     | some p => pure p
     | none =>
       let (prog0, rules, needRcp) := prepareProg L ops mod gv ftz rcp? math? true
@@ -898,7 +1161,9 @@ def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
         flags, unsure, usesAtomics := RaceDet.usesAtomics mod,
         written := (mod.function? kernel).bind (writtenRoots mod gv),
         volatile := ((mod.function? kernel).map volatileLines).getD {}, allocas := allocaNames mod }
-      lruPut prepCache prepKey p; pure p
+      if let some c := cache? then
+        if !airSha256.isEmpty then lruPut c.prep prepKey p
+      pure p
   -- Store only id sets and sizes so closures do not retain `s.mem`.
   let (genericSet, sharedSet, spaceMap) : Std.HashSet Nat × Std.HashSet Nat × Std.HashMap Nat AddrSpace := Id.run do
     let mut (g, sh, sp) := ({}, {}, {})
@@ -906,7 +1171,9 @@ def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
       let (id, as) := (firstId + i, s.mem.allocs[i].as)
       if as == 0 then g := g.insert id
       sh := sh.insert id; sp := sp.insert id as
-    for (id, _) in s.sparse.toList do sh := sh.insert id; sp := sp.insert id 1
+    for (id, _) in s.sparse.toList do
+      sh := sh.insert id
+      if !sp.contains id then sp := sp.insert id 1
     return (g, sh, sp)
   let allocSizes : Array Nat := s.mem.allocs.map (·.data.size)
   let sparseSizes : Std.HashMap Nat Nat := s.sparse.fold (fun m id sp => m.insert id sp.size) {}
@@ -914,7 +1181,23 @@ def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
   let cd := { Concrete.codec L ftz with allocSize := size, generic := genericSet.contains, allocSpace := spaceMap.get? }
   pure { case, info, mod, kernel, L, ops, s, args, gv, prog := { prep.prog with sharedAlloc := sharedSet.contains },
          rules := prep.rules, ftz, nax, naxCoopVerified, naxConvVerified, needRcp := prep.needRcp,
-         cap := ← nat case "max_steps_per_thread", cd, ptrConst := prep.ptrConst, prep, rcp?, math? }
+         cap := ← nat case "max_steps_per_thread", cd, ptrConst := prep.ptrConst, prep, rcp?, math?, draw }
+
+def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
+    (math? : Option MathTab.Tab := none) (allowAutoSparse : Bool := false)
+    (cache? : Option EvalCache := none) : E Case := do
+  let (case, files, mod, info, airKey) ← readCase dir cache?
+  loadCore case files mod info airKey.1 rcp? math? allowAutoSparse cache?
+
+/-- Pure in-memory case loader (zero disk I/O), optionally sharing a locally-scoped `EvalCache`. -/
+def loadInMemory (caseJson : Json) (files : Std.HashMap String ByteArray) (mod : AIRLean.IR.Module)
+    (airSha256 : String) (info : Json := .null) (rcp? : Option ByteArray := none)
+    (math? : Option MathTab.Tab := none) (allowAutoSparse : Bool := false)
+    (cache? : Option EvalCache := none) : E Case :=
+  let lookup : Files := fun k => match files.get? k with
+    | some b => pure b
+    | none => stop (errJson s!"no case file {k}")
+  loadCore caseJson lookup mod info airSha256 rcp? math? allowAutoSparse cache?
 
 /-- Launch grid geometry and kernel function index, hoisted out of the per-threadgroup loop. -/
 structure GroupSpec where
@@ -928,7 +1211,10 @@ def groupSpec (c : Case) : E GroupSpec := do
   let case := c.case
   let T ← dim3 case "threadgroup_size"
   let grid ← dim3 case "grid"
-  let threads := (← str case "dispatch") == "threads"
+  let disp ← str case "dispatch"
+  let ro := (jGet? case "render").getD (.obj {})
+  let drawKind := ((jStr? case "draw_kind").orElse fun () => jStr? ro "draw_kind").getD ""
+  let threads := disp == "threads" || (disp == "render" && drawKind != "mesh_threadgroups")
   let G : Dim3 := if threads then grid else ⟨grid.x * T.x, grid.y * T.y, grid.z * T.z⟩
   let tpg ← dim3 case "threadgroups_per_grid"
   let some kfi := c.prog.find? c.kernel | unsupported "kernel not compiled"
@@ -944,7 +1230,7 @@ def tgLin (gs : GroupSpec) (tg : Dim3) : Nat := tg.x + gs.tpg.x * (tg.y + gs.tpg
 
 /-- Build thread start states for threadgroup `tg` under `gs` (shared by `groupAtDim`, `plain`, and `makeTgInit`). -/
 def mkTgThreads (prog : Prog) (args : Array Arg) (gs : GroupSpec) (tg : Dim3)
-    (zeroOf : Ty → R Val) : R (Option (Dim3 × Nat × Array Th)) := do
+    (zeroOf : Ty → R Val) (draw : Render.DrawCtx := {}) : R (Option (Dim3 × Nat × Array Th)) := do
   let tsz := tgShape gs tg
   let n := tsz.x * tsz.y * tsz.z
   if n == 0 then return none
@@ -953,18 +1239,21 @@ def mkTgThreads (prog : Prog) (args : Array Arg) (gs : GroupSpec) (tg : Dim3)
   for t in [0:n] do
     let lid : Dim3 := ⟨t % tsz.x, t / tsz.x % tsz.y, t / (tsz.x * tsz.y)⟩
     let ctx : ThreadCtx := { tg, lid, tsz, dispatchTsz := gs.T, tgs := gs.tpg, grid := gs.G, tidx := t }
+    let rawIdx := ctx.tg.x * ctx.dispatchTsz.x + ctx.lid.x
+    let isRestart := draw.indexed && (Render.vertexIdOf draw rawIdx).isNone
     let vs ← args.mapM fun
       | .val v | .approxVal v => pure v
-      | .builtin nm ty => match Render.builtinVal zeroOf ctx nm ty with
+      | .builtin nm ty => match Render.builtinValWithDraw draw zeroOf ctx nm ty with
         | some r => r
         | none => ctx.builtin nm ty
-    init := init.push (thread (← Eval.start prog ctx gs.kfi vs) t)
+    let th0 := { thread (← Eval.start prog ctx gs.kfi vs) t with prioAt := prog.prioAt }
+    init := init.push (if isRestart then { th0 with stage := .skip } else th0)
   return some (tg, lin, init)
 
 /-- Threadgroup `tg` of the case using pre-parsed `gs`: coordinates, linear index and the threads'
 start states; none when it has no threads. -/
 def groupAtDim (c : Case) (gs : GroupSpec) (tg : Dim3) : E (Option (Dim3 × Nat × Array Th)) :=
-  ok (mkTgThreads c.prog c.args gs tg (Eval.build c.mod zeroLeaf 32))
+  ok (mkTgThreads c.prog c.args gs tg (Eval.build c.mod zeroLeaf 32) c.draw)
 
 /-- Threadgroup `cj` of the case using pre-parsed `gs`; none when it has no threads. -/
 def groupAtSpec (c : Case) (gs : GroupSpec) (cj : Json) : E (Option (Dim3 × Nat × Array Th)) :=
@@ -981,7 +1270,7 @@ def inits (c : Case) : E (Array Th) := do
   let ctx : ThreadCtx := { tg := ⟨0, 0, 0⟩, lid := ⟨0, 0, 0⟩, tsz := one, dispatchTsz := one, tgs := one, grid := one, tidx := 0 }
   c.mod.staticInits.toArray.filterMapM fun name => do
     let some fi := c.prog.find? name | return none
-    return some (thread (← ok (Eval.start c.prog ctx fi #[])) 0)
+    return some { thread (← ok (Eval.start c.prog ctx fi #[])) 0 with prioAt := c.prog.prioAt }
 
 /-- The case's allocations that changed, as hex. -/
 def changed (c : Case) (m : Mem) : Json := Id.run do
@@ -1004,6 +1293,7 @@ def runPlainInits (c : Case) (nx : Th → Group.Yield Th Mem) (g : Grid) : E Gri
 /-- The evaluator alone: memory and steps (and events, with `trace`). -/
 def plain (c : Case) (trace : Bool) : E Json := do
   let s := c.s
+  let tgAllocsAll := s.tgAllocs ++ s.ibAllocs
   if !s.sparse.isEmpty then unsupported "a sparse buffer (the finder only)"
   let nx := GroupEval.next c.ops c.prog c.cd c.cap
   let mut g := { ← runPlainInits c nx { m := s.mem } with evLeft := if trace then traceLimit else 0 }
@@ -1015,10 +1305,10 @@ def plain (c : Case) (trace : Bool) : E Json := do
     let idx := g.perTg.size
     g := { g with perTg := g.perTg.push 0, shape := g.shape.push (tg, tgShape gs tg) }
     let (m, g') := g.take
-    g ← g'.run nx s.tgAllocs idx (Group.start nx (fun j => init[j]!) init.size lin (← ok (freshTg s m)))
-    if !g.parked.isEmpty then g ← g.resume nx s.tgAllocs
+    g ← g'.run nx tgAllocsAll idx (Group.start nx (fun j => init[j]!) init.size lin (← ok (freshTg s m)))
+    if !g.parked.isEmpty then g ← g.resume nx tgAllocsAll
   if !g.parked.isEmpty then
-    g ← g.resume nx s.tgAllocs
+    g ← g.resume nx tgAllocsAll
     for p in g.parked do g ← g.finishStuck nx p
   let evs : List (String × Json) := if !trace then [] else
     ("events", Json.arr g.events) :: (if g.events.size ≥ traceLimit then [("events_truncated", Json.bool true)] else [])
@@ -1128,6 +1418,18 @@ def lenNZ (b : ByteArray) : Nat → Nat
   | 0 => 0
   | i + 1 => if b.get! i != 0 then i + 1 else lenNZ b i
 
+/-- Pure access-set summary rows `[k, r, w, x]` (without disk I/O). -/
+def hzRows (s : Setup) (track : Array Nat) (r : Finder.Run) : Json := Id.run do
+  let mut rows : Array Json := #[]
+  for k in track do
+    let some id := s.caseIds.get? k | continue
+    let mut lens : Array Nat := #[]
+    for kind in [0, 1, 2] do
+      let b := (r.hz.masks.get? (id, kind)).getD .empty
+      lens := lens.push (lenNZ b b.size)
+    rows := rows.push (Json.arr #[k, lens[0]!, lens[1]!, lens[2]!])
+  return Json.arr rows
+
 /-- Write an access-set run's masks and final bytes (`hz{k}{r,w,x,d,s}.bin`) and return `[k, r, w, x]` rows. -/
 def hzOut (dir : System.FilePath) (s : Setup) (track : Array Nat) (r : Finder.Run) (m : Mem) : IO Json := do
   let mut rows : Array Json := #[]
@@ -1146,9 +1448,9 @@ def hzOut (dir : System.FilePath) (s : Setup) (track : Array Nat) (r : Finder.Ru
     rows := rows.push (Json.arr #[k, lens[0]!, w, lens[2]!])
   return Json.arr rows
 
-/-- Stage D's output (`Sem.DiffExec`): writes `dx<K>.data` and `dx<K>.cls` and returns probe JSON fields. -/
-def dxViews (dir : System.FilePath) (c : Case) (m : Mem) (r : Finder.Run) (cut : Array Dim3) :
-    E (List (String × Json)) := do
+/-- Stage D's pure output (`Sem.DiffExec`): builds `(data, cls)` byte buffers in memory plus probe JSON fields. -/
+def dxViewsData (c : Case) (m : Mem) (r : Finder.Run) (cut : Array Dim3) :
+    E (List (String × Json) × Std.HashMap Nat (ByteArray × ByteArray)) := do
   let mut ids : Array (Nat × Nat) := #[]
   for a in ← arr c.case "allocs" do
     let some k := jNat? a "id" | continue
@@ -1169,6 +1471,7 @@ def dxViews (dir : System.FilePath) (c : Case) (m : Mem) (r : Finder.Run) (cut :
         return w0
     wr := wr.insert id w0
   let mut out : Array Json := #[]
+  let mut views : Std.HashMap Nat (ByteArray × ByteArray) := {}
   for (k, id) in ids do
     let (some a, some (sh, _)) := (m.get? id, r.ms.get? id) | continue
     let w := wr.getD id .empty
@@ -1178,14 +1481,22 @@ def dxViews (dir : System.FilePath) (c : Case) (m : Mem) (r : Finder.Run) (cut :
       cls := cls.push (if w[i] == 0 then 0
         else if x &&& Shadow.fInit == 0 || x &&& (Shadow.fGen ||| Shadow.fBad ||| Shadow.fStale) != 0 then 3
         else if x &&& Shadow.fApx != 0 then 2 else 1)
-    IO.FS.writeBinFile (dir / s!"dx{k}.data") a.data
-    IO.FS.writeBinFile (dir / s!"dx{k}.cls") cls
+    views := views.insert k (a.data, cls)
     out := out.push (toString k)
   let p := r.dx
-  pure [("dx_views", Json.arr out), ("dx", Json.mkObj [("branch", jOptNat p.branch), ("dst", jOptNat p.dst),
-    ("rounded", p.rounded), ("round_failed", p.roundFailed)])]
+  pure ([("dx_views", Json.arr out), ("dx", Json.mkObj [("branch", jOptNat p.branch), ("dst", jOptNat p.dst),
+    ("rounded", p.rounded), ("round_failed", p.roundFailed)])], views)
 
-/-- Default allocations tracked by an access-set run: bound device buffers plus resource buffers. -/
+/-- Stage D's output (`Sem.DiffExec`): writes `dx<K>.data` and `dx<K>.cls` and returns probe JSON fields. -/
+def dxViews (dir : System.FilePath) (c : Case) (m : Mem) (r : Finder.Run) (cut : Array Dim3) :
+    E (List (String × Json)) := do
+  let (fields, views) ← dxViewsData c m r cut
+  for (k, (data, cls)) in views.toList do
+    IO.FS.writeBinFile (dir / s!"dx{k}.data") data
+    IO.FS.writeBinFile (dir / s!"dx{k}.cls") cls
+  pure fields
+
+/-- Default allocations tracked by an access-set run: bound device/constant buffers plus resource buffers. -/
 def trackedAllocs (case : Json) : E (Array Nat) := do
   let allocs ← arr case "allocs"
   let space (k : Nat) := (allocs.find? fun a => jNat? a "id" == some k).bind (jNat? · "space")
@@ -1193,7 +1504,7 @@ def trackedAllocs (case : Json) : E (Array Nat) := do
   for b in ← arr case "bindings" do
     if jStr? b "kind" != some "buffer" then continue
     let some k := jNat? b "alloc" | continue
-    if space k == some 1 && !out.contains k then out := out.push k
+    if (space k == some 1 || space k == some 2) && !out.contains k then out := out.push k
   for a in allocs do
     if jBool a "resource" then
       let k ← nat a "id"
@@ -1230,7 +1541,7 @@ def traceOf (c : Case) : E (Option WitTrace) := do
   let (some tg, some lid) := (th[0]?, th[1]?) | unsupported "trace: a thread"
   let stop := (j.getObjValAs? (String × Nat) "stop").toOption
   pure (some { tg := ← dim3Of tg, lid := ← dim3Of lid, last := ← nat j "last",
-               kind := (stop.map (·.1)).getD "", line := (stop.map (·.2)).getD 0, late := c.s.tgAllocs })
+               kind := (stop.map (·.1)).getD "", line := (stop.map (·.2)).getD 0, late := c.s.tgAllocs ++ c.s.ibAllocs })
 
 /-- The trace's answer: `steps` (`[line, value|null]`) and `hit`. -/
 def traceJson (w : WitTrace) : Json :=
@@ -1264,6 +1575,7 @@ structure ParOut where
   hzLog : Array (Nat × Nat × Nat × Nat × UInt8)
   hzUses : Array Finder.Fnd
   pf : Option PerfFacts.St
+  dx : DiffExec.Probe := {}
 
 /-- Wrap every non-threadgroup shared allocation in `ms` with an empty `ShOverlay` so parallel
 tasks read `st` directly and write only modified 4 KiB pages. -/
@@ -1291,7 +1603,7 @@ def runParTg (cfg : Finder.Cfg) (s : Setup) (mBase : Mem) (msBase : Monitor.MemS
         tgIds := baseRun.tgIds,
         viewHolders := baseRun.viewHolders,
         nan := baseRun.nan,
-        rd := ({} : RaceDet.St).start tgSerial init.size,
+        rd := ({ hasIb := !baseRun.rc.ibAllocs.isEmpty } : RaceDet.St).start tgSerial init.size,
         tgs := tgSerial + 1,
         hz := { track := baseRun.hz.track, seeded := baseRun.hz.seeded, log := some #[] },
         pf := baseRun.pf.map fun p => { abase := p.abase },
@@ -1311,7 +1623,7 @@ def runParTg (cfg : Finder.Cfg) (s : Setup) (mBase : Mem) (msBase : Monitor.MemS
              frees := rTg.frees, nanSize := rTg.nan.size,
              racyEmpty := rTg.racy.isEmpty, emu64Empty := rTg.emu64.isEmpty,
              stopped := rTg.stopped, done := rTg.done, rdDev := rTg.rd.dev,
-             hzLog := rTg.hz.log.getD #[], hzUses := rTg.hz.uses, pf := rTg.pf.map (·.finish lin) }
+             hzLog := rTg.hz.log.getD #[], hzUses := rTg.hz.uses, pf := rTg.pf.map (·.finish lin), dx := rTg.dx }
     | _ => none
 
 abbrev BatchWrites := Std.HashMap (Nat × Nat) (Array (Nat × Nat))
@@ -1442,7 +1754,10 @@ def commitPar (g : FGrid) (batchW : BatchWrites) (o : ParOut) : FGrid × BatchWr
         | none => m.insert ck c) p.lines
       some { p with lines, dropped := p.dropped + op.dropped }
     | p, _ => p
-  let r := { r0 with ms, rd := { rd0 with dev }, found, order, ovf, hz, pf,
+  let dx : DiffExec.Probe :=
+    { branch := r0.dx.branch <|> o.dx.branch, dst := r0.dx.dst <|> o.dx.dst,
+      rounded := r0.dx.rounded + o.dx.rounded, roundFailed := r0.dx.roundFailed + o.dx.roundFailed }
+  let r := { r0 with ms, rd := { rd0 with dev }, found, order, ovf, hz, pf, dx,
                      rt := r0.rt || o.rt, mw := r0.mw + o.mw, frees := r0.frees + o.frees, tgs := r0.tgs + 1 }
   return (⟨{ allocs }, r, total + o.steps, notes ||| o.notes, inactive || o.inactive,
            perTg.push o.steps, parked, lins.push (some o.lin), stopped, cut⟩, bw)
@@ -1469,19 +1784,60 @@ def mkMonitorEnv (L : Layout) (gv : String → Option Val) (ftz : Bool)
         | .error _ => none }
 
 /-- Shared `Finder.GSt` initializer for sequential `finder` and parallel `runParChunk`. -/
-def mkFinderStart (q : Prog) (kfn : Nat) (args : Array Arg) (ths : Array Th) (lin : Nat) (m : Mem) : Finder.GSt :=
+def mkFinderStart (q : Prog) (kfn : Nat) (args : Array Arg) (draw : Render.DrawCtx := {})
+    (ths : Array Th) (lin : Nat) (m : Mem) : Finder.GSt :=
   let init (j : Nat) : Finder.FT :=
     let th := ths[j]!
     let sh0 := Monitor.TSh.start ((q.fns.getD th.t.fn default).nregs)
     let regs := if th.t.fn == kfn then
-        args.zipIdx.foldl (fun rs (a, i) => match a with | .approxVal _ => rs.setIfInBounds (i + 1) (.one Render.approxSh) | _ => rs) sh0.regs
+        args.zipIdx.foldl (fun rs (a, i) => match a with
+          | .approxVal _ => rs.setIfInBounds (i + 1) (.one Render.approxSh)
+          | .builtin "air.vertex_id" _ =>
+            let rawIdx := th.t.ctx.tg.x * th.t.ctx.dispatchTsz.x + th.t.ctx.lid.x
+            match Render.vertexIdOf draw rawIdx with
+            | some (none, true) => rs.setIfInBounds (i + 1) (.one Render.approxSh)
+            | _ => rs
+          | _ => rs) sh0.regs
       else sh0.regs
     { g := th, sh := { sh0 with regs } }
   Group.start Finder.lazyNext init ths.size lin m
 
 /-- Build one threadgroup's threads on a worker's own `prog`. -/
-def makeTgInit (prog : Prog) (args : Array Arg) (gs : GroupSpec) (tg : Dim3) : Option (Nat × Array Th) :=
-  (mkTgThreads prog args gs tg (fun _ => throw (.unsupported "builtin"))).toOption.bind (·.map fun (_, lin, init) => (lin, init))
+def makeTgInit (prog : Prog) (args : Array Arg) (gs : GroupSpec) (tg : Dim3)
+    (zeroOf : Ty → R Val := fun _ => throw (.unsupported "builtin"))
+    (draw : Render.DrawCtx := {}) : Option (Nat × Array Th) :=
+  (mkTgThreads prog args gs tg zeroOf draw).toOption.bind (·.map fun (_, lin, init) => (lin, init))
+
+private def cloneDxOpts (o : DiffExec.Opts) : DiffExec.Opts :=
+  { ftz := o.ftz, flags := cloneMap o.flags, twins := cloneSet o.twins,
+    collF := cloneSet o.collF, truncs := cloneSet o.truncs, untie := cloneSet o.untie,
+    mc := o.mc, noapx := o.noapx, mcRel := o.mcRel, round := o.round }
+
+/-- Build a worker-local `Finder.Cfg` reusing compiled `Prepared` tables (avoids recompiling
+`prepareProg`/`MProg.build`/`ctlSync` on every worker thread). -/
+def buildWorkerCfgFromPrep (mod : Module) (kernel : String) (ftz nax naxCoopVerified naxConvVerified : Bool)
+    (rcp? : Option ByteArray) (math? : Option MathTab.Tab) (globals : Std.HashMap String Val)
+    (prep : Prepared) (genericSet : Std.HashSet Nat) (allocSizes : Array Nat) (cap : Nat)
+    (info : Std.HashMap Nat Finder.AInfo) (extents : Std.HashMap Nat (Nat × Nat))
+    (stores : Std.HashMap Nat (String × Option Nat)) (annotated : Std.HashSet Nat)
+    (pl : Std.HashSet Nat) (st : Stored) (unbound : Std.HashMap Nat Nat)
+    (fcDefined : Std.HashMap Nat Bool) (rtHandles : Std.HashSet Nat)
+    (dx : Option DiffExec.Opts := none) : Finder.Cfg :=
+  let L := prep.L
+  let ops := makeOps mod L ftz rcp? math?
+  let gv (n : String) := globals.get? n <|> (if (mod.function? n).isSome then some (.ptr 0 ⟨Eval.unlinkedFnAlloc, 0⟩) else none)
+  let generic := genericSet.contains
+  let infoL := info.fold (fun m k v => m.insert k { size := v.size, space := v.space, abase := v.abase }) {}
+  let q := { prep.prog with sharedAlloc := fun a => generic a || infoL.contains a, yieldShared := true }
+  let cd := { Concrete.codec L ftz with
+    allocSize := fun a => if a < firstId then none else allocSizes[a - firstId]?,
+    generic, allocSpace := fun a => (infoL.get? a).map (·.space) }
+  { ops, prog := q, mp := prep.mp, env := mkMonitorEnv L gv ftz prep.rules infoL (cloneMap extents) (cloneMap stores) st, cd, cap,
+    shared := infoL, zero := fun ty => Eval.build mod zeroLeaf 32 ty,
+    annotated := cloneSet annotated, ctlSync := prep.ctlSync, ptrLines := cloneSet pl,
+    gpu := st.at?, view := (st.views.get? ·), written := prep.written, volatile := cloneSet prep.volatile,
+    tex := #[], dx := dx.map cloneDxOpts, unbound := cloneMap unbound, fcDefined := cloneMap fcDefined,
+    rtHandles := cloneSet rtHandles, nax, naxCoopVerified, naxConvVerified, kfn := (q.find? kernel).getD 0 }
 
 /-- Build a thread-local `Finder.Cfg` inside a worker task (zero cross-core RC contention). -/
 def buildWorkerCfg (mod : Module) (kernel : String) (ftz nax naxCoopVerified naxConvVerified : Bool)
@@ -1513,13 +1869,14 @@ def buildWorkerCfg (mod : Module) (kernel : String) (ftz nax naxCoopVerified nax
 /-- Run a contiguous chunk of threadgroups on a worker's thread-local `cfg`. -/
 def runParChunk (cfg : Finder.Cfg) (s : Setup) (args : Array Arg) (gs : GroupSpec)
     (mBase : Mem) (msBase : Monitor.MemShs) (devIds : Array Nat) (baseRun : Finder.Run)
-    (tgAllocsInfo : Array (Nat × Nat)) (slice : Array Dim3) (ser0 : Nat) : Array (Option ParOut) := Id.run do
+    (tgAllocsInfo : Array (Nat × Nat)) (slice : Array Dim3) (ser0 : Nat)
+    (ibAllocsInfo : Array (Nat × Nat) := #[]) (draw : Render.DrawCtx := {}) : Array (Option ParOut) := Id.run do
   let q := cfg.prog
   let msLocal : Monitor.MemShs := ⟨cloneMap msBase.m⟩
   let rcLocal : RaceDet.Cfg :=
     { maxRecs := baseRun.rc.maxRecs, flags := cloneMap baseRun.rc.flags, unsure := cloneSet baseRun.rc.unsure,
       usesAtomics := baseRun.rc.usesAtomics, trkR := cloneSet baseRun.rc.trkR, trkW := cloneSet baseRun.rc.trkW,
-      strict := baseRun.rc.strict }
+      ibAllocs := cloneSet baseRun.rc.ibAllocs, strict := baseRun.rc.strict }
   let baseRun : Finder.Run :=
     { ms := {}, races := baseRun.races, exitBeforeBarrier := baseRun.exitBeforeBarrier,
       reportSuspect := baseRun.reportSuspect, rc := rcLocal, tgIds := cloneSet baseRun.tgIds,
@@ -1529,26 +1886,30 @@ def runParChunk (cfg : Finder.Cfg) (s : Setup) (args : Array Arg) (gs : GroupSpe
   let gsLocal : GroupSpec :=
     { T := ⟨gs.T.x, gs.T.y, gs.T.z⟩, G := ⟨gs.G.x, gs.G.y, gs.G.z⟩,
       tpg := ⟨gs.tpg.x, gs.tpg.y, gs.tpg.z⟩, threads := gs.threads, kfi := gs.kfi }
-  let freshSh (ms : Monitor.MemShs) := tgAllocsInfo.foldl (fun ms (id, sz) => ms.insert id (Shadow.MemSh.new sz false false, 3)) ms
-  let start := mkFinderStart q gsLocal.kfi args
+  let freshSh (ms : Monitor.MemShs) :=
+    let ms := tgAllocsInfo.foldl (fun ms (id, sz) => ms.insert id (Shadow.MemSh.new sz false false, 3)) ms
+    ibAllocsInfo.foldl (fun ms (id, sz) => ms.insert id ((Shadow.MemSh.new sz true false).setBits 0 sz Shadow.fApx true, 3)) ms
+  let start := mkFinderStart q gsLocal.kfi args draw
   let mut out := Array.mkEmpty slice.size
   for i in [0 : slice.size] do
     let tg := slice[i]!
-    out := out.push <| match makeTgInit q args gsLocal tg with
+    out := out.push <| match makeTgInit q args gsLocal tg cfg.zero draw with
       | some (lin, init) =>
         let msTg := msLocal.fold (fun m id (cell, sp) => m.insert id ({ cell with ov := some {} }, sp)) {}
         runParTg cfg s mBase msTg devIds baseRun freshSh start tg lin init (ser0 + i)
       | none => none
   return out
 
-/-- The finder (`Sem.Finder`): memory, steps and findings; `.error` when it falls back. -/
-def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts := none)
+/-- Core finder (`Sem.Finder`): returns JSON, `usedPar`, `ranTgs`, and optional in-memory Stage D views. -/
+def finderCore (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts := none)
     (stopAfterMs : Option Nat := none) (mem0 : Option Mem := none)
-    (forceSeq : Bool := false) (onlyTgs : Option (Array Json) := none) :
-    E (Except String (Json × Bool × Array Json)) := do
+    (forceSeq : Bool := false) (onlyTgs : Option (Array Json) := none)
+    (writeDisk : Bool := true) :
+    E (Except String (Json × Bool × Array Json × Std.HashMap Nat (ByteArray × ByteArray))) := do
   let t0 ← IO.monoMsNow
-  let ⟨case, _, mod, kernel, L, ops, s, args, gv, prog, _, ftz, nax, naxCoopVerified, naxConvVerified, _, cap, cd, _, prep, rcp?, math?⟩ := c
+  let ⟨case, _, mod, kernel, L, ops, s, args, gv, prog, _, ftz, nax, naxCoopVerified, naxConvVerified, _, cap, cd, _, prep, rcp?, math?, draw⟩ := c
   let m0 := mem0.getD s.mem
+  let tgAllocsAll := s.tgAllocs ++ s.ibAllocs
   let (noMem, tgThreads, opts) := (jBool case "no_memory", if forceSeq then 1 else jNat case "tg_threads" 1, ← fld case "options")
   let hzCase := jGet? case "access"
   let hzTrack ← match hzCase.bind (·.getObjValAs? (Array Nat) "track" |>.toOption) with
@@ -1568,7 +1929,9 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     let (a, id) := (m0.allocs[i], firstId + i)
     names := names.insert id ((s.pyNames.get? id).getD a.name)
     match s.sparse.get? id with
-    | some sp => info := info.insert id { size := sp.size, space := a.as }; ms0 := ms0.insert id (Sparse.shadow sp s.limit, a.as)
+    | some sp =>
+      info := info.insert id { size := sp.size, space := a.as }
+      if !s.autoSparse.contains id then ms0 := ms0.insert id (Sparse.shadow sp s.limit, a.as)
     | none => info := info.insert id { size := a.data.size, space := a.as }; ms0 := ms0.insert id (Shadow.MemSh.new a.data.size true false, a.as)
   let infoSize (id : Nat) := ((info.get? id).map (·.size)).getD 0
   let infoSpace (id : Nat) := ((info.get? id).map (·.space)).getD 1
@@ -1583,18 +1946,38 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
       if x.bad.isSome then sh.setBits o n Shadow.fInit false else sh
     ms0 := ms0.insert p.alloc (sh, sp)
   for id in s.genGlobals do ms0 := ms0.insert id (Shadow.MemSh.new (infoSize id) true true, infoSpace id)
+  for id in s.ibAllocs do
+    let sz := infoSize id
+    ms0 := ms0.insert id ((Shadow.MemSh.new sz true false).setBits 0 sz Shadow.fApx true, 3)
   let mut seeded : Std.HashSet Nat := {}
   for k in s.created do
     let some a := allocById.get? k | continue
     let id := s.caseIds.getD k 0
     info := info.modify id fun i => { i with abase := jNat a "abase" }
+    if s.autoSparse.contains id then
+      if let some sp := s.sparse.get? id then
+        let gens ← (← arr a "generated").mapM natPair
+        let stales ← (← arr a "stale").mapM natPair
+        let uninits ← (jArr a "uninit").toArray.mapM natPair
+        if !uninits.isEmpty then seeded := seeded.insert id
+        ms0 := ms0.insert id (autoSparseShadow sp (autoSparseLimit sp) gens stales uninits, infoSpace id)
+      continue
     if s.sparse.contains id then continue
-    let mut sh := Shadow.MemSh.new (infoSize id) true false
-    for r in ← arr a "generated" do let (lo, hi) ← natPair r; sh := sh.setBits lo (hi - lo) Shadow.fGen true
-    for r in ← arr a "stale" do let (lo, hi) ← natPair r; sh := sh.setBits lo (hi - lo) Shadow.fStale true
-    for r in jArr a "uninit" do let (lo, hi) ← natPair r; sh := sh.setRange lo hi 0 0; seeded := seeded.insert id
+    let gens ← arr a "generated"
+    let stales ← arr a "stale"
+    let uninits := jArr a "uninit"
+    if gens.isEmpty && stales.isEmpty && uninits.isEmpty then continue
+    let mut sh := match ms0.get? id with | some (sh, _) => sh | none => Shadow.MemSh.new (infoSize id) true false
+    ms0 := ⟨ms0.m.erase ⟨id⟩⟩
+    for r in gens do let (lo, hi) ← natPair r; sh := sh.setBits lo (hi - lo) Shadow.fGen true
+    for r in stales do let (lo, hi) ← natPair r; sh := sh.setBits lo (hi - lo) Shadow.fStale true
+    for r in uninits do let (lo, hi) ← natPair r; sh := sh.setRange lo hi 0 0; seeded := seeded.insert id
     ms0 := ms0.insert id (sh, infoSpace id)
-  let freshSh (ms : Monitor.MemShs) := s.tgAllocs.foldl (fun ms id => ms.insert id (Shadow.MemSh.new (infoSize id) false false, 3)) ms
+  let freshSh (ms : Monitor.MemShs) :=
+    let ms := s.tgAllocs.foldl (fun ms id => ms.insert id (Shadow.MemSh.new (infoSize id) false false, 3)) ms
+    s.ibAllocs.foldl (fun ms id =>
+      let sz := infoSize id
+      ms.insert id ((Shadow.MemSh.new sz true false).setBits 0 sz Shadow.fApx true, 3)) ms
   let info' := info
   let mut (extents, annotated) : Std.HashMap Nat (Nat × Nat) × Std.HashSet Nat := ({}, {})
   for b in ← arr case "bindings" do
@@ -1639,7 +2022,8 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     annotated, ctlSync := prep.ctlSync, ptrLines := pl, gpu := st.at?, view := (st.views.get? ·),
     written := prep.written, volatile := prep.volatile, tex := s.tex, dx, unbound := s.unbound,
     fcDefined := s.fcDefined, rtHandles := s.rtHandles, nax, naxCoopVerified, naxConvVerified, kfn := (q.find? kernel).getD 0 }
-  let mut trkR : Std.HashSet Nat := Std.HashSet.ofList s.tgAllocs.toList
+  let ibSet : Std.HashSet Nat := Std.HashSet.ofList s.ibAllocs.toList
+  let mut trkR : Std.HashSet Nat := Std.HashSet.ofList tgAllocsAll.toList
   let mut trkW := trkR
   let bindsArr ← arr case "bindings"
   for k in s.created do
@@ -1659,23 +2043,28 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     if s.sparse.contains id then return .error "a sparse buffer in an access-set run"
     track := track.insert id (infoSize id); trkR := trkR.insert id; trkW := trkW.insert id
   let rc : RaceDet.Cfg := { maxRecs := jNat opts "max_records_per_word" 256, flags := prep.flags, unsure := prep.unsure,
-                            usesAtomics := prep.usesAtomics, trkR, trkW, strict := jBool opts "strict_memflags" }
+                            usesAtomics := prep.usesAtomics, trkR, trkW, ibAllocs := ibSet,
+                            strict := jBool opts "strict_memflags" }
   let mut r : Finder.Run := {
     ms := ms0, races := jBool opts "races" true, exitBeforeBarrier := jBool opts "exit_before_barrier" true,
     reportSuspect := jBool opts "report_suspect" true,
     wanted := (case.getObjValAs? (Array (String × Nat)) "wanted").toOption.getD #[],
-    rc, tgIds := Std.HashSet.ofList s.tgAllocs.toList, viewHolders := st.holders,
-    sparse := s.sparse.fold (fun m id sp => m.insert id (Sparse.data sp s.limit, Sparse.states sp s.limit)) {},
+    rc, rd := { hasIb := !s.ibAllocs.isEmpty }, tgIds := Std.HashSet.ofList tgAllocsAll.toList, viewHolders := st.holders,
+    sparse := s.sparse.fold (fun m id sp =>
+      let lim := if s.autoSparse.contains id then autoSparseLimit sp else s.limit
+      m.insert id (Sparse.data sp lim, Sparse.states sp lim)) {},
     hz := { track, seeded }, tr := ← traceOf c,
     pf := if hzCase.any (jBool · "simd") then some { abase := info.fold (fun m id i => m.insert id i.abase) {} } else none }
   let tooLarge (r : Finder.Run) : Bool :=
-    let pgs := s.sparse.fold (fun acc id _ => match r.ms.get? id with | some (c, _) => acc ++ c.pg.toArray | none => acc) #[]
-    pgs.any (·.over) || pgs.foldl (· + ·.touched) 0 > s.limit
-  let start := mkFinderStart q cfg.kfn args
+    let pgs := s.sparse.fold (fun acc id _ =>
+      if s.autoSparse.contains id then acc
+      else match r.ms.get? id with | some (c, _) => acc ++ c.pg.toArray | none => acc) #[]
+    !pgs.isEmpty && (pgs.any (·.over) || pgs.foldl (· + ·.touched) 0 > s.limit)
+  let start := mkFinderStart q cfg.kfn args draw
   let mut g : FGrid := { m := m0, r }
   for th in ← inits c do
     g := { g with r := { g.r with epoch := 0, init := true }.startTg 1, perTg := #[0] }
-    match FGrid.run { cfg with inInit := true } s.tgAllocs g 0 0 (start #[th] 0 g.m) with
+    match FGrid.run { cfg with inInit := true } tgAllocsAll g 0 0 (start #[th] 0 g.m) with
     | .error why => return .error why
     | .ok g' =>
       if !g'.parked.isEmpty then return .error "a static initialiser spin-waits"
@@ -1705,8 +2094,8 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     let (ms, r0) := (r0.ms, { r0 with ms := {} })
     let g1 := { g with r := { r0 with ms := freshSh ms, epoch := 0 }.startTg init.size,
                        perTg := g.perTg.push 0, lins := g.lins.push (some lin) }
-    pure (FGrid.run cfg s.tgAllocs g1 idx lin st >>= fun g =>
-      if g.parked.isEmpty || g.r.done || g.stopped then pure g else FGrid.resume cfg s.tgAllocs g)
+    pure (FGrid.run cfg tgAllocsAll g1 idx lin st >>= fun g =>
+      if g.parked.isEmpty || g.r.done || g.stopped then pure g else FGrid.resume cfg tgAllocsAll g)
   let checkLimits (edl : Option Nat) : IO (Bool × Bool) := do
     let now ← IO.monoMsNow
     if deadline.any (now ≥ ·) then return (true, true)
@@ -1724,7 +2113,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     | .ok g' => match ← checkPost g' with
       | .inl why => return .error why
       | .inr stop => return .ok (g', some (tg, stop))
-  let parBase := tgThreads > 1 && !rc.usesAtomics && s.sparse.isEmpty && s.tex.isEmpty && dx.isNone
+  let parBase := tgThreads > 1 && !rc.usesAtomics && s.sparse.isEmpty && s.tex.isEmpty
   let extraStart := if onlyTgs.isSome then none else jNat? case "extra_start"
   let extraTimeMs := if onlyTgs.isSome then none else jNat? case "extra_time_ms"
   let extraFactorMilli := jNat case "extra_factor_milli" 500
@@ -1736,6 +2125,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     return gs0
   let allocSizes := m0.allocs.map (·.data.size)
   let tgAllocsInfo := s.tgAllocs.map fun id => (id, infoSize id)
+  let ibAllocsInfo := s.ibAllocs.map fun id => (id, infoSize id)
   let tgNonEmpty (tg : Dim3) := let tsz := tgShape gs tg; tsz.x * tsz.y * tsz.z > 0
   let mut (pos, stopLoop, workerCfgs) : Nat × Bool × Array Finder.Cfg := (0, false, #[])
   while pos < totalLen && !stopLoop do
@@ -1771,11 +2161,11 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
             let slice := (items.extract lo hi).map (·.2)
             let cachedCfg? := workerCfgs[w - 1]?
             tasks := tasks.push (Task.spawn fun _ =>
-              let wCfg := cachedCfg?.getD (buildWorkerCfg mod kernel ftz nax naxCoopVerified naxConvVerified rcp? math? s.globals
-                genericSet allocSizes cap info' extents' stores' annotated pl st prep.written prep.volatile s.unbound s.fcDefined s.rtHandles)
-              (wCfg, runParChunk wCfg s args gs mBase msBase devIds rSnap tgAllocsInfo slice (tgs0 + lo)))
+              let wCfg := cachedCfg?.getD (buildWorkerCfgFromPrep mod kernel ftz nax naxCoopVerified naxConvVerified rcp? math? s.globals
+                prep genericSet allocSizes cap info' extents' stores' annotated pl st s.unbound s.fcDefined s.rtHandles dx)
+              (wCfg, runParChunk wCfg s args gs mBase msBase devIds rSnap tgAllocsInfo slice (tgs0 + lo) ibAllocsInfo draw))
           let (lo0, hi0) := sliceOf 0
-          let mut outs := runParChunk cfg s args gs mBase msBase devIds rSnap tgAllocsInfo ((items.extract lo0 hi0).map (·.2)) tgs0
+          let mut outs := runParChunk cfg s args gs mBase msBase devIds rSnap tgAllocsInfo ((items.extract lo0 hi0).map (·.2)) tgs0 ibAllocsInfo draw
           let mut cfgs := workerCfgs
           for h : i in [0 : tasks.size] do
             let (wCfg, wOut) := tasks[i].get
@@ -1832,12 +2222,12 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
       g := g'; ran := ran.push (coords tg')
       if stop then break
   if !g.parked.isEmpty && !g.r.done && !g.stopped then
-    match FGrid.resume cfg s.tgAllocs g with
+    match FGrid.resume cfg tgAllocsAll g with
     | .error why => return .error why
     | .ok g' => g := g'
     for p in g.parked do
       if g.r.done || g.stopped then break
-      match FGrid.finishStuck cfg s.tgAllocs g p with
+      match FGrid.finishStuck cfg tgAllocsAll g p with
       | .error why => return .error why
       | .ok g' => g := g'
   if tooLarge g.r then return .error "buffer too large: the pages of the sparse buffers it touches"
@@ -1850,7 +2240,15 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     let j := match f.race with | some i => if i.tmpl.name == "tg_sg" then divergentJson mod j f.line i.rline else j | none => j
     if f.raw.isSome then rawJson st j f else j
   let cutAt := g.cut.back?.bind (ran[·]?)
-  let dxOut ← match dx with | some _ => dxViews dir c g.m r (← (g.cut.filterMap (ran[·]?)).mapM dim3Of) | none => pure []
+  let (dxOut, dxViewMap) ← match dx with
+    | some _ =>
+      let (fields, views) ← dxViewsData c g.m r (← (g.cut.filterMap (ran[·]?)).mapM dim3Of)
+      if writeDisk then
+        for (k, (data, cls)) in views.toList do
+          IO.FS.writeBinFile (dir / s!"dx{k}.data") data
+          IO.FS.writeBinFile (dir / s!"dx{k}.cls") cls
+      pure (fields, views)
+    | none => pure ([], ({} : Std.HashMap Nat (ByteArray × ByteArray)))
   let ranW := (List.range ran.size).toArray.filterMap fun i => if g.cut.contains i then none else ran[i]?
   let hzJ : List (String × Json) ← if hzCase.isNone then pure [] else do
     let kOf := s.created.foldl (fun h k => match s.caseIds.get? k with | some id => if h.contains id then h else h.insert id k | none => h) ({} : Std.HashMap Nat Nat)
@@ -1864,7 +2262,8 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
         [("simd", Json.arr (rows.map fun ((sp, line, w), c) => Json.arr (#[(sp : Json), line, w] ++ c.map (fun (x : Nat) => (x : Json))))),
          ("simd_dropped", pf.dropped)]
       | none => []
-    pure ([("access", ← hzOut dir s hzTrack r m), ("unwritten", Json.arr uses),
+    let accJ ← if writeDisk then hzOut dir s hzTrack r m else pure (hzRows s hzTrack r)
+    pure ([("access", accJ), ("unwritten", Json.arr uses),
            ("mw_saturated", decide (r.mw > Finder.mwBudget)), ("timed_out", timedOut)] ++ simd)
   pure (.ok (Json.mkObj (([("status", "ok"), ("threadgroups", Json.arr ranW), ("steps", total),
     ("stopped_nonterminating", g.stopped), ("cut", cutAt.getD Json.null),
@@ -1875,7 +2274,16 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
       | some (c, _) => Sparse.touchedGenerated sp c | none => false) false)),
     ("reproduced", r.done && r.stopped.isNone)] : List (String × Json)) ++ hzJ ++
     (if timedOut && hzCase.isNone then [("timed_out", Json.bool true)] else []) ++
-    jOptField "trace" traceJson r.tr ++ jOptField "stopped" Json.str r.stopped ++ dxOut), usedPar, ran))
+    jOptField "trace" traceJson r.tr ++ jOptField "stopped" Json.str r.stopped ++ dxOut), usedPar, ran, dxViewMap))
+
+/-- The finder (`Sem.Finder`): memory, steps and findings; `.error` when it falls back. -/
+def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts := none)
+    (stopAfterMs : Option Nat := none) (mem0 : Option Mem := none)
+    (forceSeq : Bool := false) (onlyTgs : Option (Array Json) := none) :
+    E (Except String (Json × Bool × Array Json)) := do
+  match ← finderCore c dir dx stopAfterMs mem0 forceSeq onlyTgs true with
+  | .ok (j, usedPar, ranTgs, _) => pure (.ok (j, usedPar, ranTgs))
+  | .error why => pure (.error why)
 
 /-- Module facts for Python messages/monitor selection: functions, textures, and finding-referenced instructions. -/
 def airFacts (mod : Module) (kernel : String) (j : Json) : Json := Id.run do
@@ -1901,25 +2309,28 @@ def withSetup (c : Case) (j : Json) : Json :=
   let tg := c.s.tgAllocs.map fun id => Json.arr #[Json.str ((c.s.pyNames.get? id).getD ""), ((c.s.tgSizes.get? id).getD 0 : Nat)]
   j.setObjVal! "setup" ((c.info.setObjVal! "tg" (Json.arr tg)).setObjVal! "air" (airFacts c.mod c.kernel j))
 
-/-- Stage D's reference run (`Sem.DiffExec`, case key `diffexec`). -/
-def dxRun (dir : System.FilePath) (c : Case) (j : Json) : E Json := do
-  if !c.s.sparse.isEmpty then unsupported "a sparse buffer binding"
-  let o := DiffExec.prepare c.mod c.prog c.rules c.ftz
-  let o := { o with mc := (jNat? j "mc_seed").map (·.toUInt64), round := jNat j "round" 0,
-                    mcRel := (j.getObjValAs? Float "mc_rel").toOption.getD o.mcRel, noapx := jBool j "noapprox" }
-  match ← finder c dir (some o) (jNat? j "stop_after_ms") with
-  | .ok (j, _, _) => pure (withSetup c j)
-  | .error why => unsupported s!"finder: {why}"
-
 def hasDefinite (j : Json) : Bool :=
   ((j.getObjValAs? (Array Json) "findings").toOption.getD #[]).any fun f =>
     (f.getObjValAs? String "tier").toOption == some "definite"
 
-/-- True when a parallel-TG run has findings, unwritten uses, or a stopped/nonterminating state and must be rechecked sequentially. -/
+/-- True when a Stage D (`diffexec`) run recorded any differential probe hit. -/
+def hasDxProbeHit (j : Json) : Bool :=
+  match j.getObjVal? "dx" with
+  | .ok dx@(.obj _) =>
+    dx.getObjValD "branch" != .null || dx.getObjValD "dst" != .null ||
+    jNat dx "rounded" 0 > 0 || jNat dx "round_failed" 0 > 0
+  | _ => false
+
+/-- True when a Stage D (`diffexec`) run produced view buffers used for GPU comparison. -/
+def hasDxViews (j : Json) : Bool :=
+  !((j.getObjValAs? (Array Json) "dx_views").toOption.getD #[]).isEmpty
+
+/-- True when a parallel-TG run has findings, unwritten uses, Stage D probe hits/views, or a stopped/nonterminating state and must be rechecked sequentially. -/
 def needsSeqRecheck (j : Json) : Bool :=
   !((j.getObjValAs? (Array Json) "findings").toOption.getD #[]).isEmpty ||
   !((j.getObjValAs? (Array Json) "unwritten").toOption.getD #[]).isEmpty ||
-  j.getObjValD "stopped" != .null || j.getObjValD "stopped_nonterminating" == .bool true
+  j.getObjValD "stopped" != .null || j.getObjValD "stopped_nonterminating" == .bool true ||
+  hasDxProbeHit j || hasDxViews j
 
 theorem hasDefinite_implies_needsSeqRecheck (j : Json) (h : hasDefinite j = true) : needsSeqRecheck j = true := by
   unfold hasDefinite at h; unfold needsSeqRecheck
@@ -1932,7 +2343,7 @@ theorem hasDefinite_implies_needsSeqRecheck (j : Json) (h : hasDefinite j = true
 def parSeqAgree (j jSeq : Json) : Bool :=
   ["findings", "threadgroups", "steps", "steps_per_threadgroup", "read_tainted", "generated",
    "stopped", "stopped_nonterminating", "cut", "inexact", "memory", "reproduced", "access",
-   "unwritten", "mw_saturated", "simd", "simd_dropped"].all fun k => j.getObjValD k == jSeq.getObjValD k
+   "unwritten", "mw_saturated", "simd", "simd_dropped", "dx", "dx_views"].all fun k => j.getObjValD k == jSeq.getObjValD k
 
 private def parErrJson (reason : String) : String := (errJson reason).compress
 
@@ -1982,26 +2393,75 @@ theorem recheckParVerdict_unrechecked_no_definite (j out : Json)
   exact ⟨(by cases hd : hasDefinite j with
     | false => rfl | true => have := hasDefinite_implies_needsSeqRecheck j hd; rw [hneed] at this; cases this), hneed⟩
 
+/-- Byte-for-byte equality of Stage D `(data, cls)` view maps. -/
+def dxViewsEqual (a b : Std.HashMap Nat (ByteArray × ByteArray)) : Bool :=
+  a.size == b.size &&
+  a.toList.all fun (k, (da, ca)) =>
+    match b.get? k with
+    | some (db, cb) => da.data == db.data && ca.data == cb.data
+    | none => false
+
+/-- Re-run parallel-TG launches that need verification sequentially using `reload`, also returning
+any sequential Stage D view buffers; disagreement exits 4. -/
+def recheckParWithViews (reload : E Case) (dir : System.FilePath) (j : Json) (usedPar : Bool)
+    (ranTgs : Array Json) (writeDisk : Bool := true) (dx : Option DiffExec.Opts := none)
+    (parViews? : Option (Std.HashMap Nat (ByteArray × ByteArray)) := none) :
+    E (Json × Option (Std.HashMap Nat (ByteArray × ByteArray))) := do
+  let mustRecheck := needsSeqRecheck j || dx.isSome
+  if !usedPar || !mustRecheck then
+    return (← liftExcept (recheckParVerdict usedPar j none), none)
+  let cSeq ← reload
+  let m0 := cSeq.s.mem
+  let (seq, seqViews) := match ← finderCore { cSeq with s := { cSeq.s with mem := {} } } dir dx none (some m0) true (some ranTgs) writeDisk with
+    | .ok (jSeq, _, _, viewsSeq) => (some (.ok jSeq), some viewsSeq)
+    | .error why => (some (.error why), none)
+  let checked ←
+    if needsSeqRecheck j then liftExcept (recheckParVerdict usedPar j seq)
+    else match seq with
+      | some (.ok jSeq) =>
+        if parSeqAgree j jSeq then
+          pure ((j.setObjVal! "used_par" (Json.bool true)).setObjVal! "seq_rechecked" (Json.bool true))
+        else throw (parErrJson "parallel-tg Stage D run disagreed with sequential recheck")
+      | some (.error why) => throw (parErrJson s!"parallel-tg Stage D run failed sequential recheck: {why}")
+      | none => throw (parErrJson "parallel-tg Stage D run missing sequential recheck")
+  if let (some pv, some sv) := (parViews?, seqViews) then
+    if !dxViewsEqual pv sv then
+      throw (parErrJson "parallel-tg Stage D view bytes disagreed with sequential recheck")
+  pure (checked, seqViews)
+
+/-- Re-run parallel-TG launches that need verification sequentially using `reload`; disagreement exits 4. -/
+def recheckParWith (reload : E Case) (dir : System.FilePath) (j : Json) (usedPar : Bool)
+    (ranTgs : Array Json) (writeDisk : Bool := true) (dx : Option DiffExec.Opts := none) : E Json := do
+  return (← recheckParWithViews reload dir j usedPar ranTgs writeDisk dx).1
+
 /-- Re-run parallel-TG launches that need verification sequentially; disagreement exits 4. -/
 def recheckPar (dir : System.FilePath) (rcp? : Option ByteArray) (math? : Option MathTab.Tab)
-    (j : Json) (usedPar : Bool) (ranTgs : Array Json) : E Json := do
-  if !usedPar || !needsSeqRecheck j then return ← liftExcept (recheckParVerdict usedPar j none)
-  let cSeq ← load dir rcp? math?
-  let m0 := cSeq.s.mem
-  let seq := match ← finder { cSeq with s := { cSeq.s with mem := {} } } dir none none (some m0) true (some ranTgs) with
-    | .ok (jSeq, _, _) => some (.ok jSeq) | .error why => some (.error why)
-  liftExcept (recheckParVerdict usedPar j seq)
+    (j : Json) (usedPar : Bool) (ranTgs : Array Json) (cache? : Option EvalCache := none) : E Json :=
+  recheckParWith (load dir rcp? math? true cache?) dir j usedPar ranTgs true
+
+/-- Stage D's reference run (`Sem.DiffExec`, case key `diffexec`), with sequential recheck on parallel hits. -/
+def dxRun (dir : System.FilePath) (c : Case) (j : Json) (rcp? : Option ByteArray := none)
+    (math? : Option MathTab.Tab := none) (cache? : Option EvalCache := none) : E Json := do
+  if !c.s.sparse.isEmpty then unsupported "a sparse buffer binding"
+  let o := DiffExec.prepare c.mod c.prog c.rules c.ftz
+  let o := { o with mc := (jNat? j "mc_seed").map (·.toUInt64), round := jNat j "round" 0,
+                    mcRel := (j.getObjValAs? Float "mc_rel").toOption.getD o.mcRel, noapx := jBool j "noapprox" }
+  match ← finderCore c dir (some o) (jNat? j "stop_after_ms") none false none true with
+  | .ok (jOut, usedPar, ranTgs, views) =>
+    let (jChecked, _) ← recheckParWithViews (load dir rcp? math? false cache?) dir jOut usedPar ranTgs true (some o) (some views)
+    pure (withSetup c jChecked)
+  | .error why => unsupported s!"finder: {why}"
 
 /-- Run the finder, falling back to plain evaluator with `findings_unsupported` (unless `findings_only`). -/
 def run (dir : System.FilePath) (trace : Bool := false) (rcp? : Option ByteArray := none)
-    (math? : Option MathTab.Tab := none) : E Json := do
-  let c ← load dir rcp? math?
+    (math? : Option MathTab.Tab := none) (cache? : Option EvalCache := none) : E Json := do
+  let c ← load dir rcp? math? (!trace) cache?
   if trace then return ← plain c true
-  if let .ok j := c.case.getObjVal? "diffexec" then return ← dxRun dir c j
+  if let .ok j := c.case.getObjVal? "diffexec" then return ← dxRun dir c j rcp? math? cache?
   let findingsOnly := jBool c.case "findings_only"
   let (cRun, mem0) := if findingsOnly then ({ c with s := { c.s with mem := {} } }, some c.s.mem) else (c, none)
   match ← finder cRun dir none none mem0 with
-  | .ok (j, usedPar, ranTgs) => pure (withSetup cRun (← recheckPar dir rcp? math? j usedPar ranTgs))
+  | .ok (j, usedPar, ranTgs) => pure (withSetup cRun (← recheckPar dir rcp? math? j usedPar ranTgs cache?))
   | .error why =>
     if findingsOnly then unsupported s!"finder: {why}"
     else
@@ -2009,10 +2469,41 @@ def run (dir : System.FilePath) (trace : Bool := false) (rcp? : Option ByteArray
         | .ok j => throw (j.setObjVal! "findings_unsupported" why).compress | .error _ => throw e
       pure (j.setObjVal! "findings_unsupported" why)
 
+/-- Pure in-memory Stage B / Stage D runner (zero disk I/O, including on `recheckPar`).
+Returns the result JSON and optional in-memory Stage D `(data, cls)` view buffers. -/
+def runInMemory (caseJson : Json) (files : Std.HashMap String ByteArray) (mod : AIRLean.IR.Module)
+    (airSha256 : String) (info : Json := .null) (rcp? : Option ByteArray := none)
+    (math? : Option MathTab.Tab := none) (cache? : Option EvalCache := none) :
+    E (Json × Std.HashMap Nat (ByteArray × ByteArray)) := do
+  let reload := loadInMemory caseJson files mod airSha256 info rcp? math? true cache?
+  let c ← reload
+  if let .ok j := c.case.getObjVal? "diffexec" then
+    if !c.s.sparse.isEmpty then unsupported "a sparse buffer binding"
+    let o := DiffExec.prepare c.mod c.prog c.rules c.ftz
+    let o := { o with mc := (jNat? j "mc_seed").map (·.toUInt64), round := jNat j "round" 0,
+                      mcRel := (j.getObjValAs? Float "mc_rel").toOption.getD o.mcRel, noapx := jBool j "noapprox" }
+    match ← finderCore c "." (some o) (jNat? j "stop_after_ms") none false none false with
+    | .ok (jOut, usedPar, ranTgs, views) =>
+      let (jChecked, seqViews?) ← recheckParWithViews reload "." jOut usedPar ranTgs false (some o) (some views)
+      return (withSetup c jChecked, seqViews?.getD views)
+    | .error why => unsupported s!"finder: {why}"
+  let findingsOnly := jBool c.case "findings_only"
+  let (cRun, mem0) := if findingsOnly then ({ c with s := { c.s with mem := {} } }, some c.s.mem) else (c, none)
+  match ← finderCore cRun "." none none mem0 false none false with
+  | .ok (j, usedPar, ranTgs, views) =>
+    let jChecked ← recheckParWith reload "." j usedPar ranTgs false
+    pure (withSetup cRun jChecked, views)
+  | .error why =>
+    if findingsOnly then unsupported s!"finder: {why}"
+    else
+      let j ← tryCatch (plain c false) fun e => match Json.parse e with
+        | .ok j => throw (j.setObjVal! "findings_unsupported" why).compress | .error _ => throw e
+      pure (j.setObjVal! "findings_unsupported" why, {})
+
 /-- `--births` / `--precision`: NaN-birth or shadow-precision observer run. -/
 def observe (dir : System.FilePath) (mode : String) (rcp? : Option ByteArray := none)
-    (math? : Option MathTab.Tab := none) : E Json := do
-  let c ← load dir rcp? math?
+    (math? : Option MathTab.Tab := none) (cache? : Option EvalCache := none) : E Json := do
+  let c ← load dir rcp? math? false cache?
   let s := c.s
   if !s.sparse.isEmpty then unsupported "a sparse buffer"
   if c.needRcp then unsupported "a fast fp32 division without the reciprocal table (--rcp)"
@@ -2030,7 +2521,7 @@ def observe (dir : System.FilePath) (mode : String) (rcp? : Option ByteArray := 
       if !rs.isEmpty then gen := gen.insert id rs
     let g0 : AIRLean.Nan.BirthRun.G := {
       size := c.cd.size, gen,
-      fresh := fun a => s.tgAllocs.contains a || a ≥ 2 ^ 23, callFlags := AIRLean.Nan.BirthRun.callFlagsOf c.mod }
+      fresh := fun a => s.tgAllocs.contains a || s.ibAllocs.contains a || a ≥ 2 ^ 23, callFlags := AIRLean.Nan.BirthRun.callFlagsOf c.mod }
     let r := AIRLean.Nan.Run.runAll cfg AIRLean.Nan.BirthRun.obs s.mem fresh ins tgs g0
     pure (Json.mkObj [("status", "ok"), ("births", r.g.json), ("stopped", jOptStr r.stopped)])
   else
@@ -2052,12 +2543,12 @@ def symbInput (dir : System.FilePath) (c : Case) (cadical : String) : E AIRLean.
            mem, names := c.s.pyNames, case := c.case, info := c.info,
            args := c.args.map fun | .val v | .approxVal v => .inl v | .builtin n t => .inr (n, t),
            caseIds := c.s.caseIds, sparse := c.s.sparse.fold (fun m id sp => m.insert id sp.size) {},
-           tgAllocs := c.s.tgAllocs, finder := finderOn, cadical, dispatch }
+           tgAllocs := c.s.tgAllocs ++ c.s.ibAllocs, finder := finderOn, cadical, dispatch }
 
 /-- Materialise a concrete resized launch into a temp directory for symbolic-size mode. -/
 def symbReload (dir : System.FilePath) (cadical : String) (rcp? : Option ByteArray)
     (math? : Option MathTab.Tab) (tmps : IO.Ref (Array System.FilePath)) (dc : Json)
-    (resized : Array (Nat × Nat)) : IO (Except String AIRLean.Symb.Search.Input) := do
+    (resized : Array (Nat × Nat)) (cache? : Option EvalCache := none) : IO (Except String AIRLean.Symb.Search.Input) := do
   try
     let tmp ← IO.FS.createTempDir
     tmps.modify (·.push tmp)
@@ -2083,14 +2574,14 @@ def symbReload (dir : System.FilePath) (cadical : String) (rcp? : Option ByteArr
       out := out.push (Json.arr #[Json.str "buffers", (pos : Json), Json.str "data", Json.str f])
     IO.FS.writeFile (tmp / jStr run "dispatch" "dispatch.json") (dc.compress ++ "\n")
     IO.FS.writeFile (tmp / "launch.json") (run.setObjVal! "snapshots" (Json.arr out)).compress
-    match ← (do symbInput tmp (← load tmp rcp? math?) cadical).run with
+    match ← (do symbInput tmp (← load tmp rcp? math? false cache?) cadical).run with
     | .ok i => pure (.ok i) | .error e => pure (.error (errReason e))
   catch e => pure (.error s!"concrete launch: {e}")
 
 /-- `--symb` / `--symb-debug`: Stage C all-threads or symbolic-size check. -/
 def symb (dir : System.FilePath) (cadical : String) (debug : Bool) (rcp? : Option ByteArray)
-    (math? : Option MathTab.Tab) (emitSeal : Bool := true) : E Json := do
-  let c ← load dir rcp? math?
+    (math? : Option MathTab.Tab) (emitSeal : Bool := true) (cache? : Option EvalCache := none) : E Json := do
+  let c ← load dir rcp? math? false cache?
   let inp ← symbInput dir c cadical
   let key := (c.case.getObjVal? "symb").toOption.getD (Json.mkObj [])
   let o := AIRLean.Symb.Search.SOpts.ofJson key
@@ -2101,7 +2592,7 @@ def symb (dir : System.FilePath) (cadical : String) (debug : Bool) (rcp? : Optio
       budgetS := if (key.getObjVal? "budget_s").isOk then o.budgetS else 120
       conflicts := if (key.getObjVal? "conflicts").isOk then o.conflicts else 2 * AIRLean.Symb.Search.CONFLICTS }
     let tmps ← IO.mkRef #[]
-    let r ← (AIRLean.Symb.Search.checkSymbolicSizes inp o so (symbReload dir cadical rcp? math? tmps) emitSeal).toBaseIO
+    let r ← (AIRLean.Symb.Search.checkSymbolicSizes inp o so (fun dc resized => symbReload dir cadical rcp? math? tmps dc resized cache?) emitSeal).toBaseIO
     for t in ← tmps.get do try IO.FS.removeDirAll t catch _ => pure ()
     pure (withSetup c (← (show IO Json from IO.ofExcept r)))
   | .error _ => pure (withSetup c (← AIRLean.Symb.Search.checkAllThreads inp o debug emitSeal))
@@ -2240,12 +2731,13 @@ def runCli (args : List String) : IO UInt32 := do
     match AIRLean.Sem.MathTab.Tab.ofBytes (← IO.FS.readBinFile f) with
     | .ok t => pure t | .error e => throw (IO.userError s!"{f}: {e}")
   let cad ← match mode with | .symb _ => opts.cadicalPath.getDM cadicalPath | _ => pure ""
+  let cache ← EvalCache.new
   jsonlLoop fun path => do
     let r ← try (match mode with
-        | .symb dbg => symb path cad dbg rcp? math?
-        | .births => observe path "births" rcp? math?
-        | .precision => observe path "precision" rcp? math?
-        | _ => run path opts.trace rcp? math?).run
+        | .symb dbg => symb path cad dbg rcp? math? true (some cache)
+        | .births => observe path "births" rcp? math? (some cache)
+        | .precision => observe path "precision" rcp? math? (some cache)
+        | _ => run path opts.trace rcp? math? (some cache)).run
       catch e => pure (.error (errJson (toString e)).compress)
     let (outJson, isErr) : Json × Bool := match r with
       | .ok j@(.obj _) => (j.setObjVal! "case" (Json.str path), false)

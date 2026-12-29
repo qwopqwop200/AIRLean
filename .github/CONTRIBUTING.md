@@ -5,7 +5,7 @@ Every `CONFIRMED` or `DEFINITE` finding must represent a real bug within the doc
 ## Pull requests
 
 - Branch from `main` and open a PR. The required check is `Checks, recorder & fuzzer (no GPU)`.
-- Full setup, Lean builds, test suites, and CI details live in [docs/developer.md](../docs/developer.md).
+- Environment setup lives in [docs/usage.md](../docs/usage.md#requirements-and-installation). Lean builds, test suites, and CI details live in [docs/developer.md](../docs/developer.md).
 - Run `scripts/preflight.sh` before opening a PR, plus `.venv/bin/python -m pytest -m gpu` and `airlean selftest` when changing recording, replay, `lean/ffi/metal_host.m`, or verdicts.
 - Fix false positives in the evaluator or Lean verdict rules, never by filtering kernel names, and add a buggy/fixed regression pair.
 - Keep `lean/` clean under `python3 scripts/audit.py --forbidden lean`, `0` `partial def` under `lean/AIRLean/`, and the three standard axioms only (`AxiomAudit.lean`, `StatementsAudit.lean`).

@@ -143,7 +143,7 @@ private def commonStageFlags : List FlagSpec := [
   flBool "--no-gpu" "skip stage A (GPU validation replay)",
   flBool "--no-sem" "skip stage B (the Lean evaluator)",
   flVal "--repeats" "N" "identical GPU replays used to detect nondeterminism (default 3)",
-  flVal "--workers" "N" "parallel stage B processes (default 4)"
+  flVal "--workers" "N" "parallel stage B processes (default 8)"
 ]
 
 private def stageExtraFlags : List FlagSpec := [
@@ -252,6 +252,7 @@ private def extraFlagsOf : Subcommand → List FlagSpec
       flVal "--dispatch-kind" "{threads,threadgroups}" "whether --grid counts threads or threadgroups",
       flMulti "--fc" "INDEX=TYPE:VALUE" "function constant binding (repeatable)",
       flMulti "--tgmem" "INDEX=BYTES" "threadgroup memory binding length in bytes (repeatable)",
+      flVal "--buffer-sizes" "BYTES,..." "comma-separated buffer sizes in bytes for standalone kernel buffers",
       flBool "--msl-matrix" "compile FILE.metal across local MSL standards",
       flVal "--matrix-stds" "STD,..." "comma-separated MSL standards for --msl-matrix",
       flMulti "--include" "DIR" "header search directory for #include (repeatable)" ["-I", "--include"],

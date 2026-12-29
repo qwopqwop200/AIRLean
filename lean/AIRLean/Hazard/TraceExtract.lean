@@ -145,6 +145,16 @@ structure HostAccessRec where
   cbs : List (Nat × Option Nat) := []
   deriving Repr, DecidableEq, Inhabited
 
+structure QBarrier where
+  cb : Nat
+  enc : Nat
+  n : Nat
+  isProducer : Bool
+  after : Nat
+  before : Nat
+  vis : Nat
+  deriving Repr, DecidableEq, Inhabited
+
 structure ParsedTrace where
   pid : Nat := 0
   epoch : Nat := 0
@@ -164,7 +174,8 @@ structure ParsedTrace where
   ifts : List IftInfo := []
   iftAccs : List IftAccessInfo := []
   rtDispatchReads : List RtDispatchRead := []
-  rtBarriers : List (Nat × Nat × Nat × Bool) := []
+  rtBarriers : List (Nat × Nat × Nat × Bool × Bool) := []
+  qBarriers : List QBarrier := []
   mtl4 : Bool := false
   eventCount : Nat := 0
   deriving Repr, DecidableEq, Inhabited
@@ -210,17 +221,31 @@ private def parseNatArrayField (j : Json) (ks : List String) : List Nat :=
   | some v => asNatList v
   | none => []
 
+private def jNatFirst? (j : Json) (ks : List String) : Option Nat :=
+  (jFirst? j ks).bind asNat?
+
 private def parseAttachmentJson (j : Json) : Option AttachmentInfo :=
   (jNat? j "uid").map fun uid =>
     { uid
       slot := jStr j "slot"
-      loadAction := jNat j "load_action" (jNat j "loadAction")
-      storeAction := jNat j "store_action" (jNat j "storeAction")
-      storageMode := jNat j "storage_mode" (jNat j "storageMode")
-      resolveUid := jNat j "resolve_uid" (jNat j "resolveUid")
-      sampleCount := jNat j "sample_count" (jNat j "sampleCount" 1)
-      level := jNat j "level" 0
-      slice := jNat j "slice" 0 }
+      loadAction := (jNatFirst? j ["load_action", "loadAction"]).getD 0
+      storeAction := (jNatFirst? j ["store_action", "storeAction"]).getD 0
+      storageMode := (jNatFirst? j ["storage_mode", "storageMode"]).getD 0
+      resolveUid := (jNatFirst? j ["resolve_uid", "resolveUid"]).getD 0
+      sampleCount := (jNatFirst? j ["sample_count", "sampleCount"]).getD 1
+      level := (jNat? j "level").getD 0
+      slice := (jNat? j "slice").getD 0 }
+
+private def mergeAttachmentJson (cur : AttachmentInfo) (j : Json) : AttachmentInfo :=
+  { uid := (jNat? j "uid").getD cur.uid
+    slot := match jStr? j "slot" with | some s => if s.isEmpty then cur.slot else s | none => cur.slot
+    loadAction := (jNatFirst? j ["load_action", "loadAction"]).getD cur.loadAction
+    storeAction := (jNatFirst? j ["store_action", "storeAction"]).getD cur.storeAction
+    storageMode := (jNatFirst? j ["storage_mode", "storageMode"]).getD cur.storageMode
+    resolveUid := (jNatFirst? j ["resolve_uid", "resolveUid"]).getD cur.resolveUid
+    sampleCount := (jNatFirst? j ["sample_count", "sampleCount"]).getD cur.sampleCount
+    level := (jNat? j "level").getD cur.level
+    slice := (jNat? j "slice").getD cur.slice }
 
 private def parseReadTexRefJson (j : Json) : Option ReadTexRef :=
   (jNat? j "uid").map fun uid =>
@@ -229,6 +254,47 @@ private def parseReadTexRefJson (j : Json) : Option ReadTexRef :=
       levelHi := jNat j "level_hi" (jNat j "levelHi" 1)
       sliceLo := jNat j "slice_lo" (jNat j "sliceLo" 0)
       sliceHi := jNat j "slice_hi" (jNat j "sliceHi" 1) }
+
+private def mtlStageVertex : Nat := 1 <<< 0
+private def mtlStageFragment : Nat := 1 <<< 1
+private def mtlStageTile : Nat := 1 <<< 2
+private def mtlStageObject : Nat := 1 <<< 3
+private def mtlStageMesh : Nat := 1 <<< 4
+private def mtlStageDispatch : Nat := 1 <<< 27
+private def mtlStageBlit : Nat := 1 <<< 28
+private def mtlStageAccel : Nat := 1 <<< 29
+
+private def mtlStageRenderMask : Nat :=
+  mtlStageVertex ||| mtlStageFragment ||| mtlStageTile ||| mtlStageObject ||| mtlStageMesh
+
+private def mtl4VisOk (vis : Nat) : Bool := (vis &&& 3) != 0
+
+private def mtl4BarrierRenderToCompute (after before vis : Nat) : Bool :=
+  mtl4VisOk vis && (after &&& mtlStageRenderMask != 0) && (before &&& mtlStageDispatch != 0)
+
+private def mtl4BarrierAccelToAccel (after before vis : Nat) : Bool :=
+  mtl4VisOk vis && (after &&& mtlStageAccel != 0) && (before &&& mtlStageAccel != 0)
+
+private def mtl4BarrierAccelToUse (after before vis : Nat) : Bool :=
+  mtl4VisOk vis && (after &&& mtlStageAccel != 0) &&
+  (before &&& (mtlStageDispatch ||| mtlStageRenderMask) != 0)
+
+private def upsertAttachmentJson (cur : List AttachmentInfo) (j : Json) : List AttachmentInfo :=
+  let slot := jStr j "slot"
+  if slot.isEmpty then
+    match parseAttachmentJson j with
+    | some att => cur ++ [att]
+    | none => cur
+  else
+    let rec go : List AttachmentInfo → List AttachmentInfo
+      | [] =>
+        match parseAttachmentJson j with
+        | some att => [att]
+        | none => []
+      | a :: rest =>
+        if a.slot == slot then mergeAttachmentJson a j :: rest
+        else a :: go rest
+    go cur
 
 private def upsertRenderPass (ps : List RenderPassInfo) (cb enc n : Nat)
     (f : RenderPassInfo → RenderPassInfo) : List RenderPassInfo :=
@@ -318,9 +384,9 @@ def ingestEvent (t : ParsedTrace) (e : Json) : ParsedTrace :=
   | "render_pass" =>
     let cbId := jNat e "cb"
     let encId := jNat e "enc"
-    let atts := (jArr e "attachments").filterMap parseAttachmentJson
+    let rawAtts := jArr e "attachments"
     { t with renderPasses := upsertRenderPass t.renderPasses cbId encId n fun cur =>
-        { cur with attachments := cur.attachments ++ atts } }
+        { cur with attachments := rawAtts.foldl upsertAttachmentJson cur.attachments } }
   | "render_draw" =>
     let cbId := jNat e "cb"
     let encId := jNat e "enc"
@@ -352,15 +418,32 @@ def ingestEvent (t : ParsedTrace) (e : Json) : ParsedTrace :=
     { t with
         renderPasses := upsertRenderPass t.renderPasses cbId encId n fun cur =>
           { cur with barriers := cur.barriers ++ [br] },
-        rtBarriers := t.rtBarriers ++ [(cbId, encId, n, scopeBufs)] }
+        rtBarriers := t.rtBarriers ++ [(cbId, encId, n, scopeBufs, scopeBufs)] }
   | "barrier" =>
-    let scopeBufs := match jNat? e "scope" with
-      | some sc => (sc &&& 1) != 0
+    let (covAccelAccel, covAccelUse) := match jNat? e "scope" with
+      | some sc =>
+        let ok := (sc &&& 1) != 0
+        (ok, ok)
       | none =>
-        if (jGet? e "scope_buffers").isSome || (jGet? e "scopeBuffers").isSome then
-          jTruthy e "scope_buffers" || jTruthy e "scopeBuffers"
-        else true
-    { t with rtBarriers := t.rtBarriers ++ [(jNat e "cb", jNat e "enc", n, scopeBufs)] }
+        if (jGet? e "after").isSome || (jGet? e "before").isSome || (jGet? e "vis").isSome then
+          let after := jNat e "after" 0
+          let before := jNat e "before" 0
+          let vis := jNat e "vis" 0
+          (mtl4BarrierAccelToAccel after before vis, mtl4BarrierAccelToUse after before vis)
+        else if (jGet? e "scope_buffers").isSome || (jGet? e "scopeBuffers").isSome then
+          let ok := jTruthy e "scope_buffers" || jTruthy e "scopeBuffers"
+          (ok, ok)
+        else (true, true)
+    { t with rtBarriers := t.rtBarriers ++ [(jNat e "cb", jNat e "enc", n, covAccelAccel, covAccelUse)] }
+  | "q_barrier" =>
+    let cbId := jNat e "cb"
+    let encId := jNat e "enc"
+    let isProducer := jStr e "kind" == "producer"
+    let qb : QBarrier := {
+      cb := cbId, enc := encId, n, isProducer,
+      after := jNat e "after" 0, before := jNat e "before" 0, vis := jNat e "vis" 0
+    }
+    { t with qBarriers := t.qBarriers ++ [qb] }
   | "fence_upd" | "fence_update" =>
     { t with renderFenceUpds := t.renderFenceUpds ++ [(jNat e "cb", jNat e "enc", jNat e "fence", n)] }
   | "fence_wait" =>
@@ -992,6 +1075,39 @@ private def eventSyncPairs (t : ParsedTrace) : List (Nat × Nat × Nat) :=
         else []
   dedupTriples raw
 
+private def qBarrierSyncPairsFor (t : ParsedTrace) (stageOk : Nat → Nat → Nat → Bool)
+    (prodCb prodEnc prodN consEnc consN : Nat) : List (Nat × Nat × Nat) :=
+  let pts := traceEncoderPoints t
+  let raw := t.qBarriers.flatMap fun qb =>
+    if qb.cb != prodCb || !stageOk qb.after qb.before qb.vis then []
+    else if qb.isProducer then
+      let beforeEncs := (pts.filterMap fun (pcb, penc, pn) =>
+        if pcb == qb.cb && pn < qb.n && (penc != prodEnc || prodN < qb.n) then some penc else none).eraseDups
+      let afterEncs := (pts.filterMap fun (pcb, penc, pn) =>
+        if pcb == qb.cb && qb.n < pn && penc != qb.enc && (penc != consEnc || qb.n < consN) then some penc else none).eraseDups
+      beforeEncs.flatMap fun e1 =>
+        afterEncs.filterMap fun e2 =>
+          if e1 != e2 then some (qb.cb, e1, e2) else none
+    else
+      if qb.enc == consEnc && !(qb.n < consN) then []
+      else
+        let hasAfterInEnc := pts.any fun (pcb, penc, pn) =>
+          pcb == qb.cb && penc == qb.enc && qb.n < pn
+        if !hasAfterInEnc then []
+        else
+          let beforeEncs := (pts.filterMap fun (pcb, penc, pn) =>
+            if pcb == qb.cb && pn < qb.n && (penc != prodEnc || prodN < qb.n) then some penc else none).eraseDups
+          beforeEncs.filterMap fun e1 =>
+            if e1 != qb.enc then some (qb.cb, e1, qb.enc) else none
+  dedupTriples raw
+
+private def renderComputeQBarrierSyncs (t : ParsedTrace) (p : RenderPassInfo) (c : ComputeTouchInfo) :
+    List SyncEdgeInfo :=
+  if p.cb != c.cb then []
+  else
+    (qBarrierSyncPairsFor t mtl4BarrierRenderToCompute p.cb p.enc p.n c.enc c.n).map fun (cb, fromEnc, toEnc) =>
+      { cb, fromEnc, toEnc }
+
 private def fillKernelFromSeq (kernelBySeq : List (Nat × String)) (seq? : Option Nat) (k : String) : String :=
   if !k.isEmpty then k
   else match seq? with
@@ -1011,9 +1127,14 @@ def extractRenderPassHazards (t : ParsedTrace) (kernelBySeq : List (Nat × Strin
       let untrackedRes := res.filter (untracked.contains ·)
       some { cb := op.cb, enc := op.enc, n := op.n, seq := op.seq,
              kernel := fillKernelFromSeq kernelBySeq op.seq op.kernel, res, untrackedRes }
-  let syncs : List SyncEdgeInfo := (dedupTriples (fenceSyncPairs t ++ eventSyncPairs t)).map fun (cb, fromEnc, toEnc) =>
+  let baseSyncs : List SyncEdgeInfo := (dedupTriples (fenceSyncPairs t ++ eventSyncPairs t)).map fun (cb, fromEnc, toEnc) =>
     { cb, fromEnc, toEnc }
-  RenderPassCheck.checkRenderPasses passes computes syncs
+  let passOnly := RenderPassCheck.checkRenderPasses passes [] baseSyncs
+  let rcFindings := passes.flatMap fun p =>
+    computes.flatMap fun c =>
+      let syncs := baseSyncs ++ renderComputeQBarrierSyncs t p c
+      RenderPassCheck.checkRenderComputeHazards [p] [c] syncs
+  passOnly ++ rcFindings
 
 /-- Extract deterministic raytracing scratch-buffer, BLAS/TLAS, and IFT slot hazards via
     `AIRLean.Hazard.RaytraceCheck.checkRaytrace`. -/
@@ -1028,11 +1149,29 @@ def extractRaytraceHazards (t : ParsedTrace) (kernelBySeq : List (Nat × String)
     { d with kernel := fillKernelFromSeq kernelBySeq d.seq d.kernel, untrackedUids := d.untrackedUids ++ extra }
   let iftAccs : List IftAccessInfo := t.iftAccs.map fun acc =>
     { acc with kernel := fillKernelFromSeq kernelBySeq acc.seq acc.kernel }
-  let crossSyncs : List RtSyncEdge := (dedupTriples (fenceSyncPairs t ++ eventSyncPairs t)).map fun (cb, fromEnc, toEnc) =>
-    { cb, fromEnc, toEnc, n := 0, scopeBuffers := true }
-  let barSyncs : List RtSyncEdge := t.rtBarriers.map fun (cb, enc, bn, scBufs) =>
-    { cb, fromEnc := enc, toEnc := enc, n := bn, scopeBuffers := scBufs }
-  RaytraceCheck.checkRaytrace ops reads t.ifts iftAccs (crossSyncs ++ barSyncs)
+  let baseCross : List RtSyncEdge :=
+    (dedupTriples (fenceSyncPairs t ++ eventSyncPairs t)).map fun (cb, fromEnc, toEnc) =>
+      { cb, fromEnc, toEnc, n := 0, scopeBuffers := true }
+  let accelAccelBars : List RtSyncEdge := t.rtBarriers.map fun (cb, enc, bn, aa, _) =>
+    { cb, fromEnc := enc, toEnc := enc, n := bn, scopeBuffers := aa }
+  let accelUseBars : List RtSyncEdge := t.rtBarriers.map fun (cb, enc, bn, _, au) =>
+    { cb, fromEnc := enc, toEnc := enc, n := bn, scopeBuffers := au }
+  let mkQbSyncs (stageOk : Nat → Nat → Nat → Bool) (cb e1 n1 e2 n2 : Nat) : List RtSyncEdge :=
+    (qBarrierSyncPairsFor t stageOk cb e1 n1 e2 n2).map fun (c, fromEnc, toEnc) =>
+      { cb := c, fromEnc, toEnc, n := 0, scopeBuffers := true }
+  let scratchFs := ops.flatMap fun a =>
+    ops.filterMap fun b =>
+      let syncs := baseCross ++ mkQbSyncs mtl4BarrierAccelToAccel a.cb a.enc a.n b.enc b.n ++ accelAccelBars
+      if RaytraceCheck.isScratchRace syncs a b then some (RaytraceCheck.mkScratchRaceFinding a b) else none
+  let blasTlasFs := ops.flatMap fun blas =>
+    ops.filterMap fun tlas =>
+      let syncs := baseCross ++ mkQbSyncs mtl4BarrierAccelToAccel blas.cb blas.enc blas.n tlas.enc tlas.n ++ accelAccelBars
+      if RaytraceCheck.isBlasTlasHazard syncs blas tlas then some (RaytraceCheck.mkBlasTlasFinding blas tlas) else none
+  let dispatchFs := ops.flatMap fun op =>
+    reads.filterMap fun d =>
+      let syncs := baseCross ++ mkQbSyncs mtl4BarrierAccelToUse op.cb op.enc op.n d.enc d.n ++ accelUseBars
+      if RaytraceCheck.isBlasDispatchHazard syncs op d then some (RaytraceCheck.mkBlasDispatchFinding op d) else none
+  scratchFs ++ blasTlasFs ++ dispatchFs ++ RaytraceCheck.checkIftSlotOobs t.ifts iftAccs
 
 /-! ## 6. Recording-Level Hazard Assumptions Summary (`assumptions`) -/
 

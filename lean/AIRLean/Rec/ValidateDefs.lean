@@ -38,7 +38,7 @@ def supportedFeatures : List String :=
   ["snapshot-validity", "blob-store", "icb-range", "mtl4-order", "aligned-chunks"]
 
 def knownDispatchKinds : List String :=
-  ["threads", "threadgroups", "indirect", "icb_exec", "render"]
+  ["threads", "threadgroups", "indirect", "icb_exec", "render", "tile"]
 
 def knownLibraryKinds : List String :=
   ["metallib", "source", "unknown"]
@@ -529,6 +529,36 @@ def parseAndCheckDispatchJson (line : Nat) (j : Json) : List ValidationIssue × 
       if !okFx then errs := emit .invalidBinding s!"pointer_fixups[{i}] does not patch 8 bytes of a recorded binding" errs
       i := i + 1
   | some _ => errs := emit .invalidBinding "pointer_fixups is not a list" errs
+  match jGet? j "texture_fixups" with
+  | none | some .null => pure ()
+  | some (.arr arr) =>
+    let mut i := 0
+    for fx in arr.toList do
+      match fx with
+      | .obj _ =>
+        let inOk := match jStr? fx "in" with
+          | some "bytes" => (jNat? fx "index").isSome
+          | some "buffer" => (jInt? fx "index").isSome
+          | some "resource" => (jStr? fx "buffer").isSome
+          | _ => false
+        let offOk := (jNat? fx "offset").any (· ≤ maxBytes)
+        if !inOk || !offOk then
+          errs := emit .invalidBinding s!"texture_fixups[{i}] has invalid holder or offset" errs
+      | _ => errs := emit .invalidBinding s!"texture_fixups[{i}] is not an object" errs
+      i := i + 1
+  | some _ => errs := emit .invalidBinding "texture_fixups is not a list" errs
+  match jGet? j "intersection_function_tables" with
+  | none | some .null => pure ()
+  | some (.arr arr) =>
+    let mut i := 0
+    for t in arr.toList do
+      match t with
+      | .obj _ =>
+        if (jNat? t "index").isNone then
+          errs := emit .invalidField s!"intersection_function_tables[{i}] missing index" errs
+      | _ => errs := emit .invalidField s!"intersection_function_tables[{i}] is not an object" errs
+      i := i + 1
+  | some _ => errs := emit .invalidField "intersection_function_tables is not a list" errs
   let recObj : RecRecord := {
     line, kind := .dispatch, pid, epoch, seq, fmt := fmt?, kernel, dispatchKind, libraryKind,
     grid, threadgroup, bindings := bindings.toList }

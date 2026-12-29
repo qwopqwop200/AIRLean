@@ -155,6 +155,17 @@
 #define MAXB 32
 #define MAXT 128
 
+// Render stage bitmask constants (indices match RecRenderEnc arrays: 0=vertex, 1=fragment, 2=object, 3=mesh, 4=tile).
+#define REC_STAGE_VERTEX   (1u << 0)
+#define REC_STAGE_FRAGMENT (1u << 1)
+#define REC_STAGE_OBJECT   (1u << 2)
+#define REC_STAGE_MESH     (1u << 3)
+#define REC_STAGE_TILE     (1u << 4)
+#define REC_STAGES_REGULAR (REC_STAGE_VERTEX | REC_STAGE_FRAGMENT)
+#define REC_STAGES_MESH    (REC_STAGE_OBJECT | REC_STAGE_MESH | REC_STAGE_FRAGMENT)
+#define REC_STAGES_TILE    (REC_STAGE_TILE)
+#define REC_STAGES_RENDER  (REC_STAGE_VERTEX | REC_STAGE_FRAGMENT | REC_STAGE_OBJECT | REC_STAGE_MESH)
+
 // Recording format written here (lean/AIRLean/Rec/Recording.lean reads it; its FORMAT_VERSION must be the
 // same): in the meta start line, and its major as "fmt" on every
 // dispatch line, because a dispatch file can travel without its meta file.
@@ -201,8 +212,9 @@ enum {
     RID_ACCEL = 2,
     RID_VFT = 3,
     RID_IFT = 4,
-    RID_OTHER = 5,
-    RID_KIND_COUNT = 6,
+    RID_RENDER_PSO = 5,
+    RID_OTHER = 6,
+    RID_KIND_COUNT = 7,
 };
 
 // Internal Objective-C state classes (implementations live in their owning .m files).
@@ -272,6 +284,7 @@ MTLREC_INTERNAL @interface RecEnc : NSObject {
     BOOL tables;               // visible function tables: calls the replay cannot rebuild
     NSMutableIndexSet *rtSlots; // buffer indices holding intersection function tables / accel structs
     NSMutableIndexSet *rtIftSlots; // buffer indices holding non-nil intersection function tables
+    NSMapTable *rtIftObjs;     // NSNumber(index) -> weak id<MTLIntersectionFunctionTable>
     NSMutableDictionary *rtAccels; // NSNumber(index) -> captured acceleration structure descriptor
     uint64_t accelUids[MAXB];  // bound MTLAccelerationStructure obj_uids per buffer slot
     BOOL accelUntracked[MAXB]; // whether each bound acceleration structure is untracked
@@ -321,6 +334,17 @@ MTLREC_INTERNAL @interface RecVftUse : NSObject {
 }
 @end
 
+MTLREC_INTERNAL @interface RecIft : NSObject {
+@public
+    __weak id pso;             // the pipeline that made it
+    NSMutableArray *entries;   // NSString (fn name or opaque marker) | NSNull
+    __weak id bufs[MAXB];      // buffers bound via setBuffer:offset:atIndex:
+    NSUInteger offs[MAXB];
+    BOOL unknown;              // an entry was set from a handle the recorder did not see made
+    NSMutableArray *uses;      // RecVftUse: dispatches whose command buffer may not have completed
+}
+@end
+
 MTLREC_INTERNAL @interface RecBufRef : NSObject { @public __weak id buf; const void *ptr; NSUInteger len; long uid; BOOL dead; } @end
 
 MTLREC_INTERNAL @interface RecBufTag : NSObject { @public uint64_t addr; const void *ptr; long uid; _Atomic long gen; _Atomic BOOL nocopy; RecBufRef *ref; } @end
@@ -350,25 +374,55 @@ MTLREC_INTERNAL @interface RecRenderEnc : NSObject {
 @public
     id pso;
     __weak id vbufs[MAXB];
+    uint64_t vbuf_uids[MAXB];
     NSUInteger voffs[MAXB];
     NSUInteger vstrides[MAXB];
     NSData *__strong vbytes[MAXB];
     BOOL vnil[MAXB];
     __weak id fbufs[MAXB];
+    uint64_t fbuf_uids[MAXB];
     NSUInteger foffs[MAXB];
     NSData *__strong fbytes[MAXB];
     BOOL fnil[MAXB];
     __weak id obufs[MAXB];
+    uint64_t obuf_uids[MAXB];
     NSUInteger ooffs[MAXB];
     NSData *__strong obytes[MAXB];
     BOOL onil[MAXB];
     __weak id mbufs[MAXB];
+    uint64_t mbuf_uids[MAXB];
     NSUInteger moffs[MAXB];
     NSData *__strong mbytes[MAXB];
     BOOL mnil[MAXB];
+    __weak id tbufs[MAXB];
+    uint64_t tbuf_uids[MAXB];
+    NSUInteger toffs[MAXB];
+    NSData *__strong tbytes[MAXB];
+    BOOL tnil[MAXB];
+    NSUInteger tgmem[MAXB];
+    NSUInteger tgoff[MAXB];
+    BOOL tgset[MAXB];
+    NSUInteger imageblockWidth;
+    NSUInteger imageblockHeight;
+    BOOL hasImageblockSize;
+    NSUInteger imageblockSampleLength;
+    NSUInteger passTileWidth;
+    NSUInteger passTileHeight;
     BOOL hasTextures;
-    RecTexSubres rtexSubres[4][MAXT];
-    BOOL rtexFresh[4][MAXT];
+    RecTexSubres rtexSubres[5][MAXT]; // 0=vertex, 1=fragment, 2=object, 3=mesh, 4=tile
+    BOOL rtexFresh[5][MAXT];
+    uint64_t accelUids[5][MAXB];
+    BOOL accelUntracked[5][MAXB];
+    NSMutableDictionary *rtAccels;    // @"stage:idx" -> captured acceleration structure descriptor
+    NSHashTable *used;                // weak pointer-identity set of resources from useResource(s):
+    NSMutableDictionary *usedUsage;   // buf_id(r) -> @(combined MTLResourceUsage)
+    NSHashTable *usedHeaps;           // weak pointer-identity set of heaps from useHeap(s):
+    BOOL heaps;
+    NSDictionary *colorAtts[8];       // initial color attachment dicts (for setColorStoreAction:atIndex:)
+    NSDictionary *depthAtt;           // initial depth attachment dict (for setDepthStoreAction:)
+    NSDictionary *stencilAtt;         // initial stencil attachment dict (for setStencilStoreAction:)
+    BOOL hasColorAttMap;
+    int8_t colorAttMap[8];            // logical index -> physical index [0..7], or -1 if unmapped
     NSDictionary *passInfo;
     BOOL hasViewport;
     MTLViewport viewport;
@@ -378,6 +432,10 @@ MTLREC_INTERNAL @interface RecRenderEnc : NSObject {
     NSUInteger frontFacingWinding;
     BOOL firstDrawClean;
     NSUInteger drawCount;
+    BOOL mtl4;
+    id m4at[5];                       // RecAT* per stage (0=vertex, 1=fragment, 2=object, 3=mesh, 4=tile)
+    BOOL m4atTexFresh[5];             // per-stage texture freshness across setRenderPipelineState:
+    uint64_t m4atPsoTexGen[5];        // RecAT->texGen captured at last PSO switch
     RecCB *cb;
     __weak id cbObj;
     long eid;
@@ -400,6 +458,7 @@ MTLREC_INTERNAL @interface RecICmd : NSObject {
     uint64_t buf_uids[MAXB];   // recorded buffer uid so executeCommandsInBuffer: knows it even after dealloc
     NSUInteger offs[MAXB];
     NSUInteger strides[MAXB];
+    BOOL nilset[MAXB];
     NSUInteger tgmem[MAXB];
     BOOL tgset[MAXB];
     int kind;                 // 0 none, 1 threadgroups, 2 threads
@@ -410,9 +469,45 @@ MTLREC_INTERNAL @interface RecICmd : NSObject {
 }
 @end
 
+MTLREC_INTERNAL @interface RecIRenderCmd : NSObject {
+@public
+    __weak id owner;
+    id pso;
+    __weak id vbufs[MAXB];
+    uint64_t vbuf_uids[MAXB];
+    NSUInteger voffs[MAXB];
+    NSUInteger vstrides[MAXB];
+    BOOL vnil[MAXB];
+    __weak id fbufs[MAXB];
+    uint64_t fbuf_uids[MAXB];
+    NSUInteger foffs[MAXB];
+    BOOL fnil[MAXB];
+    __weak id obufs[MAXB];
+    uint64_t obuf_uids[MAXB];
+    NSUInteger ooffs[MAXB];
+    BOOL onil[MAXB];
+    __weak id mbufs[MAXB];
+    uint64_t mbuf_uids[MAXB];
+    NSUInteger moffs[MAXB];
+    BOOL mnil[MAXB];
+    int drawKind;             // -1 opaque/unsupported (patches), 0 none, 1 primitives, 2 indexed, 3 mesh_threadgroups, 4 mesh_threads
+    NSUInteger primType;
+    NSUInteger vStart, vCount, instCount, baseInstance;
+    NSInteger baseVertex;
+    NSUInteger indexCount, indexType;
+    __weak id<MTLBuffer> indexBuffer;
+    uint64_t indexBufferUid;
+    NSUInteger indexOffset;
+    MTLSize meshGrid, objectTpt, meshTpt;
+    BOOL barrier;
+    NSUInteger index;
+}
+@end
+
 MTLREC_INTERNAL @interface RecICB : NSObject {
 @public
-    NSMutableDictionary *cmds;   // NSNumber(index) -> RecICmd
+    NSMutableDictionary *cmds;       // NSNumber(index) -> RecICmd
+    NSMutableDictionary *renderCmds; // NSNumber(index) -> RecIRenderCmd
     NSMutableIndexSet *gpuChanged;   // commands a blit reset, copied over or optimized
     NSUInteger commandTypes;
     BOOL inheritPSO, inheritBuffers;
@@ -452,6 +547,8 @@ MTLREC_INTERNAL @interface RecAT : NSObject {
     NSMutableDictionary *texRids;     // NSNumber(idx) -> NSNumber(uint64_t gpuResourceID)
     NSMutableDictionary *samplerRids; // NSNumber(idx) -> NSNumber(uint64_t gpuResourceID)
     NSMutableDictionary *resRids;     // NSNumber(idx) -> NSNumber(uint64_t gpuResourceID)
+    uint64_t texGen;                  // monotonic counter incremented on every texture slot update (under LOCK)
+    uint64_t texSlotGen[MAXT];        // per-slot texGen written on texture update (under LOCK)
 }
 @end
 
@@ -712,6 +809,8 @@ MTLREC_INTERNAL void register_resource_obj(id obj);
 MTLREC_INTERNAL id lookup_rid_kind(uint64_t rid, int kind);
 MTLREC_INTERNAL void render_pso_created(id pso, MTLRenderPipelineDescriptor *desc, NSString *img);
 MTLREC_INTERNAL void mesh_pso_created(id pso, id descObj, NSString *img);
+MTLREC_INTERNAL void tile_pso_created(id pso, id descObj, NSString *img);
+MTLREC_INTERNAL NSDictionary *vertex_descriptor_dict(MTLVertexDescriptor *vd);
 MTLREC_INTERNAL void vft_unbind(RecEnc *e, NSUInteger idx);
 MTLREC_INTERNAL void vft_bind(RecEnc *e, id table, NSUInteger idx);
 MTLREC_INTERNAL void put_function_tables(NSMutableDictionary *d, RecEnc *e, long seq);
@@ -741,6 +840,8 @@ MTLREC_INTERNAL void set_bytes(id enc, const void *p, NSUInteger len, NSUInteger
 MTLREC_INTERNAL void record_accel_build(id accel, id desc);
 MTLREC_INTERNAL void accel_encoder_created(id enc, id cb);
 MTLREC_INTERNAL void hook_accel_encoder_class(Class c);
+MTLREC_INTERNAL BOOL is_res_untracked(id res);
+MTLREC_INTERNAL void emit_accel_op_ex(long cbid, long eid, NSString *op, id dst, id src, id desc, id scratch, NSUInteger off, NSUInteger explicitScratchLen);
 MTLREC_INTERNAL void rt_bind_accel(id enc, id obj, NSUInteger idx);
 MTLREC_INTERNAL void rt_bind(id enc, id obj, NSUInteger idx);
 MTLREC_INTERNAL NSArray *size3(MTLSize s);
@@ -755,6 +856,7 @@ MTLREC_INTERNAL BOOL mtl4_cb_completed(RecCB *s);
 MTLREC_INTERNAL void mtl4_unprotect_completed(void);
 MTLREC_INTERNAL void buffer_released(long uid, const void *ptr, NSString *how);
 MTLREC_INTERNAL NSArray *bref(id b);
+MTLREC_INTERNAL size_t lookup_gpu_addresses(uint64_t v, NSMutableArray *outBufs, uint64_t *outBases, long *outUids, size_t maxOut);
 MTLREC_INTERNAL id<MTLBuffer> lookup_gpu_address(uint64_t v, uint64_t *base);
 MTLREC_INTERNAL NSString *buf_id(id b);
 MTLREC_INTERNAL uint64_t snap_hash(const uint8_t *p, size_t n);
@@ -787,17 +889,53 @@ MTLREC_INTERNAL void hook_residency_set_class(Class c);
 MTLREC_INTERNAL void hook_queue_class(Class c);
 MTLREC_INTERNAL void recheck_snapshots(RecCB *s);
 // render_io.m
+MTLREC_INTERNAL RecRenderEnc *render_enc_state(id enc);
+MTLREC_INTERNAL void render_enc_set_state(id enc, RecRenderEnc *e);
+MTLREC_INTERNAL RecTexSubres resolve_tex_subres(id<MTLTexture> tex);
+MTLREC_INTERNAL NSDictionary *render_pass_att_dict(MTLRenderPassAttachmentDescriptor *att, NSString *slot);
+MTLREC_INTERNAL NSDictionary *render_pass_info(id desc);
+MTLREC_INTERNAL void render_set_color_store_action(id enc, NSUInteger storeAction, NSUInteger idx);
+MTLREC_INTERNAL void render_set_depth_store_action(id enc, NSUInteger storeAction);
+MTLREC_INTERNAL void render_set_stencil_store_action(id enc, NSUInteger storeAction);
+MTLREC_INTERNAL void render_set_color_attachment_map(id enc, id mapping);
+MTLREC_INTERNAL void record_render_draw(id enc, NSString *drawKind, NSUInteger primType,
+                                        NSUInteger vStart, NSUInteger vCount, NSUInteger instCount,
+                                        NSInteger baseVertex, NSUInteger baseInstance,
+                                        NSUInteger indexCount, NSUInteger indexType,
+                                        id<MTLBuffer> indexBuffer, NSUInteger indexOffset,
+                                        MTLSize meshGrid, MTLSize objectTpt, MTLSize meshTpt);
+MTLREC_INTERNAL void record_render_draw_ex(id enc, NSString *drawKind, NSUInteger primType,
+                                           NSUInteger vStart, NSUInteger vCount, NSUInteger instCount,
+                                           NSInteger baseVertex, NSUInteger baseInstance,
+                                           NSUInteger indexCount, NSUInteger indexType,
+                                           id<MTLBuffer> indexBuffer, NSUInteger indexOffset,
+                                           NSUInteger indexLength,
+                                           MTLSize meshGrid, MTLSize objectTpt, MTLSize meshTpt,
+                                           NSString *originNote);
+MTLREC_INTERNAL void record_tile_dispatch(id enc, MTLSize sz);
+MTLREC_INTERNAL void record_tile_dispatch_ex(id enc, MTLSize sz, NSString *originNote);
+MTLREC_INTERNAL void render_bump_draw(id self);
+MTLREC_INTERNAL void render_bump_draw_stages(id self, uint32_t stageMask);
+MTLREC_INTERNAL void render_bump_opaque_draw(id self);
+MTLREC_INTERNAL void render_execute_icb(id enc, id icb, NSRange rg, NSString *how);
+MTLREC_INTERNAL void render_execute_icb_indirect(id enc, id icb, id<MTLBuffer> ib, NSUInteger off);
 MTLREC_INTERNAL void opaque_encoder(id cb, NSString *kind);
 MTLREC_INTERNAL void hook_cb_class(Class c);
 MTLREC_INTERNAL void hook_ioqueue_class(Class c);
 // icb_textures.m
 MTLREC_INTERNAL void register_pso_rid(id pso);
 MTLREC_INTERNAL void pso_capture_res_slots(id pso, id fn, MTLComputePipelineDescriptor *desc, MTLComputePipelineReflection *refl);
+MTLREC_INTERNAL void render_pso_capture_res_slots(id pso, id reflObj);
+MTLREC_INTERNAL void render_pso_capture_res_slots_desc(id pso, id descObj, int psoKind, id reflObj);
 MTLREC_INTERNAL void hook_fn_class(Class c);
 MTLREC_INTERNAL void hook_argenc_class(Class c);
 MTLREC_INTERNAL void collect_icb_pso_fixups(RecEnc *e, RecCB *cb, long seq, NSArray *bound, NSDictionary *boundRaw, NSDictionary *resRaw, NSMutableDictionary *d, BOOL *anyIcbOut);
+MTLREC_INTERNAL void collect_render_bindless_fixups(id pso, NSString *primaryStage, NSArray *stageBounds, NSDictionary *stageRaw, NSDictionary *resRaw, NSArray *resBufs, NSMutableDictionary *d);
 MTLREC_INTERNAL RecICB *icb_state(id icb);
 MTLREC_INTERNAL void icb_created(id icb, MTLIndirectCommandBufferDescriptor *desc, NSUInteger n, NSUInteger opt);
+MTLREC_INTERNAL void emit_icb_exec_read(id enc, id icb, NSUInteger loc, NSUInteger len);
+MTLREC_INTERNAL NSDictionary *icb_desc_dict(RecICB *s);
+MTLREC_INTERNAL void put_ift_tables(NSMutableDictionary *d, RecEnc *e, RecCB *cb, long seq, NSMutableArray *bound);
 MTLREC_INTERNAL void emit_indirect_read(id enc, NSString *op, id<MTLBuffer> ib, NSUInteger off, NSUInteger sz);
 MTLREC_INTERNAL uint64_t icb_current_gen(id icb);
 MTLREC_INTERNAL void hook_icb_class(Class c);

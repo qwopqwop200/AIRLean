@@ -70,14 +70,32 @@ private def runDiff (oldPath newPath : String) (flagArgs : List String) : IO UIn
     emitJson j; pure code
 
 private def locateMetalHost (explicit? : Option String) : IO (Option System.FilePath) := do
-  let cands ← match explicit? with
-    | some p => pure [System.FilePath.mk p]
-    | none =>
-      let envC := (← IO.getEnv "AIRLEAN_METAL_HOST").elim [] fun p => if p.isEmpty then [] else [System.FilePath.mk p]
-      let appC ← try pure ((← IO.appPath).parent.elim [] fun d => [d / "airlean-metal-host"]) catch _ => pure []
-      pure (envC ++ appC ++ [System.FilePath.mk "out/bin/airlean-metal-host", System.FilePath.mk "../out/bin/airlean-metal-host"])
-  for p in cands do if ← p.pathExists then return some p
-  pure none
+  match explicit? with
+  | some p =>
+    let fp : System.FilePath := p
+    pure (if ← fp.pathExists then some fp else none)
+  | none =>
+    let envC := (← IO.getEnv "AIRLEAN_METAL_HOST").elim [] fun p => if p.isEmpty then [] else [System.FilePath.mk p]
+    let appC ← do
+      match ← IO.appPath.toBaseIO with
+      | .error _ => pure []
+      | .ok ap =>
+        let mut cands : List System.FilePath := []
+        let mut cur : Option System.FilePath := ap.parent
+        for _ in [0:7] do
+          let some d := cur | break
+          for p in [d / "airlean-metal-host", d / "out" / "bin" / "airlean-metal-host", d / "bin" / "airlean-metal-host"] do
+            if !cands.contains p then cands := cands ++ [p]
+          if d.parent == some d then break
+          cur := d.parent
+        pure cands
+    let cands := envC ++ appC ++ [
+      System.FilePath.mk "out/bin/airlean-metal-host",
+      System.FilePath.mk "../out/bin/airlean-metal-host",
+      System.FilePath.mk ".build/airlean-metal-host"
+    ]
+    for p in cands do if ← p.pathExists then return some p
+    pure none
 
 private def metalHostErr (msg : String) : IO UInt32 := do
   emitJson (Json.mkObj [("ok", .bool false), ("available", .bool false), ("error", .str msg)]); pure 1
@@ -170,6 +188,18 @@ private def validateNumericFlags (cmd : AIRLean.Native.CliArgs.ParsedCmd) : Exce
     let _ ← parseGridArgStrict "--grid" (some g) [16, 1, 1]
   if let some tg := cmd.getFlag? "threadgroup" then
     let _ ← parseGridArgStrict "--threadgroup" (some tg) [16, 1, 1]
+  if let some bs := cmd.getFlag? "buffer-sizes" then
+    let trimmed := bs.trimAscii.toString
+    if trimmed.isEmpty then
+      throw "invalid --buffer-sizes '' (expected comma-separated positive byte counts)"
+    for part in trimmed.splitOn "," do
+      let p := part.trimAscii.toString
+      match p.toNat? with
+      | some n =>
+        if n == 0 then
+          throw s!"invalid --buffer-sizes '{bs}' (byte counts must be positive)"
+      | none =>
+        throw s!"invalid --buffer-sizes '{bs}' (expected comma-separated positive byte counts)"
 
 private def parseFailOnArg (raw : Option String) : Except String (List AIRLean.Engine.ShardMerge.Tier) :=
   match raw with
@@ -376,7 +406,8 @@ private def buildPipelineOpts (cmd : AIRLean.Native.CliArgs.ParsedCmd) (fmt : St
     showAll := cmd.hasFlag "all", preview := cmd.hasFlag "preview",
     diffexec, diffexecMax := cmd.getFlagNat? "diffexec-max",
     repeats := (cmd.getFlagNat? "repeats").getD 3,
-    workers := (cmd.getFlagNat? "workers").getD 4,
+    workers := (cmd.getFlagNat? "workers").getD 8,
+    quick,
     allowEmpty := cmd.hasFlag "allow-empty", appleAir := cmd.hasFlag "apple-air",
     shard, targetProfile,
     untrusted := cmd.hasFlag "untrusted", allowGpu := cmd.hasFlag "allow-gpu" }
@@ -401,7 +432,7 @@ def mainCli (args : List String) : IO UInt32 := do
   match AIRLean.Native.CliArgs.parseCliArgs args with
   | .error e => IO.eprintln s!"airlean: {e}"; pure 2
   | .ok cmd =>
-    if cmd.showVersion then IO.println "airlean 2.1.0"; return 0
+    if cmd.showVersion then IO.println "airlean 2.2.0"; return 0
     if cmd.showHelp then IO.println (AIRLean.Native.CliArgs.renderHelp cmd.cmdPath); return 0
     if let .error e := validateNumericFlags cmd then
       IO.eprintln s!"airlean: {e}"; return 2

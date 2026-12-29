@@ -34,6 +34,8 @@ inductive Stage where
   | stores (rest : List (Loc × ByteArray)) (line : Nat)
   | storesRet (rest : List (Loc × ByteArray)) (line : Nat) (ret : Option Val)
   | mload (ety : Ty) (n line : Nat) (rest : List Loc) (got : Array Val)
+  | matSync (line : Nat) (nxt : Stage)
+  | skip
   | fail (f : Fault) (line : Nat)
   deriving Inhabited
 
@@ -58,6 +60,8 @@ structure Th (P : Type) where
   spinOff : Bool := false
   stepCap : Option Nat := none
   atomicW : Bool := false
+  matSync : Bool := false
+  prioAt : Nat → Nat → Nat → Nat := fun _ _ line => line
 
 instance {P : Type} [Inhabited P] : Inhabited (Th P) := ⟨{ t := default, pm := default }⟩
 
@@ -255,9 +259,14 @@ def storeOf (l : Loc) (n : Nat) (bs : ByteArray) : R (List (Loc × ByteArray)) :
 
 private abbrev storesYWith (mkStage : List (Loc × ByteArray) → Stage) (th : Th P) (line : Nat)
     (ret : Option Val) : List (Loc × ByteArray) → Yield (Th P) M ⊕ Th P
-  | [] => .inr (resumed th ret)
-  | [(l, bs)] => .inl (.store l bs line (resumed th ret))
-  | (l, bs) :: rest => .inl (.store l bs line { th with stage := mkStage rest })
+  | [] => .inr (resumed { th with matSync := false } ret)
+  | ss =>
+    if th.matSync then
+      .inl (.coll line (th.prioAt th.t.fn th.t.pc line) { kind := .sync } Group.matSyncArgs th fun th _ => { th with matSync := false, stage := mkStage ss })
+    else match ss with
+      | [(l, bs)] => .inl (.store l bs line (resumed th ret))
+      | (l, bs) :: rest => .inl (.store l bs line { th with stage := mkStage rest })
+      | [] => .inr (resumed th ret)
 
 def storesY (th : Th P) (line : Nat) : List (Loc × ByteArray) → Yield (Th P) M ⊕ Th P :=
   storesYWith (Stage.stores · line) th line none
@@ -494,16 +503,107 @@ private abbrev memIntrLoc (cd : Codec) (v : Val) : R Loc := match v with
     if sp == 0 && cd.generic a && 0 ≤ off then pure ⟨0, a, off.toNat⟩ else locOf (.ptr sp ⟨a, off⟩)
   | _ => locOf v
 
+def isTexIntrinsic (name : String) : Bool :=
+  name.startsWith "air.read_texture_" || name.startsWith "air.write_texture_" ||
+  name.startsWith "air.sample_texture_" || name.startsWith "air.gather_texture_" ||
+  name.startsWith "air.read_depth_" || name.startsWith "air.sample_depth_" ||
+  name.startsWith "air.sample_compare_depth_" || name.startsWith "air.gather_depth_" ||
+  name.startsWith "air.gather_compare_depth_" ||
+  name.startsWith "air.is_null_texture_" || name.startsWith "air.is_null_depth_" ||
+  name.startsWith "air.fence_texture_" || name.startsWith "air.fence_depth_" ||
+  name.startsWith "air.get_width_texture_" || name.startsWith "air.get_height_texture_" ||
+  name.startsWith "air.get_depth_texture_" || name.startsWith "air.get_array_size_texture_" ||
+  name.startsWith "air.get_num_mip_levels_texture_" || name.startsWith "air.get_num_samples_texture_" ||
+  name.startsWith "air.get_width_depth_" || name.startsWith "air.get_height_depth_" ||
+  name.startsWith "air.get_array_size_depth_" || name.startsWith "air.get_num_mip_levels_depth_" ||
+  name.startsWith "air.get_num_samples_depth_"
+
+private def zeroValOf : Nat → Ty → Option Val
+  | 0, _ => none
+  | fuel + 1, t => match t with
+    | .int w => if w ≤ 64 then some (.int w 0) else if w ≤ 128 then some (.wide w 0 0) else none
+    | .float k => some (.flt k 0)
+    | .ptr _ as => some (.ptr as Ptr.null)
+    | .vec n e => (zeroValOf fuel e).map fun v => .vec (Array.replicate n v)
+    | .arr n e => (zeroValOf fuel e).map fun v => .agg (Array.replicate n v)
+    | .struct fs _ => (fs.mapM (zeroValOf fuel)).map fun vs => .agg vs.toArray
+    | _ => none
+
+private def isIbCoordVal : Val → Bool
+  | .vec es => es.size == 2 && match es[0]?, es[1]? with
+    | some (Val.int w1 _), some (Val.int w2 _) => (w1 == 16 || w1 == 32) && w1 == w2
+    | _, _ => false
+  | _ => false
+
+private def ibCoordIdx? (args : Array Val) : Option Nat :=
+  (List.range args.size).find? fun i => isIbCoordVal (args[i]!)
+
+private def ibCoord (ctx : ThreadCtx) (args : Array Val) : Nat × Nat :=
+  match ibCoordIdx? args with
+  | some idx => match args[idx]! with
+    | .vec es => match es[0]?, es[1]? with
+      | some (Val.int _ x), some (Val.int _ y) => (x.toNat, y.toNat)
+      | _, _ => (ctx.lid.x, ctx.lid.y)
+    | _ => (ctx.lid.x, ctx.lid.y)
+  | none => (ctx.lid.x, ctx.lid.y)
+
+private def ibPixelStride (cd : Codec) (alloc : Nat) (ctx : ThreadCtx) (elemTy? : Option Ty) : Nat :=
+  let tileW := max 1 ctx.dispatchTsz.x
+  let tileH := max 1 ctx.dispatchTsz.y
+  let pixels := max 1 (tileW * tileH * max 1 ctx.dispatchTsz.z)
+  let allocStride := match cd.allocSize alloc with
+    | some sz => if sz ≥ pixels then sz / pixels else 0
+    | none => 0
+  match elemTy? with
+  | some (.int 8) | some .void | none =>
+    if allocStride > 0 then allocStride else 64
+  | some pt =>
+    let sz := cd.size pt
+    if sz > 0 then sz else if allocStride > 0 then allocStride else 64
+
+private def parseIbElemTok (tok : String) : Option Ty :=
+  let parseScalar (s : String) : Option Ty :=
+    if s == "f32" then some (.float .float)
+    else if s == "f16" then some (.float .half)
+    else if s == "bf16" then some (.float .bfloat)
+    else if s == "f64" then some (.float .double)
+    else if s.startsWith "i" || s.startsWith "u" || s.startsWith "s" then
+      ((s.drop 1).toString.toNat?).bind fun w =>
+        if w == 8 || w == 16 || w == 32 || w == 64 then some (.int w) else none
+    else none
+  if tok.startsWith "v" then
+    let rest := (tok.drop 1).toString
+    let digs := (rest.takeWhile Char.isDigit).toString
+    digs.toNat?.bind fun n =>
+      if n ≥ 2 && n ≤ 4 then (parseScalar (rest.drop digs.length).toString).map (.vec n) else none
+  else parseScalar tok
+
+private def ibCoordFrom (ctx : ThreadCtx) (args : Array Val) (start : Nat := 0) : Nat × Nat :=
+  let slice := if start < args.size then args.extract start args.size else #[]
+  ibCoord ctx slice
+
+private def ibStoreDataVal? (name : String) (args : Array Val) : Option (Val × Ty) := do
+  let _ ← match args[0]? with | some (.ptr ..) => some () | _ => none
+  let v ← args[1]?
+  match v with
+  | .ptr .. => none
+  | _ =>
+    let vty ← valTyOf v
+    let wantTy? := (name.splitOn ".").drop 3 |>.findSome? parseIbElemTok
+    match wantTy? with
+    | some wt => if vty == wt then some (v, vty) else none
+    | none => some (v, vty)
+
 def callY (th : Th P) (name : String) (ty : Ty) (args : Array Val) (line : Nat) :
     R (Yield (Th P) M ⊕ Th P) := do
   let pre (s : String) := name.startsWith s
-  if pre "llvm.lifetime" then return .inr (resumed th none)
+  if pre "llvm.lifetime" || pre "llvm.experimental.noalias" then return .inr (resumed th none)
   let lane := th.t.ctx.tidx % SIMD
   if pre "air.simdgroup_matrix_8x8_load" then
     let .vec n ety := ty | throw (.unsupported s!"{name}: result type")
     let (p, (d0, d1)) := (args[0]?.getD default, ← matOffsets lane (cd.size ety) (args.extract 1 args.size))
     let ls ← [d0, d1].mapM fun d => locAt cd (offsetPtr p d) (cd.size ety) false
-    return .inr { th with stage := .mload ety n line ls #[] }
+    return .inr { th with stage := .matSync line (.mload ety n line ls #[]) }
   if pre "air.simdgroup_matrix_8x8_store" then
     let .vec es := args[0]?.getD default | throw (.unsupported s!"{name}: value")
     let some ety := es[0]? >>= leafTy | throw (.unsupported s!"{name}: value")
@@ -511,7 +611,50 @@ def callY (th : Th P) (name : String) (ty : Ty) (args : Array Val) (line : Nat) 
     let mut ss := []
     for (d, k) in [(d0, 0), (d1, 1)] do
       ss := ss ++ (← storeOf (← locAt cd (offsetPtr p d) (cd.size ety) true) (cd.size ety) (← cd.enc ety (es.getD k default)))
-    return storesY th line ss
+    if ss.isEmpty then return .inr (resumed th none)
+    return .inr { th with stage := .matSync line (.stores ss line) }
+  if isTexIntrinsic name then
+    if ty == .void then return .inr (resumed th none)
+    let some z := zeroValOf 16 ty | throw (.unsupported s!"{name}: return type")
+    return .inr (resumed { th with approx := th.approx.push line } (some z))
+  if pre "air.get_imageblock_width" || pre "air.get_imageblock_height" || pre "air.get_imageblock_samples" then
+    let v := if pre "air.get_imageblock_width" then th.t.ctx.dispatchTsz.x
+      else if pre "air.get_imageblock_height" then th.t.ctx.dispatchTsz.y else 1
+    match ty with
+    | .int w => return .inr (resumed th (some (.int w (UInt64.ofNat v &&& mask w))))
+    | _ => throw (.unsupported s!"{name}: return type")
+  if name == "air.imageblock_data" || pre "air.imageblock_data." then
+    let some (.ptr _ q) := args.find? (· matches .ptr ..) | throw (.unsupported s!"{name}: pointer")
+    let (x, y) := ibCoord th.t.ctx args
+    let tileW := max 1 th.t.ctx.dispatchTsz.x
+    let elemTy? := match ty with | .ptr pt _ => some pt | _ => none
+    let stride := ibPixelStride cd q.alloc th.t.ctx elemTy?
+    return .inr (resumed th (some (.ptr 3 ⟨q.alloc, q.off + ((y * tileW + x) * stride : Nat)⟩)))
+  if pre "air.load.implicit_imageblock." then
+    let some (.ptr _ q) := args.find? (· matches .ptr ..) |
+      match zeroValOf 16 ty with
+      | some z => return .inr (resumed { th with approx := th.approx.push line } (some z))
+      | none => throw (.unsupported s!"{name}: return type")
+    let n := cd.size ty
+    if n == 0 then
+      match zeroValOf 16 ty with
+      | some z => return .inr (resumed { th with approx := th.approx.push line } (some z))
+      | none => throw (.unsupported s!"{name}: return type")
+    let (x, y) := ibCoord th.t.ctx args
+    let tileW := max 1 th.t.ctx.dispatchTsz.x
+    let stride := max n (ibPixelStride cd q.alloc th.t.ctx none)
+    let l ← locAt cd (.ptr 3 ⟨q.alloc, q.off + ((y * tileW + x) * stride : Nat)⟩) n false
+    return .inl (.load l n line th fun th => answer cd th ty line)
+  if pre "air.store.implicit_imageblock." then
+    let some (.ptr _ q) := (args[0]? : Option Val) | throw (.unsupported s!"{name}: pointer operand")
+    let some (v, vty) := ibStoreDataVal? name args | throw (.unsupported s!"{name}: data operand mismatch")
+    let n := cd.size vty
+    if n == 0 then return .inr (resumed th none)
+    let (x, y) := ibCoordFrom th.t.ctx args 2
+    let tileW := max 1 th.t.ctx.dispatchTsz.x
+    let stride := max n (ibPixelStride cd q.alloc th.t.ctx none)
+    let l ← locAt cd (.ptr 3 ⟨q.alloc, q.off + ((y * tileW + x) * stride : Nat)⟩) n true
+    return storesY th line (← storeOf l n (← cd.enc vty v))
   let storeOut (res : Val × Ty × Val) : R (Yield (Th P) M ⊕ Th P) := do
     let (rv, oty, ov) := res
     pure (storesYRet th line (some rv) (← storeOf (← locAt cd (args.getD 1 default) (cd.size oty) true) (cd.size oty) (← cd.enc oty ov)))
@@ -623,10 +766,10 @@ where
         | none => .fault (.unsupported "spin without a poll") 0 th
       else match th.stage with
       | .run =>
-        let ⟨t, pm, st, ina, apx, un, pl, sp, off, sc, aw⟩ := th
+        let ⟨t, pm, st, ina, apx, un, pl, sp, off, sc, aw, ms, pa⟩ := th
         let lim := match sc with | some c => min c cap | none => cap
         let (e, t, pm, _) := runEvent ops q noHook (lim - t.steps) t pm ()
-        match request ops cd ⟨t, pm, st, ina, apx, un, pl, sp, off, sc, aw⟩ e with
+        match request ops cd ⟨t, pm, st, ina, apx, un, pl, sp, off, sc, aw, ms, pa⟩ e with
         | .inl y => y | .inr th' => go q k th'
       | .cas l w exp new expAt ord sc line => pollY (casY ops cd th l w exp new expAt ord sc line)
       | .back expAt old w line => .store expAt old line (resumed th (some (.int w (leWord old))))
@@ -640,6 +783,9 @@ where
           match cd.dec ety bs with
           | .ok v => { th with stage := .mload ety n line rest (got.push v) } | .error f => failed th f line
         | [] => go q k (resumed th (some (.vec (got ++ Array.replicate (n - got.size) (.undef ety)))))
+      | .matSync line nxt =>
+        .coll line (q.prioAt th.t.fn th.t.pc line) { kind := .sync } Group.matSyncArgs th fun th _ => { th with stage := nxt }
+      | .skip => .done th
       | .fail f line => .fault f line th
 
 end

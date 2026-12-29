@@ -304,12 +304,18 @@ def test_native_kernel_buggy_vs_fixed(tmp_path: Path) -> None:
         "}\n",
         encoding="utf-8",
     )
-    rb = _run_cli("kernel", str(buggy), "--kernel", "oob_k", "--grid", "8", "--threadgroup", "8", "--no-gpu", "--json")
+    rb = _run_cli(
+        "kernel", str(buggy), "--kernel", "oob_k", "--grid", "8", "--threadgroup", "8",
+        "--buffer-sizes", "64", "--no-gpu", "--json",
+    )
     assert rb.returncode == 1, f"expected rc=1 for buggy kernel:\n{rb.stdout}\n{rb.stderr}"
     jb = json.loads(rb.stdout.strip().splitlines()[-1])
     assert any(f.get("kind") == "oob-write" for f in (jb.get("findings") or [])), jb
 
-    rf = _run_cli("kernel", str(fixed), "--kernel", "ok_k", "--grid", "4", "--threadgroup", "4", "--no-gpu", "--json")
+    rf = _run_cli(
+        "kernel", str(fixed), "--kernel", "ok_k", "--grid", "4", "--threadgroup", "4",
+        "--buffer-sizes", "64", "--no-gpu", "--json",
+    )
     assert rf.returncode == 0, f"{rf.stdout}\n{rf.stderr}"
     jf = json.loads(rf.stdout.strip().splitlines()[-1])
     assert jf.get("findings") == [], jf
@@ -616,7 +622,7 @@ def test_stage_b_preserves_threadgroup_memory_and_function_constants(tmp_path: P
     # 1. `airlean kernel` with --tgmem and --fc (false -> clean, true -> DEFINITE oob-write)
     r_ok = _run_cli(
         "kernel", str(metal), "--kernel", "tg_fc_k", "--grid", "8", "--threadgroup", "8",
-        "--tgmem", "0=128", "--fc", "0=bool:false", "--no-gpu", "--json",
+        "--buffer-sizes", "64", "--tgmem", "0=128", "--fc", "0=bool:false", "--no-gpu", "--json",
     )
     assert r_ok.returncode == 0, f"expected clean with tgmem=128 & fc=false:\n{r_ok.stdout}\n{r_ok.stderr}"
     j_ok = json.loads(r_ok.stdout.strip().splitlines()[-1])
@@ -624,7 +630,7 @@ def test_stage_b_preserves_threadgroup_memory_and_function_constants(tmp_path: P
 
     r_bad = _run_cli(
         "kernel", str(metal), "--kernel", "tg_fc_k", "--grid", "8", "--threadgroup", "8",
-        "--tgmem", "0=128", "--fc", "0=bool:true", "--no-gpu", "--json",
+        "--buffer-sizes", "64", "--tgmem", "0=128", "--fc", "0=bool:true", "--no-gpu", "--json",
     )
     assert r_bad.returncode == 1, f"expected oob-write with fc=true:\n{r_bad.stdout}\n{r_bad.stderr}"
     j_bad = json.loads(r_bad.stdout.strip().splitlines()[-1])
@@ -782,8 +788,11 @@ def test_stage_a_gpu_catches_oob_without_stage_b_and_runs_diffexec(tmp_path: Pat
     ok = tmp_path / "ok.metal"
     ok.write_text(ok_src, encoding="utf-8")
 
-    # 1. `airlean kernel --no-sem` catches real GPU OOB
-    r1 = _run_cli("kernel", str(buggy), "--kernel", "oob_k", "--grid", "8", "--threadgroup", "8", "--no-sem", "--json")
+    # 1. `airlean kernel --no-sem` catches real GPU OOB (explicit --buffer-sizes for Zero-FP CONFIRMED)
+    r1 = _run_cli(
+        "kernel", str(buggy), "--kernel", "oob_k", "--grid", "8", "--threadgroup", "8",
+        "--buffer-sizes", "32", "--no-sem", "--json",
+    )
     assert r1.returncode == 1, f"expected rc=1:\n{r1.stdout}\n{r1.stderr}"
     j1 = json.loads(r1.stdout.strip().splitlines()[-1])
     assert j1["checks"]["stage_a"] == "failed", j1
@@ -805,7 +814,10 @@ def test_stage_a_gpu_catches_oob_without_stage_b_and_runs_diffexec(tmp_path: Pat
     assert any(f["tier"] == "confirmed" and f["kind"] == "oob-write" and f["source"] == "gpu-validation" for f in j2["findings"]), j2
 
     # 3. `airlean kernel --diffexec` runs Stage A + Stage B + Stage D cleanly
-    r3 = _run_cli("kernel", str(ok), "--kernel", "ok_k", "--grid", "8", "--threadgroup", "8", "--diffexec", "--json")
+    r3 = _run_cli(
+        "kernel", str(ok), "--kernel", "ok_k", "--grid", "8", "--threadgroup", "8",
+        "--buffer-sizes", "32", "--diffexec", "--json",
+    )
     assert r3.returncode == 0, f"expected rc=0:\n{r3.stdout}\n{r3.stderr}"
     j3 = json.loads(r3.stdout.strip().splitlines()[-1])
     assert j3["checks"]["stage_a"] == "passed" and j3["checks"]["stage_b"] == "passed" and j3["checks"]["stage_d"] == "passed", j3
@@ -1456,11 +1468,13 @@ def test_property_randomized_metal_kernels_buggy_vs_fixed_with_real_seals(
         m_bug.write_text(f"#include <metal_stdlib>\nusing namespace metal;\nkernel void {k_bug}{sig} {{ {body_bug} }}\n", encoding="utf-8")
         m_ok.write_text(f"#include <metal_stdlib>\nusing namespace metal;\nkernel void {k_ok}{sig} {{ {body_ok} }}\n", encoding="utf-8")
 
+        buf_sz_arg = f"{buf_elems * 4}" if is_write else f"{buf_elems * 4},{buf_elems * 4}"
         seal_log = case_dir / "seals.jsonl"
         monkeypatch.setenv("AIRLEAN_SEAL_LOG", str(seal_log))
         rb = _run_cli(
             "kernel", str(m_bug), "--kernel", k_bug,
             "--grid", str(buf_elems), "--threadgroup", str(buf_elems),
+            "--buffer-sizes", buf_sz_arg,
             "--no-gpu", "--json",
         )
         assert rb.returncode == 1, f"buggy kernel (n={buf_elems}, d={oob_delta}, w={is_write}) missed:\n{rb.stdout}\n{rb.stderr}"
@@ -1472,6 +1486,7 @@ def test_property_randomized_metal_kernels_buggy_vs_fixed_with_real_seals(
         ro = _run_cli(
             "kernel", str(m_ok), "--kernel", k_ok,
             "--grid", str(buf_elems), "--threadgroup", str(buf_elems),
+            "--buffer-sizes", buf_sz_arg,
             "--no-gpu", "--json",
         )
         assert ro.returncode == 0, f"fixed kernel (n={buf_elems}, d={oob_delta}, w={is_write}) false-positived:\n{ro.stdout}\n{ro.stderr}"
@@ -1507,7 +1522,10 @@ def test_property_gpu_randomized_stage_a_b_d_agreement(tmp_path: Path) -> None:
             f"  if (gid < {n}) out[gid] = int(gid) * 3 + {c};\n}}\n",
             encoding="utf-8",
         )
-        r_ok = _run_cli("kernel", str(ok_m), "--grid", str(n), "--threadgroup", str(n), "--diffexec", "--json")
+        r_ok = _run_cli(
+            "kernel", str(ok_m), "--grid", str(n), "--threadgroup", str(n),
+            "--buffer-sizes", str(n * 4), "--diffexec", "--json",
+        )
         assert r_ok.returncode == 0, f"{r_ok.stdout}\n{r_ok.stderr}"
         j_ok = json.loads(r_ok.stdout.strip().splitlines()[-1])
         assert j_ok["checks"]["stage_a"] == "passed"
@@ -1591,7 +1609,10 @@ def test_honest_inter_dispatch_require_coverage_kernel_seal_and_fuzz_unsupported
     oob_m.write_text(oob_src, encoding="utf-8")
     seal_log = tmp_path / "kernel_seals.jsonl"
     monkeypatch.setenv("AIRLEAN_SEAL_LOG", str(seal_log))
-    r_kn = _run_cli("kernel", str(oob_m), "--kernel", "k_ok", "--grid", "4,1,1", "--threadgroup", "4,1,1", "--no-gpu", "--json")
+    r_kn = _run_cli(
+        "kernel", str(oob_m), "--kernel", "k_ok", "--grid", "4,1,1", "--threadgroup", "4,1,1",
+        "--buffer-sizes", "64", "--no-gpu", "--json",
+    )
     assert r_kn.returncode == 1, f"expected kernel OOB rc=1:\n{r_kn.stdout}\n{r_kn.stderr}"
     seals = [json.loads(ln) for ln in seal_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
     assert any(s.get("decider") == "airlean-check" and s.get("kind") == "oob-write" for s in seals), seals
@@ -1941,13 +1962,13 @@ def test_v2_lint_isolation_and_threadgroups_dispatch(tmp_path: Path) -> None:
     rt_threads = _run_cli(
         "kernel", str(tg_metal), "--kernel", "tg_oob",
         "--dispatch-kind", "threads", "--grid", "2,1,1", "--threadgroup", "4,1,1",
-        "--no-gpu", "--json",
+        "--buffer-sizes", "64", "--no-gpu", "--json",
     )
     assert rt_threads.returncode == 0, f"expected clean under dispatch-kind=threads:\n{rt_threads.stdout}\n{rt_threads.stderr}"
     rt = _run_cli(
         "kernel", str(tg_metal), "--kernel", "tg_oob",
         "--dispatch-kind", "threadgroups", "--grid", "2,1,1", "--threadgroup", "4,1,1",
-        "--no-gpu", "--json",
+        "--buffer-sizes", "64", "--no-gpu", "--json",
     )
     assert rt.returncode == 1, f"expected OOB at gid>=4 for 2 threadgroups x 4 threads:\n{rt.stdout}\n{rt.stderr}"
     jt = json.loads(rt.stdout.strip().splitlines()[-1])
@@ -3698,3 +3719,591 @@ def test_v21_gpu_interposer_render_accel_ift_recording(
     assert r_ana.returncode == 0, f"airlean analyze failed:\n{r_ana.stdout}\n{r_ana.stderr}"
     j_ana = json.loads(r_ana.stdout.strip().splitlines()[-1])
     assert j_ana.get("findings") == [], j_ana
+
+
+# --- v2.2.0 E2E & GPU regression tests ---
+
+
+@pytest.mark.toolchain
+def test_v22_standalone_kernel_zero_fp_synthetic_caps(tmp_path: Path) -> None:
+    """Standalone `airlean kernel` zero-FP caps:
+    (a) omitting `--buffer-sizes` (even with `--grid 16`) caps guessed buffer OOB to SUSPECT (`rc=0`,
+        `stage_b: incomplete`);
+    (b) zero-filled buffer-loaded index OOB (`s[p.count - 1]`) and buffer-loaded barrier divergence
+        (`if (tid == p.sentinel) threadgroup_barrier(...)`) stay tainted to SUSPECT (0 FP) even with
+        explicit `--buffer-sizes`;
+    (c) explicit `--buffer-sizes` buffer OOB, constant-index stack `alloca` OOB, and unconditional
+        threadgroup race remain DEFINITE (`rc=1`); invalid `--buffer-sizes` exits 2."""
+    # (a) Guessed buffer size caps OOB to SUSPECT
+    oob_m = tmp_path / "buf_oob.metal"
+    oob_m.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void buf_oob(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid + 64] = int(gid);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    r_guess = _run_cli(
+        "kernel", str(oob_m), "--kernel", "buf_oob", "--grid", "16", "--threadgroup", "16", "--no-gpu", "--json",
+    )
+    assert r_guess.returncode == 0, f"guessed buffer OOB must cap to SUSPECT (rc=0):\n{r_guess.stdout}\n{r_guess.stderr}"
+    j_guess = json.loads(r_guess.stdout.strip().splitlines()[-1])
+    assert j_guess["checks"]["stage_b"] == "incomplete", j_guess
+    assert j_guess["findings"] and all(f["tier"] == "suspect" for f in j_guess["findings"]), j_guess
+
+    # (b) Zero-filled buffer-loaded index OOB and barrier divergence stay tainted to SUSPECT (0 FP)
+    param_oob_m = tmp_path / "param_oob.metal"
+    param_oob_m.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "struct Params { uint count; uint sentinel; };\n"
+        "kernel void param_idx_oob(device const Params& p [[buffer(0)]],\n"
+        "                          device int* s [[buffer(1)]],\n"
+        "                          uint tid [[thread_position_in_grid]]) {\n"
+        "  s[p.count - 1u] = int(tid);\n"
+        "}\n"
+        "kernel void param_bar_div(device const Params& p [[buffer(0)]],\n"
+        "                          device int* out [[buffer(1)]],\n"
+        "                          uint tid [[thread_index_in_threadgroup]]) {\n"
+        "  threadgroup int smem[64];\n"
+        "  smem[tid] = int(tid);\n"
+        "  if (tid == p.sentinel) {\n"
+        "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "  }\n"
+        "  out[tid] = smem[tid];\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    r_pidx = _run_cli(
+        "kernel", str(param_oob_m), "--kernel", "param_idx_oob", "--grid", "16", "--threadgroup", "16",
+        "--buffer-sizes", "16,64", "--no-gpu", "--json",
+    )
+    assert r_pidx.returncode == 0, f"buffer-loaded index OOB must not be DEFINITE:\n{r_pidx.stdout}\n{r_pidx.stderr}"
+    j_pidx = json.loads(r_pidx.stdout.strip().splitlines()[-1])
+    assert all(f["tier"] == "suspect" for f in j_pidx["findings"]), j_pidx
+
+    r_pbar = _run_cli(
+        "kernel", str(param_oob_m), "--kernel", "param_bar_div", "--grid", "64", "--threadgroup", "64",
+        "--buffer-sizes", "16,256", "--no-gpu", "--json",
+    )
+    assert r_pbar.returncode == 0, f"buffer-loaded barrier divergence must not be DEFINITE:\n{r_pbar.stdout}\n{r_pbar.stderr}"
+    j_pbar = json.loads(r_pbar.stdout.strip().splitlines()[-1])
+    assert all(f["tier"] == "suspect" for f in j_pbar["findings"]), j_pbar
+
+    # (c) Explicit --buffer-sizes OOB, constant-index stack alloca OOB, and unconditional tg race remain DEFINITE
+    r_expl = _run_cli(
+        "kernel", str(oob_m), "--kernel", "buf_oob", "--grid", "16", "--threadgroup", "16",
+        "--buffer-sizes", "64", "--no-gpu", "--json",
+    )
+    assert r_expl.returncode == 1, f"explicit --buffer-sizes OOB must be DEFINITE:\n{r_expl.stdout}\n{r_expl.stderr}"
+    j_expl = json.loads(r_expl.stdout.strip().splitlines()[-1])
+    assert any(f["kind"] == "oob-write" and f["tier"] == "definite" for f in j_expl["findings"]), j_expl
+
+    alloca_m = tmp_path / "alloca_oob.metal"
+    alloca_m.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void stack_oob(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  int arr[4] = {0, 1, 2, 3};\n"
+        "  arr[gid + 8] = int(gid);\n"
+        "  out[0] = arr[0];\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    r_st = _run_cli(
+        "kernel", str(alloca_m), "--kernel", "stack_oob", "--grid", "8", "--threadgroup", "8", "--no-gpu", "--json",
+    )
+    assert r_st.returncode == 1, f"stack alloca OOB must remain DEFINITE:\n{r_st.stdout}\n{r_st.stderr}"
+    j_st = json.loads(r_st.stdout.strip().splitlines()[-1])
+    assert any(f["kind"] == "oob-write" and f["tier"] == "definite" for f in j_st["findings"]), j_st
+
+    tg_race_m = tmp_path / "tg_race.metal"
+    tg_race_m.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void uncond_race(device int* out [[buffer(0)]], uint tid [[thread_index_in_threadgroup]]) {\n"
+        "  threadgroup int smem[64];\n"
+        "  smem[tid] = int(tid) + 1;\n"
+        "  out[tid] = smem[(tid + 32u) & 63u];\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    r_rc = _run_cli(
+        "kernel", str(tg_race_m), "--kernel", "uncond_race", "--grid", "64", "--threadgroup", "64", "--no-gpu", "--json",
+    )
+    assert r_rc.returncode == 1, f"unconditional tg race must remain DEFINITE:\n{r_rc.stdout}\n{r_rc.stderr}"
+    j_rc = json.loads(r_rc.stdout.strip().splitlines()[-1])
+    assert any(f["kind"] == "race" and f["tier"] == "definite" for f in j_rc["findings"]), j_rc
+
+    # Invalid --buffer-sizes fails closed with exit 2
+    for bad_bs in ("0", "bogus", "64,0"):
+        r_bad = _run_cli("kernel", str(oob_m), "--buffer-sizes", bad_bs, "--no-gpu")
+        assert r_bad.returncode == 2, f"--buffer-sizes {bad_bs!r} must exit 2:\n{r_bad.stdout}\n{r_bad.stderr}"
+
+
+def test_v22_doctor_and_setup_libmtlrec_consistency() -> None:
+    """`airlean --version` reports 2.2.0 and `doctor` + `setup` agree on `libmtlrec.dylib` path."""
+    rv = _run_cli("--version")
+    assert rv.returncode == 0, rv.stderr
+    assert rv.stdout.strip() == "airlean 2.2.0", rv.stdout
+    assert airlean.__version__ == "2.2.0"
+
+    r_doc = _run_cli("doctor", "--json")
+    j_doc = json.loads(r_doc.stdout.strip().splitlines()[-1])
+    r_set = _run_cli("setup")
+    assert r_set.stdout.strip(), r_set.stderr
+    j_set = json.loads(r_set.stdout.strip().splitlines()[-1])
+    doc_dylib = j_doc["checks"]["recorder_dylib"]["path"]
+    set_dylib = j_set["recorder_dylib_path"]
+    assert doc_dylib == set_dylib, f"doctor ({doc_dylib!r}) != setup ({set_dylib!r})"
+    assert Path(doc_dylib).is_file(), f"recorder dylib missing at {doc_dylib!r}"
+    assert j_doc["checks"]["recorder_dylib"]["ok"] is True
+    assert j_set["recorder_dylib"] is True
+
+
+@pytest.mark.gpu
+@pytest.mark.toolchain
+def test_v22_gpu_metal_host_serve_isolation_nondet_and_buffer_kind(tmp_path: Path) -> None:
+    """Exercises `airlean-metal-host --serve --shader-validation`:
+    - clean -> OOB -> clean has zero stderr bleed across dispatches;
+    - `nondet_repeats: 3` on a standalone writable texture resets between repeats (0 FP);
+    - `buffer_kind` `"buffer"` vs `"resource"` disambiguates colliding `buffer_id: 0`;
+    - explicit indexed render `index_buffer` with `length: 0` fails closed cleanly;
+    - EOF shuts down cleanly with 0 orphan `--serve-worker` processes."""
+    import base64
+    import struct
+
+    host_bin = tmp_path / "airlean-metal-host-v22"
+    build = subprocess.run(
+        [
+            "clang", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror",
+            "-framework", "Foundation", "-framework", "Metal",
+            str(ROOT / "lean" / "ffi" / "metal_host.m"), "-o", str(host_bin),
+        ],
+        cwd=ROOT, capture_output=True, text=True, timeout=120,
+    )
+    assert build.returncode == 0, f"clang metal_host.m failed:\n{build.stdout}\n{build.stderr}"
+
+    proc = subprocess.Popen(
+        [str(host_bin), "--serve", "--shader-validation"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+
+    def _send(req: dict) -> dict:
+        proc.stdin.write(json.dumps(req) + "\n")
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+        assert line, "serve exited unexpectedly"
+        return json.loads(line)
+
+    try:
+        clean_src = (
+            "#include <metal_stdlib>\nusing namespace metal;\n"
+            "kernel void k_clean(device uint* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+            "  out[gid] = gid + 1u;\n"
+            "}\n"
+        )
+        oob_src = (
+            "#include <metal_stdlib>\nusing namespace metal;\n"
+            "kernel void k_oob(device uint* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+            "  out[gid + 4096u] = gid;\n"
+            "}\n"
+        )
+        z16 = base64.b64encode(bytes(16)).decode("ascii")
+
+        # 1. Clean -> OOB -> Clean zero stderr bleed
+        r1 = _send({
+            "kernel": "k_clean", "source": clean_src, "dispatch_kind": "threads",
+            "grid": [4, 1, 1], "threadgroup": [4, 1, 1], "shader_validation": True,
+            "buffers": [{"index": 0, "length": 16, "data_b64": z16}],
+        })
+        assert r1["ok"] is True and r1["shader_validation_stderr"].strip() == "", r1
+
+        r2 = _send({
+            "kernel": "k_oob", "source": oob_src, "dispatch_kind": "threads",
+            "grid": [4, 1, 1], "threadgroup": [4, 1, 1], "shader_validation": True,
+            "buffers": [{"index": 0, "length": 16, "data_b64": z16}],
+        })
+        sv2 = r2.get("shader_validation_stderr", "")
+        assert "Invalid Metal usage" in sv2 and "Invalid store" in sv2, r2
+
+        r3 = _send({
+            "kernel": "k_clean", "source": clean_src, "dispatch_kind": "threads",
+            "grid": [4, 1, 1], "threadgroup": [4, 1, 1], "shader_validation": True,
+            "buffers": [{"index": 0, "length": 16, "data_b64": z16}],
+        })
+        assert r3["ok"] is True and r3["shader_validation_stderr"].strip() == "", r3
+
+        # 2. `nondet_repeats: 3` standalone writable texture reset (0 FP)
+        rw_tex_src = (
+            "#include <metal_stdlib>\nusing namespace metal;\n"
+            "kernel void k_rw_tex(texture2d<uint, access::read_write> tex [[texture(0)]],\n"
+            "                     device uint* out [[buffer(0)]],\n"
+            "                     uint2 gid [[thread_position_in_grid]]) {\n"
+            "  uint4 v = tex.read(gid);\n"
+            "  uint4 nv = uint4(v.x + 1u, 0u, 0u, 1u);\n"
+            "  tex.write(nv, gid);\n"
+            "  out[gid.x] = nv.x;\n"
+            "}\n"
+        )
+        tex_init = base64.b64encode(struct.pack("<16I", *([7] * 16))).decode("ascii")
+        r_nd = _send({
+            "kernel": "k_rw_tex", "source": rw_tex_src, "dispatch_kind": "threads",
+            "grid": [4, 1, 1], "threadgroup": [4, 1, 1],
+            "repeats": 1, "nondet_repeats": 3, "shader_validation": True,
+            "buffers": [{"index": 0, "length": 16, "data_b64": z16}],
+            "textures": [{
+                "id": 0, "index": 0, "type": 2, "pixel_format": 53,
+                "width": 4, "height": 4, "depth": 1, "mipmap_levels": 1, "array_length": 1,
+                "usage": 3, "resource_usage": 3, "data_b64": tex_init,
+            }],
+        })
+        assert r_nd["ok"] is True, r_nd
+        rep_outs = r_nd.get("repeat_outputs") or []
+        assert len(rep_outs) == 3, r_nd
+        hashes = [ro[0]["sha256"] for ro in rep_outs]
+        assert len(set(hashes)) == 1, f"writable texture not reset across nondet_repeats: {hashes}"
+
+        # 3. `buffer_kind` "buffer" vs "resource" with colliding `buffer_id: 0`
+        bk_src = (
+            "#include <metal_stdlib>\nusing namespace metal;\n"
+            "kernel void k_bk(texture2d<uint, access::read> t_buf [[texture(0)]],\n"
+            "                 texture2d<uint, access::read> t_res [[texture(1)]],\n"
+            "                 device uint* b0 [[buffer(0)]],\n"
+            "                 device uint* out [[buffer(1)]],\n"
+            "                 uint gid [[thread_position_in_grid]]) {\n"
+            "  if (gid == 0u) {\n"
+            "    out[0] = t_buf.read(uint2(0, 0)).x;\n"
+            "    out[1] = t_res.read(uint2(0, 0)).x;\n"
+            "    out[2] = b0[0];\n"
+            "  }\n"
+            "}\n"
+        )
+        # 64-byte row alignment covers all Apple Silicon linear texture alignment requirements
+        buf_bytes = base64.b64encode(struct.pack("<64I", *([0x11111111] * 64))).decode("ascii")
+        res_bytes = base64.b64encode(struct.pack("<64I", *([0x22222222] * 64))).decode("ascii")
+        out_dump = tmp_path / "bk_out.bin"
+        r_bk = _send({
+            "kernel": "k_bk", "source": bk_src, "dispatch_kind": "threads",
+            "grid": [1, 1, 1], "threadgroup": [1, 1, 1], "shader_validation": True,
+            "buffers": [
+                {"index": 0, "length": 256, "data_b64": buf_bytes},
+                {"index": 1, "length": 16, "data_b64": z16, "dump_path": str(out_dump)},
+            ],
+            "resources": [
+                {"id": 0, "length": 256, "data_b64": res_bytes, "usage": 1},
+            ],
+            "textures": [
+                {
+                    "id": 10, "index": 0, "type": 2, "pixel_format": 53,
+                    "width": 1, "height": 1, "depth": 1, "mipmap_levels": 1, "array_length": 1,
+                    "usage": 1, "buffer_id": 0, "buffer_kind": "buffer",
+                },
+                {
+                    "id": 11, "index": 1, "type": 2, "pixel_format": 53,
+                    "width": 1, "height": 1, "depth": 1, "mipmap_levels": 1, "array_length": 1,
+                    "usage": 1, "buffer_id": 0, "buffer_kind": "resource",
+                },
+            ],
+        })
+        assert r_bk["ok"] is True, r_bk
+        v0, v1, v2, _ = struct.unpack("<4I", out_dump.read_bytes())
+        assert (v0, v1, v2) == (0x11111111, 0x22222222, 0x11111111), (hex(v0), hex(v1), hex(v2))
+
+        # 4. Explicit indexed render `index_buffer` with `length: 0` fails closed cleanly
+        idx_src = (
+            "#include <metal_stdlib>\nusing namespace metal;\n"
+            "vertex float4 v_idx(uint vid [[vertex_id]]) { return float4(0, 0, 0, 1); }\n"
+            "fragment float4 f_idx() { return float4(1, 0, 0, 1); }\n"
+        )
+        r_idx0 = _send({
+            "kernel": "f_idx", "source": idx_src, "dispatch_kind": "render",
+            "grid": [3, 1, 1], "threadgroup": [1, 1, 1], "shader_validation": True,
+            "buffers": [],
+            "render": {
+                "draw_kind": "indexed", "vertex_kernel": "v_idx", "fragment_kernel": "f_idx",
+                "primitive_type": 3, "index_count": 3, "index_type": "uint16",
+                "index_buffer": {"length": 0, "offset": 0},
+                "color_formats": [80], "width": 16, "height": 16,
+            },
+        })
+        assert r_idx0["ok"] is False, r_idx0
+    finally:
+        proc.stdin.close()
+        rc = proc.wait(timeout=15)
+
+    assert rc == 0, f"--serve must exit 0 on EOF, got {rc}"
+    pg = subprocess.run(
+        ["pgrep", "-f", f"{host_bin}.*--serve-worker"],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert pg.returncode == 1 and pg.stdout.strip() == "", f"orphan serve worker(s): {pg.stdout}"
+
+
+@pytest.mark.gpu
+@pytest.mark.toolchain
+def test_v22_gpu_multiop_dispatch_race_buggy_vs_fixed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Multi-op concurrent compute race via `airlean check`:
+    - buggy (unsynchronized untracked buffer write->read): DEFINITE `dispatch-race` (`rc=1`) with GPU,
+      SUSPECT + `inter_dispatch: incomplete` with `--no-gpu`;
+    - fixed (with `memoryBarrierWithScope:MTLBarrierScopeBuffers`): `rc=0`, 0 findings (0 FP)."""
+    dylib = recorder.ensure_built()
+    monkeypatch.setenv("AIRLEAN_RECORDER_DYLIB", str(dylib))
+
+    src = tmp_path / "v22_race.mm"
+    bin_path = tmp_path / "v22_race"
+    src.write_text(
+        "#import <Foundation/Foundation.h>\n"
+        "#import <Metal/Metal.h>\n"
+        "#include <cstdio>\n"
+        "#include <cstring>\n"
+        "int main(int argc, char **argv) {\n"
+        "  bool fixed = (argc > 1 && std::strcmp(argv[1], \"fixed\") == 0);\n"
+        "  @autoreleasepool {\n"
+        "    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();\n"
+        "    if (!dev) return 10;\n"
+        "    id<MTLCommandQueue> q = [dev newCommandQueue];\n"
+        "    NSString *msl = @\"#include <metal_stdlib>\\n\"\n"
+        "      \"using namespace metal;\\n\"\n"
+        "      \"kernel void k_write(device uint* shared [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\\n\"\n"
+        "      \"  shared[gid] = gid + 1u;\\n\"\n"
+        "      \"}\\n\"\n"
+        "      \"kernel void k_read(device const uint* shared [[buffer(0)]],\\n\"\n"
+        "      \"                   device uint* out [[buffer(1)]],\\n\"\n"
+        "      \"                   uint gid [[thread_position_in_grid]]) {\\n\"\n"
+        "      \"  out[gid] = shared[gid] * 2u;\\n\"\n"
+        "      \"}\\n\";\n"
+        "    NSError *err = nil;\n"
+        "    id<MTLLibrary> lib = [dev newLibraryWithSource:msl options:nil error:&err];\n"
+        "    if (!lib) return 11;\n"
+        "    id<MTLComputePipelineState> pW = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@\"k_write\"] error:&err];\n"
+        "    id<MTLComputePipelineState> pR = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@\"k_read\"] error:&err];\n"
+        "    if (!pW || !pR) return 12;\n"
+        "    MTLResourceOptions untracked = MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked;\n"
+        "    id<MTLBuffer> shared = [dev newBufferWithLength:64 options:untracked];\n"
+        "    id<MTLBuffer> outBuf = [dev newBufferWithLength:64 options:MTLResourceStorageModeShared];\n"
+        "    std::memset(shared.contents, 0, 64);\n"
+        "    std::memset(outBuf.contents, 0, 64);\n"
+        "    id<MTLCommandBuffer> cb = [q commandBuffer];\n"
+        "    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];\n"
+        "    [enc setComputePipelineState:pW];\n"
+        "    [enc setBuffer:shared offset:0 atIndex:0];\n"
+        "    [enc dispatchThreads:MTLSizeMake(16, 1, 1) threadsPerThreadgroup:MTLSizeMake(16, 1, 1)];\n"
+        "    if (fixed) { [enc memoryBarrierWithScope:MTLBarrierScopeBuffers]; }\n"
+        "    [enc setComputePipelineState:pR];\n"
+        "    [enc setBuffer:shared offset:0 atIndex:0];\n"
+        "    [enc setBuffer:outBuf offset:0 atIndex:1];\n"
+        "    [enc dispatchThreads:MTLSizeMake(16, 1, 1) threadsPerThreadgroup:MTLSizeMake(16, 1, 1)];\n"
+        "    [enc endEncoding];\n"
+        "    [cb commit];\n"
+        "    [cb waitUntilCompleted];\n"
+        "    return cb.status == MTLCommandBufferStatusCompleted ? 0 : 13;\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cc = subprocess.run(
+        ["clang++", "-std=c++17", "-fobjc-arc", "-framework", "Foundation", "-framework", "Metal",
+         str(src), "-o", str(bin_path)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert cc.returncode == 0, f"clang++ failed:\n{cc.stdout}\n{cc.stderr}"
+
+    r_bug = _run_cli("check", "--json", "--", str(bin_path), "buggy")
+    assert r_bug.returncode == 1, f"expected DEFINITE dispatch-race:\n{r_bug.stdout}\n{r_bug.stderr}"
+    j_bug = json.loads(r_bug.stdout.strip().splitlines()[-1])
+    assert any(
+        f["kind"] == "dispatch-race" and f["tier"] == "definite" for f in j_bug["findings"]
+    ), j_bug
+
+    r_nogpu = _run_cli("check", "--no-gpu", "--json", "--", str(bin_path), "buggy")
+    assert r_nogpu.returncode == 0, f"expected SUSPECT under --no-gpu:\n{r_nogpu.stdout}\n{r_nogpu.stderr}"
+    j_nogpu = json.loads(r_nogpu.stdout.strip().splitlines()[-1])
+    assert j_nogpu["checks"]["inter_dispatch"] == "incomplete", j_nogpu
+    assert any(
+        f["kind"] == "dispatch-race" and f["tier"] == "suspect" for f in j_nogpu["findings"]
+    ), j_nogpu
+
+    r_fix = _run_cli("check", "--json", "--", str(bin_path), "fixed")
+    assert r_fix.returncode == 0, f"fixed barrier binary must be clean:\n{r_fix.stdout}\n{r_fix.stderr}"
+    j_fix = json.loads(r_fix.stdout.strip().splitlines()[-1])
+    assert j_fix["findings"] == [], j_fix
+
+
+@pytest.mark.gpu
+@pytest.mark.toolchain
+def test_v22_gpu_render_fragment_oob_and_tmp_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live render pass fragment OOB vs clean run from `cwd=/tmp` WITHOUT `--host-bin`:
+    - buggy (`fs_oob`) returns `rc=1` with CONFIRMED finding on `fs_oob`;
+    - clean (`fs_ok`) returns `rc=0` with 0 findings (0 FP)."""
+    dylib = recorder.ensure_built()
+    monkeypatch.setenv("AIRLEAN_RECORDER_DYLIB", str(dylib))
+    monkeypatch.delenv("AIRLEAN_METAL_HOST", raising=False)
+
+    src = tmp_path / "v22_render_frag.mm"
+    bin_path = tmp_path / "v22_render_frag"
+    src.write_text(
+        "#import <Foundation/Foundation.h>\n"
+        "#import <Metal/Metal.h>\n"
+        "#include <cstring>\n"
+        "int main(int argc, char **argv) {\n"
+        "  bool clean = (argc > 1 && std::strcmp(argv[1], \"clean\") == 0);\n"
+        "  @autoreleasepool {\n"
+        "    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();\n"
+        "    if (!dev) return 10;\n"
+        "    id<MTLCommandQueue> q = [dev newCommandQueue];\n"
+        "    NSString *msl = @\"#include <metal_stdlib>\\n\"\n"
+        "      \"using namespace metal;\\n\"\n"
+        "      \"vertex float4 vs_full(uint vid [[vertex_id]]) {\\n\"\n"
+        "      \"  float2 pts[3] = {float2(-1.0f, -1.0f), float2(3.0f, -1.0f), float2(-1.0f, 3.0f)};\\n\"\n"
+        "      \"  return float4(pts[vid % 3], 0.0f, 1.0f);\\n\"\n"
+        "      \"}\\n\"\n"
+        "      \"fragment float4 fs_oob(device int* out [[buffer(0)]]) {\\n\"\n"
+        "      \"  out[4096] = 1;\\n\"\n"
+        "      \"  return float4(1, 0, 0, 1);\\n\"\n"
+        "      \"}\\n\"\n"
+        "      \"fragment float4 fs_ok(device int* out [[buffer(0)]]) {\\n\"\n"
+        "      \"  out[0] = 1;\\n\"\n"
+        "      \"  return float4(0, 1, 0, 1);\\n\"\n"
+        "      \"}\\n\";\n"
+        "    NSError *err = nil;\n"
+        "    id<MTLLibrary> lib = [dev newLibraryWithSource:msl options:nil error:&err];\n"
+        "    if (!lib) return 11;\n"
+        "    MTLRenderPipelineDescriptor *rp = [MTLRenderPipelineDescriptor new];\n"
+        "    rp.vertexFunction = [lib newFunctionWithName:@\"vs_full\"];\n"
+        "    rp.fragmentFunction = [lib newFunctionWithName:(clean ? @\"fs_ok\" : @\"fs_oob\")];\n"
+        "    rp.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;\n"
+        "    id<MTLRenderPipelineState> pso = [dev newRenderPipelineStateWithDescriptor:rp error:&err];\n"
+        "    if (!pso) return 12;\n"
+        "    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm\n"
+        "                                                                                  width:16 height:16 mipmapped:NO];\n"
+        "    td.storageMode = MTLStorageModePrivate;\n"
+        "    td.usage = MTLTextureUsageRenderTarget;\n"
+        "    id<MTLTexture> colorTex = [dev newTextureWithDescriptor:td];\n"
+        "    id<MTLBuffer> fbuf = [dev newBufferWithLength:16 options:MTLResourceStorageModeShared];\n"
+        "    std::memset(fbuf.contents, 0, 16);\n"
+        "    MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];\n"
+        "    rpd.colorAttachments[0].texture = colorTex;\n"
+        "    rpd.colorAttachments[0].loadAction = MTLLoadActionClear;\n"
+        "    rpd.colorAttachments[0].storeAction = MTLStoreActionStore;\n"
+        "    id<MTLCommandBuffer> cb = [q commandBuffer];\n"
+        "    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];\n"
+        "    [enc setRenderPipelineState:pso];\n"
+        "    [enc setFragmentBuffer:fbuf offset:0 atIndex:0];\n"
+        "    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];\n"
+        "    [enc endEncoding];\n"
+        "    [cb commit];\n"
+        "    [cb waitUntilCompleted];\n"
+        "    return cb.status == MTLCommandBufferStatusCompleted ? 0 : 13;\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cc = subprocess.run(
+        ["clang++", "-std=c++17", "-fobjc-arc", "-framework", "Foundation", "-framework", "Metal",
+         str(src), "-o", str(bin_path)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert cc.returncode == 0, f"clang++ failed:\n{cc.stdout}\n{cc.stderr}"
+
+    env = {k: v for k, v in os.environ.items() if k != "AIRLEAN_METAL_HOST"}
+    r_bug = subprocess.run(
+        [sys.executable, "-m", "airlean", "check", "--json", "--", str(bin_path), "buggy"],
+        cwd="/tmp", env=env, capture_output=True, text=True, timeout=180,
+    )
+    assert r_bug.returncode == 1, f"expected CONFIRMED fs_oob from /tmp:\n{r_bug.stdout}\n{r_bug.stderr}"
+    j_bug = json.loads(r_bug.stdout.strip().splitlines()[-1])
+    assert any(
+        f["tier"] == "confirmed" and f.get("kernel") == "fs_oob" for f in j_bug["findings"]
+    ), j_bug
+
+    r_ok = subprocess.run(
+        [sys.executable, "-m", "airlean", "check", "--json", "--", str(bin_path), "clean"],
+        cwd="/tmp", env=env, capture_output=True, text=True, timeout=180,
+    )
+    assert r_ok.returncode == 0, f"clean fragment from /tmp must exit 0:\n{r_ok.stdout}\n{r_ok.stderr}"
+    j_ok = json.loads(r_ok.stdout.strip().splitlines()[-1])
+    assert j_ok["findings"] == [], j_ok
+
+
+@pytest.mark.gpu
+@pytest.mark.toolchain
+def test_v22_gpu_dedup_represented_and_strict_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Repeated identical clean dispatches use `.represented` dedup (`stage_b: passed`),
+    while `--strict-complete` disables dedup (`represented == 0`)."""
+    dylib = recorder.ensure_built()
+    monkeypatch.setenv("AIRLEAN_RECORDER_DYLIB", str(dylib))
+
+    src = tmp_path / "v22_dedup.mm"
+    bin_path = tmp_path / "v22_dedup"
+    src.write_text(
+        "#import <Foundation/Foundation.h>\n"
+        "#import <Metal/Metal.h>\n"
+        "#include <cstring>\n"
+        "int main() {\n"
+        "  @autoreleasepool {\n"
+        "    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();\n"
+        "    if (!dev) return 10;\n"
+        "    id<MTLCommandQueue> q = [dev newCommandQueue];\n"
+        "    NSString *msl = @\"#include <metal_stdlib>\\n\"\n"
+        "      \"using namespace metal;\\n\"\n"
+        "      \"kernel void k_id(device const uint* inp [[buffer(0)]],\\n\"\n"
+        "      \"                 device uint* out [[buffer(1)]],\\n\"\n"
+        "      \"                 uint gid [[thread_position_in_grid]]) {\\n\"\n"
+        "      \"  out[gid] = inp[gid] + gid;\\n\"\n"
+        "      \"}\\n\";\n"
+        "    NSError *err = nil;\n"
+        "    id<MTLLibrary> lib = [dev newLibraryWithSource:msl options:nil error:&err];\n"
+        "    if (!lib) return 11;\n"
+        "    id<MTLComputePipelineState> pso = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@\"k_id\"] error:&err];\n"
+        "    if (!pso) return 12;\n"
+        "    id<MTLBuffer> inp = [dev newBufferWithLength:64 options:MTLResourceStorageModeShared];\n"
+        "    id<MTLBuffer> out = [dev newBufferWithLength:64 options:MTLResourceStorageModeShared];\n"
+        "    std::memset(inp.contents, 0, 64);\n"
+        "    for (int i = 0; i < 4; ++i) {\n"
+        "      std::memset(out.contents, 0, 64);\n"
+        "      id<MTLCommandBuffer> cb = [q commandBuffer];\n"
+        "      id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];\n"
+        "      [enc setComputePipelineState:pso];\n"
+        "      [enc setBuffer:inp offset:0 atIndex:0];\n"
+        "      [enc setBuffer:out offset:0 atIndex:1];\n"
+        "      [enc dispatchThreads:MTLSizeMake(16, 1, 1) threadsPerThreadgroup:MTLSizeMake(16, 1, 1)];\n"
+        "      [enc endEncoding];\n"
+        "      [cb commit];\n"
+        "      [cb waitUntilCompleted];\n"
+        "    }\n"
+        "    return 0;\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cc = subprocess.run(
+        ["clang++", "-std=c++17", "-fobjc-arc", "-framework", "Foundation", "-framework", "Metal",
+         str(src), "-o", str(bin_path)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert cc.returncode == 0, f"clang++ failed:\n{cc.stdout}\n{cc.stderr}"
+
+    rec_path = tmp_path / "dedup.jsonl"
+    r_rec = _run_cli("record", str(rec_path), "--", str(bin_path))
+    assert r_rec.returncode == 0, f"record failed:\n{r_rec.stdout}\n{r_rec.stderr}"
+
+    r_dedup = _run_cli("analyze", str(rec_path), "--json")
+    assert r_dedup.returncode == 0, f"analyze failed:\n{r_dedup.stdout}\n{r_dedup.stderr}"
+    j_dedup = json.loads(r_dedup.stdout.strip().splitlines()[-1])
+    assert j_dedup["findings"] == [], j_dedup
+    assert j_dedup["checks"]["stage_b"] == "passed", j_dedup
+    assert j_dedup["coverage"]["launches"] == 4, j_dedup
+    assert j_dedup["coverage"]["represented"] > 0, j_dedup
+
+    r_strict = _run_cli("analyze", str(rec_path), "--strict-complete", "--json")
+    assert r_strict.returncode == 0, f"analyze --strict-complete failed:\n{r_strict.stdout}\n{r_strict.stderr}"
+    j_strict = json.loads(r_strict.stdout.strip().splitlines()[-1])
+    assert j_strict["findings"] == [], j_strict
+    assert j_strict["checks"]["stage_b"] == "passed", j_strict
+    assert j_strict["coverage"]["represented"] == 0, j_strict
+    assert j_strict["coverage"]["full"] == 4, j_strict

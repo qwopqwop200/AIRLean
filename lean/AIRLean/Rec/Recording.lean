@@ -459,6 +459,25 @@ structure Fixup where
   target : String
   targetOffset : Int
 
+/-- A bindless texture resource ID stored in memory (`texture_fixups`): 8 bytes at `offset` of
+`setBytes` (`inBytes`), buffer `index`, or resource buffer `buffer` (`inResource`), holding `rid`
+and its texture descriptor `tex`. -/
+structure TexFixup where
+  inBytes : Bool := false
+  inResource : Bool := false
+  index : Int := 0
+  buffer : String := ""
+  offset : Int := 0
+  rid : Nat := 0
+  tex : Json := .null
+  deriving Inhabited
+
+/-- A recorded intersection function table (`intersection_function_tables`). -/
+structure IftTable where
+  index : Nat := 0
+  entries : List (Option String) := []
+  deriving Inhabited, BEq
+
 structure Dispatch where
   pid : Nat
   epoch : Nat
@@ -482,6 +501,13 @@ structure Dispatch where
   /-- Every pointer fixup; `none` for one the reader cannot read (`Dispatch.pointer_fixups` keeps
   it, the interpreter skips it). -/
   fixups : Array (Option Fixup) := #[]
+  /-- Optional bindless texture fixups (`texture_fixups`). -/
+  texFixups : List TexFixup := []
+  /-- Optional intersection function tables (`intersection_function_tables`). -/
+  iftTables : List IftTable := []
+  /-- Render draw kind (`render.draw_kind`), e.g. `"primitives"`, `"indexed"`, `"mesh_threads"`,
+  `"mesh_threadgroups"`. -/
+  drawKind : Option String := none
   /-- Indices bound with `setBuffer:nil` (`Dispatch.nil_buffers`): the kernel sees a null pointer. -/
   nilBuffers : Array Int := #[]
   /-- `indirect_args`: buffer, offset and length (12, or 24 for a Metal 4
@@ -499,12 +525,22 @@ def Dispatch.buffer? (d : Dispatch) (i : Int) : Option Binding := d.buffers.find
 def Dispatch.pointerTargets (d : Dispatch) : Array Binding :=
   d.resources.filter (d.fixupTargets.contains ·.bufferId)
 
+/-- Whether `d.grid` counts threadgroups (not total threads). -/
+def Dispatch.isThreadgroupGrid (d : Dispatch) : Bool :=
+  d.dispatchKind == "threadgroups" || d.dispatchKind == "tile" ||
+  (d.dispatchKind == "render" && d.drawKind == some "mesh_threadgroups")
+
+/-- Whether `d.grid` counts total threads (not threadgroups). -/
+def Dispatch.isThreadsGrid (d : Dispatch) : Bool :=
+  d.dispatchKind == "threads" ||
+  (d.dispatchKind == "render" && d.drawKind != some "mesh_threadgroups")
+
 def Dispatch.threadgroupsPerGrid (d : Dispatch) : Array Nat :=
-  if d.dispatchKind == "threadgroups" then d.grid
+  if d.isThreadgroupGrid then d.grid
   else (d.grid.zip d.tpt).map fun (g, t) => if t == 0 then 0 else (g + t - 1) / t
 
 def Dispatch.threadsPerGrid (d : Dispatch) : Array Nat :=
-  if d.dispatchKind == "threads" then d.grid else (d.grid.zip d.tpt).map fun (g, t) => g * t
+  if d.isThreadsGrid then d.grid else (d.grid.zip d.tpt).map fun (g, t) => g * t
 
 /-- The pid a dispatch line without one takes from its origin (`rec:pid=N`). -/
 def pidOfOrigin (origin : String) : Nat :=
@@ -613,6 +649,26 @@ def parseDispatch (w : String) (store : Option Store) (o : Json) : IO Dispatch :
     let tables := match get? o "function_tables" with
       | some (.arr ts) => if ts.isEmpty then none else ts.mapM (jNat? · "index")
       | _ => none
+    let rawTexFixups ← arrD w o "texture_fixups"
+    let texFixups : List TexFixup := rawTexFixups.toList.filterMap fun f => do
+      let i ← jStr? f "in"
+      let offset ← jInt? f "offset"
+      let rid := ((jNat? f "rid").orElse fun () => jNat? f "resource_id").orElse
+        (fun () => jNat? f "gpu_resource_id") |>.getD 0
+      let tex := match get? f "texture" with | some t@(.obj _) => t | _ => f
+      if i == "resource" then
+        pure { inBytes := false, inResource := true, buffer := ← jStr? f "buffer", offset, rid, tex }
+      else if i == "bytes" || i == "buffer" then
+        pure { inBytes := i == "bytes", inResource := false, index := ← jInt? f "index", offset, rid, tex }
+      else none
+    let rawIfts ← arrD w o "intersection_function_tables"
+    let iftTables : List IftTable := rawIfts.toList.filterMap fun t => do
+      let index ← jNat? t "index"
+      let entries : List (Option String) := match get? t "entries" with
+        | some (.arr es) => es.toList.map fun | .str s => some s | _ => none
+        | _ => []
+      pure { index, entries }
+    let drawKind := ((get? o "render").bind (jStrNE? · "draw_kind")).orElse fun () => jStrNE? o "draw_kind"
     return {
       pid := ← natD w o "pid" (pidOfOrigin origin), epoch := ← natD w o "epoch" 0, seq := ← natD w o "seq" 0,
       kernel, origin, source := src,
@@ -623,7 +679,8 @@ def parseDispatch (w : String) (store : Option Store) (o : Json) : IO Dispatch :
       tpt := ← if (get? o "threads_per_threadgroup").isSome then nats "threads_per_threadgroup" else pure #[1, 1, 1],
       commandBuffer := ← natD w o "command_buffer" 0,
       buffers := ← bind "buffers", resources := ← bind "resources",
-      bytesArgs, bytesArgStrides, fixupTargets := targets, fixups, indirectArgs := indirect, tables,
+      bytesArgs, bytesArgStrides, fixupTargets := targets, fixups, texFixups, iftTables, drawKind,
+      indirectArgs := indirect, tables,
       nilBuffers := ← (← arrD w o "nil_buffers").mapM (asInt w "nil_buffers") }
 
 /-! ## Validity and GPU copies -/

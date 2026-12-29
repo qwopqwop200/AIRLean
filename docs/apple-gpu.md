@@ -58,10 +58,10 @@ fences, TG-scope fences, and `threadgroup_barrier(mem_device)` do not synchroniz
 
 | Domain | Measured / documented behaviour | Tag & evidence | AIRLean handling |
 |---|---|---|---|
-| Device OOB | Far OOB loads (`+64 B`..`+1 GiB`, `-16 KiB`, `-16 MiB`) return `0` and stores drop silently (AGX soft fault, no hardware bounds check). Small `MTLBuffer`s sub-allocate contiguously (64 x 256 B sit 256 B apart) and placement-heap neighbours alias even when unbound, so OOB reads/writes corrupt neighbours (`a[-1]` reads neighbour). Shader validation spaces buffers apart (it zeros loads and drops stores) and reports all these, except accesses before a binding offset inside the same `MTLBuffer`. | `MEASURED`, `DOCUMENTED`, `REVERSE-ENGINEERED` (`oob.no_validation`, `oob.shader_validation`, WWDC20 10616, `asahi_drm.h`) | Models whole `MTLBuffer`. Stage B OOB is `DEFINITE`, promoted to `CONFIRMED` by exact-input shader validation. Repros of visible corruption must run without validation. |
-| Threadgroup OOB | On M4 Pro, 16-bit TG addresses wrap mod 64 KiB (`a[64..127]`, `a[16448]`, `a[65600]` alias `b[0..]`). Past total TG allocation, loads return `0` and stores drop (no cross-TG leak). Shader validation checks total TG allocation only and misses per-variable overrun. | `MEASURED`, `REVERSE-ENGINEERED` (`oob.no_validation`, Mesa `agx_nir_lower_shared_bitsize.c`) | Per-variable TG OOB is `DEFINITE` from Stage B (message notes validation cannot see it). |
-| Uninitialised memory | Uninitialised TG and thread-private stack arrays read `0` on M4 Pro / macOS 27.2 in 8,192 TGs and after marker dispatches (plausible link to M3+ Dynamic Caching, Apple tech talk 111375. M1/M2/other OS `UNKNOWN`). | `MEASURED`, `UNKNOWN` (`oob.no_validation`) | Kept as `DEFINITE` UB (message notes M4 Pro reads `0`). |
-| Misaligned access | Plain loads/stores round addresses down to scalar alignment (`uint` `+1/+2 -> +0`, `float4` `+6 -> +4`, `ushort` odd -> even). 4-byte atomics round to 4 B. Validation reports none. Element-aligned vector loads are context-dependent. One `half4` at `+2` works, while 4 unrolled `half4` loads merge and round to 4 B (`+2 -> +0`, `+6 -> +4`). | `MEASURED`, `REVERSE-ENGINEERED` (`atomics`, `misaligned_merged_loads`, `applegpu`) | Sub-element misalignment is `DEFINITE`. Element-aligned vectors are `SUSPECT` unless Stage D confirms merged-load rounding. |
+| Device OOB | Far OOB loads (`+64 B`..`+1 GiB`, `-16 KiB`, `-16 MiB`) return `0` and stores drop silently (AGX soft fault, no hardware bounds check). Small `MTLBuffer`s sub-allocate contiguously (64 x 256 B sit 256 B apart) and placement-heap neighbours alias even when unbound, so OOB reads/writes corrupt neighbours (`a[-1]` reads neighbour). Shader validation spaces buffers apart (it zeros loads and drops stores) and reports all these, except accesses before a binding offset inside the same `MTLBuffer`. | `MEASURED`, `DOCUMENTED`, `REVERSE-ENGINEERED` (`oob.no_validation`, `oob.shader_validation`, WWDC20 10616, `asahi_drm.h`) | Models whole `MTLBuffer`. Stage B OOB is `DEFINITE`, and exact-input Stage A shader validation emits separate `CONFIRMED` (`gpu-validation`) findings (`Verdict.triage` promotion is a standalone `verdictcheck` RPC op). Repros of visible corruption must run without validation. |
+| Threadgroup OOB | On M4 Pro, 16-bit TG addresses wrap mod 64 KiB (`a[64..127]`, `a[16448]`, `a[65600]` alias `b[0..]`). Past total TG allocation, loads return `0` and stores drop (no cross-TG leak). Shader validation checks total TG allocation only and misses per-variable overrun. | `MEASURED`, `REVERSE-ENGINEERED` (`oob.no_validation`, Mesa `agx_nir_lower_shared_bitsize.c`) | Per-variable TG OOB is `DEFINITE` from Stage B (shader validation cannot see it). |
+| Uninitialised memory | Uninitialised TG and thread-private stack arrays read `0` on M4 Pro / macOS 27.2 in 8,192 TGs and after marker dispatches (plausible link to M3+ Dynamic Caching, Apple tech talk 111375. M1/M2/other OS `UNKNOWN`). | `MEASURED`, `UNKNOWN` (`oob.no_validation`) | Kept as `DEFINITE` UB even though M4 Pro reads `0`. |
+| Misaligned access | Plain loads/stores round addresses down to scalar alignment (`uint` `+1/+2 -> +0`, `float4` `+6 -> +4`, `ushort` odd -> even). 4-byte atomics round to 4 B. Validation reports none. Element-aligned vector loads are context-dependent. One `half4` at `+2` works, while 4 unrolled `half4` loads merge and round to 4 B (`+2 -> +0`, `+6 -> +4`). | `MEASURED`, `REVERSE-ENGINEERED` (`atomics`, `misaligned_merged_loads`, `applegpu`) | Sub-element misalignment is `DEFINITE`. Element-aligned vectors stay `SUSPECT` in the live pipeline (`Verdict/StageD.lean` `StageD.run` implements merged-load rounding confirmation via the standalone `verdictcheck` `stage_d` op). |
 | Textures | MLX 0.32.4 and PyTorch embedded metallibs have no texture intrinsics (PyTorch uses MPS). OOB texture ops are defined since MSL 2.2 (writes ignored, reads return `0` with alpha `0`/`1`). In 36 formats (`R`/`RG`/`RGBA` x 8/16 unorm/snorm/uint/sint, 16f, 32u/s/f), unorm/snorm reads round `c / max` once. Writes map NaN -> 0, clamp, RNE. 8/16 int writes saturate. `f32 -> R16Float` rounds **toward zero** (overflow -> `65504`, `inf` kept, NaN -> `0x7e00`). | `MEASURED`, `DOCUMENTED` (MSL 2.2-4.1, exhaustive format checks) | `Sem/Texture.lean`, `Check/Texture.lean`. 2D buffer-backed textures have exact texels (writes taint backing bytes), others tainted. `sample`/`gather` are `APPROX`. OOB is `SUSPECT`. Intra-TG `race-texture` reaches `DEFINITE`. |
 
 Memory access cost (`airlean perf`, `perf-access`. M4 Pro medians of 5 runs on a 64 MiB streaming fp32 load. Never
@@ -74,7 +74,7 @@ affects correctness findings).
 
 `perf-access` reports segments per SIMD access vs minimum (`ceil(bytes/64)`), uncached unique segments per barrier
 epoch, and TG mod-32 word conflicts (strides 32 and 64 on 160 TGs x 1024 threads were slowest by a wide margin). It
-leaves bank conflicts and occupancy to Xcode (`export --gputrace`).
+leaves bank conflicts and occupancy to Xcode GPU Frame Capture.
 
 ### Graphics, texture filtering, and ray-tracing measurements (M4 Pro)
 
@@ -107,7 +107,7 @@ flags tested.
 |---|---|---|
 | FMA contraction | `a*b + c` emits `llvm.fmuladd` (fused unless `fp contract(off)`). Single-use `fmul fast` + `fadd fast` fuses (fp32/fp16/bf16). `a / b + c` lowers to `fma(a, rcp(b), c)`. | `fmuladd` fused. Contracted `fadd`/`fsub` of inexact `fmul`/`fdiv` is `APPROX` |
 | Denormals & exact-value flush | On M1-M5 Pro (`fp32_ftz: true`, M6 `false`), fp32 arithmetic, compares (`x == 0` true), `sqrt`, `saturate`, `(half)x`, `dot`, `simdgroup_multiply_accumulate`, and `float -> bfloat` flush inputs/outputs. `fmin`/`fmax`/`abs`/`-x`/`copysign`/`clamp`/`select`/bit-copy and `half` denormals do not flush. `precise::fmod` keeps denormal `x` with normal `y` (denormal `y` -> NaN). Exact values `< 2^-126` flush **before rounding** on fp32 `*`, `/`, `fma`, `dot`, `simd_product`, fast `x * rcp(y)`, `matmul2d`, `ldexp`, and bf16 `fma`. | `Float.tinyFix` (`Sem/Float.lean`, `Sem/Tensor.lean`). Per-profile `fp32_ftz` |
-| `fmin`/`fmax`/`clamp`/`fmedian3` | On all 81 `{+-1, +-d1, +-d2, +-0, NaN}` pairs, NaN loses. fp32 compares after FTZ and returns the winner unflushed. Ties return the **second** operand (`fmax(-0, +0) = +0`), except constants in slot 0 swap to slot 1. Nested `[0, 1]` lowers to `saturate` (NaN -> `+0`). `clamp(x, lo, hi)` matches `fmin(fmax(x, lo), hi)` except constant `x` wins ties with `hi`. `fmedian3` = `fmin_1(fmax_2(x,y), fmax_1(fmin_2(x,y), z))`. `simd`/`quad` min/max return lowest equal lane unflushed. | `Sem/FloatProofApple.lean`. Ties with folded constants, saturate lowering on NaN/0/denorm, commutative CSE, and `fmedian3(NaN, NaN, z)` are `APPROX` |
+| `fmin`/`fmax`/`clamp`/`fmedian3` | On all 81 `{+-1, +-d1, +-d2, +-0, NaN}` pairs, NaN loses. fp32 compares after FTZ and returns the winner unflushed. Ties return the **second** operand (`fmax(-0, +0) = +0`), except constants in slot 0 swap to slot 1. Nested `[0, 1]` lowers to `saturate` (NaN -> `+0`). `clamp(x, lo, hi)` matches `fmin(fmax(x, lo), hi)` except constant `x` wins ties with `hi`. `fmedian3` = `fmin_1(fmax_2(x,y), fmax_1(fmin_2(x,y), z))`. `simd`/`quad` min/max return lowest equal lane unflushed. | `Sem/FloatProofApple.lean`. Ties with folded constants, saturate lowering on NaN/0/denorm, and `fmedian3(NaN, NaN, z)` are `APPROX` in Stage B (commutative CSE bit-ties are marked approximate in Stage D `Sem/DiffExec.lean` and witness replay `Check/ReplayDefs.lean`) |
 | NaN handling | Arithmetic canonicalizes to `0x7fc00000` (fp32), `0x7e00` (fp16), `0x7fc0` (bf16). `int(NaN) = uint(NaN) = 0`. `float <-> half` canonicalizes. `-x`/`abs`/`copysign` preserve payload (except standalone half `-h`/`abs(h)` -> `0x7e00` vs folded sign flip). Constant-folded NaNs keep payload even at `-O0`. Fast math folds `x/x -> 1` and `x-x -> 0`. | Canonicalizes arithmetic/conversions. Visible NaN bits (`bitcast`, `copysign` sign, int load) are `APPROX`, `isNaN` is exact |
 | Conversions | `float -> half` RNE (`65520 -> inf`, see backend quirks). `float -> bf16` RNE + input FTZ. `float -> int/uint/char/short` saturating truncation (`NaN -> 0`). `i32/u32 -> f32/f16` RNE. `bf16 -> f32` preserves payload. Exception is `i64 -> f16`, which returns `+-inf` for `65504 < \|x\| < 65520` (`u64`/`i32 -> f16` return `65504`). | `i64 -> f16` returns GPU value + `APPROX`. Witness replay keeps `-> f16/bf16` unknown |
 | SIMD reductions & prefix | `simd_sum`, `simd_product`, and `quad_sum` run ascending butterfly (`d = 1,2,4,8,16`, inactive lanes = identity). `simd_prefix_exclusive_{sum,product}` runs Sklansky inclusive scan shifted by 1 (lane 0 = identity, `-0.0` for sum). fp32 flushes passthrough lanes. | Bit-exact in `Sem/Combine.lean`, `Sem/Group.lean` |
@@ -135,7 +135,7 @@ mantissa (`-1/0/+1` ulp offset scaled by `2^-e`, FTZ) and fast `x / y = fl(x * r
 `allows_measured_tags && fp32_ftz` profiles (`Cmd/AirCheck.lean`), computed-divisor index-path fast `fdiv` is exact
 (subnormals are still unknown).
 
-Measured math tables (`Sem/MathTab.lean`, `out/cache/mathtab/`) cover 21 half functions (`air.<f>.f16`, 65,536 entries
+Measured math tables (`Sem/MathTab.lean`, passed via `--math FILE`) cover 21 half functions (`air.<f>.f16`, 65,536 entries
 each), fp32 `fast::rsqrt` (two `2^23` even/odd-exponent tables), fp32 `fast::sqrt` (`fl(x * rsqrt(x))`), and fp32 `exp2`
 (`F = floor(x * 2^23)`, `T[F mod 2^23] * 2^(F div 2^23)`), plus `fast::exp`/`fast::exp10` via `exp2(fl(x * c))`
 (`0x3FB8AA3B` / `0x40549A78`). To avoid fast-math rewrites (`exp(a)*exp(b)`, `sqrt(x)*sqrt(x)`, `b/sqrt(a)`),
@@ -164,7 +164,7 @@ Every backend deviation found by probes and historical `airsmith` differential f
 `air.simdgroup_matrix_8x8_{load,store}(ptr, extent, stride, origin)` addresses `(row, col)` at
 `ptr + (col + origin.0) * stride.0 + (row + origin.1) * stride.1` in signed 64-bit arithmetic and **ignores `extent`**
 (stores write all 64 elements). `simdgroup_multiply_accumulate` runs an ascending forward FMA chain (`k = 0..7`,
-fp32/half/bf16, FTZ each step. Modelled in `Sem/Tensor.lean` and `Sem/Combine.lean` `mma8`. Witness replay requires
+fp32/half/bf16, FTZ each step on fp32/bf16. Modelled in `Sem/Combine.lean` `mma8`/`mmaAll` and `Sem/GroupEval.lean`. Witness replay requires
 `--math` for value-dependent MAC claims).
 
 Metal 4.1 packed numerics (`MEASURED` on M4 Pro, `packed.numerics` / `packed.mx_matmul2d`, `Sem/PackedFloat.lean`,
@@ -199,7 +199,7 @@ Unmodelled items are per-SG barrier arrival counting, exact fast `fdiv` off inde
 | `atomic_float` | Device `fetch_add`/`fetch_sub` use fp32 RNE + FTZ (nondeterministic order). CAS compares raw IEEE bit patterns (`+0.0 != -0.0`, NaN bitwise). `threadgroup atomic_float` does not compile. | `MEASURED`, `DOCUMENTED`. Stage A skips nondet on kernels with atomics. Lean models fp32+FTZ and flags float-CAS loops with `fcmp` as `DEFINITE` `float-cas-compare`. |
 | 64-bit atomics | `atomic_ulong` `min`/`max` work on M2/M4 Pro/M5 Pro/M6 (unsupported on M1). `fetch_add` does not compile. AGX has no float atomic opcode. PyTorch `c10/metal/atomic.h` emulates narrow types via 32-bit CAS and int64 add as two 32-bit adds with carry (not 64-bit atomic). | `MEASURED`, `REVERSE-ENGINEERED` (`atomics64`, Mesa `agx_opcodes.py`). Two-word int64 atomic adds report `SUSPECT` `atomic64-emulation`. |
 | M4 Pro device limits | `maxThreadsPerThreadgroup = 1024`, `maxThreadgroupMemoryLength = 32,768`, `maxBufferLength = 28.08 GiB` (`30,150,672,384` B), `recommendedMaxWorkingSetSize` ~37.4 GiB (48 GB unified), Apple1-9, Metal 4. | `MEASURED`, `DOCUMENTED` (`limits`). |
-| Grid wrap, `tpt`, TG cliff | Grid x-axis `>= 2^32` wraps silently mod `2^32` (2D grids `> 2^32` total with axes `< 2^32` run fully). `tpt > maxTotalThreadsPerThreadgroup` or `> 1024` skips dispatch silently (`Completed`). Dynamic TG memory works up to 48 KiB (M1/M2) or 64 KiB (M4 Pro/M5 Pro/M6). Above ceiling, M4 Pro silently corrupts 16,384 words/TG, M5 Pro skips, and M6 panics `AGXk`. | `MEASURED` (`limits`, `hazards.limits`). Grid wrap and `tpt > limit` are `DEFINITE` `launch-limit` (`CONFIRMED` on sentinel skip). TG `> 32 KiB` is `SUSPECT` up to profile `tg_limit` and `DEFINITE` above. |
+| Grid wrap, `tpt`, TG cliff | Grid x-axis `>= 2^32` wraps silently mod `2^32` (2D grids `> 2^32` total with axes `< 2^32` run fully). `tpt > maxTotalThreadsPerThreadgroup` or `> 1024` skips dispatch silently (`Completed`). Dynamic TG memory works up to 48 KiB (M1/M2) or 64 KiB (M4 Pro/M5 Pro/M6). Above ceiling, M4 Pro silently corrupts 16,384 words/TG, M5 Pro skips, and M6 panics `AGXk`. | `MEASURED` (`limits`, `hazards.limits`). `grid-axis-wrap` is `DEFINITE` `launch-limit`, and `tpt > limit` (`launch-threads`) is `DEFINITE` (reaching `CONFIRMED` on sentinel skip via standalone `hazardcheck` `confirm`). TG `> 32 KiB` is `SUSPECT` up to `tg_limit` (`64 KiB` default in `Pipeline.lean`, configurable per profile in `HazardRules.lean`) and `DEFINITE` above. |
 | GPU errors & unbound buffers | Wild device loads/stores finish `Completed` even under validation (only GPU timeout reliably sets `MTLCommandBufferStatusError`). Unbound `[[buffer(k)]]` passes `0x0` in a fresh CB, but in a second encoder of the **same** CB leaks the previous encoder's pointer/bytes unless cleared by `setBuffer:nil` (`MTL_DEBUG_LAYER=1` flags both). | `MEASURED` (`hazards.gpu_error`, `oob.unbound_buffer`). Unbound indices never emit `DEFINITE` null access. `setBuffer:nil` models null. |
 
 ### Dispatch ordering (Metal 3, blits, ICBs, Metal 4)
@@ -214,9 +214,9 @@ Measured on M4 Pro (50 runs/row, `hazards.ordering*`, `I` = ICB command, `D` = d
 | Metal 3: serial compute encoder, two encoders of one CB (with/without fence), or two concurrent encoders | 0/50 | 0/50 | Ordered (`cross-encoder` -> `SUSPECT`) |
 | Metal 3: two CBs on one queue, no sync (vs `encodeSignalEvent`/`encodeWaitForEvent`) | 0/50 (0/50) | 50/50 (0/50) | Untracked `DEFINITE`. Passes sharing any writable tracked buffer order as a whole (`const`-only does not) |
 | Metal 3: two queues, no sync | 1/50 | 50/50 | Untracked `DEFINITE`, tracked `SUSPECT` |
-| Blit 2nd vs dispatch: two CBs one queue / two queues | 0/50 / 1-5/50 | 50/50 / 50/50 | Untracked `DEFINITE`, tracked `SUSPECT` |
-| Blit 1st vs dispatch: two CBs one queue / two queues | 0/50 / 50/50 | 0/50 / 47-50/50 | Same-queue `SUSPECT`, cross-queue `DEFINITE` |
-| ICB `II` (one execute call, no `setBarrier` vs with `setBarrier`) | 50/50 (0/50) | 50/50 (0/50) | `icb-call` `DEFINITE` (both serial & concurrent) |
+| Blit 2nd vs dispatch: two CBs one queue / two queues | 0/50 / 1-5/50 | 50/50 / 50/50 | Untracked `DEFINITE`. Tracked: same-queue ordered, cross-queue `SUSPECT` |
+| Blit 1st vs dispatch: two CBs one queue / two queues | 0/50 / 50/50 | 0/50 / 47-50/50 | Untracked: same-queue `SUSPECT`, cross-queue `DEFINITE`. Tracked: same-queue ordered, cross-queue `SUSPECT` |
+| ICB `II` (one execute call, no `setBarrier` vs with `setBarrier`) | 50/50 (0/50) | 50/50 (0/50) | `DEFINITE` in both serial (`icb-call`) and concurrent (`concurrent-encoder`) encoders |
 | ICB `I\|I`, `ID`, `IDI`, `IID` (concurrent vs serial encoder) | 49-50/50 vs 0/50 | 49-50/50 vs 0/50 | Concurrent `DEFINITE`, serial ordered (`DI`/`DID`/`DII` 0/50 -> `SUSPECT`) |
 | Metal 4 (no auto hazard tracking): one encoder, two encoders in one CB, two CBs one queue, or two queues (no sync) | 49-50/50 (RAW/WAR/WAW) | 49-50/50 | `DEFINITE` / `CONFIRMED` (`cross-encoder-mtl4`, cross-CB, cross-queue. WAR/WAW-only is preview `dispatch-race-war-waw`) |
 | Metal 4: `barrierAfterEncoderStages:`, `q_barrier` (`vis = None/Device`), fence, or `signalEvent`/`waitForEvent` | 0/50 | 0/50 | Ordered (`vis = 0`, partial fences, mixed Metal 3/4 -> `SUSPECT`) |
@@ -236,9 +236,10 @@ dynamic `k = -1` or `2^31 - 1`, `_v2`/`_v3` add scale type, block sizes, and sta
 
 On Apple9 (M4 Pro), each 8x8 tile assigns lane `l` horizontal pair `(row, col)` and `(row, col+1)` (`qid = l/4`,
 `row = (qid & 4) + (l/2) % 4`, `col = (qid & 2)*2 + (l % 2)*2`), which matches `simdgroup_matrix` and tiles over a
-shape-dependent SIMD-group grid `(gr, gc)`. The `exactTypes`/`convExact` set (`f32xf32->f32`, `f16xf16->f32/f16`,
-`bf16xbf16->f32/bf16`, all 6 mixed `f32`/`f16`/`bf16->f32`, and `i8`/`u8->i32`, with `relaxed_precision` identical)
-is bit-exact. It runs sequential fp32 FMA with FTZ and `0x7fc00000` NaN. Out-of-extent reads return `0` without
+shape-dependent SIMD-group grid `(gr, gc)`. The 13-triple `exactTypes` set for `matmul2d` (`f32xf32->f32`, `f16xf16->f32/f16`,
+`bf16xbf16->f32/bf16`, all 6 mixed `f32`/`f16`/`bf16->f32`, and `i8xi8`/`u8xu8->i32`, with `relaxed_precision` identical)
+and the 9-triple `convExact` set for `convolution2d` (the 5 homogeneous float triples plus `i8xi8`/`u8xi8`/`u8xu8`/`i8xu8->i32`)
+are bit-exact. It runs sequential fp32 FMA with FTZ and `0x7fc00000` NaN. Out-of-extent reads return `0` without
 accessing memory. Mismatched SIMD-group count reports `launch-limit` (`tensor-op-scope`), and non-uniform entry reports
 `barrier-divergence` (`tensor-op-uniform`). `convolution2d` tiles 8-position `pw x ph` (`pw = max 2^k <= min(W, 8)`) x
 8 channels round-robin to SGs (padding taps read weights so `0 * inf = NaN`. Ragged destinations like `5x3`/`7x7`/`14x14`
@@ -248,8 +249,8 @@ In framework usage, MLX 0.32.4 dispatches `*_nax` on Apple10+. PyTorch 2.15 uses
 `grouped_mm`, `_int_mm`, `scaled_mm`, `conv1d`/`conv3d`, linalg). `Sem/Tensor.lean` models descriptors in thread memory
 (`DEFINITE` OOB/races. `tensor-op` graduated from `--preview`. Stage D caps tensor-op mismatches). Non-cooperative
 `matmul2d`, `_v2`/`_v3` FP8/FP4/UE8M0 scales, unmeasured grids/types, unverified NAX layouts, and mismatched `K` are
-`APPROX`. Multi-SG cooperative inputs, legacy `cooperative_destination_tensor_*`, and non-rank-2 `matmul2d` (except
-conservative rank-1 dynamic-`k`) stop as unsupported.
+`APPROX`. Multi-SG cooperative inputs, legacy `cooperative_destination_tensor_*`, and non-rank-2 `matmul2d` (including
+rank-1 dynamic-`k`) stop as unsupported.
 
 ### NAX (Apple10/Apple11) 16x16 layout probe and promotion checklist
 
@@ -262,8 +263,8 @@ On Apple M5 Pro (`Apple10`, macOS 27.3 `26C91`), NAX layouts measured 100% bit-e
 shapes/grids (including idle SGs `2,3,6,7` on `64x32` over 8 SGs), 13/13 `matmul2d` dtype triples, 10/10 cooperative
 inputs (`op = 0, 1`), 6/6 Metal 4.1 FP8/FP4 (`fp8e4m3`, `fp8e5m2`, `fp4e2m1 -> f32`), 10/10 `convolution2d` shapes
 (`pw = 2^log2(min W 16)`, `ph = 16/pw`, `dr in {0, 8}`, 16-channel tiles), and 9/9 `convolution2d` dtype triples.
-`Sem/Tensor.lean` implements `layoutNax` and `convLayoutNax` (injectivity proved in `Sem/TensorProof.lean`), verified
-live via `diffexec` (44/44 cases, 0 mismatches). Both M5 Pro profiles enable `nax_coop_tensor_layout_verified` and
+`Sem/Tensor.lean` implements `layoutNax` and `convLayoutNax` (2D NAX coordinate injectivity is proved via `fragNax_injective`
+and `coopCoordNax_injective` in `Sem/TensorProof.lean`), verified live via `diffexec` (44/44 cases, 0 mismatches). Both M5 Pro profiles enable `nax_coop_tensor_layout_verified` and
 `nax_conv2d_layout_verified`. M6 (`apple-m6-macos-27.2-26b123.json`) keeps both `false` until measured
 (`LayoutMode.unmeasuredNax` -> `APPROX`).
 
@@ -276,7 +277,7 @@ To promote new Apple10/Apple11 hardware in v2.x, follow these steps.
 1. Run `airlean doctor --probes` and `airlean selftest` on the target chip, and verify any new
    NAX `cooperative_tensor` / `convolution2d` mappings with an external Metal probe before enabling
    them.
-2. Encode verified `base_tile_16x16_f16`, `deduced_sg_grids_16x16`, and `convolution2d` mappings in
+2. Encode verified 16x16 fragment (`fragNax` / `layoutNax`), SIMD-group grid (`gridsNax`), and `convolution2d` (`convLayoutNax`) mappings in
    `lean/AIRLean/Sem/Tensor.lean` gated by NAX-verified profile flags so unverified shapes/chips are `APPROX`.
 3. Run `airlean-test native-suite`, `tests/test_airlean.py`, and live GPU checks on target hardware with 0 mismatches
    and 0 false positives.
@@ -296,7 +297,7 @@ Probes, live GPU canaries, and exhaustive $2^{32}$ fp32 / $2^{16}$ fp16 math-tab
 
 | Behaviour | M1 / M2 (`Apple7`/`8`) 26.7 & 27.2 | M4 Pro (`Apple9`) 27.2 | M5 Pro (`Apple10`) 27.3 | M6 (`Apple11`) 27.2 | AIRLean rule |
 |---|---|---|---|---|---|
-| FP32/BF16 subnormals (`denorms_disable`) | FP32 **FTZ**. Software BF16 has no input FTZ (NaN -> `0x7fff`/`0xffff`) | FP32 & BF16 **FTZ** (NaN -> `0x7fc0`) | FP32 & BF16 **FTZ** | **NO FTZ** (`fp32_ftz: false`), gradual underflow everywhere | Per-profile `fp32_ftz` (`HwProfiles.lean`, `MathTab.lean`, `Check/Machine.lean`). `float -> bf16` subnormal/NaN `APPROX` |
+| FP32/BF16 subnormals (`denorms_disable`) | FP32 **FTZ**. Software BF16 has no input FTZ (NaN -> `0x7fff`/`0xffff`) | FP32 & BF16 **FTZ** (NaN -> `0x7fc0`) | FP32 & BF16 **FTZ** | **NO FTZ** (`fp32_ftz: false`), gradual underflow everywhere | Recorded as `fp32_ftz` in `HwProfiles.lean` and parameterized in `MathTab.lean` / `Check/Machine.lean` (`Pipeline.lean` currently derives `ftz` from `air.compile.denorms_disable`). `float -> bf16` subnormal/NaN `APPROX` |
 | Fast SFU ULP bounds | `fast_{log*,sin,cos,tan}` up to 14.48M ULP / `inf` | Tight | Matches M4 Pro | Matches M4 Pro | `SpecUlp.lean` returns `none` on f32 `fast_{log*,sin*,cos*,tan*,*h}`. `fast_{exp*,pow*}` and all `precise` keep sound bounds |
 | Dynamic TG memory cliff | **48 KiB** (`65536 B` had 4/512 mismatches) | **64 KiB** (0 mismatches) | **64 KiB** (`> 64 KiB` skipped) | **64 KiB** (`> 64 KiB` panics `AGXk` at `agxk_usc_priv_mem_pool_sma.cpp:826`) | Per-profile `tgMemoryWorks` (`HwProfiles.lean`, `Guards.lean`, `HazardRules.lean`) |
 | Math tables (`2^32` / `2^16`) | Negative `exp2` differs on 60,991,094/$2^{32}$ (`exp2(-1) = 0x3efffffe`). Half/rsqrt/sqrt 0/$2^{32}$ (`AIRLMT02` `163c4d59...`) | 0/$2^{32}$ FTZ (`AIRLMT01` `cf56e876...`) | 0/$2^{32}$ FTZ (`AIRLMT01` `cf56e876...`) | 0/$2^{32}$ non-FTZ (`AIRLMT03` `7eceb344...`, same LUT bytes + subnormal `clz`) | `MathTab.lean` supports `AIRLMT01` (FTZ), `AIRLMT02` (no `exp2`), `AIRLMT03` (non-FTZ) |
@@ -304,7 +305,7 @@ Probes, live GPU canaries, and exhaustive $2^{32}$ fp32 / $2^{16}$ fp16 math-tab
 | Convergent intra-SIMD TG (`ls_tg`/`ls_tg_plain`) | 10,331/3,064 (M1), 2,102/3,364 (M2) stale | 0 stale | 0 stale | 0 stale | Same-SIMD races are `SUSPECT` |
 | Uniform `float -> bf16` anomaly | Not reproduced (software BF16) | Reproduced | Reproduced | Reproduced | `format-signature` verified on M4 Pro/M5 Pro/M6, capped on M1/M2 |
 | MP (`plain+relaxed` / `relaxed`) | 0/163,840 weak (SB 126 M1 / 143 M2) | 51,335/163,840 (SB 903, relaxed 0) | 48/163,840 (SB 1,104, relaxed 0, `corr` 4,853) | 116,486/163,840 (SB 0, relaxed 2, `corr` 4,734) | `race-relaxed-flag` verified on M4 Pro/M5 Pro/M6, capped on M1/M2 |
-| 64-bit `ulong` atomic min/max | M1 unsupported, M2 supported | Supported | Supported | Supported | Recorded in profiles |
+| 64-bit `ulong` atomic min/max | M1 unsupported, M2 supported | Supported | Supported | Supported | Documented here (not a field in `lean/profiles/*.json` or `HwProfiles.lean`) |
 | Shader validation log format | `Invalid <space> <op> at offset N, executing kernel function` (26.7) / framed (27.2) | `Invalid <op> in '<space>' address space ... executing compute function`, `====`-framed | Same as M4 Pro | Same as M4 Pro | Both parsed in `Verdict/StageA.lean` and `Native/Pipeline.lean` |
 
 Open items are Apple M3 (`Apple9`) profile (`airlean doctor --probes`, [compat.md](compat.md)), hardware algorithms for
@@ -331,7 +332,7 @@ Compute-relevant Mesa KosmicKrisp workarounds audited on Apple M4 Pro / macOS 27
 > 3.12.7) snapshots. Active verification runs via `lake exe airlean-test native-suite` (16 compiled
 > suites) and `tests/test_airlean.py`.
 
-Frozen baseline snapshots (format 1, read by `airlean selftest`, [compat.md](compat.md)) pinned the 55-case GPU gate (25
+Retired v1.x baseline snapshots (format 1, previously read by v1.x `airlean selftest`) pinned the 55-case GPU gate (25
 bugs, 30 controls) and 4-workload inference ledger (tiny Llama in MLX and PyTorch MPS, PyTorch CNN, llama.cpp
 `stories15M q4_0`). They matched launches on `kernel`, `status`, `inputs_exact`, `not_analysed`, `findings`,
 `definite_found`, `tier`, `kind`, and `known` while ignoring `time_limited` and `nondeterministic`.

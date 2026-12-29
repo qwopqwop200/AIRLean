@@ -32,6 +32,7 @@ structure Rec where
   off : Nat := 0
   size : Nat := 4
   scope : Nat := 2
+  isIb : Bool := false
   deriving Inhabited
 
 inductive Tmpl where
@@ -95,6 +96,7 @@ structure Cfg where
   strict : Bool := false
   trkR : Std.HashSet Nat := {}
   trkW : Std.HashSet Nat := {}
+  ibAllocs : Std.HashSet Nat := {}
   deriving Inhabited
 
 /-! ## Happens-before vector clocks (`HB`, `syncAtomic`, `syncFence`, `barrier`, `hbLevel`) -/
@@ -206,12 +208,15 @@ structure HB where
   fvc1 : VC := {}
   tg3 : VC := {}
   tg1 : VC := {}
+  tg8 : VC := {}
   tgW : VC := {}
   tgP3 : VC := {}
   tgP1 : VC := {}
+  tgP8 : VC := {}
   tgPW : VC := {}
   tgF3 : VC := {}
   tgF1 : VC := {}
+  tgF8 : VC := {}
   tgFW : VC := {}
   deriving Inhabited
 
@@ -243,8 +248,11 @@ structure St where
   hb : Array HB := #[]
   mep1 : Nat := 0
   mep3 : Nat := 0
+  mep8 : Nat := 0
+  hasIb : Bool := false
   sync : Std.HashMap (Nat × Nat × Nat) (VC × VC × Option Nat) := {}
   syncTg : Std.HashMap (Nat × Nat × Nat) (VC × VC × VC) := {}
+  syncTg8 : Std.HashMap (Nat × Nat × Nat) VC := {}
   rf : Std.HashSet (Nat × Nat) := {}
   aread : Bool := false
   deriving Inhabited
@@ -257,7 +265,7 @@ def St.start (S : St) (tg n : Nat) : St :=
   let nsg := (n + 31) / 32 + 1
   { S with tgm := {}, tg, epoch := 0, phase := Array.replicate nsg 0, fired := Array.replicate nsg #[],
            raced := {}, ww := #[], wwAt := {}, syncTaintTg := false, hb := Array.replicate n {},
-           syncTg := {}, mep1 := 0, mep3 := 0 }
+           syncTg := {}, syncTg8 := {}, mep1 := 0, mep3 := 0, mep8 := 0 }
 
 def St.collective (S : St) (sg : Nat) (lanes : UInt32) (isMemBar : Bool := true) : St :=
   let effLanes : UInt32 := if isMemBar then lanes else 0
@@ -270,10 +278,11 @@ def St.collective (S : St) (sg : Nat) (lanes : UInt32) (isMemBar : Bool := true)
 
 def St.barrier (S : St) (flags : Nat) (hasSync : Bool) (ths : List Nat) (all : Nat) (strict : Bool := false) : St :=
   let S := { S with epoch := S.epoch + 1, syncTaintTg := false,
-                    tgm := if strict || all &&& 2 == 0 then S.tgm else {},
+                    tgm := if strict || all &&& 2 == 0 || (S.hasIb && all &&& 8 == 0) then S.tgm else {},
                     fired := S.fired.map fun _ => #[],
                     mep1 := S.mep1 + (if all &&& 1 != 0 then 1 else 0),
-                    mep3 := S.mep3 + (if all &&& 2 != 0 then 1 else 0) }
+                    mep3 := S.mep3 + (if all &&& 2 != 0 then 1 else 0),
+                    mep8 := S.mep8 + (if all &&& 8 != 0 then 1 else 0) }
   if !hasSync then S else
   let get (j lv : Nat) : VC := let h := S.hb.getD j {}; if lv == 0 then h.vc0 else h.vc1
   (if all &&& 1 != 0 then [0, 1] else [1]).foldl (fun S lv =>
@@ -283,7 +292,9 @@ def St.barrier (S : St) (flags : Nat) (hasSync : Bool) (ths : List Nat) (all : N
       hb.modify j fun h => if lv == 0 then { h with vc0 := J } else { h with vc1 := J }) S.hb }) S
 
 def St.own (S : St) (th lv : Nat) : VC :=
-  VC.singleton S.tg (if lv == 0 then S.mep1 else if lv == 3 then S.mep3 else S.epoch) th (S.hb.getD th {}).clk
+  VC.singleton S.tg
+    (if lv == 0 then S.mep1 else if lv == 3 then S.mep3 else if lv == 8 then S.mep8 else S.epoch)
+    th (S.hb.getD th {}).clk
 
 private abbrev relClk (cond fcond : Bool) (v own fv : VC) : VC :=
   if cond then vcJoin v own else if fcond then fv else {}
@@ -296,9 +307,11 @@ def St.syncAtomic (S : St) (th : Nat) (key : Nat × Nat × Nat) (k : AKind) (sem
   let tgAir := tgScope && !llvm
   let tgStrong3 := tgAir && flags &&& 2 != 0
   let tgStrong1 := tgAir && flags &&& 1 != 0
+  let tgStrong8 := tgAir && flags &&& 8 != 0
   let tgKey := (S.tg, key.2.1, key.2.2)
   let ent? := S.sync.get? key
   let tgEnt? := S.syncTg.get? tgKey
+  let tg8Ent? := S.syncTg8.get? tgKey
   let acq := isAcq order
   let S := if k != .store then
       let rf := match ent? with
@@ -325,26 +338,34 @@ def St.syncAtomic (S : St) (th : Nat) (key : Nat × Nat × Nat) (k : AKind) (sem
         if !ltw.isEmpty then
           if acq && (tgScope || llvm) then h := { h with tgW := vcJoin h.tgW ltw }
           else if tgScope || llvm then h := { h with tgPW := vcJoin h.tgPW ltw }
+      if let some lt8 := tg8Ent? then
+        if !lt8.isEmpty then
+          if acq && tgStrong8 then h := { h with tg8 := vcJoin h.tg8 lt8 }
+          else if tgAir then h := { h with tgP8 := vcJoin h.tgP8 lt8 }
     return h
   if k == .load then { S with hb := S.hb.setIfInBounds th h }
   else
   let (e0, e1, _) := ent?.getD ({}, {}, none)
   let (et3, et1, etw) := tgEnt?.getD ({}, {}, {})
+  let et8 := tg8Ent?.getD {}
   let rel := isRel order
   let S' := { S with hb := S.hb.setIfInBounds th h }
   let r0 := relClk (rel && strong) devScope h.vc0 (S'.own th 0) h.fvc0
   let r1 := if rel then vcJoin h.vc1 (S'.own th 1) else h.fvc1
   let rt3 := relClk (rel && tgStrong3) tgAir h.tg3 (S'.own th 3) h.tgF3
   let rt1 := relClk (rel && tgStrong1) tgAir h.tg1 (S'.own th 0) h.tgF1
+  let rt8 := relClk (rel && tgStrong8) tgAir h.tg8 (S'.own th 8) h.tgF8
   let rtw := relClk (rel && (tgScope || llvm)) (tgScope || llvm) h.tgW (S'.own th 1) h.tgFW
   let (e0, e1) := if k == .store then (r0, r1)
     else (if r0.isEmpty then e0 else vcJoin e0 r0, if r1.isEmpty then e1 else vcJoin e1 r1)
   let (et3, et1, etw) := if k == .store then (rt3, rt1, rtw)
     else (if rt3.isEmpty then et3 else vcJoin et3 rt3, if rt1.isEmpty then et1 else vcJoin et1 rt1,
           if rtw.isEmpty then etw else vcJoin etw rtw)
+  let et8 := if k == .store then rt8 else if rt8.isEmpty then et8 else vcJoin et8 rt8
   let h := if rel then { h with clk := h.clk + 1 } else h
   { S with sync := S.sync.insert key (e0, e1, some S.tg),
            syncTg := S.syncTg.insert tgKey (et3, et1, etw),
+           syncTg8 := S.syncTg8.insert tgKey et8,
            hb := S.hb.setIfInBounds th h }
 
 def St.syncFence (S : St) (th : Nat) (sem : Sem) : St :=
@@ -353,6 +374,7 @@ def St.syncFence (S : St) (th : Nat) (sem : Sem) : St :=
   let tgScope := scope == 1 || scope == 2 || scope == 3
   let tgStrong3 := tgScope && flags &&& 2 != 0 && !llvm
   let tgStrong1 := tgScope && flags &&& 1 != 0 && !llvm
+  let tgStrong8 := tgScope && flags &&& 8 != 0 && !llvm
   let acq := isAcq order
   let rel := isRel order
   let h := S.hb.getD th {}
@@ -363,6 +385,10 @@ def St.syncFence (S : St) (th : Nat) (sem : Sem) : St :=
   let h := if tgStrong1 then
       let h := if acq && !h.tgP1.isEmpty then { h with tg1 := vcJoin h.tg1 h.tgP1 } else h
       if rel then { h with tgF1 := vcJoin h.tg1 (S.own th 0) } else h
+    else h
+  let h := if tgStrong8 then
+      let h := if acq && !h.tgP8.isEmpty then { h with tg8 := vcJoin h.tg8 h.tgP8 } else h
+      if rel then { h with tgF8 := vcJoin h.tg8 (S.own th 8) } else h
     else h
   let h := if tgScope || llvm then
       let h := if acq && !h.tgPW.isEmpty then { h with tgW := vcJoin h.tgW h.tgPW } else h
@@ -381,7 +407,11 @@ def St.syncFence (S : St) (th : Nat) (sem : Sem) : St :=
 def St.hbLevel (S : St) (space : Nat) (r : Rec) (th : Nat) : Option Nat :=
   let h := S.hb.getD th {}
   if r.tg == S.tg then
-    if space == 3 then
+    if r.isIb then
+      if vcCovers h.tg8 r.tg r.mep r.th r.clk then some 0
+      else if vcCovers h.tgW r.tg r.epoch r.th r.clk || vcCovers h.vc1 r.tg r.epoch r.th r.clk then some 1
+      else none
+    else if space == 3 then
       if vcCovers h.tg3 r.tg r.mep r.th r.clk then some 0
       else if vcCovers h.tgW r.tg r.epoch r.th r.clk || vcCovers h.vc1 r.tg r.epoch r.th r.clk then some 1
       else none
@@ -457,8 +487,9 @@ def conflict (C : Cfg) (S : St) (space alloc w : Nat) (r : Rec) (a : Access) (ma
   if r.tg == S.tg then
     let S := if space == 3 && r.epoch == S.epoch then { S with raced := S.raced.insert k } else S
     if r.epoch != S.epoch then
-      let mep := if space == 3 then S.mep3 else if space == 1 then S.mep1 else 0
-      if C.strict && r.mep == mep && hb != some 0 then return (S, some { info := info .memflags, definite := false })
+      let isIb := C.ibAllocs.contains alloc
+      let mep := if isIb then S.mep8 else if space == 3 then S.mep3 else if space == 1 then S.mep1 else 0
+      if (C.strict || isIb) && r.mep == mep && hb != some 0 then return (S, some { info := info .memflags, definite := false })
       return (S, none)
     let ww := a.write && r.write && !a.atomic && !r.atomic
     match hb with
@@ -527,11 +558,12 @@ termination_by rs.size - i
 def recWord (C : Cfg) (S : St) (space alloc w : Nat) (ent : WordSlot) (mask : UInt8)
     (a : Access) (snap : UInt32) (outs : Array Out) : Except String (St × WordSlot × Array Out) := do
   let ph := S.phase.getD (a.th / 32) 0
-  let mep := if space == 3 then S.mep3 else if space == 1 then S.mep1 else 0
+  let isIb := C.ibAllocs.contains alloc
+  let mep := if isIb then S.mep8 else if space == 3 then S.mep3 else if space == 1 then S.mep1 else 0
   let clk := match S.hb[a.th]? with | some h => h.clk | none => 0
   let fresh : Rec := { tg := S.tg, th := a.th, wit := a.wit, epoch := S.epoch, mask, write := a.write,
                        atomic := a.atomic, line := a.line, taint := a.taint, phase := ph, snap, mep,
-                       clk, off := a.off, size := a.size, scope := a.scope }
+                       clk, off := a.off, size := a.size, scope := a.scope, isIb }
   let finish (S : St) (outs : Array Out) (mine : Option Nat) : Except String (St × WordSlot × Array Out) :=
     let ent := match mine with
       | some i =>

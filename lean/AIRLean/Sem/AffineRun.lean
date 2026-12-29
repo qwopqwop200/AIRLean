@@ -113,6 +113,7 @@ structure AffineWordRun where
   dOff : Nat := 0
   size : Nat := 4
   scope : Nat := 2
+  isIb : Bool := false
   count : Nat := 1
   deriving Inhabited
 
@@ -122,7 +123,7 @@ def singleton (rec : RaceDet.Rec) : AffineWordRun :=
   { tg := rec.tg, th0 := rec.th, dTh := 0, tgDim := rec.wit.1, lid0 := rec.wit.2, dLid := ⟨0, 0, 0⟩,
     epoch := rec.epoch, mask := rec.mask, write := rec.write, atomic := rec.atomic, line := rec.line,
     taint := rec.taint, phase := rec.phase, snap := rec.snap, mep := rec.mep, clk := rec.clk,
-    off0 := rec.off, dOff := 0, size := rec.size, scope := rec.scope, count := 1 }
+    off0 := rec.off, dOff := 0, size := rec.size, scope := rec.scope, isIb := rec.isIb, count := 1 }
 
 def witAt (r : AffineWordRun) (i : Nat) : RaceDet.Wit :=
   (r.tgDim, ⟨r.lid0.x + i * r.dLid.x, r.lid0.y + i * r.dLid.y, r.lid0.z + i * r.dLid.z⟩)
@@ -130,7 +131,7 @@ def witAt (r : AffineWordRun) (i : Nat) : RaceDet.Wit :=
 def «at» (r : AffineWordRun) (i : Nat) : RaceDet.Rec :=
   { tg := r.tg, th := r.th0 + i * r.dTh, wit := r.witAt i, epoch := r.epoch, mask := r.mask,
     write := r.write, atomic := r.atomic, line := r.line, taint := r.taint, phase := r.phase,
-    snap := r.snap, mep := r.mep, clk := r.clk, off := r.off0 + i * r.dOff, size := r.size, scope := r.scope }
+    snap := r.snap, mep := r.mep, clk := r.clk, off := r.off0 + i * r.dOff, size := r.size, scope := r.scope, isIb := r.isIb }
 
 def expand (r : AffineWordRun) : Array RaceDet.Rec := Array.ofFn (n := r.count) fun i => r.at i.1
 
@@ -142,14 +143,14 @@ theorem expand_getElem (r : AffineWordRun) (i : Nat) (hi : i < r.expand.size) :
 theorem expand_singleton (rec : RaceDet.Rec) : (singleton rec).expand = #[rec] := by
   apply Array.ext (by simp [expand, singleton])
   intro i hi1 _; obtain rfl : i = 0 := by simp [expand, singleton] at hi1; omega
-  rcases rec with ⟨_, _, ⟨_, ⟨_, _, _⟩⟩, _, _, _, _, _, _, _, _, _, _, _, _, _⟩
+  rcases rec with ⟨_, _, ⟨_, ⟨_, _, _⟩⟩, _, _, _, _, _, _, _, _, _, _, _, _, _, _⟩
   simp [expand, singleton, AffineWordRun.at, witAt]
 
 def sameInvariants (r : AffineWordRun) (rec : RaceDet.Rec) : Bool :=
   r.tg == rec.tg && dim3Eq r.tgDim rec.wit.1 && r.epoch == rec.epoch && r.mask == rec.mask &&
   r.write == rec.write && r.atomic == rec.atomic && r.line == rec.line && r.taint == rec.taint &&
   r.phase == rec.phase && r.snap == rec.snap && r.mep == rec.mep && r.clk == rec.clk &&
-  r.size == rec.size && r.scope == rec.scope
+  r.size == rec.size && r.scope == rec.scope && r.isIb == rec.isIb
 
 def canExtend (r : AffineWordRun) (rec : RaceDet.Rec) : Bool :=
   if r.count == 0 || !r.sameInvariants rec then false
@@ -189,7 +190,7 @@ theorem expand_extend {r : AffineWordRun} {rec : RaceDet.Rec} (h : r.canExtend r
     · simp [beq_false_of_ne hc1, AffineWordRun.at, witAt]
   · simp only [hlt, ↓reduceDIte]
     have hieq : i = r.count := by rw [expand_size, extend_count] at hi1; rw [expand_size] at hlt; omega
-    subst hieq; rcases rec with ⟨_, _, ⟨_, ⟨_, _, _⟩⟩, _, _, _, _, _, _, _, _, _, _, _, _, _⟩
+    subst hieq; rcases rec with ⟨_, _, ⟨_, ⟨_, _, _⟩⟩, _, _, _, _, _, _, _, _, _, _, _, _, _, _⟩
     have hinv := hinv0; simp only [sameInvariants, Bool.and_eq_true, beq_iff_eq, dim3Eq_iff] at hinv
     unfold extend; by_cases hc1 : r.count = 1
     · simp only [canExtend, hc1, beq_self_eq_true, ↓reduceIte, show (1 == 0) = false from rfl,

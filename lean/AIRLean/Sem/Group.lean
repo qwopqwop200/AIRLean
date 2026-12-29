@@ -223,12 +223,20 @@ def collFlags (args : Array Val) : Nat :=
 def sgMask (cs : List (Nat × (Coll × Array Val))) : UInt32 :=
   cs.foldl (fun m (j, _) => m ||| ((1 : UInt32) <<< UInt32.ofNat (j % SIMD))) 0
 
+/-- Sentinel collective args marking a `simdgroup_matrix_8x8_{load,store}` lane sync (not a memory barrier). -/
+def matSyncArgs : Array Val := #[.poison .void]
+
+def isMatSyncColl (c : Coll) (args : Array Val) : Bool :=
+  c.kind == .sync && match args.toList with | [.poison .void] => true | _ => false
+
 def sgBarInfo (cs : List (Nat × (Coll × Array Val))) : Nat × Bool × Bool × UInt32 :=
   let mask := sgMask cs
   match cs with
   | [] => (0, false, false, 0)
   | (_, c, args) :: rest =>
-    let isMemBar := c.kind == .sync && !c.quad && rest.all fun (_, c', _) => c'.kind == .sync && !c'.quad
+    let isRealSync (c' : Coll) (a' : Array Val) : Bool :=
+      c'.kind == .sync && !c'.quad && !isMatSyncColl c' a'
+    let isMemBar := isRealSync c args && rest.all fun (_, c', a') => isRealSync c' a'
     let fl := if isMemBar then rest.foldl (fun acc (_, _, a) => acc &&& collFlags a) (collFlags args) else 0
     (fl, isMemBar, c.quad, mask)
 

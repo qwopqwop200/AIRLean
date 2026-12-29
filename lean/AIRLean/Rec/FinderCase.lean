@@ -82,24 +82,33 @@ def views (s : Setup) (made : Bool := false) :
 def texKeys : List String :=
   ["type", "pixel_format", "width", "height", "depth", "mipmap_levels", "array_length", "sample_count"]
 
-def textureArgs (s : Setup) : Except String Json := do
+private def formatTexEntry (s : Setup) (head : List (String × Json)) (name : String)
+    (e? : Option Json) (back : Option (Nat × Nat × Nat)) : Except String Json := do
+  let described := e?.any fun e => (Rec.get? e "type").isSome
+  let mut t : List (String × Json) :=
+    head ++ [("name", toJson name), ("bound", toJson e?.isSome), ("described", toJson described)]
+  if let some e := e? then
+    for k in texKeys do
+      let some v := Rec.get? e k | continue
+      let some n := (intOf? v).filter (0 ≤ ·) | throw s!"{name}: {k} {v.compress}"
+      t := t ++ [(k, toJson n)]
+  let bk : Json ← match back with
+    | none => pure .null
+    | some (k, o, bpr) =>
+      let a := s.allocs[k]!
+      if a.sbase != 0 || s.stores[a.store]!.sp.isSome then throw s!"{name}: made from bytes the case does not hold"
+      pure (Json.mkObj [("alloc", toJson k), ("offset", toJson o), ("bytes_per_row", toJson bpr)])
+  return Json.mkObj (t ++ [("back", bk)])
+
+def textureArgs (s : Setup) (vw : Array (Option (Nat × Nat)) := #[]) : Except String Json := do
   let mut out : Array Json := #[]
   for (arg, name, e?, back) in s.texs do
-    let described := e?.any fun e => (Rec.get? e "type").isSome
-    let mut t : List (String × Json) :=
-      [("arg", toJson arg), ("name", toJson name), ("bound", toJson e?.isSome), ("described", toJson described)]
-    if let some e := e? then
-      for k in texKeys do
-        let some v := Rec.get? e k | continue
-        let some n := (intOf? v).filter (0 ≤ ·) | throw s!"{name}: {k} {v.compress}"
-        t := t ++ [(k, toJson n)]
-    let bk : Json ← match back with
-      | none => pure .null
-      | some (k, o, bpr) =>
-        let a := s.allocs[k]!
-        if a.sbase != 0 || s.stores[a.store]!.sp.isSome then throw s!"{name}: made from bytes the case does not hold"
-        pure (Json.mkObj [("alloc", toJson k), ("offset", toJson o), ("bytes_per_row", toJson bpr)])
-    out := out.push (Json.mkObj (t ++ [("back", bk)]))
+    out := out.push (← formatTexEntry s [("arg", toJson arg)] name e? back)
+  for bt in s.bindlessTexs do
+    let (h, off) := (vw.getD bt.holderAlloc none).elim (bt.holderAlloc, bt.byteOffset) fun (hh, at_) => (hh, at_ + bt.byteOffset)
+    let head : List (String × Json) :=
+      [("arg", .null), ("bindless", toJson true), ("slot", Json.arr #[toJson h, toJson off]), ("rid", toJson bt.rid)]
+    out := out.push (← formatTexEntry s head bt.name (some bt.tex) bt.back)
   return .arr out
 
 def sparseJson (s : Setup) (seed : Int) (maxBuf page k : Nat) (sp : SparseStore) : Json × Array (String × ByteArray) :=
@@ -165,7 +174,9 @@ def finderOf (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (s
     [("slots", Json.arr (s.slots.map fun (h, p, t, toff, _) =>
       let (h, p) := (vw[h]!).elim (h, p) fun (hh, at_) => (hh, at_ + p)
       Json.arr #[toJson h, toJson p, toJson t, toJson toff]))]
-  let texs : List (String × Json) ← if s.texs.isEmpty then pure [] else pure [("texture_args", ← textureArgs s)]
+  let texs : List (String × Json) ←
+    if s.texs.isEmpty && s.bindlessTexs.isEmpty then pure []
+    else pure [("texture_args", ← textureArgs s vw)]
   let c := caseEnvelope mod kname d o s run (slots ++ texs) allocs
   let hasGenerated :=
     s.notes.any (·.startsWith "function constant ") ||

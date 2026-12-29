@@ -466,7 +466,7 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
         | _ => return ← unsup s!"{name}: integer operand"
       if (args[1]? : Option Val) matches some (.poison _) then return ← .error (.poisonUse "memory intrinsic pointer")
       return (none, ← (if b == "memcpy" then memcpyChecked else memcpy) m (← ptrArg 0) (← ptrArg 1) n)
-    if b == "assume" || b == "dbg" then return (none, m)
+    if b == "assume" || b == "dbg" || (b == "experimental" && rest.head? == some "noalias") then return (none, m)
     if b == "powi" then return ← ret (← llvmPowi L ftz name rty args)
     if b == "vector" && rest.head? == some "reduce" then return ← ret (← vectorReduce L ftz name (rest[1]?.getD "") rty args)
     match laneTy (L.resolve rty) with
@@ -496,7 +496,18 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
     | "sincos" | "fast_sincos" | "precise_sincos" => storeOut (sincosVal L ftz name rty (args.getD 0 default))
     | "dot" => match laneTy (L.resolve rty) with
       | .float k => ret (← dot ftz k (args.getD 0 default) (args.getD 1 default)) | _ => unsup s!"{name}: type"
+    | "get_imageblock_width" => ret (← mkIntVal name rty ctx.dispatchTsz.x)
+    | "get_imageblock_height" => ret (← mkIntVal name rty ctx.dispatchTsz.y)
+    | "get_imageblock_samples" => ret (← mkIntVal name rty 1)
+    | "imageblock_data" => unsup name
     | _ =>
+      if fam.startsWith "get_null_texture_" || fam.startsWith "get_null_depth_" then
+        let as := match L.resolve rty with | .ptr _ a => a | _ => 1
+        return (some (.ptr as Ptr.null), m)
+      if fam == "load" && rest.head? == some "implicit_imageblock" then
+        return (some (← approxResultVal L rty args), m)
+      if fam == "store" && rest.head? == some "implicit_imageblock" then
+        return (none, m)
       if fam.startsWith "simdgroup_matrix_8x8_" then return ← matrix L (ctx.tidx % ctx.simdWidth) ((fam.drop 21).toString) rty args m
       if fam.startsWith "simdgroup_matrix" then unsup name
       if isGeomOrPackFam fam then
@@ -523,6 +534,9 @@ def swapsTie (name : String) (args : List Value) : Bool :=
 
 def callApprox (name : String) (rty : Ty) : Bool :=
   if Raytracing.isApproxCall name then true else
+  if name.startsWith "air.get_null_texture_" || name.startsWith "air.get_null_depth_" then false else
+  if name.startsWith "air.get_imageblock_samples" || name.startsWith "air.load.implicit_imageblock." ||
+     name == "air.imageblock_data" || name.startsWith "air.imageblock_data." then true else
   if PackedFloat.isPackedNumeric name then false else
   if isApproxGeomOrPack name then true else
   match IR.Lower.classifyIntrinsic name, kindOf? rty with

@@ -251,6 +251,7 @@ MTLREC_INTERNAL void set_buf(id enc, id buf, NSUInteger off, NSUInteger stride, 
     vft_unbind(e, idx);
     [e->rtSlots removeIndex:idx];
     [e->rtIftSlots removeIndex:idx];
+    [e->rtIftObjs removeObjectForKey:@(idx)];
     e->rtIft = (e->rtIftSlots.count > 0);
     [e->rtAccels removeObjectForKey:@(idx)];
     LOCK;
@@ -274,6 +275,7 @@ MTLREC_INTERNAL void set_bytes(id enc, const void *p, NSUInteger len, NSUInteger
     vft_unbind(e, idx);
     [e->rtSlots removeIndex:idx];
     [e->rtIftSlots removeIndex:idx];
+    [e->rtIftObjs removeObjectForKey:@(idx)];
     e->rtIft = (e->rtIftSlots.count > 0);
     [e->rtAccels removeObjectForKey:@(idx)];
     LOCK;
@@ -735,7 +737,7 @@ MTLREC_INTERNAL void accel_encoder_created(id enc, id cb) {
     hook_accel_encoder_class(object_getClass(enc));
 }
 
-static BOOL is_res_untracked(id res) {
+MTLREC_INTERNAL BOOL is_res_untracked(id res) {
     if (!res) return NO;
     @try {
         if (![res respondsToSelector:@selector(hazardTrackingMode)]) return NO;
@@ -749,13 +751,11 @@ static BOOL is_res_untracked(id res) {
     }
 }
 
-static void emit_accel_op(id enc, NSString *op, id dst, id src, id desc, id scratch, NSUInteger off) {
+MTLREC_INTERNAL void emit_accel_op_ex(long cbid, long eid, NSString *op, id dst, id src, id desc,
+                                      id scratch, NSUInteger off, NSUInteger explicitScratchLen) {
     if (!g_events_on) return;
-    RecAccelEnc *ae = enc ? objc_getAssociatedObject(enc, kAccelEnc) : nil;
-    long cbid = ae ? ae->cbid : 0;
-    long eid = ae ? ae->eid : 0;
     NSMutableArray *refUids = [NSMutableArray array];
-    NSUInteger scratchLen = 0;
+    NSUInteger scratchLen = explicitScratchLen;
     @try {
         if (desc && [desc isKindOfClass:[MTLInstanceAccelerationStructureDescriptor class]]) {
             NSArray *insts = ((MTLInstanceAccelerationStructureDescriptor *)desc).instancedAccelerationStructures;
@@ -764,30 +764,33 @@ static void emit_accel_op(id enc, NSString *op, id dst, id src, id desc, id scra
             }
         }
     } @catch (NSException *ex) {}
-    BOOL prevOurs = t_ours;
-    @try {
-        id<MTLDevice> dev = (dst && [dst respondsToSelector:@selector(device)])
-            ? [(id<MTLResource>)dst device]
-            : ((scratch && [scratch respondsToSelector:@selector(device)])
-               ? [(id<MTLResource>)scratch device] : nil);
-        if (scratch && dev && desc && [dev respondsToSelector:@selector(accelerationStructureSizesWithDescriptor:)]) {
-            t_ours = YES;
-            MTLAccelerationStructureSizes sz =
-                [dev accelerationStructureSizesWithDescriptor:(MTLAccelerationStructureDescriptor *)desc];
-            t_ours = prevOurs;
-            if ([op isEqualToString:@"build"]) scratchLen = sz.buildScratchBufferSize;
-            else if ([op isEqualToString:@"refit"]) scratchLen = sz.refitScratchBufferSize;
-            else scratchLen = 0;
-            if (scratchLen > 0 && [scratch respondsToSelector:@selector(length)]) {
-                NSUInteger slen = [(id<MTLBuffer>)scratch length];
-                NSUInteger avail = (slen > off) ? (slen - off) : 0;
-                if (scratchLen > avail) scratchLen = avail;
+    if (scratchLen == 0) {
+        BOOL prevOurs = t_ours;
+        @try {
+            id<MTLDevice> dev = (dst && [dst respondsToSelector:@selector(device)])
+                ? [(id<MTLResource>)dst device]
+                : ((scratch && [scratch respondsToSelector:@selector(device)])
+                   ? [(id<MTLResource>)scratch device] : nil);
+            if (scratch && dev && desc && [desc isKindOfClass:[MTLAccelerationStructureDescriptor class]] &&
+                [dev respondsToSelector:@selector(accelerationStructureSizesWithDescriptor:)]) {
+                t_ours = YES;
+                MTLAccelerationStructureSizes sz =
+                    [dev accelerationStructureSizesWithDescriptor:(MTLAccelerationStructureDescriptor *)desc];
+                t_ours = prevOurs;
+                if ([op isEqualToString:@"build"]) scratchLen = sz.buildScratchBufferSize;
+                else if ([op isEqualToString:@"refit"]) scratchLen = sz.refitScratchBufferSize;
+                else scratchLen = 0;
             }
+        } @catch (NSException *ex) {
+            scratchLen = 0;
+        } @finally {
+            t_ours = prevOurs;
         }
-    } @catch (NSException *ex) {
-        scratchLen = 0;
-    } @finally {
-        t_ours = prevOurs;
+    }
+    if (scratchLen > 0 && scratch && [scratch respondsToSelector:@selector(length)]) {
+        NSUInteger slen = [(id<MTLBuffer>)scratch length];
+        NSUInteger avail = (slen > off) ? (slen - off) : 0;
+        if (scratchLen > avail) scratchLen = avail;
     }
     BOOL accelUntracked = is_res_untracked(dst);
     BOOL scratchUntracked = is_res_untracked(scratch);
@@ -815,6 +818,12 @@ static void emit_accel_op(id enc, NSString *op, id dst, id src, id desc, id scra
         @"accel_untracked": @(accelUntracked),
         @"scratch_untracked": @(scratchUntracked),
     });
+}
+
+static void emit_accel_op(id enc, NSString *op, id dst, id src, id desc, id scratch, NSUInteger off) {
+    if (!g_events_on) return;
+    RecAccelEnc *ae = enc ? objc_getAssociatedObject(enc, kAccelEnc) : nil;
+    emit_accel_op_ex(ae ? ae->cbid : 0, ae ? ae->eid : 0, op, dst, src, desc, scratch, off, 0);
 }
 
 MTLREC_INTERNAL void hook_accel_encoder_class(Class c) {
@@ -900,6 +909,7 @@ MTLREC_INTERNAL void rt_bind_accel(id enc, id obj, NSUInteger idx) {
     e->bufs[idx] = nil; e->buf_uids[idx] = 0; e->bytes[idx] = nil; e->nilset[idx] = NO;
     vft_unbind(e, idx);
     [e->rtIftSlots removeIndex:idx];
+    [e->rtIftObjs removeObjectForKey:@(idx)];
     e->rtIft = (e->rtIftSlots.count > 0);
     if (obj) {
         uint64_t auid = (uint64_t)obj_uid(obj);
@@ -942,10 +952,13 @@ MTLREC_INTERNAL void rt_bind(id enc, id obj, NSUInteger idx) {
         [e->rtSlots addIndex:idx];
         if (!e->rtIftSlots) e->rtIftSlots = [NSMutableIndexSet indexSet];
         [e->rtIftSlots addIndex:idx];
+        if (!e->rtIftObjs) e->rtIftObjs = [NSMapTable strongToWeakObjectsMapTable];
+        [e->rtIftObjs setObject:obj forKey:@(idx)];
         e->rtIft = YES;
     } else {
         [e->rtSlots removeIndex:idx];
         [e->rtIftSlots removeIndex:idx];
+        [e->rtIftObjs removeObjectForKey:@(idx)];
         e->rtIft = (e->rtIftSlots.count > 0);
     }
 }
@@ -1310,8 +1323,8 @@ MTLREC_INTERNAL NSArray *bref(id b) {
     return @[buf_id(b), @(t ? t->uid : 0)];
 }
 // Returns all registered live buffers whose GPU address range contains v (O(log N + K)).
-static size_t lookup_gpu_addresses(uint64_t v, NSMutableArray *outBufs, uint64_t *outBases,
-                                   long *outUids, size_t maxOut) {
+MTLREC_INTERNAL size_t lookup_gpu_addresses(uint64_t v, NSMutableArray *outBufs, uint64_t *outBases,
+                                            long *outUids, size_t maxOut) {
     uint64_t lo = atomic_load_explicit(&g_va_lo, memory_order_acquire);
     uint64_t hi = atomic_load_explicit(&g_va_hi, memory_order_acquire);
     if (v < 0x100000000ull || !lo || v < lo || v >= hi) return 0;   // cheap reject (data)
@@ -2236,10 +2249,13 @@ MTLREC_INTERNAL void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize gr
         }
     }
     BOOL anyIcb = NO;
+    put_ift_tables(d, e, cb, seq, bound);
     collect_icb_pso_fixups(e, cb, seq, bound, boundRaw, resRaw, d, &anyIcb);
-    // a signature whose launch reaches memory through GPU pointers, useResource: or ICB handles is never
+    // a signature whose launch reaches memory through GPU pointers, useResource:, IFTs, or ICB/bindless handles is never
     // skipped (where the pointers lead is not part of it, see dedupe_signature)
-    if (sig && !skipped && (fix.count || res.count || anyIcb)) { LOCK; [g_keepsigs addObject:sig]; UNLOCK; }
+    if (sig && !skipped && (fix.count || res.count || anyIcb || d[@"intersection_function_tables"])) {
+        LOCK; [g_keepsigs addObject:sig]; UNLOCK;
+    }
     d[@"buffers"] = bufs;
     if (nils.count) d[@"nil_buffers"] = nils;
     d[@"bytes_args"] = byts;

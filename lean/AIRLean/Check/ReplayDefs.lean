@@ -343,6 +343,22 @@ private def gpuBase? (b : Binding) : Option Nat := do
 private def pushUnique {α : Type} [BEq α] (xs : Array α) (x : α) : Array α :=
   if xs.contains x then xs else xs.push x
 
+private def recordedAt? (bytesOf : Binding → Bytes) (b : Binding) (off : Nat) : Option ByteArray :=
+  let x := bytesOf b
+  if off ≥ b.offset then
+    let rel := off - b.offset
+    x.data.bind fun d => if rel + 8 ≤ d.size then some (d.extract rel (rel + 8)) else none
+  else
+    match x.before with
+    | some bf =>
+      if off + 8 ≤ bf.size then some (bf.extract off (off + 8))
+      else if bf.size == b.offset then
+        x.data.bind fun d =>
+          let need := off + 8 - bf.size
+          if need ≤ d.size then some (bf.extract off bf.size ++ d.extract 0 need) else none
+      else none
+    | none => none
+
 /-- Wire host-stored pointer fixups (`Dispatch.pointer_fixups`) into launch `la`. -/
 def storedPointers (fill : String) (d : Dispatch) (bytesOf : Binding → Bytes) (binds : Array Bound)
     (total : Nat) (la : Launch M) (allowNonRes : Bool := false) (byteCap : Nat := maxBytes) :
@@ -378,22 +394,26 @@ def storedPointers (fill : String) (d : Dispatch) (bytesOf : Binding → Bytes) 
         (d.pointerTargets.find? (·.bufferId == f.target)).any (·.resident == some "none") then continue
     let ((base, sp), la', total', targets') ← allocTarget f.target la total targets
     la := la'; total := total'; targets := targets'
-    let (hAlloc, hSpace, pos, recorded) ←
+    let (hAlloc, hSpace, pos, want?) ←
       if f.inResource then do
         let ((hBase, hSp), la', total', targets') ← allocTarget f.buffer la total targets
         la := la'; total := total'; targets := targets'
-        let recData := (d.resources.find? (·.bufferId == f.buffer)).bind (fun r => (bytesOf r).data) <|>
-          (d.buffers.find? (·.bufferId == f.buffer)).bind (fun b => (bytesOf b).data)
-        pure (hBase.alloc, hSp, hBase.off + f.offset, recData)
+        let rec8? := if f.offset < 0 then none else
+          ((d.resources.filter (·.bufferId == f.buffer)).findSome? (recordedAt? bytesOf · f.offset.toNat)) <|>
+          ((d.buffers.filter (·.bufferId == f.buffer)).findSome? (recordedAt? bytesOf · f.offset.toNat))
+        pure (hBase.alloc, hSp, hBase.off + f.offset, rec8?)
       else do
         let some bd := binds.find? fun bd => bd.index == f.index && bd.bytes == f.inBytes
           | throw "a stored pointer in memory the launch does not bind"
         let recData := if f.inBytes then (d.bytesArgs.find? (·.1 == f.index)).map (·.2)
           else (d.buffer? f.index).bind fun b => (bytesOf b).data
-        pure (bd.ptr.alloc, bd.space, bd.ptr.off + f.offset, recData)
+        let rec8? := if f.offset < 0 then none else
+          recData.bind fun bs =>
+            if f.offset.toNat + 8 ≤ bs.size then some (bs.extract f.offset.toNat (f.offset.toNat + 8)) else none
+        pure (bd.ptr.alloc, bd.space, bd.ptr.off + f.offset, rec8?)
     if la.alias.any fun a => a.view == hAlloc || a.base == hAlloc then
       throw "a stored pointer in an MTLBuffer bound more than once"
-    let some want := recorded.map (·.extract f.offset.toNat (f.offset.toNat + 8))
+    let some want := want?
       | throw "a stored pointer outside the recorded bytes"
     if pos < 0 || f.offset < 0 || want.size != 8 then throw "a stored pointer outside the recorded bytes"
     let l : Group.Loc := ⟨hSpace, hAlloc, pos.toNat⟩
@@ -403,6 +423,95 @@ def storedPointers (fill : String) (d : Dispatch) (bytesOf : Binding → Bytes) 
       fun _ => "a stored pointer the replay cannot encode"
     let m ← (mach.bytes.store la.mem l bs).mapError fun _ => "a stored pointer outside its holder"
     la := { la with mem := m, slots := la.slots.push (hAlloc, pos.toNat, want) }
+  return la
+
+/-- Wire bindless `texture_fixups` into launch `la`, verifying 8-byte snapshot match against `rid`
+before patching each slot with a synthetic texture handle (ZFP-2). -/
+def storedTexFixups (fill : String) (d : Dispatch) (bytesOf : Binding → Bytes) (binds : Array Bound)
+    (views : Array (String × Nat × AddrSpace × Int × Nat)) (fixed : String → Bool)
+    (total : Nat) (la : Launch M) (byteCap : Nat := maxBytes) : Except String (Launch M) := do
+  if d.texFixups.isEmpty then return la
+  let mut la := la
+  let mut total := total
+  let mut resMap : List (String × Ptr × AddrSpace) := []
+  for (aid, nm) in la.names do
+    if nm.startsWith "resource " then
+      resMap := ((nm.drop 9).toString, (⟨aid, 0⟩, (1 : AddrSpace))) :: resMap
+  for (tf, ti) in d.texFixups.zipIdx do
+    if tf.rid == 0 || tf.offset < 0 then continue
+    let ridBytes : ByteArray := ⟨(Array.range 8).map fun i => ((tf.rid >>> (8 * i)) &&& 0xFF).toUInt8⟩
+    let holder? : Option (Nat × AddrSpace × Int × Option ByteArray × Launch M × Nat × List (String × Ptr × AddrSpace)) ←
+      if tf.inResource then
+        match binds.find? (fun bd => !bd.bytes && bd.buffer == tf.buffer && bd.whole) with
+        | some bd =>
+          let want? := (d.buffers.filter (·.bufferId == tf.buffer)).findSome? (recordedAt? bytesOf · tf.offset.toNat)
+          pure (some (bd.ptr.alloc, bd.space, tf.offset, want?, la, total, resMap))
+        | none =>
+          match resMap.lookup tf.buffer with
+          | some (p, sp) =>
+            let want? := ((d.resources.filter (·.bufferId == tf.buffer)).findSome? (recordedAt? bytesOf · tf.offset.toNat)) <|>
+              ((d.buffers.filter (·.bufferId == tf.buffer)).findSome? (recordedAt? bytesOf · tf.offset.toNat))
+            pure (some (p.alloc, sp, p.off + tf.offset, want?, la, total, resMap))
+          | none =>
+            match d.resources.find? (·.bufferId == tf.buffer) with
+            | none => pure none
+            | some r =>
+              if r.resident == some "none" then pure none
+              else
+                let x := bytesOf r
+                let size := bindingSpan r ((x.data.map (·.size)).getD 0)
+                let total' ← checkByteCap total size byteCap
+                let (data, g) := fillSnapshots fill "" 4 size [(r.offset, x)]
+                let (m', p) := mach.alloc la.mem 1 size (some data)
+                let la' := { la with mem := m', gen := la.gen || g,
+                                     names := la.names.push (p.alloc, s!"resource {r.bufferId}"),
+                                     allocs := la.allocs.push (1, p.alloc, size) }
+                pure (some (p.alloc, 1, p.off + tf.offset, recordedAt? bytesOf r tf.offset.toNat, la', total', (tf.buffer, (p, 1)) :: resMap))
+      else
+        match binds.find? fun bd => bd.index == tf.index && bd.bytes == tf.inBytes with
+        | none => pure none
+        | some bd =>
+          let recData := if tf.inBytes then (d.bytesArgs.find? (·.1 == tf.index)).map (·.2)
+            else (d.buffer? tf.index).bind fun b => (bytesOf b).data
+          let want? := recData.bind fun bs =>
+            if tf.offset.toNat + 8 ≤ bs.size then some (bs.extract tf.offset.toNat (tf.offset.toNat + 8)) else none
+          pure (some (bd.ptr.alloc, bd.space, bd.ptr.off + tf.offset, want?, la, total, resMap))
+    let some (hAlloc, hSpace, pos, want?, la', total', resMap') := holder? | continue
+    la := la'; total := total'; resMap := resMap'
+    if pos < 0 || la.alias.any (fun a => a.view == hAlloc || a.base == hAlloc) then continue
+    let some want := want? | continue
+    if want.size != 8 || want.data != ridBytes.data then continue
+    let l : Group.Loc := ⟨hSpace, hAlloc, pos.toNat⟩
+    let .ok cur := mach.bytes.load la.mem l 8 | continue
+    if cur.data != ridBytes.data then continue
+    let (m', texPtr) := mach.alloc la.mem 1 0 (some .empty)
+    let bs ← (mach.codec.enc (.ptr (.int 8) 1) (.ptr 1 texPtr)).mapError
+      fun _ => "a bindless texture handle the replay cannot encode"
+    let m'' ← (mach.bytes.store m' l bs).mapError fun _ => "a bindless texture slot outside its holder"
+    let n (k : String) (dflt : Nat) : Nat := ((get? tf.tex k).bind natOf).getD dflt
+    let type? := (get? tf.tex "type").bind natOf
+    let tname := (jStrNE? tf.tex "name").getD s!"bindless_texture({ti})"
+    let t0 : Texture.Tex := {
+      alloc := texPtr.alloc, idx := 0, name := tname, bound := true, described := type?.isSome,
+      type := type?.getD 0, fmt := n "pixel_format" 0,
+      size := #[n "width" 0, n "height" 0, n "depth" 0],
+      mips := n "mipmap_levels" 1, slices := n "array_length" 1, samples := n "sample_count" 1,
+      writable := false }
+    let tex : Texture.Tex := match jStrNE? tf.tex "buffer" with
+      | none => t0
+      | some bid =>
+        match Texture.format? t0.fmt, (get? tf.tex "bytes_per_row").bind natOf, (get? tf.tex "buffer_offset").bind natOf with
+        | some fmt, some bpr, some off =>
+          let (w, h) := (t0.size[0]!, t0.size[1]!)
+          if t0.type != 2 || t0.mips != 1 || h == 0 || bpr == 0 || fixed bid ||
+              (get? tf.tex "swizzle").isSome || n "base_level" 0 != 0 || n "base_slice" 0 != 0 then t0
+          else
+            let span := (h - 1) * bpr + w * fmt.bpp
+            match views.find? fun (b, _, _, base, size) => b == bid && 0 ≤ base + off && base + off + span ≤ size with
+            | some (_, a, sp, base, _) => { t0 with back := some (⟨sp, a, (base + off).toNat⟩, bpr, .empty) }
+            | none => t0
+        | _, _, _ => t0
+    la := { la with mem := m'', slots := la.slots.push (hAlloc, pos.toNat, ridBytes), texs := la.texs.push tex }
   return la
 
 def nonresTable (d : Dispatch) : Array (Int × Int) :=
@@ -590,6 +699,54 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
     let b ← d.buffer? (Int.ofNat (← ka.location))
     if b.bufferId == "" then none else some b
   let mut shared : List ((String × Nat) × Ptr) := []
+  let isImgBlkArg (ka : KernelArg) : Bool :=
+    let hit (s : String) := s == "air.imageblock" || s == "air.imageblock_data" ||
+      s == "air.explicit_imageblock" || s == "air.implicit_imageblock"
+    ka.builtin.any hit || ka.raw.any hit
+  let ibScanMaxStride : Nat := Id.run do
+    let tyBytes (t : Ty) : Nat :=
+      match L.resolve t with
+      | .int 8 | .void => 0
+      | rt => match (L.info rt).toOption with
+        | some info => max info.alloc info.size
+        | none => 0
+    let mut best : Nat := 64
+    for fn in mod.functions do
+      for blk in fn.blocks do
+        for ins in blk.instrs do
+          match ins.op with
+          | .call callee _ args _ =>
+            if callee == "air.imageblock_data" || callee.startsWith "air.imageblock_data." then
+              match L.resolve ins.ty with
+              | .ptr elem _ => best := max best (tyBytes elem)
+              | _ => pure ()
+            else if callee.startsWith "air.load.implicit_imageblock." then
+              best := max best (tyBytes ins.ty)
+            else if callee.startsWith "air.store.implicit_imageblock." then
+              for a in args do
+                match L.resolve (Eval.valTy a) with
+                | .ptr .. => pure ()
+                | t => best := max best (tyBytes t)
+          | _ => pure ()
+    return best
+  let ibSizeFor (ka : KernelArg) (pty : Ty) : Nat :=
+    let pixels :=
+      if d.tpt.isEmpty then 1024
+      else
+        let t := pad3 d.tpt
+        max 1 (t[0]! * t[1]! * max 1 t[2]!)
+    let argStride := match ka.typeSize with
+      | some n => if n > 0 then n else 64
+      | none => match pty with
+        | .ptr elem _ =>
+          match L.resolve elem with
+          | .int 8 | .void => 64
+          | rt => ((L.info rt).toOption.map (·.alloc)).filter (· > 0) |>.getD 64
+        | _ => 64
+    let minNeeded := max 1 (pixels * max argStride ibScanMaxStride)
+    match jNat? line "imageblock_size" <|> ka.bufferSize with
+    | some sz => if sz > 0 then max sz minNeeded else max 16384 minNeeded
+    | none => minNeeded
   for ka in ki.args do
     let some p := params[ka.index]? | throw s!"argument {ka.index} is not a parameter"
     let pty := mod.resolve p.ty
@@ -601,7 +758,17 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
     match ka.kind with
     | .builtin =>
       let some nm := ka.builtin | throw "a builtin argument without a name"
-      if Render.isHandleBuiltin nm then
+      if isImgBlkArg ka then
+        let size := ibSizeFor ka pty
+        total ← checkByteCap total size byteCap
+        let (m', ptr) := mach.alloc m 3 size (some (ByteArray.mk (Array.replicate size 0)))
+        m := m'; allocs := allocs.push (3, ptr.alloc, size)
+        names := names.push (ptr.alloc, s!"{nm}({ka.index})")
+        let argVal ← match pty with
+          | .ptr _ _ => pure (.ptr 3 ptr)
+          | _ => (Eval.build mod Eval.zeroLeaf 32 pty).mapError fun _ => s!"an imageblock argument of type {repr pty}"
+        args := args.set! ka.index (some argVal)
+      else if Render.isHandleBuiltin nm then
         let as : AddrSpace := if nm == "air.payload" then 3 else match pty with | .ptr _ s => s | _ => 3
         let size := if nm == "air.payload" then ka.typeSize.getD 64 else 0
         let (m', ptr) := mach.alloc m as size (some (ByteArray.mk (Array.replicate size 0)))
@@ -699,7 +866,18 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
         let .ptr _ as := pty | throw s!"a texture or sampler argument of type {repr pty}"
         let (m', ptr) := mach.alloc m as 0 (some .empty); m := m'
         texArgs := texArgs.push (ka, ptr.alloc); args := args.set! ka.index (some (.ptr as ptr))
-      | _ => throw s!"kernel argument kind {repr k} ({ka.name})"
+      | _ =>
+        if isImgBlkArg ka then
+          let size := ibSizeFor ka pty
+          total ← checkByteCap total size byteCap
+          let (m', ptr) := mach.alloc m 3 size (some (ByteArray.mk (Array.replicate size 0)))
+          m := m'; allocs := allocs.push (3, ptr.alloc, size)
+          names := names.push (ptr.alloc, s!"imageblock({ka.index})")
+          let argVal ← match pty with
+            | .ptr _ _ => pure (.ptr 3 ptr)
+            | _ => (Eval.build mod Eval.zeroLeaf 32 pty).mapError fun _ => s!"an imageblock argument of type {repr pty}"
+          args := args.set! ka.index (some argVal)
+        else throw s!"kernel argument kind {repr k} ({ka.name})"
   let mut viewBase : List (String × Nat × AddrSpace × Nat) := []
   for (bid, sp, tn, es) in viewBufs do
     let (baseAlloc, baseSp, lo0) ← match viewBase.lookup bid with
@@ -730,6 +908,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
   let texs ← Texture.make line texArgs views reached fixed
   let la ← storedPointers mach fill d bytesOf binds total
     { mem := m, args, builtins, names, globals, gen, alias, allocs, abase, texs, fcDefined, rtHandles } allowNonRes byteCap
+  let la ← storedTexFixups mach fill d bytesOf binds views fixed total la byteCap
   let la ← linkHeapAliases mach d line binds total la byteCap
   return { la with ga := gaTable d binds la.names, nonres := nonresTable d }
 
@@ -815,12 +994,17 @@ def coarseApprox : Eval.POp → Bool
       ["fmin", "fmax", "clamp", "minnum", "maxnum", "minimum", "maximum"].any (hasSub name ·))
   | _ => false
 
+def isReplayApproxExt (name : String) : Bool :=
+  name.startsWith "air.dfdx" || name.startsWith "air.dfdy" || name.startsWith "air.fwidth" ||
+  name.startsWith "air.load.implicit_imageblock." || name == "air.imageblock_data" ||
+  name.startsWith "air.imageblock_data." || name.startsWith "air.get_imageblock_"
+
 def valueApprox : Eval.POp → Bool
   | .ibin .udiv _ (.int w) .. | .ibin .urem _ (.int w) .. => w == 32 || w == 64
   | .fbin _ _ .float .. | .cast .bitcast .. | .load .. | .cast .ptrtoint .. => true
   | .icmp _ lane .. => (laneOf lane matches .ptr ..)
   | .ext name _ _ => hasSub name "mad_sat" || hasSub name "popcount" || hasSub name "ctpop" ||
-      Monitor.isFrexp name || Monitor.isSincos name
+      Monitor.isFrexp name || Monitor.isSincos name || isReplayApproxExt name
   | _ => false
 
 def alwaysApprox (folds : Eval.Opnd → Bool) (r : Option ApproxRules.ARule) (op : Eval.POp) : Bool :=
@@ -1185,6 +1369,8 @@ structure Hooks where
   rtHandles : Std.HashSet Nat := {}
   alias : Array Alias := #[]
   inexactHeapAlias : Bool := false
+  ibW : Nat := 0
+  ibH : Nat := 0
 
 def atomicStore : ThreadEvent → Bool
   | .atomic (.air name) .. => GroupEval.isCoherentStore name || (name.splitOn ".")[3]? == some "store"
@@ -1514,6 +1700,31 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
                 else match poisonOf rty with
                   | some pz => pure (some (some pz, true))
                   | none => throw s!"{name}: result type without poison")
+            else if name.startsWith "air.store.implicit_imageblock." || name.startsWith "air.write_imageblock." then
+              some (if rty == .void then .ok (some (none, true)) else .error s!"{name}: non-void intrinsic")
+            else if name.startsWith "air.load.implicit_imageblock." || name == "air.imageblock_data" ||
+                name.startsWith "air.imageblock_data." then
+              some (if rty == .void then .ok (some (none, false))
+                else match poisonOf rty with
+                  | some pz => .ok (some (some pz, true))
+                  | none => .error s!"{name}: approx result of type without poison")
+            else if name == "air.get_imageblock_width" then
+              some (match rty with
+                | .int w =>
+                  if hk.ibW > 0 && 1 ≤ w && w ≤ 64 then .ok (some (some (.int w (UInt64.ofNat hk.ibW &&& mask w)), false))
+                  else match poisonOf rty with | some pz => .ok (some (some pz, true)) | none => .error s!"{name}: return type"
+                | _ => match poisonOf rty with | some pz => .ok (some (some pz, true)) | none => .error s!"{name}: return type")
+            else if name == "air.get_imageblock_height" then
+              some (match rty with
+                | .int w =>
+                  if hk.ibH > 0 && 1 ≤ w && w ≤ 64 then .ok (some (some (.int w (UInt64.ofNat hk.ibH &&& mask w)), false))
+                  else match poisonOf rty with | some pz => .ok (some (some pz, true)) | none => .error s!"{name}: return type"
+                | _ => match poisonOf rty with | some pz => .ok (some (some pz, true)) | none => .error s!"{name}: return type")
+            else if name.startsWith "air.get_imageblock_" then
+              some (if rty == .void then .ok (some (none, false))
+                else match poisonOf rty with
+                  | some pz => .ok (some (some pz, true))
+                  | none => .error s!"{name}: approx result of type without poison")
             else none
           | _ => none
         match specialCall with
@@ -2314,7 +2525,8 @@ def replayWrittenAllocs (mod : IR.Module) (f : Function) (fn : Eval.PFn) (regs :
           let isTexRead := name.startsWith "air.read_texture" || name.startsWith "air.sample_texture" ||
             name.startsWith "air.gather_texture" || name.startsWith "air.is_null_texture" ||
             (name.startsWith "air.get_" && hasSub name "_texture")
-          let isNoop := name.startsWith "llvm.lifetime" || name.startsWith "llvm.dbg." || name == "llvm.assume"
+          let isNoop := name.startsWith "llvm.lifetime" || name.startsWith "llvm.dbg." ||
+            name == "llvm.assume" || name == "llvm.experimental.noalias.scope.decl"
           if !isTexRead && !isNoop then return none
     | _ => pure ()
   return some wkeys
@@ -2564,7 +2776,9 @@ def checkSimdBar {P M : Type} [Inhabited P] (ths : Array (Group.Yield (RTh P) M)
   let n := ths.size
   for g in [0:(n + Tensor.SIMD - 1) / Tensor.SIMD] do
     let lanes := Group.sgLanes n g
-    let syncs := lanes.filter fun j => match ths[j]! with | .coll _ _ c _ s _ => (c.kind matches .sync) && s.tens.isNone | _ => false
+    let syncs := lanes.filter fun j => match ths[j]! with
+      | .coll _ _ c args s _ => (c.kind matches .sync) && !Group.isMatSyncColl c args && s.tens.isNone
+      | _ => false
     if syncs.isEmpty then continue
     for j in syncs do ths := ths.modify j fun y => Yield.withState { y.state with sgSync := true } y
     let collSites := lanes.foldl (fun (acc : List Nat) j => match ths[j]! with
@@ -2698,6 +2912,63 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
 section
 variable {P M : Type} [Inhabited P] [Inhabited M] (mach : Machine P M) (mod : IR.Module)
 
+private def replayExtraOps {P : Type} (poisonOf : Ty → Option Val) (ibW ibH : Nat) (o : Ops P) : Ops P :=
+  let approxRes (name : String) (rty : Ty) (m : P) : R (Option Val × P) :=
+    if rty == .void then pure (none, m)
+    else match poisonOf rty with
+      | some pz => pure (some pz, m)
+      | none => throw (.unsupported s!"{name}: approx result of type without poison")
+  let isNullTex (name : String) : Bool :=
+    name == "air.get_null_texture_2d" || name.startsWith "air.get_null_texture_" || name.startsWith "air.get_null_depth_"
+  let isMeshVoid (name : String) : Bool :=
+    name == "air.set_primitive_culled_mesh" || name == "air.set_primitive_id_mesh" ||
+    name == "air.set_clip_distance_mesh" || name.startsWith "air.set_clip_distance_mesh."
+  let isImgStore (name : String) : Bool :=
+    name.startsWith "air.store.implicit_imageblock." || name.startsWith "air.write_imageblock."
+  let isDeriv (name : String) : Bool :=
+    name.startsWith "air.dfdx" || name.startsWith "air.dfdy" || name.startsWith "air.fwidth"
+  let isImgLoad (name : String) : Bool :=
+    name.startsWith "air.load.implicit_imageblock." || name == "air.imageblock_data" || name.startsWith "air.imageblock_data."
+  { o with call := fun ctx name rty args m =>
+      if name == "llvm.experimental.noalias.scope.decl" || isMeshVoid name || isImgStore name then
+        if rty == .void then pure (none, m) else throw (.unsupported s!"{name}: non-void intrinsic")
+      else if isNullTex name then
+        let as : AddrSpace := match rty with | .ptr _ s => s | _ => 1
+        pure (some (.ptr as Ptr.null), m)
+      else if isDeriv name || isImgLoad name then
+        approxRes name rty m
+      else if name == "air.get_imageblock_width" then
+        match rty with
+        | .int w =>
+          if ibW > 0 && 1 ≤ w && w ≤ 64 then pure (some (.int w (UInt64.ofNat ibW &&& mask w)), m)
+          else approxRes name rty m
+        | _ => approxRes name rty m
+      else if name == "air.get_imageblock_height" then
+        match rty with
+        | .int w =>
+          if ibH > 0 && 1 ≤ w && w ≤ 64 then pure (some (.int w (UInt64.ofNat ibH &&& mask w)), m)
+          else approxRes name rty m
+        | _ => approxRes name rty m
+      else if name.startsWith "air.get_imageblock_" then
+        approxRes name rty m
+      else o.call ctx name rty args m }
+
+private def encodeReplayInt (name : String) (v : Int) (ty : Ty) : R Val :=
+  let lane (w : Nat) : Val := .int w (Sem.Float.intBits w v)
+  let err : R Val := throw (.unsupported s!"builtin {name} type")
+  match ty with
+  | .int w => if 1 ≤ w ∧ w ≤ 64 then pure (lane w) else err
+  | .vec n (.int w) =>
+    if n ≤ 3 ∧ 1 ≤ w ∧ w ≤ 64 then
+      pure (.vec ((List.range n).map fun k => if k == 0 then lane w else .int w 0).toArray)
+    else err
+  | _ => err
+
+private def rtApproxBuiltins : List String :=
+  ["air.origin", "air.direction", "air.min_distance", "air.max_distance", "air.ray_flags",
+   "air.geometry_id", "air.user_instance_id", "air.object_to_world_transform",
+   "air.world_to_object_transform", "air.ray_data"]
+
 /-- Replay claim `c` on launch `d` (`line`: its recording line, `bytesOf`: the interpreter's
 bytes per binding index) with the unknown bytes under fill `fill`; and whether the launch has
 unknown bytes (otherwise every fill gives this run). -/
@@ -2708,18 +2979,54 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
   let some f := mod.function? d.kernel | return (.unsupported s!"the AIR has no function {d.kernel}", false)
   let some ki := mod.kernels.find? (·.name == d.kernel)
     | return (.unsupported s!"{d.kernel} is not a kernel", false)
-  if !(d.dispatchKind == "threads" || d.dispatchKind == "threadgroups") then
+  if !(d.dispatchKind == "threads" || d.dispatchKind == "threadgroups" ||
+       d.dispatchKind == "render" || d.dispatchKind == "tile") then
     return (.unsupported s!"a {d.dispatchKind} dispatch", false)
   let la ← match setup mach mod L fill d line bytesOf f ki (c.expect matches .nonResident) lim.maxBytes with
     | .ok la => pure la
     | .error w => return (.unsupported s!"the launch has {w}", false)
   if la.inexactHeapAlias then
     return (.unsupported "the launch binds aliasable MTLHeap buffers without exact physical addresses", la.gen)
+  let renderObj := (get? line "render").getD (.obj {})
+  let drawKind := d.drawKind.getD (jStr renderObj "draw_kind")
+  let vertexStart : Nat := ((jNat? renderObj "vertex_start").orElse fun () => jNat? line "vertex_start").getD 0
+  let baseVertex : Int := ((jInt? renderObj "base_vertex").orElse fun () => jInt? line "base_vertex").getD 0
+  let baseInstance : Nat := ((jNat? renderObj "base_instance").orElse fun () => jNat? line "base_instance").getD 0
+  let indexType : Nat := ((jNat? renderObj "index_type").orElse fun () => jNat? line "index_type").getD 1
+  let indexBuf? : Option (ByteArray × Bool) :=
+    ((get? renderObj "index_buffer").orElse fun () => get? line "index_buffer").bind fun ib =>
+      let valid := jBool ib "data_valid"
+      let clamp (bs : ByteArray) : ByteArray :=
+        match jNat? ib "length" with
+        | some len => bs.extract 0 (min bs.size len)
+        | none => bs
+      match jStr? ib "data" with
+      | some b64 => match Codec.base64 b64 with | .ok bs => some (clamp bs, valid) | .error _ => none
+      | none =>
+        match parseBinding "index_buffer" true ib with
+        | .ok b =>
+          let got := bytesOf b
+          got.data.map fun bs => (clamp bs, valid && got.exact)
+        | .error _ =>
+          let b : Binding := { index := (jInt? ib "index").getD (-1), length := jNat ib "length" 0,
+                               offset := jNat ib "offset" 0, bufferId := jStr ib "buffer_id", valid }
+          let got := bytesOf b
+          got.data.map fun bs => (clamp bs, valid && got.exact)
+  let indexedDraw := drawKind == "indexed"
+  let drawCtx : Render.DrawCtx := {
+    indexed := indexedDraw, vertexStart, baseVertex, baseInstance, indexType, indexBuf?,
+    vertexIdTainted := jBool renderObj "vertex_id_tainted" || jBool line "vertex_id_tainted"
+  }
+  let T := pad3 d.tpt
+  let ibW : Nat := ((jNat? renderObj "imageblock_width").orElse fun () => jNat? line "imageblock_width").getD
+    (if d.dispatchKind == "tile" then T[0]! else 0)
+  let ibH : Nat := ((jNat? renderObj "imageblock_height").orElse fun () => jNat? line "imageblock_height").getD
+    (if d.dispatchKind == "tile" then T[1]! else 0)
   -- views of one MTLBuffer read and write its bytes
   let poisonOf (t : Ty) : Option Val := (Eval.poisonOf mod t).toOption
   -- views of one MTLBuffer read and write its bytes; addresses as numbers are the GPU's
   let mach := { mach with bytes := aliasMem la.alias mach.bytes, lax := aliasMem la.alias mach.lax,
-                          ops := memcpyStrictOps (gaOps la.ga poisonOf (Render.renderOps (Raytracing.rtOps (fun ty => Eval.build mod Eval.zeroLeaf 32 ty) (Texture.samplerOps mach.ops)))) }
+                          ops := memcpyStrictOps (gaOps la.ga poisonOf (replayExtraOps poisonOf ibW ibH (Render.renderOps (Raytracing.rtOps (fun ty => Eval.build mod Eval.zeroLeaf 32 ty) (Texture.samplerOps mach.ops))))) }
   let texs := la.texs.map (Texture.snapshot mach.lax la.mem)
   let un (w : String) : Outcome × Bool := (.unsupported w, la.gen)
   let ftz := mach.ftz
@@ -2761,7 +3068,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     rgo (M := M) ops p0 cd lim.stepCap poisonOf prb want unk la.slots la.ga
       { hk with unknownAt := mma.contains, tex := Texture.answer texs poisonOf,
                 texEv := Texture.event? texs, tprios, fcDefined := la.fcDefined,
-                rtHandles := la.rtHandles, alias := la.alias }
+                rtHandles := la.rtHandles, alias := la.alias, ibW, ibH }
       q0 hsu (lim.stepCap + 1) rt
   let go := goOn prog q hasSpecUlp
   -- static initialisers: one thread each, to their end (Machine.run_static_inits)
@@ -2774,18 +3081,17 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     let .ok t := Eval.start prog ctx sfi #[] | return un s!"static initialiser {name} cannot start"
     let nx := go ops (probeOf true) (fun _ _ _ => false) (fun _ => false) {}
     let .ok (st, true) := Group.loop nx mach.bytes lim.moveCap
-        (Group.start nx (fun _ => { th := { t, pm := mach.priv 0 }, idx := 0 }) 1 0 mem) []
+        (Group.start nx (fun _ => { th := { t, pm := mach.priv 0, prioAt := prog.prioAt }, idx := 0 }) 1 0 mem) []
       | return un s!"static initialiser {name} does not finish"
     let fin := st.ths.map (·.state)
     if let some w := choices fin st.notes then return un s!"static initialiser {name}: {w}"
     if fin.any (fun r => !r.past.isEmpty || r.chose) then return un s!"static initialiser {name} faults"
     mem := st.mem
-  let T := pad3 d.tpt
   let G := pad3 d.threadsPerGrid
   let tpg := pad3 d.threadgroupsPerGrid
   -- the threads of threadgroup `tg` (it may be cut by the grid), a thread's index, the
   -- threadgroup's linear index
-  let tszOf (tg : Array Nat) : Array Nat := if d.dispatchKind == "threads" then
+  let tszOf (tg : Array Nat) : Array Nat := if d.isThreadsGrid then
       (List.range 3).toArray.map fun k => min T[k]! (G[k]! - min G[k]! (tg[k]! * T[k]!))
     else T
   let idxOf (tg lid : Array Nat) : Nat :=
@@ -2803,13 +3109,31 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       let ctx : ThreadCtx :=
         { tg := d3 tg, lid, tsz := d3 tsz, dispatchTsz := d3 T, tgs := d3 tpg, grid := d3 G, tidx := j }
       let mut args : Array Val := la.args.map (·.getD default)
+      let rawIdx := ctx.tg.x * ctx.dispatchTsz.x + ctx.lid.x
+      if indexedDraw && (Render.vertexIdOf drawCtx rawIdx).isNone then
+        match Eval.start p0 ctx fi args with
+        | .ok t => ths := ths.push { th := { t, pm := mach.priv j, stage := .skip, prioAt := p0.prioAt }, idx := j, chose := false }
+        | .error e => throw s!"the kernel cannot start: {faultText e}"
+        continue
+      let mut argChose := false
       for (i, nm, ty) in la.builtins do
-        let r := (Render.replayBuiltinVal (Eval.poisonOf mod) ctx nm ty).getD (ctx.builtin nm ty)
+        let (r, ch) : R Val × Bool :=
+          if nm == "air.vertex_id" then
+            match Render.vertexIdOf drawCtx rawIdx with
+            | some (some vid, false) => (encodeReplayInt nm vid ty, false)
+            | _ => (Eval.poisonOf mod ty, true)
+          else if nm == "air.instance_id" then
+            (encodeReplayInt nm (Int.ofNat (baseInstance + (ctx.tg.y * ctx.dispatchTsz.y + ctx.lid.y))) ty, false)
+          else if rtApproxBuiltins.contains nm then
+            (Eval.poisonOf mod ty, true)
+          else
+            let isApx := Render.isApproxBuiltin nm
+            ((Render.replayBuiltinVal (Eval.poisonOf mod) ctx nm ty).getD (ctx.builtin nm ty), isApx)
         match r with
-        | .ok v => args := args.set! i v
+        | .ok v => args := args.set! i v; if ch then argChose := true
         | .error e => throw s!"builtin {nm}: {faultText e}"
       match Eval.start p0 ctx fi args with
-      | .ok t => ths := ths.push { th := { t, pm := mach.priv j }, idx := j }
+      | .ok t => ths := ths.push { th := { t, pm := mach.priv j, prioAt := p0.prioAt }, idx := j, chose := argChose }
       | .error e => throw s!"the kernel cannot start: {faultText e}"
     pure ths
   let runOnce (bytes : Group.Mem M) (want : Nat → Nat → Fault → Bool) (unk : Nat → Bool)
@@ -3042,7 +3366,7 @@ def hook {P M : Type} [Inhabited P] [Inhabited M] (mach : IR.Module → Machine 
   if some (Sha256.hex (Sha256.hash text)) != jStr? cert "air_sha256" then unchecked "the AIR differs from the certificate's"
   let mod ← match Parse.parseModule text with | .ok m => pure m | .error e => unchecked s!"replay: the AIR does not parse (line {e.line}: {e.msg})"
   let line ← match parseLine raw with | .ok j => pure j | .error e => unchecked s!"replay: the recording line does not parse: {e}"
-  let mut got : Array ((Int × String) × Bytes) := #[]
+  let mut got : Array ((Int × String × Nat × Nat) × Bytes) := #[]
   for (x, b) in (jArr cert "inputs").toArray.zip (bindings d) do
     let n := (jGet? x "bytes").bind natOf
     let data ← if jStr? x "from" == some "unknown" then
@@ -3052,8 +3376,46 @@ def hook {P M : Type} [Inhabited P] [Inhabited M] (mach : IR.Module → Machine 
     else match b.data with | some s => pure (some ((← (r.bytes s : IO _)).extract 0 (n.getD s.size))) | none => pure none
     let before ← match jStr? x "before_sha256", b.before with
       | some _, some s => pure (some (← (r.bytes s : IO _))) | _, _ => pure none
-    got := got.push ((b.index, b.bufferId), ⟨data, before, b.valid⟩)
-  let bytesOf (b : Binding) : Bytes := ((got.find? (·.1 == (b.index, b.bufferId))).map (·.2)).getD ⟨none, none, true⟩
+    got := got.push ((b.index, b.bufferId, b.offset, b.length), ⟨data, before, b.valid⟩)
+  let renderObj := (get? line "render").getD (.obj {})
+  if let some ib@(.obj _) := (get? renderObj "index_buffer").orElse fun () => get? line "index_buffer" then
+    if (jStr? ib "data").isNone then
+      match parseBinding "index_buffer" r.store.isSome ib with
+      | .ok b =>
+        let data ← match b.data with
+          | some s => pure (some (← (r.bytes s : IO _)))
+          | none =>
+            match jStr? ib "data_blob" with
+            | some bid => match r.store with
+              | some st => pure (some (← (st.read bid 0 (← st.size bid) : IO _)))
+              | none => pure none
+            | none => pure none
+        if let some bs := data then
+          got := got.push ((b.index, b.bufferId, b.offset, b.length), ⟨some bs, none, b.valid⟩)
+      | .error _ =>
+        let idx := (jInt? ib "index").getD (-1)
+        let bufId := jStr ib "buffer_id"
+        let valid := jBool ib "data_valid"
+        let offset := jNat ib "offset" 0
+        let reqLen := jNat ib "length" 0
+        if let some st := r.store then
+          if let some bid := jStr? ib "data_blob" then
+            let bs ← (st.read bid 0 (← st.size bid) : IO _)
+            got := got.push ((idx, bufId, offset, reqLen), ⟨some bs, none, valid⟩)
+          else if let some bo@(.obj _) := get? ib "blob" then
+            if let (some bid, some start, some n) := (jStr? bo "id", jNat? bo "start", jNat? bo "len") then
+              if start ≤ offset && offset ≤ start + n then
+                let avail := start + n - offset
+                let wantLen := match jNat? ib "length" with | some len => min len avail | none => avail
+                let bs ← (st.read bid (offset - start) wantLen : IO _)
+                got := got.push ((idx, bufId, offset, reqLen), ⟨some bs, none, valid⟩)
+  let bytesOf (b : Binding) : Bytes :=
+    let exact? := (got.find? (·.1 == (b.index, b.bufferId, b.offset, b.length))).map (·.2)
+    let fallback? := exact? <|>
+      (if b.index >= 0 then
+        (got.find? fun ((i, bid, off, _), _) => i == b.index && bid == b.bufferId && off == b.offset).map (·.2)
+       else none)
+    fallback?.getD ⟨none, none, true⟩
   let mut outs : Array (String × Outcome) := #[]; let mut usedGen := false
   for fl in fs do
     let (o, gen) := replay (mach mod) mod fl d line bytesOf c lim
