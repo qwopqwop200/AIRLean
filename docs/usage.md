@@ -6,7 +6,7 @@ CLI, configuration, Python API, and CI reference for AIRLean v2.2.0. For stage i
 |---|---|---|
 | Stage A | Automatic. Replays recorded compute and offscreen render launches on Apple GPU via persistent `airlean-metal-host --serve` under Metal shader validation and batched repeat checks | `--no-gpu`, `--repeats N` |
 | Stage B | Automatic. Evaluates compiled compute, render/mesh, tile (`imageblock`), VFT (`[[visible]]`), and IFT (`[[intersection]]`) AIR in Lean 4 (`leaneval`) across a work-stealing pool with `EvalCache`, auto-sparse 64 KiB paging (`> 512 KiB`), `.represented` dedupe (off under `--strict-complete` / `--require-coverage`), independent `airlean-check` witness replay, and static AIR lints (`float-cas-compare`, fragment quad-uniformity, mesh checks) | `--no-sem`, `--workers N`, `--max-steps N`, `--max-per-kernel N` |
-| Stage C | Opt-in. Symbolic all-threads checking (`leaneval --symb` / `symbcheck`) on partial Stage B launches | `--symbolic` |
+| Stage C | Opt-in. Symbolic all-threads checking (`leaneval --symb` / `symbcheck`) across all threadgroups of each launch (runs even when Stage B checked the full grid or was skipped with `--no-sem`) | `--symbolic` |
 | Stage D | Opt-in. Differential execution comparing GPU output (`metal_host.m`) against `leaneval` | `--diffexec`, `--no-diffexec`, `--diffexec-max N` |
 | `.events.jsonl` checks | Automatic. Launch-limit, GPU-error, render-pass, Metal 4 RT `accel_op`/`q_barrier` & ray-tracing, and multi-op `dispatch-race` & heap-alias checks (`TraceExtract.lean`, `RenderPassCheck.lean`, `RaytraceCheck.lean`, `HeapAlias.lean`, sealed as `hazardcheck`) | `--no-hazard` |
 
@@ -15,13 +15,13 @@ Standalone `airlean-bin` decider subcommands (invocable directly) are `hazardche
 ## Requirements and installation
 
 - Apple Silicon Mac on macOS 15+ with Xcode and the Metal toolchain (`xcrun metal --version`, and on Xcode 26+, run `xcodebuild -downloadComponent MetalToolchain`).
-- Non-system Python 3.11+ (`uv`, Homebrew, or conda). macOS SIP strips `DYLD_INSERT_LIBRARIES` from `/usr/bin/python3`, `/bin/`, `/usr/bin/`, `/System/`, `/Library/Developer/CommandLineTools/`, and hardened-runtime binaries (`check`/`record` exit `2`).
+- Non-system Python 3.11+ (`uv`, Homebrew, or conda). macOS SIP strips `DYLD_INSERT_LIBRARIES` from `/usr/bin/python3`, `/bin/`, `/usr/bin/`, `/System/`, `/Library/Developer/CommandLineTools/`, and hardened-runtime binaries (`check`/`record` exit `4` when the recorder dylib fails to load, or `2` if `-c`/`--code` finds no non-SIP Python).
 - Native Metal binaries (Swift, C++, Rust) and standalone `.metal`/`.metallib` files need no extra Python packages. Install optional frameworks (e.g. `mlx`, `torch`) in the same venv only when checking Python workloads. `python -m airlean` is equivalent to `airlean`.
 
 | Install method | Lean binaries | Default output root | Notes |
 |---|---|---|---|
-| macOS arm64 wheel (`uv`/`pip`) | Bundled stripped `airlean-bin` + shims + CaDiCaL (SHA-256 stamped, no `elan`), plus `airlean-metal-host` (arm64 Mach-O) | `~/Library/Caches/airlean` | `airlean setup --lean` verifies bundled hashes |
-| Homebrew tap | Prebuilt `macosx_15_0_arm64` release wheel installed into a Homebrew `python@3.12` venv (no `elan`) | `~/Library/Caches/airlean` | `Formula/airlean.rb` tracks the latest published GitHub Release |
+| macOS arm64 wheel (`uv`/`pip`) | Bundled stripped `airlean-bin` + shims + CaDiCaL (SHA-256 stamped, no `elan`), plus `airlean-metal-host` (arm64 Mach-O) | `~/Library/Caches/airlean` (Python API/recorder), `out/` (CLI unless `AIRLEAN_OUT` is set) | Bundled `airlean-bin.airlean` hash is verified automatically on each `airlean` run (`setup --lean` builds the recorder and checks toolchain/host presence) |
+| Homebrew tap | Prebuilt `macosx_15_0_arm64` release wheel installed into a Homebrew `python@3.12` venv (no `elan`) | `~/Library/Caches/airlean` (Python API/recorder), `out/` (CLI unless `AIRLEAN_OUT` is set) | `Formula/airlean.rb` tracks the latest published GitHub Release |
 | Source checkout | Built locally via `airlean setup --lean` (requires `elan`) | `out/` | Re-run `airlean setup --lean` after `lean/` edits. Stale/missing binaries exit `4` |
 | Other wheel / sdist | None | `~/Library/Caches/airlean` | Every analysis command exits `4` |
 
@@ -56,11 +56,11 @@ airlean demo
 Check a program, inspect the witness trace, verify the fix, and build reports using [examples/README.md](examples/README.md):
 
 ```bash
-# 1. Record and analyze a buggy MLX kernel (.py auto-wraps with active non-SIP Python; exit 1)
+# 1. Record and analyze a buggy MLX kernel (pass a non-SIP Python explicitly. Exit 1)
 airlean check --out out/recordings/walkthrough.jsonl --keep -- .venv/bin/python docs/examples/demo.py mlx-oob
 
-# 2. Replay the witness threadgroup trace
-airlean explain out/recordings/walkthrough.jsonl --seq 0
+# 2. Explain the finding for the buggy dispatch (seq 0 is arange, seq 1 is diff)
+airlean explain out/recordings/walkthrough.jsonl --seq 1
 
 # 3. Re-check the fixed kernel (exit 0)
 airlean check -- .venv/bin/python docs/examples/demo.py mlx-oob-fixed
@@ -68,7 +68,7 @@ airlean check -- .venv/bin/python docs/examples/demo.py mlx-oob-fixed
 # 4. Record once, analyze repeatedly, export repro bundle, HTML report, and diff
 airlean record out/recordings/bug.jsonl -- .venv/bin/python docs/examples/demo.py mlx-oob
 airlean analyze out/recordings/bug.jsonl --json out/results/bug.json
-airlean export out/recordings/bug.jsonl --seq 0 --out out/results/bug-bundle
+airlean export out/recordings/bug.jsonl --seq 1 --out out/results/bug-bundle
 airlean report out/results/bug.json --format html:out/results/bug.html
 airlean check --json out/results/fixed.json -- .venv/bin/python docs/examples/demo.py mlx-oob-fixed
 airlean diff out/results/bug.json out/results/fixed.json
@@ -80,8 +80,8 @@ airlean fuzz --target torch --ops expm1,remainder --trials 4
 
 Reading output and coverage:
 
-- Findings group by root cause and print tier (`[CONFIRMED]`, `[DEFINITE]`, `[SUSPECT]`), kind, kernel, owner label, witness `thread (tx, ty, tz) of threadgroup (gx, gy, gz)`, source/AIR line, advice, and a 16-hex fingerprint. See [analyses.md](analyses.md) for tier semantics.
-- Every run prints a Lean-computed coverage block (`full`/`launches`). Unanalyzed launches list their reason (`Apple code`, `tensor ops (OOB not checked)`, `unsupported construct`, `buffer too large`, `no AIR`, `budget`, `filtered`, etc.).
+- Default text output prints each finding as `[{TIER}] {kind} in {kernel} ({loc}): {message}` (tier `CONFIRMED`, `DEFINITE`, or `SUSPECT`). Root-cause grouping (`groups`), witness `thread` coordinates, and 16-hex fingerprints appear in `--json` and report formats (`--format markdown|html|sarif|suppress`), with remediation advice in SARIF rules. See [analyses.md](analyses.md) for tier semantics.
+- `check` and `analyze` print a Lean-computed coverage summary (`Coverage: {full}/{launches} full`, plus optional `sampled` and `apple-replayed` counts). Unanalyzed launch reasons (`Apple code`, `tensor ops (OOB not checked)`, `unsupported construct`, `buffer too large`, `no AIR`, `budget`, `filtered`, etc.) appear in `--json`, `--format sarif`, and `--format html`.
 - `airlean check` deletes temporary recordings on completion unless `--keep` or `--out` is passed. Always synchronize (`mx.synchronize()`, `torch.mps.synchronize()`) before exit so snapshots stay valid.
 
 ## CLI reference
@@ -129,13 +129,13 @@ Defaults match live `lean/Cmd/NativeCli.lean` and `lean/AIRLean/Native/Pipeline.
 
 ### Output formats
 
-Pass repeatable `--format FMT[:FILE]` to `check`, `analyze`, `kernel`, or `report`.
+Pass repeatable `--format FMT[:FILE]` to `check`, `analyze`, or `report`.
 
 | Format | Contents |
 |---|---|
 | `sarif` | SARIF 2.1.0 for GitHub Code Scanning (`CONFIRMED`/`DEFINITE` = `error`, `SUSPECT` = `note`) |
 | `junit` | JUnit XML (`CONFIRMED`/`DEFINITE` fail. `SUSPECT`/suppressed skip) |
-| `github` | GitHub workflow `::error` annotations + Markdown summary |
+| `github` | GitHub workflow `::error` annotations (up to 10) and `::warning` notices |
 | `suppress` | Draft `[[suppress]]` TOML rules for unsuppressed findings |
 | `markdown` | Standalone Markdown report with findings and coverage |
 | `html` | Offline single-file HTML5 report (inline CSS, zero external assets) |
@@ -167,7 +167,7 @@ Pass repeatable `--format FMT[:FILE]` to `check`, `analyze`, `kernel`, or `repor
 | `explain` | `airlean explain REC.jsonl [--seq N] [--preview] [--json [FILE]]` | Show the instructions a finding's witness thread ran |
 | `export` | `airlean export REC.jsonl [--seq N] [--out DIR]` | Write a standalone, redacted repro bundle of one recorded launch |
 | `report-fp` | `airlean report-fp REC.jsonl [--seq N] [--out DIR] [--archive [FILE]]` | Write an attachable false-positive report folder (or archive) |
-| `lint-report` | `airlean lint-report FINDINGS.json REPORT.md [--json [FILE]]` | Lint a Markdown report against `findings-v1` ground truth (alias `report-lint`) |
+| `lint-report` | `airlean lint-report FINDINGS.json REPORT.md [--json]` | Lint a Markdown report against `findings-v1` ground truth, printing JSON to stdout (alias `report-lint`) |
 | `setup` | `airlean setup [--lean] [--python PY ...] [--force]` | Build the recorder, check Python interpreters, and build/verify Lean binaries |
 | `doctor` | `airlean doctor [--probes] [--json [FILE]]` | Check Metal toolchain, GPU, Lean executables, and recorder |
 | `demo` | `airlean demo` | Run the built-in Lean 4 buggy/fixed kernel pair |
@@ -179,41 +179,39 @@ Pass repeatable `--format FMT[:FILE]` to `check`, `analyze`, `kernel`, or `repor
 
 ## Suppression file and storage
 
-Pass `--suppress FILE` to `check`, `analyze`, or `kernel`:
+Pass `--suppress FILE` to `check` or `analyze`:
 
 ```toml
 [[suppress]]
 kind = "race"
-kernel = "gemm_.*"
+kernel = "gemm_*"
 reason = "benign: identical values written (issue 1234)"
 
 [[suppress]]
 fingerprint = "3f9c1e0a5b7d2c44"
-reason = "padded read; see kernels/pad.md"
+reason = "padded read. See kernels/pad.md"
 ```
 
-Output root is `out/` (source checkout), `~/Library/Caches/airlean` (wheel), or `$AIRLEAN_OUT`. It stores `recordings/`, `cache/`, and `results/`. Clear disposable data with `airlean clean --yes`.
+Output root is `out/` (source checkout and CLI defaults when `AIRLEAN_OUT` is unset), `~/Library/Caches/airlean` (wheel Python API and recorder cache), or `$AIRLEAN_OUT`. It stores `recordings/`, `cache/`, and `results/`. Clear disposable data with `airlean clean --yes`.
 
 ### Environment variables
 
 | Variable | Meaning |
 |---|---|
-| `AIRLEAN_OUT` | Override output root (`out/` in checkout, `~/Library/Caches/airlean` in wheel) |
-| `AIRLEAN_CACHE_MAX_GB` | LRU cap for rebuildable caches under `cache/` in GiB (default `5`, `0` = off) |
-| `AIRLEAN_NO_GPU`, `AIRLEAN_APPLE_AIR` | Non-empty disables Stage A (`--no-gpu`). `1` enables `/System/` AIR evaluation (`--apple-air`) |
-| `AIRLEAN_METAL_HOST`, `AIRLEAN_CADICAL`, `ELAN_HOME` | Override `airlean-metal-host` path, `cadical` path, or `elan` root |
-| `AIRLEAN_REPLAY_MAX_BYTES\|MOVES\|RELEASES\|STEPS\|TRACE` | Safety caps for `airlean-check` witness replay (`verify`) |
-| `AIRLEAN_PRIVATE_BUGS`, `AIRLEAN_CORPUS` | Private unpublished-bug draft folder. Corpus directory |
-| `AIRLEAN_SEAL_LOG`, `AIRLEAN_SEAL_NONCE`, `AIRLEAN_SEAL_REQUIRE_NONCE` | Verdict seal log (internal), optional replay nonce, strict nonce enforcement |
-| `NO_COLOR`, `GITHUB_STEP_SUMMARY` | Disable stderr ANSI escapes. Markdown summary target for `--format github` |
-| `MTLREC_OUT`, `MTLREC_SNAPSHOT`, `MTLREC_AFTER`, `MTLREC_EVENTS` | Recording path. Snapshot enable (`--no-snapshot` sets `0`). Post-CB `.after.jsonl`. `.events.jsonl` |
-| `MTLREC_GPU_SNAPSHOT`, `MTLREC_GPU_INFLIGHT`, `MTLREC_SNAPSHOT_PRIVATE` | `0` disables GPU snapshots. Staging byte cap. `0` skips private-buffer blits |
-| `MTLREC_SNAPSHOT_MAX`, `MTLREC_SNAPSHOT_WINDOW` | Per-buffer snapshot cap (default `64 MiB`). `0` disables windowing |
-| `MTLREC_DEDUPE_N`, `MTLREC_KEEP_KERNELS` | Snapshots per signature. Comma-separated globs always snapshotted |
-| `MTLREC_BLOB_FILE`, `MTLREC_BLOB_CODEC`, `MTLREC_BLOB_LEVEL` | Shared `.blobs` path. Codec `auto\|zlib\|shuffle4-zlib\|shuffle2-zlib\|lz4`. Zlib level `1..9` |
+| `AIRLEAN_OUT` | Override output root (`out/` in checkout and CLI defaults, `~/Library/Caches/airlean` for wheel Python API/recorder cache) |
+| `AIRLEAN_NO_GPU` | Non-empty disables Stage A (`--no-gpu`). Values other than `0` also disable Metal device discovery in `libmtlrec.dylib` |
+| `AIRLEAN_METAL_HOST`, `AIRLEAN_RECORDER_DYLIB`, `AIRLEAN_PYTHON` | Override `airlean-metal-host` binary, `libmtlrec.dylib` path, or non-SIP Python interpreter for `-c`/`--code` |
+| `AIRLEAN_CADICAL`, `LEAN_SYSROOT`, `ELAN_HOME` | Override `cadical` path, Lean sysroot (for `cadical` lookup), or `elan` root |
+| `AIRLEAN_UNTRUSTED`, `AIRLEAN_RCP` | Enable untrusted recording confinement/sandbox (`--untrusted`). Explicit hardware reciprocal table path |
+| `AIRLEAN_SEAL_LOG`, `AIRLEAN_SEAL_NONCE` | Verdict seal log (internal) and optional replay nonce |
+| `MTLREC_OUT`, `MTLREC_SNAPSHOT`, `MTLREC_AFTER`, `MTLREC_EVENTS` | Recording path. Snapshot enable (`--no-snapshot` sets `0`). Post-CB `.after.jsonl`. `.events.jsonl` (`0` off, default on) |
+| `MTLREC_GPU_SNAPSHOT`, `MTLREC_GPU_INFLIGHT`, `MTLREC_SNAPSHOT_PRIVATE` | `0` disables GPU snapshots (`1` default, `2` cross-check). Staging byte cap (up to 16 GiB). `0` skips private-buffer blits |
+| `MTLREC_SNAPSHOT_MAX`, `MTLREC_SNAPSHOT_WINDOW`, `MTLREC_MAX_BYTES` | Per-buffer snapshot cap (default `64 MiB`). `0` disables windowing. Total recording byte budget |
+| `MTLREC_DEDUPE_N`, `MTLREC_KEEP_KERNELS` | Snapshots per signature. Comma-separated names/globs exempt from dedupe |
+| `MTLREC_BLOB_FILE`, `MTLREC_BLOB_CODEC`, `MTLREC_BLOB_LEVEL` | Shared `.blobs` path. Codec `auto\|zlib\|shuffle4-zlib\|shuffle-zlib\|shuffle2-zlib\|lz4`. Zlib level `1..9` (default `1`, `6` for `shuffle*-zlib`) |
 | `MTLREC_CHILDREN`, `MTLREC_ROTATE_SIGNAL` | Child injection policy (`all`, `python`, `none`). `0` disables `SIGUSR1` rotation |
-| `MTLREC_GUARD`, `MTLREC_GPU_ERROR_STATUS`, `MTLREC_TRACE`, `MTLREC_CENSUS` | Opt-in `mprotect` guard. Encoder error signposts. Hooked-call trace. Unhooked-call census |
-| `MTLREC_LIBDIR`, `MTLREC_TORCH_EXTENTS`, `MTLREC_TORCH_MODE` | In-memory metallib dir. PyTorch tensor extents. Dispatch mode toggle |
+| `MTLREC_GUARD`, `MTLREC_GPU_ERROR_STATUS`, `MTLREC_TRACE`, `MTLREC_CENSUS` | Opt-in `mprotect` guard (`1`). Encoder error signposts (`1`). Hooked-call trace (`1`). Unhooked-call census (`1`) |
+| `MTLREC_LIBDIR`, `MTLREC_TORCH_EXTENTS`, `MTLREC_TORCH_MODE` | In-memory metallib dir. PyTorch/MLX extent hooks (`1`). Dispatch mode toggle (`0` off) |
 
 ## Exit codes
 
@@ -221,10 +219,10 @@ Precedence for `check` and `analyze` (computed in `airlean/errors.py` / `Pipelin
 
 | Code | Meaning |
 |---|---|
-| `2` | Usage error. Unknown command/flag, invalid arg/suppression, missing recording, or unrecordable SIP/hardened-runtime executable |
+| `2` | Usage error. Unknown command/flag, missing positional argument, invalid arg/suppression, or `-c`/`--code` when no non-SIP Python is found |
 | `1` | At least one unsuppressed finding matches `--fail-on` (default `confirmed,definite`) |
-| `4` | Tool failure. Missing Metal toolchain, missing/stale/crashed Lean binary, missing verdict seal, Lean refutation of a `DEFINITE` finding, missed canary, corrupt/unsupported recording, changed metallib, or unexpected `ToolError` |
-| `3` | Untrustworthy run. Program exited nonzero/signaled/timed out, 0 launches recorded (without `--allow-empty`) or 0 analyzed, missing GPU work, recording gaps, or `--require-coverage`/`--strict-complete` failed |
+| `4` | Tool failure. Missing Metal toolchain, missing/stale/crashed Lean binary, missing/unreadable/corrupt/unsupported recording, recorded child nonzero exit/signal/timeout or SIP/hardened-runtime dylib-load failure in `check`, changed metallib, or unexpected `ToolError` (unsealed or refuted strong findings demote to `SUSPECT` instead of exiting `4`) |
+| `3` | Untrustworthy run. 0 launches recorded (without `--allow-empty`) or 0 analyzed, `--require-coverage` or `--strict-complete` failed (recording gaps mark `inter_dispatch` `incomplete` and exit `3` under `--strict-complete`), `--untrusted` confinement refusal, or `airlean` interrupted by `SIGINT`/`SIGTERM` |
 | `0` | None of the above (no fail-on findings in analyzed launches). Inspect the coverage block |
 
 Other commands.
@@ -232,15 +230,16 @@ Other commands.
 | Commands | Codes | Notes |
 |---|---|---|
 | `record` | `0`, `2`, `3`, `4` | `0` clean, `2` usage, `3` empty without `--allow-empty`, `4` recording/child failure or SIP target |
-| `diff` | `0`, `1`, `2`, `3` | `1` on added finding or upward tier move in `--fail-on`. `3` on `--fail-on-coverage-drop` |
+| `diff` | `0`, `1`, `2`, `3`, `4` | `1` on added finding or upward tier move in `--fail-on`. `3` on `--fail-on-coverage-drop`. `4` on output write failure |
 | `stream` | `0`, `1`, `3`, `4` | `0` clean, `1` findings, `3` dropped segments (`--max-pending`) or untrusted, `4` tool error (`2` on missing dir) |
 | `kernel`, `merge`, `fuzz` | `0`, `1`, `2`, `3`, `4` | `1` on fail-on findings |
 | `verify` | `0`, `1`, `2`, `3`, `4` | `0` verified, `1` refuted, `3` cannot check |
 | `metallib-audit`, `selftest` | `0`, `1`, `2`, `4` | `1` on finding or failed self-test |
-| `setup` | `0`, `4` | `0` ok, `4` missing/failed toolchain, binary, or Python check |
-| `doctor` | `0`, `1` | `0` ok, `1` failed required check |
+| `demo`, `lint-report`, `metal-info`, `rec rotate` | `0`, `1`, `2`, `4` | `1` on demo failure, report lint error, host-info failure, or failed `SIGUSR1` delivery |
+| `setup` | `0`, `2`, `4` | `0` ok, `2` usage, `4` missing/failed toolchain, binary, or Python check |
+| `doctor` | `0`, `1`, `2`, `4` | `0` ok, `1` failed required check, `2` usage, `4` `--json=FILE` write error |
 | `diagnose` | `0`, `1`, `2`, `4` | `0` valid recording, `1` invalid recording, `2`/`4` usage/IO error |
-| `perf` | `0`, `2` | `0` ok, `2` missing `.perf.jsonl` or usage error |
+| `perf` | `0`, `2`, `4` | `0` ok, `2` missing `.perf.jsonl` or usage error, `4` `--json=FILE` write error |
 | `rec validate`, `nan-origin` | `0`, `2`, `3`, `4` | `rec validate` returns `3` on incomplete recording. `nan-origin` returns `0` ok, `2` usage/missing or raw recording JSONL |
 | All other commands | `0`, `2`, `4` | Utility, export, and report conversion commands |
 
@@ -270,7 +269,7 @@ with airlean.capture() as cap:
 assert not cap.analysis.bugs() and cap.analysis.coverage.launches > 0
 ```
 
-`check`/`capture` defaults to `Options(workers=1)` to avoid `spawn` re-importing unguarded `__main__` scripts. Pass `Options(workers=4)` inside guarded entry points.
+`check`/`capture` default to `Options(workers=1)` when `options=None` (whereas `Options()` itself defaults to `workers=4`). Analysis runs inside the compiled Lean `airlean-bin` subprocess rather than Python `spawn`, so `Options(workers=4)` does not require a guarded `__main__` block.
 
 ### The recorder's exported functions
 
@@ -283,7 +282,7 @@ C, C++, and Swift targets can look up these frozen symbols in `airlean/interpose
 | `void mtlrec_pause(void)`, `void mtlrec_resume(void)` | Nestable pause/resume on calling thread |
 | `void mtlrec_extent_range(unsigned long long buf, unsigned long long offset, unsigned long long nbytes)` | Push annotated range extent (`oob-annotated`) for `MTLBuffer` address `buf` |
 | `void mtlrec_extent_range_end(unsigned long long buf, unsigned long long offset)` | Pop newest range of `buf` starting at `offset` |
-| `int mtlrec_rotate(const char *path)` | Flush in-flight CBs (up to 5 s) and switch recording to `path` (`0` ok, `-1` not recording, `-2` busy/OOM, `-3` open error) |
+| `int mtlrec_rotate(const char *path)` | Flush in-flight CBs (up to 5 s) and switch recording to `path` (`0` ok, `-1` not recording, `-2` busy / 5 s timeout, `-3` open/alloc error) |
 
 ### pytest plugin
 
@@ -329,7 +328,7 @@ jobs:
 | `working-directory` | `"."` | Directory where `record` and `analyze` run |
 | `no-gpu` | `"auto"` | `auto` checks `doctor --json` and passes `--no-gpu` when no Apple GPU exists. `true`/`false` forces it |
 
-Outputs are `sarif-file`, `findings-file`, `exit-code`, `definite-count`, `confirmed-count`, and `suspect-count` (excluding suppressed findings). AIRLean CI uses GitHub-hosted `ubuntu-latest` and `macos-15` runners only. Hosted `macos-15` VMs expose a paravirtual Metal device, so `no-gpu: auto` runs Stage B + `.events.jsonl` launch-limit & GPU-error checks + optional Stage C (`extra-args: --symbolic`), and reports `DEFINITE`.
+Outputs are `sarif-file`, `findings-file`, `exit-code`, `definite-count`, `confirmed-count`, and `suspect-count` (excluding suppressed findings). AIRLean CI uses GitHub-hosted `ubuntu-latest` and `macos-26` runners only. Hosted macOS VMs expose a paravirtual Metal device, where `airlean record` disables recording (`no_metal_device: true`, capturing 0 dispatches unless run on physical Apple Silicon). On existing recordings or Apple Silicon, `--no-gpu` / `no-gpu: auto` runs Stage B (`DEFINITE`), `.events.jsonl` launch-limit (`DEFINITE`) and GPU-error (`CONFIRMED`/`SUSPECT`) checks, and optional Stage C (`extra-args: --symbolic`).
 
 ### Frameworks, Xcode, and SwiftPM
 
@@ -357,13 +356,13 @@ Run `airlean doctor --probes` first. All analyses run offline with zero telemetr
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `fail Metal toolchain` or every kernel `not analysed: no AIR` | Xcode Metal toolchain missing | Install Xcode and run `xcodebuild -downloadComponent MetalToolchain` |
-| `fail Lean deciders` or exit `4` naming `setup --lean` | Lean binaries missing or stale | Run `airlean setup --lean` (checkout) or reinstall the macOS arm64 wheel |
-| Warning that chip or macOS build is untested | Host not in `lean/profiles/*.json` ([compat.md](compat.md)) | Run `airlean doctor --probes`. Chip-specific findings cap at `SUSPECT` |
-| `recorded 0 launches` / exit `3` | No GPU work, or SIP/hardened runtime stripped `DYLD_INSERT_LIBRARIES` | Use `uv`/Homebrew/conda Python, or build with ad-hoc signing and no hardened runtime |
-| Exit `3` (`run not trustworthy`) | Child failed/timed out, gaps, SIP child, or `--require-coverage` failed | Read the stderr `run not trustworthy:` note and fix the reported condition |
-| Exit `4` (`tool failure`) | Missing tool, stale Lean binary, missed canary, corrupt recording, or changed metallib | Unset `MTL_SHADER_VALIDATION*`/`MTL_DEBUG_LAYER*`, run `rec validate`, or check `doctor --probes` |
+| `checks.metal_compiler.ok: false` in `doctor --probes`, or `Tool failures: compile failed for ...` (exit `4`) / `no AIR` in JSON coverage | Xcode Metal toolchain missing | Install Xcode and run `xcodebuild -downloadComponent MetalToolchain` |
+| `checks.lean_binary.ok: false` in `doctor`, or exit `4` naming `airlean setup --lean` | Lean binaries missing or stale | Run `airlean setup --lean` (checkout) or reinstall the macOS arm64 wheel |
+| Measured finding capped to `SUSPECT` (`capped to SUSPECT by hardware profile gate` / `details.untested_hardware`) | Host chip or macOS build is not in `lean/profiles/*.json` ([compat.md](compat.md)) | Expected fail-closed behavior on unprofiled hardware (pass `--target-profile SLUG` only when matching a verified profile) |
+| `no launches analysed` / `no compute dispatches recorded` (exit `3`), or `recorder dylib did not load` (exit `4`) | No GPU work was recorded, or SIP/hardened runtime stripped `DYLD_INSERT_LIBRARIES` | Synchronize GPU work before exit, use `uv`/Homebrew/conda Python, or build with ad-hoc signing and no hardened runtime |
+| Exit `3` (`Status: untrusted`) | 0 launches analyzed, `--require-coverage` or `--strict-complete` failed (including gaps under `--strict-complete`), or `--untrusted` refusal | Inspect the `Untrusted:` section on stdout (or `untrusted` in `--json`) and fix the reported condition |
+| Exit `4` (`tool failure`) | Missing tool, stale Lean binary, child failure/timeout/SIP target in `check`, corrupt recording, or changed metallib | Unset `MTL_SHADER_VALIDATION*`/`MTL_DEBUG_LAYER*`, run `rec validate`, or check `doctor --probes` |
 | `not analysed: Apple code` | `/System/` framework shader (MPS/MPSGraph) | Stage A still replays exact inputs. Use `--apple-air` for `SUSPECT` Stage B leads |
 | `not analysed: tensor ops (OOB not checked)` | Metal 4 tensor op outside evaluator models ([apple-gpu.md](apple-gpu.md)) | Verify bounds manually or in unit tests |
-| GitHub Actions ran with `--no-gpu` | Hosted `macos-15` VM has paravirtual Metal, not Apple GPU | Expected under `no-gpu: auto` (Stage B+C still report `DEFINITE`) |
+| GitHub Actions ran with `--no-gpu` | Hosted macOS VM has paravirtual Metal, not Apple GPU | Expected under `no-gpu: auto` (`airlean record` skips paravirtual devices with `no_metal_device: true`, while Stage B+C run on existing recordings or physical Apple Silicon) |
 | False positive at `CONFIRMED` or `DEFINITE` | AIRLean bug ([lean.md](lean.md)) | Run `airlean report-fp REC.jsonl --seq N` and file an issue ([analyses.md#false-positive-reports](analyses.md#false-positive-reports)) |

@@ -12,7 +12,7 @@ invariants.
 `lean/lakefile.toml` (`version = "2.2.0"`) builds three libraries (`AIRLean`, `Cmd`, and `CmdTest`
 with `-O0` for fast C compilation) and two multicall binaries.
 
-- `airlean-bin` (`lean/AirleanBin.lean`, `defaultTargets`, `244` reachable files / `90,465` lines)
+- `airlean-bin` (`lean/AirleanBin.lean`, `defaultTargets`, `244` reachable files / `90,523` lines)
   dispatches `20` subcommands (`airlean.lean.PROD_SUBCMDS`): `cli`, `nativecli`, `verdictcheck`,
   `coveragecheck`, `hazardcheck`, `nancheck`, `apicheck`, `symbcheck`, `fuzzcheck`,
   `overflowcheck`, `airlean-check`, `monitorcheck`, `leaneval`, `metallibparse`, `reportcmd`,
@@ -57,9 +57,9 @@ Five scripts under `scripts/` (plus `scripts/tsan_stress.m`).
 
 ## Pre-flight and CI
 
-`scripts/preflight.sh` runs three stages. `checks` runs `ruff check`, `audit.py --forbidden lean`,
-`AxiomAudit.lean` and `StatementsAudit.lean` unless `AIRLEAN_SKIP_AXIOM_AUDIT=1`, `audit.py`, and
-`sync_hw_profiles.py --check`. `tests` runs fast pytest in Python 3.11 and 3.13 venvs under
+`scripts/preflight.sh` runs three stages. `checks` runs `ruff check`, `AxiomAudit.lean` and
+`audit.py --statements-toml` (`StatementsAudit.lean`) unless `AIRLEAN_SKIP_AXIOM_AUDIT=1`,
+`audit.py` (including the Lean arch lint and `--forbidden` scan), and `sync_hw_profiles.py --check`. `tests` runs fast pytest in Python 3.11 and 3.13 venvs under
 `out/preflight/` with `AIRLEAN_REQUIRE_TOOLCHAIN=1`, `--durations=25`, and zero-skip enforcement.
 `recorder` runs ASan/UBSan, TSan via `tsan_stress.m`, and `clang --analyze`.
 
@@ -79,8 +79,10 @@ never `self-hosted`).
   `nanoda_lib` external kernel check (when `lean4export` builds on the pinned toolchain), and full
   `lean_verify.py mutants --proof-only`.
 - `release.yml` builds and verifies the reproducible wheel (`release.py wheel` + `homebrew` + `sbom`) on
-  `macos-26`, attaches `airlean.rb` to each GitHub Release alongside the wheel, SBOM, and checksums, and
-  publishes to PyPI with provenance and SBOM attestations.
+  `macos-26`, publishes the wheel to PyPI via trusted publishing with PEP 740 publish attestations
+  (`attestations: true`), and in `github-release` generates build provenance
+  (`actions/attest-build-provenance`) and CycloneDX SBOM (`actions/attest`) attestations before
+  attaching `airlean.rb`, the wheel, SBOM, and checksums to the GitHub Release.
 
 ## Tests
 
@@ -95,16 +97,19 @@ boundary (`tests/test_airlean.py`, `MIN_TEST_FUNCTIONS` ratcheted in `scripts/au
 `tests/conftest.py` builds/stamps `airlean-bin` and `airlean-test` once per session (or reuses
 `AIRLEAN_PREBUILT_LEAN=1`). `tests/test_airlean.py` runs `native-suite`, audits, profile sync,
 `tests/api-v1.json` contracts, fixture integrity, markdown link checks, zero-dep checks, CLI/format
-E2E, `metal_host.m`, `airlean.check()`/`capture()`, `pytest --airlean`, and `airlean/interpose/`
-recording. The markers are `gpu`, `corpus`, `slow`, `toolchain`, `lean`, and `airlean`.
+E2E, `metal_host.m`, `airlean.check()` `NotRecordedError` guard, `airlean.check()`/`capture()` and
+`pytest_plugin` option contracts (`tests/api-v1.json`) plus `pytest_terminal_summary` unit behavior,
+and `airlean/interpose/` recording. The markers are `gpu`, `corpus`, `slow`, `toolchain`, `lean`,
+and `airlean`.
 
 ## Releasing
 
 To cut a `v2.Y.Z` release:
 
-1. Bump `project.version` in `pyproject.toml`, `version` in `lean/lakefile.toml`, and the version
+1. Bump `project.version` in `pyproject.toml`, `version` in `lean/lakefile.toml`, the version
    strings in `lean/Cmd/NativeCli.lean`, `lean/Cmd/NativeChecks.lean`, `lean/Cmd/UtilCmd.lean`,
-   `lean/AIRLean/Native/Pipeline.lean`, and `lean/AIRLean/Report/ExplainCore.lean`.
+   `lean/AIRLean/Native/Pipeline.lean`, and `lean/AIRLean/Report/ExplainCore.lean`, and the version
+   assertions in `tests/test_airlean.py` (`test_v22_doctor_and_setup_libmtlrec_consistency`).
 2. Run local Apple Silicon gates (required before tagging because GitHub-hosted `macos-26` CI runs with `AIRLEAN_NO_GPU=1` on paravirtual Metal).
 
    ```bash

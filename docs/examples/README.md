@@ -27,4 +27,4 @@ airlean check -- python docs/examples/demo.py metal-oob        # DEFINITE oob-re
 airlean check -- python docs/examples/demo.py metal-oob-fixed  # clean (exit 0)
 ```
 
-For CMake, Swift, Rust, Xcode, standalone `airlean kernel`, `airlean metallib-audit`, and `airlean fuzz` recipes, see [docs/usage.md](../usage.md).
+For MLX/PyTorch/`llama.cpp`, SwiftPM, Xcode, standalone `airlean kernel`, `airlean metallib-audit`, and `airlean fuzz` recipes, see [docs/usage.md](../usage.md).

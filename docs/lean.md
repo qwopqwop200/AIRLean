@@ -15,8 +15,8 @@ and are tested or measured. A TCB defect can invalidate a verdict while every th
 ## Build layout and proof separation
 
 `lean/` is a Lean 4.34.1 Lake project (`version = "2.2.0"`) with zero external dependencies (no
-Mathlib). It has `399` `.lean` files (`152,595` lines) total, with `359` files (`139,786` lines) under
-`lean/AIRLean/`, `33` files (`8,103` lines) under `lean/Cmd/`, and `2` files (`1,741` lines) under
+Mathlib). It has `399` `.lean` files (`152,607` lines) total, with `359` files (`139,787` lines) under
+`lean/AIRLean/`, `33` files (`8,114` lines) under `lean/Cmd/`, and `2` files (`1,741` lines) under
 `lean/CmdTest/`.
 
 ```bash
@@ -28,7 +28,7 @@ cd lean && lake exe airlean-test native-suite  # 16 compiled native Lean suites
 
 `lean/lakefile.toml` builds two multicall executables.
 
-- `airlean-bin` (`defaultTargets`, `244` reachable files / `90,465` lines, `20` subcommands in
+- `airlean-bin` (`defaultTargets`, `244` reachable files / `90,523` lines, `20` subcommands in
   `airlean.lean.PROD_SUBCMDS`) bundles verdict-sealing deciders (`verdictcheck`, `airlean-check`,
   `hazardcheck`, `apicheck`, `symbcheck`, `fuzzcheck`, `overflowcheck`, `leaneval`), evaluator and
   audit subcommands (`coveragecheck`, `nancheck`, `monitorcheck`, `metallibparse`), `6` Core Engine
@@ -71,8 +71,10 @@ pinned toolchain), and the full proof-killed mutant campaign.
 ## What Lean decides
 
 No `CONFIRMED` or `DEFINITE` verdict has a Python fallback or bypass switch. `Verdict/Guards.lean`
-caps unchecked findings at `SUSPECT`. Search stages (`Sem/Finder.lean`, `Symb/Search.lean`) only
-propose candidates. No analysis uses an SMT solver. SAT answers come from CaDiCaL with LRAT proofs
+caps unchecked findings at `SUSPECT`. Search phases (`Sem/Finder.lean`, `Symb/Exec.lean` /
+`Search.run`) only propose candidates, while `Symb/Search.lean` (`confirm` / `checkAir`) confirms
+Stage C candidates via `AIRLean.Symb.solve` (CaDiCaL + LRAT) and emits `leaneval` `DEFINITE`
+findings and seals. No analysis uses an SMT solver. SAT answers come from CaDiCaL with LRAT proofs
 checked by Lean's verified `Std` checker, or from models Lean evaluates.
 
 | Verdict | Search | Decider | Proved | Measured / assumed | Tested only |
@@ -81,8 +83,8 @@ checked by Lean's verified `Std` checker, or from models Lean evaluates.
 | Stage B races, barrier div., misaligned, inactive-lane, stale tensor | `leaneval` | `airlean-check` (`Race`, `SyncRace`, `Replay`) | `racy_unordered`, `items_loop`, `exec_raceFree`, `judge_relaxed`, `judgeSync_sound`, `judgeRace_*` | `A-RLX`, `A-SIMD`, `A-REPLAY` | `everyText` parity, trace non-interference |
 | Stage C `DEFINITE` (`--symbolic`) | `leaneval --symb` | `Symb.solve` + LRAT (`leaneval` / `symbcheck`) | `holds_of_check_opt`, `concrete_sound_of_check_opt`, `gepOK_concrete`, `privOK_concrete`, `TabSound` | Trust base only | Reader, AIR parser, `Search.lean` setup |
 | Inter-dispatch, render-pass, & ray-tracing hazards | `Hazard/` + `hazardextcmd` | `hazardcheck` | `CmdOrder.definite_sound`, `verdictFast_eq`, `pairs_complete`, `race_definite`, `conflict_definite`, `capTier_strong`, `RenderPassCheck.checkRenderPasses_sound`, `RaytraceCheck.checkRaytrace_sound` | `A-CMD`, profile ordering rules (spec-only for render/RT) | Supplied access sets and AIR facts |
-| Metal API (UAF, concurrent, validation) | `RecReader.lean` | `apicheck` | `definite_sound`, `excluded_access`, `concurrent_sound`, `residency_complete` | `A-OBS`, `A-REPORT`, `A-RETAIN`, `A-RES`, `A-ACCESS` | AIR facts (`quiet`, `uses`) |
-| Stage A/D `CONFIRMED`, gates, seals, lints | `Pipeline`, `MetalHost`, `leaneval`, `EngineCmd` | `verdictcheck` | `Guards`, `Diffexec`, `StageA`, `StageD`, `Seal`, `BuildFail`, `KernelIdentity`, `Lint`, `QuadUniform.findings_sound`, `MeshCheck.findings_sound`, `Observed` (`15` paths) | GPU observations, `HwProfiles`, `2^32` wrap (spec-only for quad/mesh lints) | JSON/wire codecs, producer honesty |
+| Metal API (UAF, concurrent, validation) | `Rec/{Trace,Api}.lean` | `apicheck` | `definite_sound`, `excluded_access`, `concurrent_sound`, `residency_complete` | `A-OBS`, `A-REPORT`, `A-RETAIN`, `A-RES`, `A-ACCESS` | AIR facts (`quiet`, `uses`) |
+| Stage A/D `CONFIRMED`, gates, seals, lints | `Pipeline`, `MetalHost`, `leaneval`, `EngineCmd` | `verdictcheck` | `Guards`, `Diffexec`, `StageA`, `StageD`, `Seal`, `BuildFail`, `KernelIdentity`, `Lint`, `QuadUniform.findings_sound`, `MeshCheck.findings_sound`, `Observed` (`16` paths) | GPU observations, `HwProfiles`, `2^32` wrap (spec-only for quad/mesh lints) | JSON/wire codecs, producer honesty |
 | Fuzz value `CONFIRMED` | `AIRLean/Fuzz/` | `fuzzcheck` + `verdictcheck` | `judge_num_sound`, `Bounds`, `Flush.dotU_sound`, `FuzzGate.rule_confirmed` | Library ULPs, flush slack, exp model | Winograd tile, plus addmm/masked/quant underflow |
 | 32-bit index overflow `DEFINITE` | Interval + `Overflow/Search` (LRAT) | `overflowcheck` | `inv_sound`, `clean_sound`, `run_sound`, `definite_sound`, `LowerProof`, `DemandedGuard` | Trust base only | AIR parser, lowering, interval heuristic |
 | NaN origin & precision (leads / `SUSPECT`) | `AIRLean/Nan/` + `leaneval` | `nancheck` | `origin_named`, `birth_impossible`, `site_reported` | Trust base only | Snapshot counts, `Nan/Run.lean` values |
@@ -95,7 +97,7 @@ These findings keep the `SUSPECT` tier because neither Metal nor the hardware gu
 
 | Class | Lean rule |
 |---|---|
-| Apple `/System/` code (MPS, MPSGraph) | `cap_apple` and `Guards.violation_apple` block all strong verdicts |
+| Apple `/System/` code (MPS, MPSGraph) | `Select.capStrong` and `Guards.appleCode` / `Guards.violation_apple` block all strong verdicts |
 | Approximate op in address, branch, or divisor | Replay yields poison (`unknown_approx`, `approxOps_udiv`, `approxOps_denormal`). `--math`, FTZ `--rcp`, and `SpecUlp` restore exactness |
 | Fault after a dropped OOB store | `A-REPLAY` drops the store and marks loads unknown (`unknownLoads_load`). Earlier faults still confirm |
 | Spin-wait released only by a later TG | `Progress.obe_hang`: replay returns "cannot check" |
@@ -107,7 +109,9 @@ Temporarily `SUSPECT` findings include fast fp32 division without `--rcp`, sync 
 incomplete traces, unmeasured `simdgroup_matrix` products without `--math`, and replays past resource
 limits (`--max-bytes` 256 MiB, `--max-steps` 2M, `--max-moves` `2^28`, `--max-trace` `2^20`,
 `--max-releases` `1,024`, depth `256`). Tool failures never degrade to `SUSPECT`. Missing or stale
-binaries, decider crashes or timeouts, and search-vs-decider disagreements exit `4`.
+binaries, decider crashes or timeouts, and Stage C (`Symb.checkAir`) or parallel-vs-sequential
+(`recheckParVerdict`) disagreements exit `4`, whereas unconfirmed or refuted Stage B search findings
+fail closed to `SUSPECT` via `Pipeline.enforceSeals`.
 
 ## Trust base
 
@@ -117,10 +121,10 @@ search heuristics or CaDiCaL, whose wrong answers are rejected or exit `4`).
 | Layer | Proved in Lean | Trusted / tested |
 |---|---|---|
 | Kernel & runtime | `AxiomAudit.lean` (`1,427` theorems, `75,089` constants), `StatementsAudit.lean` (`60` headline contracts, `1,166` `Cmd` constants), `leanchecker` | Lean 4 kernel, 3 standard axioms (`propext`, `Classical.choice`, `Quot.sound`), Lean compiler & `libleanshared.dylib` (`0` `extern`/`unsafe`/`implemented_by`) |
-| AIR extraction | `Rec/Metallib.lean` `MTLB` slice bounds + SHA-256 manifest & `bitcode_sha256` verification | Apple `metal` compiler and `metal-opt -S` disassembler (runtime MSL trusts `metal`) |
+| AIR extraction | `IR/Metallib.lean` `MTLB` slice bounds (`parseMetallib_slices_in_bounds`) + `Rec/{Cert,ReaderProof}.lean` `bitcode_sha256` verification (`metallibBitcodeRequiredOk_v2_sound`), plus runtime SHA-256 manifest checks in `Rec/Recording.lean` | Apple `metal` compiler and `metal-opt -S` disassembler (runtime MSL trusts `metal`) |
 | Capture & GPU host | `Rec/{ReaderProof,Sha256Proof,Blobs,DeciderCert,Cert}` (path confinement, `.blobs` headers/shuffles, overlay bounds, SHA-256, certs) | `airlean/interpose/`, standalone `lean/ffi/metal_host.m` (outside Lean TCB), macOS/Metal driver & silicon, filesystem/gzip/LZ4 I/O |
 | Parser & evaluator | `IR/ParseProof.lean` (lexer fuel/determinism, `CanonTy`, `parseModule` WF), `MonitorSound`, `FinderSound*`, `recheckParVerdict_definite_agreed` | Full LLVM 14 grammar parity, concrete `EvalDriver.runTg` parity against GPU (`native-suite`, `test_airlean.py`, `crosscheck`), inter-stage facts |
-| Hardware models | Model theorems in `lean/AIRLean/` + `Verdict/HwProfiles.lean` monotonicity | Empirical chip rules in [apple-gpu.md](apple-gpu.md) and `lean/profiles/*.json` |
+| Hardware models | Model theorems in `lean/AIRLean/` + `Verdict/ProfileMonotone.lean` monotonicity (`profile_monotone`) | Empirical chip rules in [apple-gpu.md](apple-gpu.md) and `lean/profiles/*.json` |
 
 ## Theorem inventory
 
@@ -150,7 +154,7 @@ removed in v2.0.0 alongside `airlean prove`.
 |---|---|---|
 | `A-MEM` | Race-free kernels run sequentially consistently | MSL 6.10.1 |
 | `A-SIMD` | SIMD lanes run lock-step and reconverge at IPDOM. Divergent arms run in compiler-chosen order | `Model/Simd.lean`, [apple-gpu.md](apple-gpu.md) |
-| `A-CMD` | Metal orders GPU work only via modelled fences, events, tracked queues, host sync, serial encoders, and Metal 3/4 barriers | `Hazard/CmdOrder.lean`, [apple-gpu.md](apple-gpu.md) |
+| `A-CMD` | Metal orders GPU work only via modelled fences, events, tracked resources, host sync, serial encoders, and Metal 3/4 barriers | `Hazard/CmdOrder.lean`, [apple-gpu.md](apple-gpu.md) |
 | `A-OBS` | Host observes completion only via modelled APIs and memory | `Api/ApiRules.lean` |
 | `A-REPORT` | Metal reports `Completed` status in queue order | `Api/ApiRules.lean` |
 | `A-RETAIN` | Retained command buffers keep referenced buffers alive | `Api/ApiRules.lean` |
@@ -161,12 +165,12 @@ removed in v2.0.0 alongside `airlean prove`.
 | `A-REPLAY` | Replay runs the witness TG alone. Dropped OOB stores taint loads and do not reorder earlier | `Check/Replay.lean` |
 | `A-LLVM14` | AIR integer and CFG semantics match LLVM 14 `BitVec` semantics | `Sem/IntSpec.lean` |
 | `A-APPLE-FLOAT` | Float ops follow Apple FTZ, tie-breaking, and canonical NaN rules | `Sem/FloatProofApple.lean`, [apple-gpu.md](apple-gpu.md) |
-| `A-IEEE754` | Safe-mode float arithmetic follows IEEE 754-2019 | `Sem/FloatProof*.lean` |
+| `A-IEEE754` | Floating-point operations and special-value rules follow IEEE 754-2019 | `Sem/FloatProof*.lean` |
 | `A-MEASURED` | Hardware-measured rules and math tables hold on the active profile | `Verdict/HwProfiles.lean`, [apple-gpu.md](apple-gpu.md) |
 | `A-LAUNCH-LIMITS` | Exceeding recorded TG thread or TG-memory limits drops/fails the launch as measured | `Hazard/HazardRules.lean` |
-| `A-GRID-WRAP` | Grid axes `>= 2^32` threads wrap 32-bit threadgroup counts on Metal drivers | `Verdict/Guards.lean` |
+| `A-GRID-WRAP` | Grid axes `>= 2^32` threads wrap 32-bit thread counts modulo `2^32` on Metal drivers (truncating executed threadgroup counts) | `Verdict/Guards.lean` |
 | `A-MERGED-LOAD` | Misaligned merged vector loads match the Stage D Apple GPU model | `Verdict/Diffexec.lean` |
-| `A-GPU-VALIDATION` | Metal Shader Validation and API Validation accurately report GPU OOB and API misuse | `Verdict/StageA.lean` |
+| `A-GPU-VALIDATION` | Metal Shader Validation faithfully reports GPU OOB, misaligned, or stack-overflow faults | `Verdict/StageA.lean` |
 | `A-DETERMINISTIC-NO-ATOMICS` | Atomics-free kernels without OOB writes are deterministic unless racy | `Verdict/StageA.lean` |
 | `A-GPU-OBSERVATION` | GPU output buffers read back by the harness reflect actual kernel execution | `Verdict/Observed.lean` |
 | `A-HOST-CONTRACT` | Caller-supplied buffer sizes/extents match the recorded or symbolic contract | `Symb/Sizes.lean` |

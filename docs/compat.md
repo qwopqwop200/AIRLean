@@ -47,7 +47,7 @@ symbolic search, Stage D differential execution, inter-dispatch hazards, 32-bit 
 |---|---|---|
 | tested | Committed profiles in `lean/profiles/*.json` (table below) | Synced into `lean/AIRLean/Verdict/HwProfiles.lean` and this page via `scripts/sync_hw_profiles.py` |
 | expected | Other Apple Silicon (M3, unprofiled M1/M2/M4/M5/M6 builds) | `verdictcheck` `hwGate` caps unverified MEASURED rules at `SUSPECT`. Spec-only rules stay `DEFINITE`/`CONFIRMED` |
-| unsupported | Intel Macs, non-Apple GPUs, Linux, hosted macOS CI runners with paravirtual Metal (use `--no-gpu`) | `airlean doctor` fails the GPU check without an Apple GPU family Metal device |
+| unsupported | Intel Macs, non-Apple GPUs, Linux, hosted macOS CI runners with paravirtual Metal (use `--no-gpu`) | `airlean doctor` fails `metal_host` when no Metal device is available, while non-Apple or paravirtual Metal devices report `"gpu_family": "Unknown"` in `airlean doctor --json` and `airlean metal-info` |
 
 ### Tested hardware profiles
 
@@ -77,8 +77,8 @@ airlean selftest
 .venv/bin/python -m pytest tests/test_airlean.py
 ```
 
-Partial profiles (chips without Metal 4.1) enable verified rules only and keep the rest fail-closed
-at `SUSPECT`.
+Partial profiles (profiles omitting any measured rule, source, or `allows_measured_tags`, such as Apple M1 and M2)
+enable verified rules only and keep the rest fail-closed at `SUSPECT`.
 
 ### Contributing hardware profiles and NAX layouts
 
@@ -88,13 +88,16 @@ at `SUSPECT`.
 2. For NAX 16x16 `cooperative_tensor` and `convolution2d` layouts (`Apple10`/`Apple11`), see
    [apple-gpu.md](apple-gpu.md). Apple M5 Pro (`Apple10`) sets `nax_coop_tensor_layout_verified`
    and `nax_conv2d_layout_verified` to `true`. In `lean/AIRLean/Sem/Tensor.lean`,
-   `layoutNax`/`convLayoutNax` use 16x16 for low-precision inputs, 8x8 when either input is `f32`,
-   and `APPROX` for unmeasured combinations. Apple M6 (`Apple11`) keeps both `false` until M6 hardware
-   layouts are dumped. PyTorch 2.15+ also uses tensor ops on M4.
+   `naxNumElemMode`/`naxLayoutMode` (dispatched via `layoutFor` to `layoutNax` vs `layout`) select 16x16 for supported
+   low-precision inputs and 8x8 for `f32` paired with `f32`/`f16`/`bf16` (into `f32`), while `convNaxLayoutMode`
+   (dispatched via `convLayoutFor` to `convLayoutNax` vs `convLayout`) selects 16x16 for supported low-precision inputs
+   and 8x8 only when `(ta, tw, td) = (.f32, .f32, .f32)`. Unmeasured combinations fall back to `APPROX`. Apple M6
+   (`Apple11`) keeps both `false` until M6 hardware layouts are dumped. PyTorch 2.15+ also uses tensor ops on M4.
 
-On untested builds, `airlean doctor` warns and `airlean check` prints one warning line naming the
-unprofiled chip/build. Run `airlean doctor --probes` to check GPU-validation, ordering-race, and
-Stage B OOB canaries against an in-bounds control.
+On untested builds, `airlean doctor` checks tool and binary availability without checking `testedProfiles` or warning
+on unprofiled chips, and `airlean check` caps measured findings via `hwGateWith` (recording per-finding demotion notes
+in `notes` and `details.demoted_reason` in JSON without printing a chip/build warning line in text output). Run
+`airlean doctor --probes` to run the built-in Stage B demo check (`airlean_demo_buggy` vs `airlean_demo_fixed`).
 
 ## Toolchain and Python
 
@@ -162,7 +165,7 @@ AIRLean follows `MAJOR.MINOR.PATCH` versioning. In `2.x`, these contracts are pi
 |---|---|---|---|
 | CLI commands, flags, pytest plugin (`--airlean*`), exit codes `0`-`4` | package version (`2.2.0`) | [usage.md](usage.md), [usage.md#exit-codes](usage.md#exit-codes) | `tests/api-v1.json`, `tests/test_airlean.py` |
 | Findings JSON (`--json`) | `schema_version` 1 | [schema/findings-v1.json](schema/findings-v1.json), [analyses.md](analyses.md) | `docs/schema/findings-v1.json`, `tests/test_airlean.py` |
-| Active auxiliary JSON (`doctor`, `explain`, `diff`, `stream`, `diagnostics`) | `schema_version` 1 (v2.2.0 CLI shapes) | `docs/schema/*-v1.json` | `docs/schema/*-v1.json`, `tests/test_airlean.py` |
+| Active auxiliary JSON (`doctor`, `explain`, `diff`, `stream`, `diagnostics`) | v1 CLI shapes (`diff`, `stream`, and `explain_v1` when a finding matches carry `schema_version` 1, while `doctor` and `diagnose` omit `schema_version`) | `docs/schema/*-v1.json` | `docs/schema/*-v1.json`, `tests/test_airlean.py` |
 | Hardware profiles (`lean/profiles/*.json`) | `schema_version` 1 | [schema/hw-profile-v1.json](schema/hw-profile-v1.json) | `scripts/sync_hw_profiles.py --check` |
 | Recording format | `format_version` 2.5 (reads `0`, `1.x`, `2.x`) | [architecture.md](architecture.md) | [schema/recording-v2.json](schema/recording-v2.json), `native-suite` |
 | Python API (`airlean.__all__`) & C exports (`mtlrec_*`) | package version (`2.2.0`) | [usage.md](usage.md) | `tests/api-v1.json`, `tests/test_airlean.py` |
