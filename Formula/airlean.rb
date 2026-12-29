@@ -2,9 +2,9 @@
 class Airlean < Formula
   desc "Apple Metal GPU bug finder with compiled Lean 4 deciders"
   homepage "https://github.com/qwopqwop200/AIRLean"
-  url "https://github.com/qwopqwop200/AIRLean/releases/download/v2.1.0/airlean-2.1.0-py3-none-macosx_15_0_arm64.whl", using: :nounzip
-  version "2.1.0"
-  sha256 "75e04fa0267682897f142ac98a031b0172c405f1e02c023bf3519981702eb119"
+  url "https://github.com/qwopqwop200/AIRLean/releases/download/v2.2.0/airlean-2.2.0-py3-none-macosx_15_0_arm64.whl", using: :nounzip
+  version "2.2.0"
+  sha256 "7a69a613b16c2bc17a4dec3056b4f4ffeff9aaa4279148c2ee627baa1b67ad89"
   license "Apache-2.0"
 
   depends_on arch: :arm64
