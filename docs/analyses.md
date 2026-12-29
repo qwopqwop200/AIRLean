@@ -1,15 +1,19 @@
 # Static and formal analyses
 
-AIRLean's automatic `airlean analyze` / `airlean check` pipeline runs GPU replay (Stage A), compiled Lean 4 AIR
-evaluation (Stage B) with independent `airlean-check` witness replay and static AIR lints (`float-cas-compare`,
-fragment quad-uniformity, mesh output bounds and primitive-count races), plus `.events.jsonl` launch-limit, GPU-error,
-render-pass, and ray-tracing checks (`TraceExtract.lean`, `RenderPassCheck.lean`, `RaytraceCheck.lean`, sealed as
-`hazardcheck`). Symbolic all-threads
-execution (`--symbolic`, Stage C) and differential execution (`--diffexec`, Stage D) are opt-in flags on
-`analyze`/`check`. Multi-op pair ordering (`hazardcheck`), API checks (`apicheck`), static 32-bit address-overflow search
-(`overflowcheck`), NaN origin (`nancheck` / `airlean nan-origin`), `monitorcheck`, and `coveragecheck` are standalone
-`airlean-bin` decider subcommands. They are not run automatically by `analyze`/`check`. It covers `.metallib` auditing (`metallib-audit`), differential fuzzing (`airlean fuzz`), and fail-closed verdict tiering
-(`verdictcheck`). See [architecture.md](architecture.md) for the pipeline and [lean.md](lean.md) for the proof index.
+AIRLean's automatic `airlean analyze` / `airlean check` pipeline runs GPU replay (Stage A, compute and
+offscreen render via persistent `airlean-metal-host --serve`), compiled Lean 4 AIR evaluation (Stage B,
+covering compute, vertex/fragment/object/mesh, tile `imageblock`, `[[visible]]` VFT, and `[[intersection]]`
+IFT bodies) with independent `airlean-check` witness replay and static AIR lints (`float-cas-compare`,
+fragment quad-uniformity, mesh output bounds and primitive-count races), plus `.events.jsonl` launch-limit,
+GPU-error, render-pass, Metal 4 RT `accel_op`/`q_barrier` and ray-tracing, and multi-op `dispatch-race` &
+heap-alias checks (`TraceExtract.lean`, `TraceParse.lean`, `HeapAlias.lean`, `RenderPassCheck.lean`,
+`RaytraceCheck.lean`, sealed as `hazardcheck`). Symbolic all-threads execution (`--symbolic`, Stage C) and
+differential execution (`--diffexec`, Stage D) are opt-in flags on `analyze`/`check`. Standalone
+`airlean-bin` decider subcommands include `hazardcheck`, API checks (`apicheck`), static 32-bit
+address-overflow search (`overflowcheck`), NaN origin (`nancheck` / `airlean nan-origin`), `monitorcheck`,
+and `coveragecheck`. It also covers `.metallib` auditing (`metallib-audit`), differential fuzzing
+(`airlean fuzz`), and fail-closed verdict tiering (`verdictcheck`). See [architecture.md](architecture.md)
+for the pipeline and [lean.md](lean.md) for the proof index.
 
 ## Verdict tiers and fail-closed guards
 
@@ -53,7 +57,7 @@ partial hardware. Specification-only rules keep their tier.
 | `symb` (Stage C) | Any (`DEFINITE`), OOB (`CONFIRMED`) | Witness TG reproduced by Stage B (`witness_tg`, `symb_condition`) + `sem` rule | `leaneval --symb` / `symbcheck` |
 | `tensor-op` | `launch-limit` (`DEFINITE`), others as `sem` | Metal 4 `matmul2d` (incl. `_v3`) / `convolution2d` `scope_simdgroups != launch_simdgroups` (`Sem/Tensor.lean`) + `sem` rule | `airlean-check` |
 | `lint`, `launch`, `build-fail`, `kernel-identity` | `float-cas-compare`, `quad-derivative-after-discard`, `mesh-output-oob`, `mesh-prim-count-race`, `launch-limit`, `kernel-build-failed`, `kernel-identity-mismatch` (`DEFINITE`), `quad-derivative-divergent` (`SUSPECT`) | CAS line + `fcmp`. Same-block or unconditional entry-block discard before `dfdx`/`dfdy`/`fwidth` or implicit-LOD `2d`/`3d`/`2d_array`/`cube`/`cube_array` `sample` (`1d` excluded, cross-block conditional post-discard demoted to `SUSPECT` `quad-derivative-divergent`). Unconditional entry-block mesh intrinsic constant OOB index/count (`callee` + `limit`). Entry-block thread-varying `air.set_primitive_count_mesh` using effective 3D threadgroup dimensions (`effTgX`/`effTotalThreads > 1`). Grid axis `>= 2^32` with dropped TGs. Non-Apple `matched_exit`. Non-Apple non-lazy unambiguous 1-dispatch mismatch | `verdictcheck` |
-| `hazard*` | `dispatch-race` (`DEF`/`CONF`), `launch-limit` (`DEF`/`CONF`), `gpu-error` (`CONF`), `race`/`host-race`/`unwritten-read` (`DEF`), `memoryless-load-store`/`msaa-resolve-conflict`/`render-feedback-loop`/`render-compute-barrier` (`DEF`), `rt-blas-tlas-hazard`/`rt-scratch-race`/`rt-ift-slot-oob` (`DEF`) | Measured overlapping relation (`HazardRules.measured`), bytes that differ, pair replay for `CONFIRMED`. `tpt > limit` or TG `> tg_limit` (48/64 KiB). Error CB reused later. Guard-mode CPU read. Unwritten custom kernel bytes. Spec-based render pass / render-to-compute (`hazard-render`, full-level color feedback loops without `memoryBarrier` or `textureBarrier`, transitive fence + intra-CB `MTLEvent` sync) or ray-tracing (`hazard-rt`, separate `accel_untracked` vs `scratch_untracked`, exact `accelerationStructureSizesWithDescriptor:` scratch length, transitive fence + intra-CB `MTLEvent` sync) hazard with `resource_uid > 0` | `hazardcheck` (+ `airlean-check` for `hazard-sem`) |
+| `hazard*` | `dispatch-race` (`DEF`/`CONF`), `launch-limit` (`DEF`/`CONF`), `gpu-error` (`CONF`), `race`/`host-race`/`unwritten-read` (`DEF`), `memoryless-load-store`/`msaa-resolve-conflict`/`render-feedback-loop`/`render-compute-barrier` (`DEF`), `rt-blas-tlas-hazard`/`rt-scratch-race`/`rt-ift-slot-oob` (`DEF`) | Measured overlapping relation (`HazardRules.measured`), bytes that differ, pair replay for `CONFIRMED`, and automatic `device`+`constant` binding/heap-alias tracking (fail-closed on truncation or untracked spaces). `tpt > limit` or TG `> tg_limit` (48/64 KiB). Error CB reused later. Guard-mode CPU read. Unwritten custom kernel bytes. Spec-based render pass / render-to-compute (`hazard-render`, full-level color feedback loops without `memoryBarrier` or `textureBarrier`, transitive fence + intra-CB `MTLEvent` + Metal 4 `q_barrier` sync) or ray-tracing (`hazard-rt`, separate `accel_untracked` vs `scratch_untracked`, exact `accelerationStructureSizesWithDescriptor:` scratch length, Metal 4 RT `accel_op` & `q_barrier` stage sync) hazard with `resource_uid > 0` | `hazardcheck` (+ `airlean-check` for `hazard-sem`) |
 | `gpu-validation`, `gpu-nondeterminism`, `live-validation` | OOB/`stack-overflow`/`misaligned` (`CONF`), `race` (`CONF`) | `inputs_exact`, `raw`, non-stale replay, no ambiguous pointer fixups (`Verdict/StageA.lean`). Nondet requires `atomics == some false`, no validation OOB, and no fixups. `live-validation` requires `order = 0`, non-Apple, and unique code | `verdictcheck` |
 | `diffexec` (Stage D) | `gpu-interp-mismatch`, `misaligned` (`CONF`) | Uncapped exact mismatch, or `>= 2` format-signature hits without blocking caps (interpreter findings, atomics, fixups, tensor ops), or confirmed merged-load rounding | `verdictcheck` |
 | `api-*` (preview) | `use-after-free`, `api-concurrent-use`, `non-resident`, curated `api-validation` (`DEF`) | Unretained incomplete CB on deallocated buffer. Two distinct thread IDs. Exact GPU address + complete residency census (`apicheck` + `airlean-check`). Curated stderr message (`Api/ApiRules.lean`) | `apicheck` (+ `airlean-check`) |
@@ -158,15 +162,24 @@ False positives are fixed in the Lean evaluator or tier guards, never by filteri
 | Synchronization & intra-SIMD rules | Device-scope release/acquire atomics and fences order cross-TG accesses (`Check/SyncRace.lean`). TG-scope fences and `threadgroup_barrier(mem_device)` do not (`race-relaxed-flag`). Intra-SIMD conflicts, early returns before barriers (`Model/Barriers.lean`), later-TG spins (`occupancy-hang`), and two-word int64 atomic adds (`atomic64-emulation`) are capped at `SUSPECT`. |
 | `APPROX` values & measured exceptions | Fast `fdiv`, untabled transcendents, `air.dot`, narrow-operand fp32 `sqrt`/`rsqrt`/`1/x`, half `min`/`max`/select with inexact constants, raytracing outputs, and rasterizer `[[stage_in]]` carry `Lvl.apx` (`SUSPECT`). Verified `--math` tables, verified FTZ `--rcp` index-path `fdiv`, `Sem/SpecUlp.lean` intervals, `Sem/PackedFloat.lean`, and verified tensor types restore exactness. `Float.tinyFix` flushes exact fp32 values `< 2^-126` before rounding. |
 | Post-OOB-store taint & checker limits | Replay drops OOB stores and taints later loads (earlier or independent faults keep their confirmed tier). Texture OOB, non-buffer texture reads, texture writes back to backing buffers, `simdgroup_matrix` MAC without `--math`, and replay caps (`> 2,000,000` steps/thread, depth `> 256`, `> 1,024` earlier TGs, `--max-*`) are capped at `SUSPECT`. |
-| Tensor extents, pointers, alignment, lint | `oob-tensor` checks exact PyTorch aten storage extents (`DEFINITE` at use). `pointerHolder` (`Rec/Case.lean`) avoids bogus pointer fixups in float/bool/narrow-int buffers. `gep-roundtrip` and element-aligned misaligned vectors (without Stage D confirmation) are capped at `SUSPECT`. `freeze` keeps inactive/stale garbage. `float-cas-compare` (`Verdict/Lint.lean`) is `DEFINITE`, while thread-dependent barrier lint (`BarrierLint.lean`) is `SUSPECT`. |
+| Tensor extents, pointers, alignment, lint | `oob-tensor` checks exact PyTorch aten storage extents (`DEFINITE` at use). `pointerHolder` (`Rec/Case.lean`) avoids bogus pointer fixups in float/bool/narrow-int buffers, and reflection-verified `texture_fixups` stay strictly in Stage B/D replay with zero static heap-dump false positives. `gep-roundtrip` and element-aligned misaligned vectors (without Stage D confirmation) are capped at `SUSPECT`. `freeze` keeps inactive/stale garbage. `float-cas-compare` (`Verdict/Lint.lean`) is `DEFINITE`, while thread-dependent barrier lint (`BarrierLint.lean`) is `SUSPECT`. |
+| Standalone `airlean kernel` synthetic inputs | Synthetic zero-filled buffers in standalone `airlean kernel` are marked `generated` (tainted) so data-dependent OOB, `div-by-zero`, and barrier divergence stay `SUSPECT`. Explicit buffer sizes, stack `alloca` OOB, and unconditional `threadgroup` races remain `DEFINITE`. |
 | Apple code & sentinel guards | `/System/` libraries and callers run Stage A only (unless `--apple-air` is passed) and always cap at `SUSPECT` (`details.apple_code`). Exact-input Apple launches (`<= 256 MiB`, no GPU pointers) run 4 unvalidated replays in `metal_host.m` appending 16 KiB `A, B, A, B` guards to bound buffers. They emit `SUSPECT` `sentinel-guard` unless validation already flagged the kind. |
 | Grouping & SARIF controllability | Text and `--report` collapse `(tier, kind)` by first anchor. The anchor is the `dispatch-race` buffer, `race` partner line, witness thread pair, `SUSPECT` kernel family, or `(kernel, line)` (`Cmd/ReportCmd.lean`). `DEFINITE` OOBs carry `primitive` and single-byte `input_controllable` metadata for SARIF without changing tiers. |
 
-## Graphics, mesh, texture, and ray-tracing checks (v2.1.0)
+## Graphics, mesh, tile, texture, and ray-tracing checks (v2.1.0 - v2.2.0)
 
-Spec-based graphics, mesh, texture, and ray-tracing checkers run in compiled Lean 4 without hardware-profile gating
-(texture `sample()` and ray-tracing intersection values still stay conservative `Lvl.apx` in Stage B, with M4 Pro
-precision measurements in [apple-gpu.md](apple-gpu.md)).
+Spec-based graphics, mesh, texture, and ray-tracing checkers run in compiled Lean 4 without hardware-profile gating.
+In v2.2.0, Stage A adds offscreen render replay with multi-stage attribution, and Stage B evaluates vertex, fragment,
+object, mesh (`vertex_start`, `base_vertex`, `base_instance`, blob-backed `index_buffer`, primitive-restart
+`0xFFFF`/`0xFFFFFFFF`, `mesh_threads` grid parity), tile (`dispatchThreadsPerTile:`, `imageblock` +
+`mem_threadgroup_imageblock` barrier bit 8 separated from `mem_threadgroup`), bindless argument buffers & CPU render
+ICBs (`MTLIndirectRenderCommand`), Metal 4 render/mesh/tile PSOs (`MTL4RenderCommandEncoder`,
+`MTL4Compiler`/`MTL4Archive`, `MTL4CommandAllocator`, `setColorAttachmentMap:` with
+`MTL4LogicalToPhysicalColorAttachmentMappingState`), `[[visible]]` VFTs (`Devirt.mergeLinkedAirChecked` with full
+`!N`/`#N`/`%type`/`internal` alpha-renaming), and `[[intersection]]` IFT bodies across all 10 ray-tracing builtins.
+Texture `sample()` filtering and custom ray-tracing user payload pointers still stay conservative `Lvl.apx` in Stage B
+(with M4 Pro precision measurements in [apple-gpu.md](apple-gpu.md)).
 
 | Domain | Producer & seal | Proved theorem | Rules & tiers |
 |---|---|---|---|
@@ -225,14 +238,18 @@ The realism bounds are `lane < 32`, `sgid < 32`, `qlane < 4`, `qgid < 256`, `lin
 
 ## Inter-dispatch, API, non-termination, witnesses, and fuzzer tolerances
 
-Inter-dispatch hazards (`airlean-bin hazardcheck`, `Hazard/{CmdOrder,HazardRules}.lean`, `Cmd/HazardExtCmd.lean`) err
-toward ordered. Serial encoders order commands except same-call ICBs without `setBarrier` (`icb-call`). Concurrent
-encoders require a buffer-covering barrier (partial barriers are capped at `SUSPECT`). On Metal 3 CBs sharing one queue,
-passes sharing any writable tracked buffer order as a whole, so only untracked buffers reach `DEFINITE` (tracked
-cross-queue and Metal 3 cross-encoder are capped at `SUSPECT`). Metal 4 lacks automatic hazard tracking, so unordered
-same-CB compute encoders (`cross-encoder-mtl4`), cross-CB, and cross-queue pairs can reach `DEFINITE`/`CONFIRMED`. Fences,
-events, and host waits chain both ways. Timing-serialized CBs are capped at `SUSPECT`. AIR pre-filtering drops
-read/read, constant, unused, disabled, and uncommitted bindings.
+Inter-dispatch hazards (`airlean-bin hazardcheck`, `Hazard/{CmdOrder,HazardRules,HeapAlias,TraceParse}.lean`,
+`Cmd/HazardExtCmd.lean`) err toward ordered. Starting in v2.2.0, multi-op `dispatch-race` and heap-alias checking run
+automatically inside `airlean check` and `airlean analyze` (tracking both `device` and `constant` bindings, and failing
+closed on truncation or untracked address spaces) as well as via standalone `hazardcheck`. Serial encoders order
+commands except same-call ICBs without `setBarrier` (`icb-call`). Concurrent encoders require a buffer-covering barrier
+(partial barriers are capped at `SUSPECT`). On Metal 3 CBs sharing one queue, passes sharing any writable tracked buffer
+order as a whole, so only untracked buffers reach `DEFINITE` (tracked cross-queue and Metal 3 cross-encoder are capped
+at `SUSPECT`). Metal 4 lacks automatic hazard tracking, so unordered same-CB compute encoders (`cross-encoder-mtl4`),
+cross-CB, and cross-queue pairs can reach `DEFINITE`/`CONFIRMED`, and Metal 4 RT `accel_op` and `q_barrier` model
+Render-to-Compute and RT stage-specific synchronization. Fences, events, and host waits chain both ways.
+Timing-serialized CBs are capped at `SUSPECT`. AIR pre-filtering drops read/read, constant, unused, disabled, and
+uncommitted bindings.
 
 | Checker / mode | `CONFIRMED` / `DEFINITE` criteria | `SUSPECT` / limits |
 |---|---|---|

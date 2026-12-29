@@ -1,16 +1,22 @@
 import Lean.Data.Json
 import AIRLean.IR.Parse
+import AIRLean.IR.Devirt
+import AIRLean.Hazard.HeapAlias
 import AIRLean.Hazard.RaytraceCheckDefs
 import AIRLean.Hazard.RenderPassCheckDefs
+import AIRLean.Hazard.TraceExtract
 import AIRLean.JsonUtil
 import AIRLean.Overflow.ShiftAlignCheck
 import AIRLean.Prove.FastDivmodDefs
 import AIRLean.Prove.PrecisionGate
 import AIRLean.Sem.AffineRun
+import AIRLean.Sem.EvalDriver
 import AIRLean.Sem.Float
 import AIRLean.Sem.MeshCheckDefs
 import AIRLean.Sem.QuadUniformDefs
+import AIRLean.Sem.RaceDet
 import AIRLean.Sem.ReplayPrefix
+import AIRLean.Sem.Texture
 import AIRLean.Symb.Congruence
 import AIRLean.Symb.DiffBound
 import AIRLean.Symb.WrappedInterval
@@ -611,6 +617,272 @@ private def checkV21Checkers (_ : Unit) : Bool :=
     rtZeroIftFs.isEmpty
   rpOk && quadOk && meshOk && rtOk
 
+-- 6b. v2.2.0 core regressions (Devirt, TraceExtract, HeapAlias, RaceDet, Texture, Parse)
+open Lean AIRLean.IR AIRLean.IR.Devirt AIRLean.Hazard.TraceExtract AIRLean.HeapAlias AIRLean.CmdOrder AIRLean.HazardPairs AIRLean.Sem in
+private def checkV22Core (_ : Unit) : Bool :=
+  let ll (ls : List String) := String.intercalate "\n" ls ++ "\n"
+  -- 1. Devirt.mergeLinkedAirChecked
+  let main1 := ll [
+    "%T1 = type { i32 }",
+    "%T2 = type { %T1 }",
+    "declare void @helper()",
+    "define void @main_fn(%T2* %p) #0 {",
+    "entry:",
+    "  call void @helper(), !dbg !0",
+    "  ret void",
+    "}",
+    "attributes #0 = { nounwind }",
+    "!0 = !{!\"main_md\"}"
+  ]
+  let linked1 := ll [
+    "%T1 = type { float }",
+    "%T2 = type { %T1 }",
+    "define internal void @helper() #0 {",
+    "entry:",
+    "  ret void, !dbg !0",
+    "}",
+    "define void @linked_fn(%T2* %q) #0 {",
+    "entry:",
+    "  call void @helper(), !dbg !0",
+    "  ret void",
+    "}",
+    "attributes #0 = { alwaysinline }",
+    "!0 = !{!\"linked_md\"}"
+  ]
+  let merge1Ok := isOkP (mergeLinkedAirChecked main1 [linked1]) fun merged =>
+    AIRLean.Verdict.contains merged "attributes #1 = { alwaysinline }" &&
+    AIRLean.Verdict.contains merged "!1 = !{!\"linked_md\"}" &&
+    AIRLean.Verdict.contains merged "%__airlean_link_0_T1 = type { float }" &&
+    AIRLean.Verdict.contains merged "%__airlean_link_0_T2 = type { %__airlean_link_0_T1 }" &&
+    AIRLean.Verdict.contains merged "define internal void @__airlean_link_0_helper() #1" &&
+    AIRLean.Verdict.contains merged "declare void @helper()"
+  -- Implicit entry block %k numeric parameter collision fails closed
+  let mainNum := ll ["%1 = type { i32 }", "define void @m() {", "entry:", "  ret void", "}"]
+  let linkedNum := ll [
+    "%1 = type { float }",
+    "define void @f(i32) {",
+    "  ret void",
+    "}"
+  ]
+  let mergeNumFail := match mergeLinkedAirChecked mainNum [linkedNum] with | .error _ => true | .ok _ => false
+  -- External define colliding with internal define in main fails closed
+  let mainPriv := ll ["define internal void @foo() {", "entry:", "  ret void", "}"]
+  let linkedExt := ll ["define void @foo() {", "entry:", "  ret void", "}"]
+  let mergePrivExtFail := match mergeLinkedAirChecked mainPriv [linkedExt] with | .error _ => true | .ok _ => false
+  let devirtOk := merge1Ok && mergeNumFail && mergePrivExtFail
+
+  -- 2. TraceExtract: Metal 4 MTLStages q_barrier Render->Compute, RT stage separation & ordering, partial render_pass upsert
+  let stFrag : Nat := 1 <<< 1
+  let stDisp : Nat := 1 <<< 27
+  let stBlit : Nat := 1 <<< 28
+  let stAccel : Nat := 1 <<< 29
+  let rcBaseEvs : List Json := [
+    jo [("ev", .str "buffer"), ("n", .num 1), ("uid", .num 10), ("hazard", .str "untracked"), ("tex", .bool true)],
+    jo [("ev", .str "render_pass"), ("n", .num 2), ("cb", .num 1), ("enc", .num 1),
+        ("attachments", .arr #[jo [("slot", .str "color0"), ("uid", .num 10), ("load_action", .num 1), ("store_action", .num 0), ("storage_mode", .num 2)]])],
+    -- Partial upsert omitting uid/load_action must preserve uid=10 and load_action=1 while updating store_action=1
+    jo [("ev", .str "render_pass"), ("n", .num 3), ("cb", .num 1), ("enc", .num 1),
+        ("attachments", .arr #[jo [("slot", .str "color0"), ("store_action", .num 1)]])],
+    jo [("ev", .str "render_draw"), ("n", .num 4), ("cb", .num 1), ("enc", .num 1), ("seq", .num 1), ("kernel", .str "frag_k")],
+    jo [("ev", .str "dispatch"), ("n", .num 10), ("cb", .num 1), ("enc", .num 2), ("seq", .num 2), ("kernel", .str "comp_k"),
+        ("bufs", .arr #[.arr #[.num 0, .num 10]])]
+  ]
+  let trRcNoBar := parseTraceEvents rcBaseEvs
+  let attPreserved := match trRcNoBar.renderPasses with
+    | [rp] => match rp.attachments with
+      | [a] => a.uid == 10 && a.slot == "color0" && a.loadAction == 1 && a.storeAction == 1 && a.storageMode == 2
+      | _ => false
+    | _ => false
+  let rcNoBarFs := extractRenderPassHazards trRcNoBar
+  let trRcWrongStage := parseTraceEvents (rcBaseEvs ++ [
+    jo [("ev", .str "q_barrier"), ("n", .num 8), ("cb", .num 1), ("enc", .num 2), ("kind", .str "consumer"),
+        ("after", .num stFrag), ("before", .num stBlit), ("vis", .num 1)]])
+  let trRcLateBar := parseTraceEvents (rcBaseEvs ++ [
+    jo [("ev", .str "q_barrier"), ("n", .num 12), ("cb", .num 1), ("enc", .num 2), ("kind", .str "consumer"),
+        ("after", .num stFrag), ("before", .num stDisp), ("vis", .num 1)]])
+  let trRcGoodBar := parseTraceEvents (rcBaseEvs ++ [
+    jo [("ev", .str "q_barrier"), ("n", .num 8), ("cb", .num 1), ("enc", .num 2), ("kind", .str "consumer"),
+        ("after", .num stFrag), ("before", .num stDisp), ("vis", .num 1)]])
+  let rcBarOk :=
+    attPreserved &&
+    rcNoBarFs.any (·.kind == "render-compute-barrier") &&
+    (extractRenderPassHazards trRcWrongStage).any (·.kind == "render-compute-barrier") &&
+    (extractRenderPassHazards trRcLateBar).any (·.kind == "render-compute-barrier") &&
+    (extractRenderPassHazards trRcGoodBar).isEmpty
+  -- RT Accel->Accel vs Accel->Dispatch stage separation & op-ordering
+  let rtBaseEvs : List Json := [
+    jo [("ev", .str "accel_op"), ("n", .num 1), ("cb", .num 1), ("enc", .num 1), ("op", .str "build"),
+        ("accel_uid", .num 100), ("scratch_uid", .num 500), ("scratch_off", .num 0), ("scratch_len", .num 256),
+        ("accel_untracked", .bool true), ("scratch_untracked", .bool true)],
+    jo [("ev", .str "accel_op"), ("n", .num 5), ("cb", .num 1), ("enc", .num 2), ("op", .str "build"),
+        ("accel_uid", .num 101), ("ref_uids", .arr #[.num 100]), ("scratch_uid", .num 500), ("scratch_off", .num 0), ("scratch_len", .num 256),
+        ("accel_untracked", .bool true), ("scratch_untracked", .bool true)],
+    jo [("ev", .str "dispatch"), ("n", .num 9), ("cb", .num 1), ("enc", .num 3), ("seq", .num 1), ("kernel", .str "rt_k"),
+        ("accel_uids", .arr #[.num 100]), ("untracked_accel_uids", .arr #[.num 100])]
+  ]
+  -- q_barrier covering Accel->Dispatch only (at n=3) clears dispatch hazard (opN=9) but NOT Accel->Accel (opN=5)
+  let trRtDispOnly := parseTraceEvents (rtBaseEvs ++ [
+    jo [("ev", .str "q_barrier"), ("n", .num 3), ("cb", .num 1), ("enc", .num 1), ("kind", .str "producer"),
+        ("after", .num stAccel), ("before", .num stDisp), ("vis", .num 1)]])
+  let fsRtDispOnly := extractRaytraceHazards trRtDispOnly
+  -- q_barrier covering Accel->Accel only (at n=3) clears scratch + BLAS->TLAS (opN=5) but NOT Accel->Dispatch (opN=9)
+  let trRtAccelOnly := parseTraceEvents (rtBaseEvs ++ [
+    jo [("ev", .str "q_barrier"), ("n", .num 3), ("cb", .num 1), ("enc", .num 1), ("kind", .str "producer"),
+        ("after", .num stAccel), ("before", .num stAccel), ("vis", .num 1)]])
+  let fsRtAccelOnly := extractRaytraceHazards trRtAccelOnly
+  -- q_barrier placed AFTER second accel_op (n=7) does NOT clear n=1 -> n=5 Accel->Accel race (op-ordering)
+  let trRtLateAccel := parseTraceEvents (rtBaseEvs ++ [
+    jo [("ev", .str "q_barrier"), ("n", .num 7), ("cb", .num 1), ("enc", .num 1), ("kind", .str "producer"),
+        ("after", .num stAccel), ("before", .num stAccel), ("vis", .num 1)]])
+  let fsRtLateAccel := extractRaytraceHazards trRtLateAccel
+  let rtStageOk :=
+    fsRtDispOnly.any (fun f => f.kind == "rt-scratch-race" && f.opN == 5) &&
+    fsRtDispOnly.any (fun f => f.kind == "rt-blas-tlas-hazard" && f.opN == 5) &&
+    !(fsRtDispOnly.any (fun f => f.kind == "rt-blas-tlas-hazard" && f.opN == 9)) &&
+    !(fsRtAccelOnly.any (fun f => f.kind == "rt-scratch-race" && f.opN == 5)) &&
+    !(fsRtAccelOnly.any (fun f => f.kind == "rt-blas-tlas-hazard" && f.opN == 5)) &&
+    fsRtAccelOnly.any (fun f => f.kind == "rt-blas-tlas-hazard" && f.opN == 9) &&
+    fsRtLateAccel.any (fun f => f.kind == "rt-scratch-race" && f.opN == 5) &&
+    fsRtLateAccel.any (fun f => f.kind == "rt-blas-tlas-hazard" && f.opN == 5)
+
+  -- 3. HeapAlias.aliasPairsChecked truncation flag
+  let haTrace : CmdOrder.Trace := {
+    cbs := [(1, { q := 1, commit := some 100, host := none, complete := some 101, enqueue := none })],
+    encs := [(1, { cb := 1, n := 1, compute := true, concurrent := true })],
+    ops := [
+      { n := 2, enc := 1, cb := 1, bufs := [10] },
+      { n := 3, enc := 1, cb := 1, bufs := [20] },
+      { n := 4, enc := 1, cb := 1, bufs := [20] }
+    ],
+    barriers := [], untracked := fun _ => true,
+    fenceUpd := [], fenceWait := [], signals := [], waits := [],
+    hostEv := [], hostSig := [], mlx := [] }
+  let haObs : Obs := { mode := {}, fword := {} }
+  let haRanges : List BufRange := [
+    { uid := 10, heapUid := 99, heapType := 1, addr := 0x1000, heapOff := 0, len := 64, aliasable := true, untracked := true },
+    { uid := 20, heapUid := 99, heapType := 1, addr := 0x1000, heapOff := 0, len := 64, aliasable := true, untracked := true }
+  ]
+  let (haTruncPairs, haTruncFlag) := aliasPairsChecked haTrace (fun _ _ => false) haObs haRanges 1 100
+  let (haFullPairs, haFullFlag) := aliasPairsChecked haTrace (fun _ _ => false) haObs haRanges 10 100
+  let heapAliasOk := haTruncFlag && haTruncPairs.length == 1 && !haFullFlag && haFullPairs.length == 2
+
+  -- 4. RaceDet: bit 8 (mem_threadgroup_imageblock) vs bit 2 (mem_threadgroup) on ibAllocs
+  let ibAlloc : Nat := 77
+  let ibCfg : RaceDet.Cfg := { usesAtomics := true, ibAllocs := ({} : Std.HashSet Nat).insert ibAlloc }
+  let mkIbAcc (th : Nat) (wr : Bool) (line : Nat) : RaceDet.Access :=
+    { th, wit := (⟨0, 0, 0⟩, ⟨th, 0, 0⟩), write := wr, atomic := false, line, taint := false, plain := !wr }
+  let s0 := ({ hasIb := true } : RaceDet.St).start 0 64
+  -- Barrier test: write by th0, barrier with all=2 (mem_threadgroup only) vs all=8 (mem_threadgroup_imageblock), read by th32
+  let ibBarOk := isOkP (RaceDet.access ibCfg s0 (mkIbAcc 0 true 10) 3 ibAlloc 0 4 (fun _ => 1)) fun (s1, _) =>
+    let sBar2 := s1.barrier 2 false [0, 32] 2
+    let sBar8 := s1.barrier 8 false [0, 32] 8
+    isOkP (RaceDet.access ibCfg sBar2 (mkIbAcc 32 false 11) 3 ibAlloc 0 4 (fun _ => 0)) (fun (_, outs2) =>
+      outs2.any (·.info.tmpl == .memflags)) &&
+    isOkP (RaceDet.access ibCfg sBar8 (mkIbAcc 32 false 11) 3 ibAlloc 0 4 (fun _ => 0)) (fun (_, outs8) =>
+      outs8.isEmpty)
+  -- Atomic HB test: write by th0, release-acquire atomic with flags=2 vs flags=8, read by th32
+  let ibAtomOk := isOkP (RaceDet.access ibCfg s0 (mkIbAcc 0 true 20) 3 ibAlloc 0 4 (fun _ => 1)) fun (s1, _) =>
+    let sem2 : RaceDet.Sem := (4, 1, 2, false) -- acq_rel, threadgroup scope, mem_threadgroup only
+    let sem8 : RaceDet.Sem := (4, 1, 8, false) -- acq_rel, threadgroup scope, mem_threadgroup_imageblock
+    let sA2 := (s1.syncAtomic 0 (1, 1, 0) .store sem2).syncAtomic 32 (1, 1, 0) .load sem2
+    let sA8 := (s1.syncAtomic 0 (1, 1, 0) .store sem8).syncAtomic 32 (1, 1, 0) .load sem8
+    isOkP (RaceDet.access ibCfg sA2 (mkIbAcc 32 false 21) 3 ibAlloc 0 4 (fun _ => 0)) (fun (_, outs2) =>
+      !outs2.isEmpty) &&
+    isOkP (RaceDet.access ibCfg sA8 (mkIbAcc 32 false 21) 3 ibAlloc 0 4 (fun _ => 0)) (fun (_, outs8) =>
+      outs8.isEmpty)
+  let raceDetIbOk := ibBarOk && ibAtomOk
+
+  -- 5. Texture.call: null texture handle with tainted shadow does NOT launder taint to .exact
+  let nullPtr : Val := .ptr 1 ⟨0, 0⟩
+  let taintedSh : Shadow.Shd := .one { lvl := .gen }
+  let zFn : Ty → Option Val := fun | .int w => some (.int w 0) | _ => none
+  let texNullOk :=
+    isOkP (Texture.call #[] {} {} "air.is_null_texture_2d" (.int 1) #[nullPtr] #[taintedSh] false zFn) (fun o =>
+      match o.ans with | .now (some (.int 1 1)) sh => !sh.clean | _ => false) &&
+    isOkP (Texture.call #[] {} {} "air.get_width_texture_2d" (.int 32) #[nullPtr] #[taintedSh] false zFn) (fun o =>
+      match o.ans with | .now (some (.int 32 0)) sh => !sh.clean | _ => false) &&
+    isOkP (Texture.call #[] {} {} "air.is_null_texture_2d" (.int 1) #[nullPtr] #[.exact] false zFn) (fun o =>
+      match o.ans with | .now (some (.int 1 1)) sh => sh.clean | _ => false)
+
+  -- 6. IR/Parse: air.max_work_group_size 3-element product & malformed rejection
+  let mkMwgIr (mwgMd : String) := ll [
+    "define void @k_mwg() {",
+    "entry:",
+    "  ret void",
+    "}",
+    "!air.kernel = !{!0}",
+    "!0 = !{void ()* @k_mwg, !1, !2, !3}",
+    "!1 = !{}",
+    "!2 = !{}",
+    s!"!3 = {mwgMd}"
+  ]
+  let parseMwg (mwgMd : String) : Option (Option Nat) :=
+    match Parse.parseModule (mkMwgIr mwgMd).toUTF8 with
+    | .ok m => (m.kernels.find? (·.name == "k_mwg")).map (·.maxWorkGroupSize)
+    | .error _ => none
+  let parseMwgOk :=
+    parseMwg "!{!\"air.max_work_group_size\", i32 1, i32 64, i32 1}" == some (some 64) &&
+    parseMwg "!{!\"air.max_work_group_size\", i32 2, i32 8, i32 4}" == some (some 64) &&
+    parseMwg "!{!\"air.max_work_group_size\", i32 0, i32 64, i32 1}" == some none &&
+    parseMwg "!{!\"air.max_work_group_size\", i32 -1, i32 64, i32 1}" == some none &&
+    parseMwg "!{!\"air.max_work_group_size\", !\"bad\", i32 64, i32 1}" == some none &&
+    parseMwg "!{!\"air.max_work_group_size\"}" == some none
+
+  devirtOk && rcBarOk && rtStageOk && heapAliasOk && raceDetIbOk && texNullOk && parseMwgOk
+
+-- 6c. v2.2.0 EvalDriver IO checks (EvalCache.new, groupSpec mesh_threads, trackedAllocs space=2)
+open Lean in
+private def checkV22EvalDriverIO (_ : Unit) : IO Bool := do
+  let cache ← LeanEval.EvalCache.new
+  let irTxt :=
+    "define void @k_mesh() {\nentry:\n  ret void\n}\n" ++
+    "!air.kernel = !{!0}\n!0 = !{void ()* @k_mesh, !1, !2}\n!1 = !{}\n!2 = !{}\n"
+  let mod ← match AIRLean.IR.Parse.parseModule irTxt.toUTF8 with
+    | .ok m => pure m
+    | .error _ => return false
+  let mkMeshCase (drawKind : String) : Json := jo [
+    ("kernel", .str "k_mesh"),
+    ("dispatch", .str "render"),
+    ("grid", .arr #[.num 12, .num 1, .num 1]),
+    ("threadgroup_size", .arr #[.num 4, .num 1, .num 1]),
+    ("threadgroups_per_grid", .arr #[.num 3, .num 1, .num 1]),
+    ("threadgroups", .arr #[.arr #[.num 0, .num 0, .num 0]]),
+    ("render", jo [("draw_kind", .str drawKind)]),
+    ("options", jo [("ftz", .bool false)]),
+    ("function_constants", jo []),
+    ("threadgroup_memory", jo []),
+    ("allocs", .arr #[]),
+    ("bindings", .arr #[]),
+    ("max_steps_per_thread", .num 100)
+  ]
+  let gsThreadsOk ← match ← (do
+    let c ← LeanEval.loadInMemory (mkMeshCase "mesh_threads") {} mod "sha-v22-mesh" .null none none false (some cache)
+    LeanEval.groupSpec c).run with
+    | .ok gs => pure (gs.threads && gs.G.x == 12 && gs.G.y == 1 && gs.G.z == 1)
+    | .error _ => pure false
+  let gsTgsOk ← match ← (do
+    let c ← LeanEval.loadInMemory (mkMeshCase "mesh_threadgroups") {} mod "sha-v22-mesh" .null none none false (some cache)
+    LeanEval.groupSpec c).run with
+    | .ok gs => pure (!gs.threads && gs.G.x == 48 && gs.G.y == 1 && gs.G.z == 1)
+    | .error _ => pure false
+  let trackCase := jo [
+    ("allocs", .arr #[
+      jo [("id", .num 1), ("space", .num 1)],
+      jo [("id", .num 2), ("space", .num 2)],
+      jo [("id", .num 3), ("space", .num 3)],
+      jo [("id", .num 4), ("space", .num 1), ("resource", .bool true)]
+    ]),
+    ("bindings", .arr #[
+      jo [("kind", .str "buffer"), ("alloc", .num 1)],
+      jo [("kind", .str "buffer"), ("alloc", .num 2)],
+      jo [("kind", .str "buffer"), ("alloc", .num 3)]
+    ])
+  ]
+  let trackedOk ← match ← (LeanEval.trackedAllocs trackCase).run with
+    | .ok ids => pure (ids.contains 1 && ids.contains 2 && !ids.contains 3 && ids.contains 4)
+    | .error _ => pure false
+  pure (gsThreadsOk && gsTgsOk && trackedOk)
+
 -- 6. checkers-corollaries
 open AIRLean.IR AIRLean.Overflow AIRLean.Verdict.FeatureCheck in
 private def checkCheckersCorollaries (_ : Unit) : Bool :=
@@ -646,7 +918,7 @@ private def checkCheckersCorollaries (_ : Unit) : Bool :=
     ({ globals := [{ name := "g_closure", ty := .int 32, as := 8, init := none, isConst := false }] }, some false, none, some false, none, none, some false, false),
     (mk1FnMod "k_asm" [] #[vIns (.call "asm" (.func .void [] false) [] []) 9, vIns (.ret none) 10], some false, none, some false, none, none, some false, false),
     (mk1FnMod "k_i2p" [{ ty := .int 64, name := "raw" }] #[ins (some "p") (.ptr i32 1) (.cast .inttoptr (.local "raw" (.int 64)) (.ptr i32 1)) 11, vIns (.ret none) 12], some true, some false, some false, some false, some true, none, false)]
-  shiftOk && isClean cleanMod && checkV21Checkers () &&
+  shiftOk && isClean cleanMod && checkV21Checkers () && checkV22Core () &&
   featCases.all fun (m, sb, sc, pr, ov, na, allS, dqEmpty) =>
     let s := checkModuleFeatures m
     optEq s.stageB sb && optEq s.stageC sc && optEq s.prove pr && optEq s.overflow ov && optEq s.nan na && optEq s.allSupported allS && s.disqualifiers.isEmpty == dqEmpty
@@ -679,7 +951,10 @@ private def suites : List (String × (Unit → Bool)) :=
   , ("core-trust-assumptions", checkCoreTrust) ]
 
 private def ioSuites : List (String × (Unit → IO Bool)) :=
-  suites.map (fun (name, fn) => (name, fun () => pure (fn ()))) ++ AIRLean.Cmd.NativeSuiteWaves.waveAndCoreSuites
+  suites.map (fun (name, fn) =>
+    if name == "checkers-corollaries" then
+      (name, fun () => do let ok1 := fn (); let ok2 ← checkV22EvalDriverIO (); pure (ok1 && ok2))
+    else (name, fun () => pure (fn ()))) ++ AIRLean.Cmd.NativeSuiteWaves.waveAndCoreSuites
 
 private def matchesFilter (filters : List String) (name : String) : Bool :=
   filters.isEmpty || filters.any fun pat => !pat.isEmpty && (name == pat || AIRLean.Verdict.contains name pat)

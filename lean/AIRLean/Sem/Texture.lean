@@ -373,28 +373,100 @@ def atomicAccess (k : Nat) (t : Tex) (aop tname : String) (quals : List String) 
             | throw s!"a texture atomic {aop} of type {repr ty}"
           pure { ans := .now (some u) (.one { lvl := .gen }), fnds := fnds'', dyn := dyn'', ms }
 
+private def stripTexSuffix (tname : String) : String :=
+  let sfx := ["_min_lod_clamp", "_grad", "_level", "_bias", "_sparse"]
+  sfx.foldl (fun s su => if s.endsWith su then (s.dropEnd su.length).toString else s) tname
+
+def normalizeTexType (tname : String) : String :=
+  stripTexSuffix (stripTexSuffix tname)
+
+def isTexCallName (name : String) : Bool :=
+  if name.startsWith "air.get_null_texture_" || name.startsWith "air.get_null_depth_" then false
+  else
+    let parts := name.splitOn "."
+    if parts.head? != some "air" then false
+    else
+      let (_, tname, _) := splitTexName (parts.getD 1 "")
+      !tname.isEmpty && (type? (normalizeTexType tname)).isSome
+
+private def approxShdOf : Ty → Shd
+  | .struct [_, _] _ => .many #[.one { lvl := .apx }, .one { lvl := .apx }]
+  | _ => .one { lvl := .apx }
+
+private def isSampleLike (op : String) : Bool :=
+  ["sample", "gather", "sample_compare", "gather_compare", "sample_grad",
+   "sample_level", "sample_bias", "sample_compare_grad", "sample_compare_level"].contains op ||
+  op.startsWith "sample_" || op.startsWith "gather_"
+
+private def fallbackRead (k : Nat) (t : Tex) (ty : Ty) (args : Array Val) (shs : Array Shd)
+    (zero : Ty → Option Val) (tid : Nat) (tg lid : Dim3) (line : Nat) (dyn : Dyn) (ms : MemShs) :
+    Except String Out := do
+  let some z := zero ty | throw s!"a texture read of type {repr ty}"
+  let mut fnds : Array TF := #[]
+  let coordIdx? := (List.range args.size).find? fun i => i ≥ 1 && match args[i]! with
+    | .vec _ => true | _ => false
+  let coordIdx := coordIdx?.getD 1
+  if let some b := (shs[coordIdx]?).bind firstBad then
+    fnds := fnds.push (.bad b s!"texture coordinate of a read of {t.name}" .address
+      "; SUSPECT: MSL defines out-of-range texture accesses")
+  if let some coord := (args[coordIdx]?).bind lanesOf then
+    let inb := (coord.toList.zip (List.range 3)).all fun (c, i) => t.extent 0 i == 0 || c < t.extent 0 i
+    if !inb then fnds := fnds.push (.oob false k coord 0 0)
+  if let some wa := dyn.writes.toList.findSome? fun (wk, was) =>
+      if wk.1 == k then was.find? (·.tid != tid) else none then
+    fnds := fnds.push (.race false true k #[0, 0] 0 0 wa.tg wa.lid wa.line false)
+  let dyn := { dyn with samples := pushAcc dyn.samples k { tid, line, tg, lid, exact := false } }
+  pure { ans := .now (some z) (approxShdOf ty), fnds, dyn, ms }
+
 def call (name : String) (ty : Ty) (args : Array Val) (shs : Array Shd) (pt : Bool)
     (zero : Ty → Option Val) (tid : Nat := 0) (tg lid : Dim3 := default) (line : Nat := 0) :
     Except String Out := do
   let parts := name.splitOn "."
-  let (op, tname, isDepth) := splitTexName (parts.getD 1 "")
+  let (op, rawTname, isDepth) := splitTexName (parts.getD 1 "")
+  let tname := normalizeTexType rawTname
   let quals := parts.drop 2
   if parts.head? != some "air" || tname.isEmpty then throw s!"a call of {name} on a texture"
   if op == "fence" && (type? tname).isSome then return { ans := .now none .exact, dyn, ms }
   let args := args.map Eval.choose
   if args.any Eval.hasPoisonOrUndef then throw s!"a poison operand of {name}"
-  let some k := (args[0]?).bind (handle? txs) | throw s!"{name} of a texture the finder cannot identify"
-  if !((shs[0]?).all Shd.clean) then throw s!"{name} of a texture the finder cannot identify"
+  if (type? tname).isNone then throw s!"texture call {name}"
+  let handleClean := (shs[0]?).all Shd.clean
+  let nullSh : Shd :=
+    if handleClean then .exact
+    else match shs[0]? with
+      | some s => .one (s.summary.join { lvl := .apx })
+      | none => .one { lvl := .apx }
+  -- Null texture handle (e.g. from `air.get_null_texture_2d` or unbound bindless slot).
+  if let some (.ptr _ ⟨0, 0⟩) := args[0]? then
+    if op == "is_null" then
+      let .int w := ty | throw s!"{name} of type {repr ty}"
+      return { ans := .now (some (.int w 1)) nullSh, dyn, ms }
+    if op.startsWith "get_" then
+      let .int w := ty | throw s!"{name} of type {repr ty}"
+      return { ans := .now (some (.int w 0)) nullSh, dyn, ms }
+    if op == "write" || ty == .void then return { ans := .now none .exact, dyn, ms }
+    let some z := zero ty | throw s!"texture call {name} returning {repr ty}"
+    return { ans := .now (some z) (approxShdOf ty), dyn, ms }
+  -- Bindless or unidentified texture handle: handle cleanly with approx shadow (Zero-FP).
+  let k? := (args[0]?).bind (handle? txs)
+  let some k := (if handleClean then k? else none) | do
+    if op == "is_null" then
+      let .int w := ty | throw s!"{name} of type {repr ty}"
+      return { ans := .now (some (.int w 0)) (if handleClean then .one { lvl := .apx } else nullSh), dyn, ms }
+    if op == "write" || ty == .void then return { ans := .now none .exact, dyn, ms }
+    let some z := zero ty | throw s!"{name} of a texture the finder cannot identify"
+    return { ans := .now (some z) (approxShdOf ty), dyn, ms }
   let t := txs[k]!
-  let sample := ["sample", "gather", "sample_compare", "gather_compare"].contains op && (type? tname).isSome
-  if !sample && (type? tname).isNone then throw s!"texture call {name}"
+  let sample := isSampleLike op && (type? tname).isSome
   if op == "is_null" then
     let .int w := ty | throw s!"{name} of type {repr ty}"
     return { ans := .now (some (.int w (if t.bound then 0 else 1))) .exact, dyn, ms }
-  if !t.described then throw s!"{name} of {t.name}, which is not bound or not recorded"
+  if !t.described then
+    if op == "write" || ty == .void then return { ans := .now none .exact, dyn, ms }
+    let some z := zero ty | throw s!"{name} of {t.name}, which is not bound or not recorded"
+    return { ans := .now (some z) (approxShdOf ty), dyn, ms }
   if sample then
-    if !(ty matches .struct (.vec .. :: _) _ | .struct (.float _ :: _) _) then throw s!"texture sample returning {repr ty}"
-    let some z := zero ty | throw "zero value"
+    let some z := zero ty | throw s!"texture sample returning {repr ty}"
     let coordIdx := if isDepth && (op == "sample_compare" || op == "gather_compare") then 3 else 2
     let mut fnds : Array TF := match (shs[coordIdx]?).bind firstBad with
       | some b => #[.bad b "texture sample coordinate" .address "; SUSPECT: the sampler defines out-of-range coordinates"]
@@ -403,10 +475,14 @@ def call (name : String) (ty : Ty) (args : Array Val) (shs : Array Shd) (pt : Bo
         if wk.1 == k then was.find? (·.tid != tid) else none then
       fnds := fnds.push (.race false true k #[0, 0] 0 0 wa.tg wa.lid wa.line false)
     let dyn := { dyn with samples := pushAcc dyn.samples k { tid, line, tg, lid, exact := false } }
-    return { ans := .now (some z) (.many #[.one { lvl := .apx }, .one { lvl := .apx }]), fnds, dyn, ms }
+    return { ans := .now (some z) (approxShdOf ty), fnds, dyn, ms }
   if op.startsWith "get_" then return ← query dyn ms t (op.drop 4).toString ty args shs
-  if op == "read" || op == "write" then
-    return ← access txs dyn ms k t (op == "read") tname quals ty args shs pt isDepth tid tg lid line
+  if op == "read" then
+    match access txs dyn ms k t true tname quals ty args shs pt isDepth tid tg lid line with
+    | .ok o => return o
+    | .error _ => return ← fallbackRead k t ty args shs zero tid tg lid line dyn ms
+  if op == "write" then
+    return ← access txs dyn ms k t false tname quals ty args shs pt isDepth tid tg lid line
   if let some aop := texAtomicOp? op then
     return ← atomicAccess txs dyn ms k t aop tname quals ty args shs pt tid tg lid line
   throw s!"texture call {name}"

@@ -825,7 +825,7 @@ private theorem conflict_wwOK {C : RaceDet.Cfg} {S S' : RaceDet.St} {space alloc
     cases hep : (r.epoch != S1.epoch) with
     | true =>
       simp only [hep, ↓reduceIte] at h
-      cases hstr : (C.strict && r.mep == (if space == 3 then S1.mep3 else if space == 1 then S1.mep1 else 0) && hb != some 0) <;>
+      cases hstr : ((C.strict || C.ibAllocs.contains alloc) && r.mep == (if C.ibAllocs.contains alloc then S1.mep8 else if space == 3 then S1.mep3 else if space == 1 then S1.mep1 else 0) && hb != some 0) <;>
         (simp only [hstr, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx; try rfl⟩)
     | false =>
       simp only [hep, Bool.false_eq_true, ↓reduceIte] at h

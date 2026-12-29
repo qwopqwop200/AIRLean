@@ -855,6 +855,7 @@ PIPELINE_DECIDER_OWNERS: dict[str, frozenset[str]] = {
         "gpuErrorToFindingWithSeal",
         "renderFindingToFindingWithSeal",
         "rtFindingToFindingWithSeal",
+        "dispatchRaceToFindingWithSeal",
     }),
 }
 
@@ -1264,7 +1265,7 @@ def _check_cli_flag_wiring(root: Path) -> list[str]:
 # Baseline updated for v2.0.0 core-only slimming and Round-2 fixes.
 MIN_AXIOM_AUDIT_THEOREMS = 1427
 MIN_HEADLINE_STATEMENTS = 60
-MIN_TEST_FUNCTIONS = 74
+MIN_TEST_FUNCTIONS = 80
 MIN_LEAN_MUTANTS = 67
 
 # Exact allowlist of `(rel_path, enclosing_decl)` permitted to use `catch _ =>` for non-cleanup

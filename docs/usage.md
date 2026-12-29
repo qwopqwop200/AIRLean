@@ -1,16 +1,16 @@
 # Usage
 
-CLI, configuration, Python API, and CI reference for AIRLean v2.1.0. For stage internals and verdicts, see [architecture.md](architecture.md) and [analyses.md](analyses.md). For contributor workflows, see [developer.md](developer.md).
+CLI, configuration, Python API, and CI reference for AIRLean v2.2.0. For stage internals and verdicts, see [architecture.md](architecture.md) and [analyses.md](analyses.md). For contributor workflows, see [developer.md](developer.md).
 
 | Stage | What it runs in `airlean analyze` / `airlean check` | Primary flags |
 |---|---|---|
-| Stage A | Automatic. Replays recorded launches on Apple GPU under Metal shader validation and repeat checks | `--no-gpu`, `--repeats N` |
-| Stage B | Automatic. Evaluates compiled AIR in Lean 4 (`leaneval`) with independent `airlean-check` witness replay and static AIR lints (`float-cas-compare`, fragment quad-uniformity, mesh checks) | `--no-sem`, `--max-steps N`, `--max-per-kernel N` |
+| Stage A | Automatic. Replays recorded compute and offscreen render launches on Apple GPU via persistent `airlean-metal-host --serve` under Metal shader validation and batched repeat checks | `--no-gpu`, `--repeats N` |
+| Stage B | Automatic. Evaluates compiled compute, render/mesh, tile (`imageblock`), VFT (`[[visible]]`), and IFT (`[[intersection]]`) AIR in Lean 4 (`leaneval`) across a work-stealing pool with `EvalCache`, auto-sparse 64 KiB paging (`> 512 KiB`), `.represented` dedupe (off under `--strict-complete` / `--require-coverage`), independent `airlean-check` witness replay, and static AIR lints (`float-cas-compare`, fragment quad-uniformity, mesh checks) | `--no-sem`, `--workers N`, `--max-steps N`, `--max-per-kernel N` |
 | Stage C | Opt-in. Symbolic all-threads checking (`leaneval --symb` / `symbcheck`) on partial Stage B launches | `--symbolic` |
 | Stage D | Opt-in. Differential execution comparing GPU output (`metal_host.m`) against `leaneval` | `--diffexec`, `--no-diffexec`, `--diffexec-max N` |
-| `.events.jsonl` checks | Automatic. Launch-limit, GPU-error, render-pass, and ray-tracing checks (`TraceExtract.lean`, `RenderPassCheck.lean`, `RaytraceCheck.lean`, sealed as `hazardcheck`). Full multi-op pair ordering is NOT run automatically | `--no-hazard` |
+| `.events.jsonl` checks | Automatic. Launch-limit, GPU-error, render-pass, Metal 4 RT `accel_op`/`q_barrier` & ray-tracing, and multi-op `dispatch-race` & heap-alias checks (`TraceExtract.lean`, `RenderPassCheck.lean`, `RaytraceCheck.lean`, `HeapAlias.lean`, sealed as `hazardcheck`) | `--no-hazard` |
 
-Standalone `airlean-bin` decider subcommands (invoked explicitly, not run automatically by `airlean analyze`/`check`) are `hazardcheck` (multi-op pair ordering), `apicheck`, `overflowcheck`, `nancheck` (`airlean nan-origin`), `monitorcheck`, and `coveragecheck`.
+Standalone `airlean-bin` decider subcommands (invocable directly) are `hazardcheck`, `apicheck`, `overflowcheck`, `nancheck` (`airlean nan-origin`), `monitorcheck`, and `coveragecheck`.
 
 ## Requirements and installation
 
@@ -113,7 +113,7 @@ Defaults match live `lean/Cmd/NativeCli.lean` and `lean/AIRLean/Native/Pipeline.
 | `--no-snapshot` | `check`, `record` | Do not record buffer contents |
 | `--allow-empty` | `check`, `analyze`, `record` | Exit `0` instead of `3` when 0 launches were recorded |
 | `--no-gpu`, `--repeats N` | `check`, `analyze`, `kernel`, `stream` | Skip Stage A. Identical GPU replays for nondeterminism (default `3`) |
-| `--no-sem`, `--workers N` | `check`, `analyze`, `stream` (`--no-sem` also `kernel`) | Skip Stage B. Parallel Stage B worker count (runtime default `4`) |
+| `--no-sem`, `--workers N` | `check`, `analyze`, `stream` (`--no-sem` also `kernel`) | Skip Stage B. Parallel Stage B worker count (runtime default `8`) |
 | `--max-per-kernel N`, `--max-steps N`, `--seed N`, `--quick` | `check`, `analyze`, `stream` (`--max-per-kernel` not `kernel`) | Cap launch signatures per kernel. Per-thread Stage B step budget (default `100,000`). Deterministic PRNG seed (default `1`). `--quick` reduces `maxTgs` from `16` to `4` |
 | `--cadical PATH`, `--host-bin PATH` | `check`, `analyze`, `kernel`, `stream` | Explicit CaDiCaL binary path for Stage C. Explicit `airlean-metal-host` path |
 | `--symbolic`, `--no-hazard` | `check`, `analyze`, `stream` (`--symbolic` also `kernel`) | Enable Stage C all-threads symbolic check. Skip `.events.jsonl` launch-limit & GPU-error checks |
@@ -145,7 +145,7 @@ Pass repeatable `--format FMT[:FILE]` to `check`, `analyze`, `kernel`, or `repor
 
 | Command | Synopsis and flags | Purpose |
 |---|---|---|
-| `kernel` | `airlean kernel [FILE.metal\|FILE.metallib] [opts]` | Check one `.metal` or `.metallib` launch. Supports `--auto`, `--abi-schema FILE`, `--tg-sweep`, `--list-kernels`, `--kernel NAME`, `--grid X[,Y,Z]`, `--threadgroup X[,Y,Z]`, `--dispatch-kind {threads,threadgroups}`, `--fc IDX=TYPE:VAL`, `--tgmem IDX=BYTES`, `--msl-matrix`, `--matrix-stds STD,...`, `-I`/`--include DIR`, `-D`/`--define NAME[=VAL]`, `--std VER`, `--math-mode {safe,relaxed,fast}`, `--fp32-math {fast,precise}`, `--compile-flag FLAG`, `--no-gpu`, `--no-sem`, `--repeats N`, `--symbolic`, `--diffexec`, `--no-diffexec`, `--max-steps N`, `--seed N`, `--cadical PATH`, `--host-bin PATH`, `--quick`, `--preview`, `--target-profile SLUG`, `--fail-on TIERS`, `--json [FILE]`, `--strict-complete` |
+| `kernel` | `airlean kernel [FILE.metal\|FILE.metallib] [opts]` | Check one `.metal` or `.metallib` launch. Synthetic zero-filled buffers are marked `generated` (tainted) so data-dependent OOB, div-by-zero, and barrier divergence cap at `SUSPECT`, while explicit buffer sizes, stack `alloca` OOB, and unconditional `threadgroup` races stay `DEFINITE`. Supports `--auto`, `--abi-schema FILE`, `--tg-sweep`, `--list-kernels`, `--kernel NAME`, `--grid X[,Y,Z]`, `--threadgroup X[,Y,Z]`, `--dispatch-kind {threads,threadgroups}`, `--fc IDX=TYPE:VAL`, `--tgmem IDX=BYTES`, `--msl-matrix`, `--matrix-stds STD,...`, `-I`/`--include DIR`, `-D`/`--define NAME[=VAL]`, `--std VER`, `--math-mode {safe,relaxed,fast}`, `--fp32-math {fast,precise}`, `--compile-flag FLAG`, `--no-gpu`, `--no-sem`, `--repeats N`, `--symbolic`, `--diffexec`, `--no-diffexec`, `--max-steps N`, `--seed N`, `--cadical PATH`, `--host-bin PATH`, `--quick`, `--preview`, `--target-profile SLUG`, `--fail-on TIERS`, `--json [FILE]`, `--strict-complete` |
 | `fuzz` | `airlean fuzz [FILE.metal\|FILE.metallib] [opts]` | Differential fuzzer for arbitrary `.metal`/`.metallib` kernels or built-in CPU-vs-GPU op sets (Lean `fuzzcheck`). Built-in PyTorch MPS ops (`10`) are `expm1`, `logaddexp`, `remainder`, `scatter_reduce`, `grad_hardtanh`, `grad_relu6`, `lshift`, `rshift`, `sqrt`, and `rsqrt`. Built-in MLX ops (`5`) are `expm1`, `logaddexp`, `irfft_cdc`, `sqrt`, and `rsqrt`. Supports `--target {torch,mlx}`, `--ops OP,...`, `--trials N` (default `8` kernels, `4` frameworks), `--seed N` (default `1`), `--kernel NAME`, `--grid X[,Y,Z]` (default `16,1,1`), `--threadgroup X[,Y,Z]` (default `16,1,1`), `--repeats N` (default `2`), `--no-gpu`, `--no-diffexec`, `--python PY`, `--host-bin PATH`, `--target-profile SLUG`, `--preview`, `--all`, `--json [FILE]` |
 | `verify` | `airlean verify CERT.json [...] [--recording REC.jsonl] [--max-bytes N] [--max-steps N] [--max-moves N] [--max-trace N] [--max-releases N] [--json [FILE]]` | Re-check witness certificates independently in Lean `airlean-check` |
 | `metallib-audit` | `airlean metallib-audit FILE.metallib [-k NAME] [--kind KIND ...] [--no-lints] [--json [FILE]]` | Whole-archive `.metallib` integrity (`MTLB`/`HASH`) and static AIR lint audit |
@@ -324,7 +324,7 @@ jobs:
 | `upload-sarif` | `"true"` | Upload SARIF 2.1.0 via `github/codeql-action/upload-sarif` (`security-events: write`) |
 | `python-version` | `"3.12"` | Non-system Python provisioned via `uv` for AIRLean |
 | `extra-args` | `""` | Extra `analyze` flags (`--allow-empty` also forwards to `record`) |
-| `airlean-version` | `""` | Package specifier (empty = latest `airlean`, or e.g. `2.1.0`, `.`) |
+| `airlean-version` | `""` | Package specifier (empty = latest `airlean`, or e.g. `2.2.0`, `.`) |
 | `sarif-category` | `"airlean"` | SARIF upload category (use distinct values in matrix jobs) |
 | `working-directory` | `"."` | Directory where `record` and `analyze` run |
 | `no-gpu` | `"auto"` | `auto` checks `doctor --json` and passes `--no-gpu` when no Apple GPU exists. `true`/`false` forces it |

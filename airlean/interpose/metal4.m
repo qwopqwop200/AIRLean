@@ -55,6 +55,7 @@ static MTLSharedEventListener *g_m4lis;
 static void hook_mtl4_queue_class(Class c);
 static void hook_mtl4_cb_class(Class c);
 static void hook_mtl4_encoder_class(Class c);
+static void hook_mtl4_render_encoder_class(Class c);
 static void hook_mtl4_table_class(Class c);
 static void hook_mtl4_compiler_class(Class c);
 static void hook_mtl4_archive_class(Class c);
@@ -104,6 +105,10 @@ static void at_resource(id t, int kind, uint64_t rid, NSUInteger idx) {
     NSMutableDictionary *m = kind == 0 ? a->resRids : kind == 1 ? a->texRids : a->samplerRids;
     if (rid) m[@(idx)] = @(rid);
     else [m removeObjectForKey:@(idx)];
+    if (kind == 1) {
+        uint64_t g = ++a->texGen;
+        if (idx < MAXT) a->texSlotGen[idx] = g;
+    }
     if (kind == 0 && idx < MAXB) {
         a->addr[idx] = 0;
         a->strides[idx] = NOSTRIDE;
@@ -260,9 +265,14 @@ static NSString *mtl4_bind(id enc, RecEnc *e) {
     e->textures = NO;
     e->rtSlots = nil;
     e->rtIftSlots = nil;
+    e->rtIftObjs = nil;
     e->rtAccels = nil;
     e->rtIft = NO;
     e->tables = NO;
+    LOCK;
+    memset(e->accelUids, 0, sizeof(e->accelUids));
+    memset(e->accelUntracked, 0, sizeof(e->accelUntracked));
+    UNLOCK;
     objc_setAssociatedObject(e, kVftBind, nil, OBJC_ASSOCIATION_RETAIN);
     for (int i = 0; i < MAXB; i++) {
         e->bufs[i] = nil; e->buf_uids[i] = 0; e->bytes[i] = nil; e->offs[i] = 0; e->strides[i] = strides[i];
@@ -330,7 +340,11 @@ static NSString *mtl4_bind(id enc, RecEnc *e) {
         if (accel) {
             if (!e->rtSlots) e->rtSlots = [NSMutableIndexSet indexSet];
             [e->rtSlots addIndex:idx];
+            uint64_t auid = (uint64_t)obj_uid(accel);
+            BOOL auntracked = is_res_untracked(accel);
             LOCK;
+            e->accelUids[idx] = auid;
+            e->accelUntracked[idx] = auntracked;
             NSDictionary *cd = objc_getAssociatedObject(accel, kAccelDesc);
             UNLOCK;
             if (!e->rtAccels) e->rtAccels = [NSMutableDictionary dictionary];
@@ -342,6 +356,8 @@ static NSString *mtl4_bind(id enc, RecEnc *e) {
             [e->rtSlots addIndex:idx];
             if (!e->rtIftSlots) e->rtIftSlots = [NSMutableIndexSet indexSet];
             [e->rtIftSlots addIndex:idx];
+            if (!e->rtIftObjs) e->rtIftObjs = [NSMapTable strongToWeakObjectsMapTable];
+            [e->rtIftObjs setObject:ift forKey:idxKey];
             e->rtIft = YES;
         } else {
             res = YES;
@@ -689,6 +705,18 @@ MTLREC_INTERNAL void hook_device_mtl4(Class c) {
         ENTER(_n);
         void *r = ((IMP_o)_o)(self, _s);
         if (r) hook_mtl4_cb_class(object_getClass((__bridge id)r));
+        LEAVE; return r;
+    });
+    HOOK(c, "newCommandAllocator", ^void *(id self) {
+        ENTER(_n);
+        void *r = ((IMP_o)_o)(self, _s);
+        if (r) hook_mtl4_allocator_class(object_getClass((__bridge id)r));
+        LEAVE; return r;
+    });
+    HOOK(c, "newCommandAllocatorWithDescriptor:error:", ^void *(id self, id desc, void *err) {
+        ENTER(_n);
+        void *r = ((IMP_oe)_o)(self, _s, desc, err);
+        if (r) hook_mtl4_allocator_class(object_getClass((__bridge id)r));
         LEAVE; return r;
     });
     HOOK(c, "newArgumentTableWithDescriptor:error:", ^void *(id self, id desc, void *err) {
@@ -1132,6 +1160,553 @@ static void mtl4_ml_encoder_created(id enc, id cb) {
     emit(@{@"ev": @"enc", @"enc": @(st->encid), @"cb": @(st->cbid), @"kind": @"ml", @"concurrent": @NO, @"mtl4": @YES});
 }
 
+static NSString *mtl4_render_bind(RecRenderEnc *e, uint32_t activeStages) {
+    if (!e) return nil;
+    id ats[5] = {nil};
+    BOOL atTexFresh[5] = {NO};
+    uint64_t atPsoTexGen[5] = {0};
+    os_unfair_lock_lock(&e->lock);
+    for (int st = 0; st < 5; st++) {
+        ats[st] = e->m4at[st];
+        atTexFresh[st] = e->m4atTexFresh[st];
+        atPsoTexGen[st] = e->m4atPsoTexGen[st];
+    }
+    os_unfair_lock_unlock(&e->lock);
+
+    id stageBufs[5][MAXB] = {{0}};
+    uint64_t stageBufUids[5][MAXB] = {{0}};
+    NSUInteger stageOffs[5][MAXB] = {{0}};
+    NSUInteger stageStrides[5][MAXB];
+    RecTexSubres stageTex[5][MAXT] = {{{0}}};
+    BOOL stageTexFresh[5][MAXT] = {{0}};
+    uint64_t stageAccelUids[5][MAXB] = {{0}};
+    BOOL stageAccelUntracked[5][MAXB] = {{0}};
+    NSMutableDictionary *stageAccels = nil;
+    BOOL anyTex = NO;
+    BOOL unknownAddr = NO;
+
+    for (int st = 0; st < 5; st++) {
+        for (int i = 0; i < MAXB; i++) stageStrides[st][i] = NOSTRIDE;
+        if (!(activeStages & (1u << st))) continue;
+        RecAT *a = (RecAT *)ats[st];
+        if (!a) continue;
+        uint64_t addrs[MAXB] = {0};
+        NSUInteger strides[MAXB];
+        uint64_t slotGen[MAXT] = {0};
+        NSDictionary *tRids = nil, *rRids = nil;
+        LOCK;
+        for (int i = 0; i < MAXB; i++) { addrs[i] = a->addr[i]; strides[i] = a->strides[i]; }
+        memcpy(slotGen, a->texSlotGen, sizeof(slotGen));
+        if (a->texRids.count) tRids = [a->texRids copy];
+        if (a->resRids.count) rRids = [a->resRids copy];
+        UNLOCK;
+        for (int i = 0; i < MAXB; i++) {
+            stageStrides[st][i] = strides[i];
+            if (!addrs[i]) continue;
+            uint64_t base = 0;
+            id<MTLBuffer> b = lookup_gpu_address(addrs[i], &base);
+            if (b) {
+                stageBufs[st][i] = b;
+                stageBufUids[st][i] = buf_pend_key_existing(b);
+                stageOffs[st][i] = (NSUInteger)(addrs[i] - base);
+            } else {
+                unknownAddr = YES;
+            }
+        }
+        for (NSNumber *idxKey in tRids) {
+            NSUInteger idx = idxKey.unsignedIntegerValue;
+            if (idx >= MAXT) continue;
+            id obj = lookup_rid_kind([tRids[idxKey] unsignedLongLongValue], RID_TEX);
+            if (obj && [obj conformsToProtocol:@protocol(MTLTexture)]) {
+                RecTexSubres sr = resolve_tex_subres((id<MTLTexture>)obj);
+                if (sr.uid) {
+                    stageTex[st][idx] = sr;
+                    stageTexFresh[st][idx] = atTexFresh[st] || (slotGen[idx] > atPsoTexGen[st]);
+                    anyTex = YES;
+                }
+            }
+        }
+        for (NSNumber *idxKey in rRids) {
+            NSUInteger idx = idxKey.unsignedIntegerValue;
+            if (idx >= MAXB) continue;
+            id accel = lookup_rid_kind([rRids[idxKey] unsignedLongLongValue], RID_ACCEL);
+            if (accel) {
+                stageAccelUids[st][idx] = (uint64_t)obj_uid(accel);
+                stageAccelUntracked[st][idx] = is_res_untracked(accel);
+                LOCK;
+                NSDictionary *cd = objc_getAssociatedObject(accel, kAccelDesc);
+                UNLOCK;
+                if (!stageAccels) stageAccels = [NSMutableDictionary dictionary];
+                NSString *sk = [NSString stringWithFormat:@"%d:%lu", st, (unsigned long)idx];
+                stageAccels[sk] = cd ?: @{@"kind": @"unknown"};
+            }
+        }
+    }
+
+    os_unfair_lock_lock(&e->lock);
+    for (int i = 0; i < MAXB; i++) {
+        e->vbufs[i] = stageBufs[0][i]; e->vbuf_uids[i] = stageBufUids[0][i]; e->voffs[i] = stageOffs[0][i]; e->vstrides[i] = stageStrides[0][i]; e->vbytes[i] = nil; e->vnil[i] = NO;
+        e->fbufs[i] = stageBufs[1][i]; e->fbuf_uids[i] = stageBufUids[1][i]; e->foffs[i] = stageOffs[1][i]; e->fbytes[i] = nil; e->fnil[i] = NO;
+        e->obufs[i] = stageBufs[2][i]; e->obuf_uids[i] = stageBufUids[2][i]; e->ooffs[i] = stageOffs[2][i]; e->obytes[i] = nil; e->onil[i] = NO;
+        e->mbufs[i] = stageBufs[3][i]; e->mbuf_uids[i] = stageBufUids[3][i]; e->moffs[i] = stageOffs[3][i]; e->mbytes[i] = nil; e->mnil[i] = NO;
+        e->tbufs[i] = stageBufs[4][i]; e->tbuf_uids[i] = stageBufUids[4][i]; e->toffs[i] = stageOffs[4][i]; e->tbytes[i] = nil; e->tnil[i] = NO;
+    }
+    e->hasTextures = anyTex;
+    memcpy(e->rtexSubres, stageTex, sizeof(e->rtexSubres));
+    memcpy(e->rtexFresh, stageTexFresh, sizeof(e->rtexFresh));
+    memcpy(e->accelUids, stageAccelUids, sizeof(e->accelUids));
+    memcpy(e->accelUntracked, stageAccelUntracked, sizeof(e->accelUntracked));
+    e->rtAccels = stageAccels;
+    os_unfair_lock_unlock(&e->lock);
+    return unknownAddr ? @"unknown-gpu-address(unsupported)" : nil;
+}
+
+static void hook_mtl4_render_encoder_class(Class c) {
+    CLAIM_GUARD(@"mtl4_render_encoder", c);
+    HOOK(c, "setRenderPipelineState:", ^void(id self, id pso) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) {
+                os_unfair_lock_lock(&e->lock);
+                if (e->pso && pso != e->pso) {
+                    memset(e->rtexFresh, 0, sizeof(e->rtexFresh));
+                    LOCK;
+                    for (int st = 0; st < 5; st++) {
+                        e->m4atTexFresh[st] = NO;
+                        RecAT *a = (RecAT *)e->m4at[st];
+                        e->m4atPsoTexGen[st] = a ? a->texGen : 0;
+                    }
+                    UNLOCK;
+                }
+                e->pso = pso;
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, id))_o)(self, _s, pso);
+        LEAVE;
+    });
+    HOOK(c, "setArgumentTable:atStages:", ^void(id self, id tbl, NSUInteger stages) {
+        ENTER(_n);
+        if (outer) {
+            if (tbl) hook_mtl4_table_class(object_getClass(tbl));
+            RecAT *ats = tbl ? at_state(tbl) : nil;
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) {
+                const NSUInteger stageBits[5] = {
+                    MTLRenderStageVertex, MTLRenderStageFragment,
+                    MTLRenderStageObject, MTLRenderStageMesh, MTLRenderStageTile
+                };
+                os_unfair_lock_lock(&e->lock);
+                for (int st = 0; st < 5; st++) {
+                    if (!(stages & stageBits[st])) continue;
+                    if (e->m4at[st] == ats && !e->m4atTexFresh[st]) {
+                        continue;
+                    }
+                    e->m4at[st] = ats;
+                    e->m4atTexFresh[st] = (ats != nil);
+                    e->m4atPsoTexGen[st] = 0;
+                }
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, tbl, stages);
+        LEAVE;
+    });
+    HOOK(c, "setViewport:", ^void(id self, MTLViewport vp) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) { os_unfair_lock_lock(&e->lock); e->viewport = vp; e->hasViewport = YES; os_unfair_lock_unlock(&e->lock); }
+        }
+        ((void (*)(id, SEL, MTLViewport))_o)(self, _s, vp);
+        LEAVE;
+    });
+    HOOK(c, "setViewports:count:", ^void(id self, const MTLViewport *vps, NSUInteger n) {
+        ENTER(_n);
+        if (outer && vps && n > 0) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) { os_unfair_lock_lock(&e->lock); e->viewport = vps[0]; e->hasViewport = YES; os_unfair_lock_unlock(&e->lock); }
+        }
+        ((void (*)(id, SEL, const MTLViewport *, NSUInteger))_o)(self, _s, vps, n);
+        LEAVE;
+    });
+    HOOK(c, "setCullMode:", ^void(id self, NSUInteger mode) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) { os_unfair_lock_lock(&e->lock); e->cullMode = mode; e->hasCullMode = YES; os_unfair_lock_unlock(&e->lock); }
+        }
+        ((void (*)(id, SEL, NSUInteger))_o)(self, _s, mode);
+        LEAVE;
+    });
+    HOOK(c, "setFrontFacingWinding:", ^void(id self, NSUInteger winding) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) { os_unfair_lock_lock(&e->lock); e->frontFacingWinding = winding; e->hasWinding = YES; os_unfair_lock_unlock(&e->lock); }
+        }
+        ((void (*)(id, SEL, NSUInteger))_o)(self, _s, winding);
+        LEAVE;
+    });
+    HOOK(c, "setColorStoreAction:atIndex:", ^void(id self, NSUInteger act, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) render_set_color_store_action(self, act, idx);
+        ((void (*)(id, SEL, NSUInteger, NSUInteger))_o)(self, _s, act, idx);
+        LEAVE;
+    });
+    HOOK(c, "setDepthStoreAction:", ^void(id self, NSUInteger act) {
+        ENTER(_n);
+        if (outer) render_set_depth_store_action(self, act);
+        ((void (*)(id, SEL, NSUInteger))_o)(self, _s, act);
+        LEAVE;
+    });
+    HOOK(c, "setStencilStoreAction:", ^void(id self, NSUInteger act) {
+        ENTER(_n);
+        if (outer) render_set_stencil_store_action(self, act);
+        ((void (*)(id, SEL, NSUInteger))_o)(self, _s, act);
+        LEAVE;
+    });
+    HOOK(c, "setColorAttachmentMap:", ^void(id self, id mapping) {
+        ENTER(_n);
+        if (outer) render_set_color_attachment_map(self, mapping);
+        ((void (*)(id, SEL, id))_o)(self, _s, mapping);
+        LEAVE;
+    });
+    HOOK(c, "setThreadgroupMemoryLength:offset:atIndex:", ^void(id self, NSUInteger len, NSUInteger off, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e && idx < MAXB) {
+                os_unfair_lock_lock(&e->lock);
+                e->tgmem[idx] = len; e->tgoff[idx] = off; e->tgset[idx] = YES;
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, len, off, idx);
+        LEAVE;
+    });
+    HOOK(c, "drawPrimitives:vertexStart:vertexCount:", ^void(id self, NSUInteger pt, NSUInteger vs, NSUInteger vc) {
+        ENTER(_n);
+        if (outer) {
+            NSString *note = mtl4_render_bind(render_enc_state(self), REC_STAGES_REGULAR);
+            record_render_draw_ex(self, @"primitives", pt, vs, vc, 1, 0, 0, 0, 0, nil, 0, NSUIntegerMax,
+                                  MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), note);
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, pt, vs, vc);
+        LEAVE;
+    });
+    HOOK(c, "drawPrimitives:vertexStart:vertexCount:instanceCount:", ^void(id self, NSUInteger pt, NSUInteger vs, NSUInteger vc, NSUInteger ic) {
+        ENTER(_n);
+        if (outer) {
+            NSString *note = mtl4_render_bind(render_enc_state(self), REC_STAGES_REGULAR);
+            record_render_draw_ex(self, @"primitives", pt, vs, vc, ic, 0, 0, 0, 0, nil, 0, NSUIntegerMax,
+                                  MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), note);
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, pt, vs, vc, ic);
+        LEAVE;
+    });
+    HOOK(c, "drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", ^void(id self, NSUInteger pt, NSUInteger vs, NSUInteger vc, NSUInteger ic, NSUInteger bi) {
+        ENTER(_n);
+        if (outer) {
+            NSString *note = mtl4_render_bind(render_enc_state(self), REC_STAGES_REGULAR);
+            record_render_draw_ex(self, @"primitives", pt, vs, vc, ic, 0, bi, 0, 0, nil, 0, NSUIntegerMax,
+                                  MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), note);
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, pt, vs, vc, ic, bi);
+        LEAVE;
+    });
+    HOOK(c, "drawPrimitives:indirectBuffer:", ^void(id self, NSUInteger pt, uint64_t indAddr) {
+        ENTER(_n);
+        if (outer) {
+            (void)mtl4_render_bind(render_enc_state(self), REC_STAGES_REGULAR);
+            uint64_t base = 0;
+            id<MTLBuffer> ab = indAddr ? lookup_gpu_address(indAddr, &base) : nil;
+            if (ab) emit_indirect_read(self, @"indirect_args", ab, (NSUInteger)(indAddr - base), 16);
+            render_bump_draw_stages(self, REC_STAGES_REGULAR);
+        }
+        ((void (*)(id, SEL, NSUInteger, uint64_t))_o)(self, _s, pt, indAddr);
+        LEAVE;
+    });
+    HOOK(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:",
+         ^void(id self, NSUInteger pt, NSUInteger icnt, NSUInteger itype, uint64_t idxAddr, NSUInteger idxLen) {
+        ENTER(_n);
+        if (outer) {
+            NSString *note = mtl4_render_bind(render_enc_state(self), REC_STAGES_REGULAR);
+            uint64_t base = 0;
+            id<MTLBuffer> ibuf = idxAddr ? lookup_gpu_address(idxAddr, &base) : nil;
+            if (idxAddr && !ibuf && !note) note = @"unknown-gpu-address(unsupported)";
+            NSUInteger ioff = ibuf ? (NSUInteger)(idxAddr - base) : 0;
+            record_render_draw_ex(self, @"indexed", pt, 0, 0, 1, 0, 0, icnt, itype, ibuf, ioff, idxLen,
+                                  MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), note);
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger, uint64_t, NSUInteger))_o)(self, _s, pt, icnt, itype, idxAddr, idxLen);
+        LEAVE;
+    });
+    HOOK(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:instanceCount:",
+         ^void(id self, NSUInteger pt, NSUInteger icnt, NSUInteger itype, uint64_t idxAddr, NSUInteger idxLen, NSUInteger inst) {
+        ENTER(_n);
+        if (outer) {
+            NSString *note = mtl4_render_bind(render_enc_state(self), REC_STAGES_REGULAR);
+            uint64_t base = 0;
+            id<MTLBuffer> ibuf = idxAddr ? lookup_gpu_address(idxAddr, &base) : nil;
+            if (idxAddr && !ibuf && !note) note = @"unknown-gpu-address(unsupported)";
+            NSUInteger ioff = ibuf ? (NSUInteger)(idxAddr - base) : 0;
+            record_render_draw_ex(self, @"indexed", pt, 0, 0, inst, 0, 0, icnt, itype, ibuf, ioff, idxLen,
+                                  MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), note);
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger, uint64_t, NSUInteger, NSUInteger))_o)(self, _s, pt, icnt, itype, idxAddr, idxLen, inst);
+        LEAVE;
+    });
+    HOOK(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:instanceCount:baseVertex:baseInstance:",
+         ^void(id self, NSUInteger pt, NSUInteger icnt, NSUInteger itype, uint64_t idxAddr, NSUInteger idxLen,
+               NSUInteger inst, NSInteger bv, NSUInteger bi) {
+        ENTER(_n);
+        if (outer) {
+            NSString *note = mtl4_render_bind(render_enc_state(self), REC_STAGES_REGULAR);
+            uint64_t base = 0;
+            id<MTLBuffer> ibuf = idxAddr ? lookup_gpu_address(idxAddr, &base) : nil;
+            if (idxAddr && !ibuf && !note) note = @"unknown-gpu-address(unsupported)";
+            NSUInteger ioff = ibuf ? (NSUInteger)(idxAddr - base) : 0;
+            record_render_draw_ex(self, @"indexed", pt, 0, 0, inst, bv, bi, icnt, itype, ibuf, ioff, idxLen,
+                                  MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), note);
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger, uint64_t, NSUInteger, NSUInteger, NSInteger, NSUInteger))_o)(
+            self, _s, pt, icnt, itype, idxAddr, idxLen, inst, bv, bi);
+        LEAVE;
+    });
+    HOOK(c, "drawIndexedPrimitives:indexType:indexBuffer:indexBufferLength:indirectBuffer:",
+         ^void(id self, NSUInteger pt, NSUInteger itype, uint64_t idxAddr, NSUInteger idxLen, uint64_t indAddr) {
+        ENTER(_n);
+        if (outer) {
+            (void)mtl4_render_bind(render_enc_state(self), REC_STAGES_REGULAR);
+            uint64_t base = 0;
+            id<MTLBuffer> ab = indAddr ? lookup_gpu_address(indAddr, &base) : nil;
+            if (ab) emit_indirect_read(self, @"indirect_args", ab, (NSUInteger)(indAddr - base), 20);
+            render_bump_draw_stages(self, REC_STAGES_REGULAR);
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, uint64_t, NSUInteger, uint64_t))_o)(self, _s, pt, itype, idxAddr, idxLen, indAddr);
+        LEAVE;
+    });
+    HOOK(c, "drawMeshThreadgroups:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:",
+         ^void(id self, MTLSize g, MTLSize ot, MTLSize mt) {
+        ENTER(_n);
+        if (outer) {
+            NSString *note = mtl4_render_bind(render_enc_state(self), REC_STAGES_MESH);
+            record_render_draw_ex(self, @"mesh_threadgroups", 0, 0, 0, 1, 0, 0, 0, 0, nil, 0, NSUIntegerMax, g, ot, mt, note);
+        }
+        ((void (*)(id, SEL, MTLSize, MTLSize, MTLSize))_o)(self, _s, g, ot, mt);
+        LEAVE;
+    });
+    HOOK(c, "drawMeshThreads:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:",
+         ^void(id self, MTLSize g, MTLSize ot, MTLSize mt) {
+        ENTER(_n);
+        if (outer) {
+            NSString *note = mtl4_render_bind(render_enc_state(self), REC_STAGES_MESH);
+            record_render_draw_ex(self, @"mesh_threads", 0, 0, 0, 1, 0, 0, 0, 0, nil, 0, NSUIntegerMax, g, ot, mt, note);
+        }
+        ((void (*)(id, SEL, MTLSize, MTLSize, MTLSize))_o)(self, _s, g, ot, mt);
+        LEAVE;
+    });
+    HOOK(c, "drawMeshThreadgroupsWithIndirectBuffer:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:",
+         ^void(id self, uint64_t indAddr, MTLSize ot, MTLSize mt) {
+        ENTER(_n);
+        if (outer) {
+            (void)mtl4_render_bind(render_enc_state(self), REC_STAGES_MESH);
+            uint64_t base = 0;
+            id<MTLBuffer> ab = indAddr ? lookup_gpu_address(indAddr, &base) : nil;
+            if (ab) emit_indirect_read(self, @"indirect_args", ab, (NSUInteger)(indAddr - base), 12);
+            if (mt.width > 0 && mt.height > 0 && mt.depth > 0) render_bump_draw_stages(self, REC_STAGES_MESH);
+        }
+        ((void (*)(id, SEL, uint64_t, MTLSize, MTLSize))_o)(self, _s, indAddr, ot, mt);
+        LEAVE;
+    });
+    HOOK(c, "dispatchThreadsPerTile:", ^void(id self, MTLSize sz) {
+        ENTER(_n);
+        if (outer) {
+            NSString *note = mtl4_render_bind(render_enc_state(self), REC_STAGES_TILE);
+            record_tile_dispatch_ex(self, sz, note);
+        }
+        ((void (*)(id, SEL, MTLSize))_o)(self, _s, sz);
+        LEAVE;
+    });
+    HOOK(c, "executeCommandsInBuffer:withRange:", ^void(id self, id icb, NSRange rg) {
+        ENTER(_n);
+        if (outer) {
+            (void)mtl4_render_bind(render_enc_state(self), REC_STAGES_RENDER);
+            render_execute_icb(self, icb, rg, @"range");
+        }
+        ((void (*)(id, SEL, id, NSRange))_o)(self, _s, icb, rg);
+        LEAVE;
+    });
+    HOOK(c, "executeCommandsInBuffer:indirectBuffer:", ^void(id self, id icb, uint64_t indAddr) {
+        ENTER(_n);
+        if (outer) {
+            (void)mtl4_render_bind(render_enc_state(self), REC_STAGES_RENDER);
+            uint64_t base = 0;
+            id<MTLBuffer> ib = indAddr ? lookup_gpu_address(indAddr, &base) : nil;
+            render_execute_icb_indirect(self, icb, ib, ib ? (NSUInteger)(indAddr - base) : 0);
+        }
+        ((void (*)(id, SEL, id, uint64_t))_o)(self, _s, icb, indAddr);
+        LEAVE;
+    });
+    HOOK(c, "barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:",
+         ^void(id self, NSUInteger after, NSUInteger before, NSUInteger vis) {
+        ENTER(_n);
+        if (outer && g_events_on) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) {
+                long cbid = e->cb ? e->cb->cbid : 0;
+                NSUInteger scope = 0;
+                if (@available(macOS 26.0, *)) {
+                    if (vis & (MTL4VisibilityOptionDevice | MTL4VisibilityOptionResourceAlias)) {
+                        scope = MTLBarrierScopeBuffers | MTLBarrierScopeTextures | MTLBarrierScopeRenderTargets;
+                    }
+                }
+                emit(@{@"ev": @"render_barrier", @"cb": @(cbid), @"enc": @(e->eid),
+                       @"scope": @(scope), @"res": @[],
+                       @"after": @(after), @"before": @(before), @"vis": @(vis)});
+                emit(@{@"ev": @"barrier", @"cb": @(cbid), @"enc": @(e->eid),
+                       @"after": @(after), @"before": @(before), @"vis": @(vis)});
+            }
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, after, before, vis);
+        LEAVE;
+    });
+    HOOK(c, "barrierAfterQueueStages:beforeStages:visibilityOptions:",
+         ^void(id self, NSUInteger afterQ, NSUInteger before, NSUInteger vis) {
+        ENTER(_n);
+        if (outer && g_events_on) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) emit(@{@"ev": @"q_barrier", @"enc": @(e->eid), @"cb": @(e->cb ? e->cb->cbid : 0),
+                          @"kind": @"consumer", @"after": @(afterQ), @"before": @(before), @"vis": @(vis)});
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, afterQ, before, vis);
+        LEAVE;
+    });
+    HOOK(c, "barrierAfterStages:beforeQueueStages:visibilityOptions:",
+         ^void(id self, NSUInteger after, NSUInteger beforeQ, NSUInteger vis) {
+        ENTER(_n);
+        if (outer && g_events_on) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) emit(@{@"ev": @"q_barrier", @"enc": @(e->eid), @"cb": @(e->cb ? e->cb->cbid : 0),
+                          @"kind": @"producer", @"after": @(after), @"before": @(beforeQ), @"vis": @(vis)});
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, after, beforeQ, vis);
+        LEAVE;
+    });
+    HOOK(c, "updateFence:afterEncoderStages:", ^void(id self, id f, NSUInteger after) {
+        ENTER(_n);
+        if (outer && g_events_on && f) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) emit(@{@"ev": @"fence_update", @"enc": @(e->eid), @"cb": @(e->cb ? e->cb->cbid : 0),
+                          @"fence": @(obj_uid(f)), @"stages": @(after)});
+        }
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, f, after);
+        LEAVE;
+    });
+    HOOK(c, "waitForFence:beforeEncoderStages:", ^void(id self, id f, NSUInteger before) {
+        ENTER(_n);
+        if (outer && g_events_on && f) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) emit(@{@"ev": @"fence_wait", @"enc": @(e->eid), @"cb": @(e->cb ? e->cb->cbid : 0),
+                          @"fence": @(obj_uid(f)), @"stages": @(before)});
+        }
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, f, before);
+        LEAVE;
+    });
+    HOOK(c, "endEncoding", ^void(id self) {
+        ENTER(_n);
+        if (outer && g_events_on) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) emit(@{@"ev": @"end", @"enc": @(e->eid), @"cb": @(e->cb ? e->cb->cbid : 0)});
+        }
+        ((void (*)(id, SEL))_o)(self, _s);
+        LEAVE;
+    });
+}
+
+static void mtl4_render_encoder_created(id enc, id cb, id desc) {
+    if (!enc) return;
+    RecCB *rcb = cb ? objc_getAssociatedObject(cb, kState) : nil;
+    if (!rcb) {
+        note_unsupported(@"Metal 4 render work on a command buffer begun outside the recorder's hooks: not recorded");
+        return;
+    }
+    RecRenderEnc *e = [RecRenderEnc new];
+    e->cb = rcb;
+    e->cbObj = cb;
+    e->mtl4 = YES;
+    LOCK;
+    e->eid = ++g_objid;
+    e->firstDrawClean = !rcb->opaque;
+    UNLOCK;
+    e->lock = OS_UNFAIR_LOCK_INIT;
+    e->used = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality];
+    e->usedUsage = [NSMutableDictionary dictionary];
+    e->usedHeaps = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality];
+    for (int i = 0; i < MAXB; i++) e->vstrides[i] = NOSTRIDE;
+    NSMutableArray *atts = g_events_on ? [NSMutableArray array] : nil;
+    if (desc) {
+        e->passInfo = render_pass_info(desc);
+        if (@available(macOS 26.0, *)) {
+            @try {
+                MTL4RenderPassDescriptor *rpd = (MTL4RenderPassDescriptor *)desc;
+                if ([rpd respondsToSelector:@selector(tileWidth)]) e->passTileWidth = rpd.tileWidth;
+                if ([rpd respondsToSelector:@selector(tileHeight)]) e->passTileHeight = rpd.tileHeight;
+                if ([rpd respondsToSelector:@selector(imageblockSampleLength)]) e->imageblockSampleLength = rpd.imageblockSampleLength;
+                MTLRenderPassColorAttachmentDescriptorArray *cas = [rpd respondsToSelector:@selector(colorAttachments)]
+                    ? rpd.colorAttachments : nil;
+                for (NSUInteger i = 0; cas && i < 8; i++) {
+                    MTLRenderPassColorAttachmentDescriptor *ca = cas[i];
+                    id<MTLTexture> tex = ca ? ca.texture : nil;
+                    id tb = tex ? texture_buffer(tex) : nil;
+                    if (tb && e->cb) touch(e->cb, tb);
+                    if (ca) {
+                        NSDictionary *ad = render_pass_att_dict(ca, [NSString stringWithFormat:@"color%lu", (unsigned long)i]);
+                        if (ad) {
+                            e->colorAtts[i] = ad;
+                            if (atts) [atts addObject:ad];
+                        }
+                    }
+                }
+                MTLRenderPassDepthAttachmentDescriptor *da = [rpd respondsToSelector:@selector(depthAttachment)]
+                    ? rpd.depthAttachment : nil;
+                id<MTLTexture> dtex = da ? da.texture : nil;
+                id dtb = dtex ? texture_buffer(dtex) : nil;
+                if (dtb && e->cb) touch(e->cb, dtb);
+                if (da) {
+                    NSDictionary *ad = render_pass_att_dict(da, @"depth");
+                    if (ad) {
+                        e->depthAtt = ad;
+                        if (atts) [atts addObject:ad];
+                    }
+                }
+                MTLRenderPassStencilAttachmentDescriptor *sa = [rpd respondsToSelector:@selector(stencilAttachment)]
+                    ? rpd.stencilAttachment : nil;
+                id<MTLTexture> stex = sa ? sa.texture : nil;
+                id stb = stex ? texture_buffer(stex) : nil;
+                if (stb && e->cb) touch(e->cb, stb);
+                if (sa) {
+                    NSDictionary *ad = render_pass_att_dict(sa, @"stencil");
+                    if (ad) {
+                        e->stencilAtt = ad;
+                        if (atts) [atts addObject:ad];
+                    }
+                }
+            } @catch (NSException *ex) {}
+        }
+    }
+    if (g_events_on) {
+        long cbid = e->cb ? e->cb->cbid : 0;
+        emit(@{@"ev": @"enc", @"enc": @(e->eid), @"cb": @(cbid), @"kind": @"render", @"concurrent": @NO, @"mtl4": @1});
+        emit(@{@"ev": @"render_pass", @"cb": @(cbid), @"enc": @(e->eid), @"attachments": atts ?: @[], @"mtl4": @1});
+    }
+    render_enc_set_state(enc, e);
+    hook_mtl4_render_encoder_class(object_getClass(enc));
+    if (e->cb) opaque_encoder(cb, @"render");
+}
+
 static void hook_mtl4_cb_class(Class c) {
     CLAIM_GUARD(@"mtl4_commandbuffer", c);
     HOOK(c, "beginCommandBufferWithAllocator:", ^void(id self, id alloc) {
@@ -1165,19 +1740,13 @@ static void hook_mtl4_cb_class(Class c) {
     HOOK(c, "renderCommandEncoderWithDescriptor:", ^void *(id self, id desc) {
         ENTER(_n);
         void *r = ((IMP_oo)_o)(self, _s, desc);
-        if (outer && r) {
-            note_unsupported(@"MTL4RenderCommandEncoder (its GPU work is not recorded)");
-            if (objc_getAssociatedObject(self, kState)) opaque_encoder(self, @"render");
-        }
+        if (outer && r) mtl4_render_encoder_created((__bridge id)r, self, desc);
         LEAVE; return r;
     });
     HOOK(c, "renderCommandEncoderWithDescriptor:options:", ^void *(id self, id desc, NSUInteger opt) {
         ENTER(_n);
         void *r = ((void *(*)(id, SEL, id, NSUInteger))_o)(self, _s, desc, opt);
-        if (outer && r) {
-            note_unsupported(@"MTL4RenderCommandEncoder (its GPU work is not recorded)");
-            if (objc_getAssociatedObject(self, kState)) opaque_encoder(self, @"render");
-        }
+        if (outer && r) mtl4_render_encoder_created((__bridge id)r, self, desc);
         LEAVE; return r;
     });
     HOOK(c, "useResidencySet:", ^void(id self, id rs) {
@@ -1442,22 +2011,39 @@ static void hook_mtl4_encoder_class(Class c) {
     });
     // ---- acceleration structure build/refit/copy folded into MTL4ComputeCommandEncoder
     if (@available(macOS 26.0, *)) {
-        void (^touch_accel_scratch)(id, uint64_t) = ^(id encObj, uint64_t scratchAddr) {
+        void (^touch_accel_stage)(id, MTL4BufferRange, id<MTLBuffer> *, NSUInteger *, NSUInteger *) =
+            ^(id encObj, MTL4BufferRange scratch, id<MTLBuffer> *outBuf, NSUInteger *outOff, NSUInteger *outLen) {
             RecEnc *e = enc_state(encObj);
-            if (!e) return;
-            if (scratchAddr) {
+            id<MTLBuffer> sb = nil;
+            NSUInteger soff = 0;
+            NSUInteger slen = (scratch.length != UINT64_MAX && scratch.length > 0) ? (NSUInteger)scratch.length : 0;
+            if (scratch.bufferAddress) {
                 uint64_t base = 0;
-                id<MTLBuffer> sb = lookup_gpu_address(scratchAddr, &base);
-                if (sb) touch(e->cb, sb);
+                sb = lookup_gpu_address(scratch.bufferAddress, &base);
+                if (sb) {
+                    soff = (NSUInteger)(scratch.bufferAddress - base);
+                    if (e) touch(e->cb, sb);
+                }
             }
-            LOCK; [e->group addObject:@(-1)]; e->m4stages |= MTLStageAccelerationStructure; UNLOCK;
+            if (outBuf) *outBuf = sb;
+            if (outOff) *outOff = soff;
+            if (outLen) *outLen = slen;
+            if (e) {
+                LOCK; [e->group addObject:@(-1)]; e->m4stages |= MTLStageAccelerationStructure; UNLOCK;
+            }
         };
         HOOK(c, "buildAccelerationStructure:descriptor:scratchBuffer:",
              ^void(id self, id accel, id desc, MTL4BufferRange scratch) {
             ENC_ENTER(_n);
             if (outer) {
                 record_accel_build(accel, desc);
-                touch_accel_scratch(self, scratch.bufferAddress);
+                id<MTLBuffer> sb = nil; NSUInteger soff = 0, slen = 0;
+                touch_accel_stage(self, scratch, &sb, &soff, &slen);
+                if (g_events_on) {
+                    RecEnc *e = enc_state(self);
+                    emit_accel_op_ex(e && e->cb ? e->cb->cbid : 0, e ? e->eid : 0,
+                                     @"build", accel, nil, desc, sb, soff, slen);
+                }
             }
             ((void (*)(id, SEL, id, id, MTL4BufferRange))_o)(self, _s, accel, desc, scratch);
             ENC_LEAVE;
@@ -1467,7 +2053,13 @@ static void hook_mtl4_encoder_class(Class c) {
             ENC_ENTER(_n);
             if (outer) {
                 record_accel_build(dst ?: src, desc);
-                touch_accel_scratch(self, scratch.bufferAddress);
+                id<MTLBuffer> sb = nil; NSUInteger soff = 0, slen = 0;
+                touch_accel_stage(self, scratch, &sb, &soff, &slen);
+                if (g_events_on) {
+                    RecEnc *e = enc_state(self);
+                    emit_accel_op_ex(e && e->cb ? e->cb->cbid : 0, e ? e->eid : 0,
+                                     @"refit", dst ?: src, src, desc, sb, soff, slen);
+                }
             }
             ((void (*)(id, SEL, id, id, id, MTL4BufferRange))_o)(self, _s, src, desc, dst, scratch);
             ENC_LEAVE;
@@ -1477,33 +2069,55 @@ static void hook_mtl4_encoder_class(Class c) {
             ENC_ENTER(_n);
             if (outer) {
                 record_accel_build(dst ?: src, desc);
-                touch_accel_scratch(self, scratch.bufferAddress);
+                id<MTLBuffer> sb = nil; NSUInteger soff = 0, slen = 0;
+                touch_accel_stage(self, scratch, &sb, &soff, &slen);
+                if (g_events_on) {
+                    RecEnc *e = enc_state(self);
+                    emit_accel_op_ex(e && e->cb ? e->cb->cbid : 0, e ? e->eid : 0,
+                                     @"refit", dst ?: src, src, desc, sb, soff, slen);
+                }
             }
             ((void (*)(id, SEL, id, id, id, MTL4BufferRange, NSUInteger))_o)(self, _s, src, desc, dst, scratch, opts);
             ENC_LEAVE;
         });
         HOOK(c, "copyAccelerationStructure:toAccelerationStructure:", ^void(id self, id src, id dst) {
             ENC_ENTER(_n);
-            if (outer && src && dst) {
-                register_rid_kind(src, RID_ACCEL);
-                register_rid_kind(dst, RID_ACCEL);
-                LOCK;
-                NSDictionary *cd = objc_getAssociatedObject(src, kAccelDesc);
-                objc_setAssociatedObject(dst, kAccelDesc, cd, OBJC_ASSOCIATION_RETAIN);
-                UNLOCK;
+            if (outer) {
+                if (src && dst) {
+                    register_rid_kind(src, RID_ACCEL);
+                    register_rid_kind(dst, RID_ACCEL);
+                    LOCK;
+                    NSDictionary *cd = objc_getAssociatedObject(src, kAccelDesc);
+                    objc_setAssociatedObject(dst, kAccelDesc, cd, OBJC_ASSOCIATION_RETAIN);
+                    UNLOCK;
+                }
+                RecEnc *e = enc_state(self);
+                if (e) { LOCK; [e->group addObject:@(-1)]; e->m4stages |= MTLStageAccelerationStructure; UNLOCK; }
+                if (g_events_on) {
+                    emit_accel_op_ex(e && e->cb ? e->cb->cbid : 0, e ? e->eid : 0,
+                                     @"copy", dst, src, nil, nil, 0, 0);
+                }
             }
             ((void (*)(id, SEL, id, id))_o)(self, _s, src, dst);
             ENC_LEAVE;
         });
         HOOK(c, "copyAndCompactAccelerationStructure:toAccelerationStructure:", ^void(id self, id src, id dst) {
             ENC_ENTER(_n);
-            if (outer && src && dst) {
-                register_rid_kind(src, RID_ACCEL);
-                register_rid_kind(dst, RID_ACCEL);
-                LOCK;
-                NSDictionary *cd = objc_getAssociatedObject(src, kAccelDesc);
-                objc_setAssociatedObject(dst, kAccelDesc, cd, OBJC_ASSOCIATION_RETAIN);
-                UNLOCK;
+            if (outer) {
+                if (src && dst) {
+                    register_rid_kind(src, RID_ACCEL);
+                    register_rid_kind(dst, RID_ACCEL);
+                    LOCK;
+                    NSDictionary *cd = objc_getAssociatedObject(src, kAccelDesc);
+                    objc_setAssociatedObject(dst, kAccelDesc, cd, OBJC_ASSOCIATION_RETAIN);
+                    UNLOCK;
+                }
+                RecEnc *e = enc_state(self);
+                if (e) { LOCK; [e->group addObject:@(-1)]; e->m4stages |= MTLStageAccelerationStructure; UNLOCK; }
+                if (g_events_on) {
+                    emit_accel_op_ex(e && e->cb ? e->cb->cbid : 0, e ? e->eid : 0,
+                                     @"compact", dst, src, nil, nil, 0, 0);
+                }
             }
             ((void (*)(id, SEL, id, id))_o)(self, _s, src, dst);
             ENC_LEAVE;
@@ -1512,7 +2126,7 @@ static void hook_mtl4_encoder_class(Class c) {
             ENC_ENTER(_n);
             if (outer) {
                 if (accel) register_rid_kind(accel, RID_ACCEL);
-                touch_accel_scratch(self, buf.bufferAddress);
+                touch_accel_stage(self, buf, NULL, NULL, NULL);
             }
             ((void (*)(id, SEL, id, MTL4BufferRange))_o)(self, _s, accel, buf);
             ENC_LEAVE;
@@ -1786,6 +2400,192 @@ static void mtl4_archive_pso_created(id pso, id arch, id desc, BOOL dynamic, NSS
     register_pso_rid(pso);
     hook_pso_class(object_getClass(pso));
 }
+static NSDictionary *mtl4_render_fn_prov(id fd, NSString *archPath, NSString *img) {
+    if (!fd) return nil;
+    id lib = nil;
+    NSString *name = nil;
+    MTLFunctionConstantValues *cv = nil;
+    if (@available(macOS 26.0, *)) {
+        @try {
+            if ([fd isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")]) {
+                cv = [(MTL4SpecializedFunctionDescriptor *)fd constantValues];
+                fd = [(MTL4SpecializedFunctionDescriptor *)fd functionDescriptor];
+            }
+            if ([fd isKindOfClass:NSClassFromString(@"MTL4LibraryFunctionDescriptor")]) {
+                lib = [(MTL4LibraryFunctionDescriptor *)fd library];
+                name = [(MTL4LibraryFunctionDescriptor *)fd name];
+            } else if ([fd respondsToSelector:@selector(name)]) {
+                name = [fd name];
+            }
+        } @catch (NSException *ex) {}
+    }
+    NSMutableDictionary *p = [NSMutableDictionary dictionary];
+    NSDictionary *lp = lib ? get_prov(lib) : nil;
+    if (lp) [p addEntriesFromDictionary:lp];
+    p[@"kernel"] = name ?: @"";
+    if (!p[@"library_kind"]) {
+        if (archPath.length) {
+            p[@"library_kind"] = @"metallib";
+            p[@"library_path"] = archPath;
+            p[@"library_origin"] = @"MTL4Archive";
+        } else {
+            p[@"library_kind"] = @"unknown";
+        }
+    }
+    if (!p[@"compile_options"]) p[@"compile_options"] = @{};
+    NSDictionary *consts = resolve_function_constants(nil, lib, name, fcv_snapshot(cv));
+    p[@"function_constants"] = consts ?: @{};
+    if (img && !p[@"caller_image"]) p[@"caller_image"] = img;
+    return p;
+}
+
+static void mtl4_render_pso_created(id pso, id desc, id basePso, NSString *archPath, NSString *img) {
+    if (!pso) return;
+    hook_pso_ift_class(object_getClass(pso));
+    register_rid_kind(pso, RID_RENDER_PSO);
+    if (!desc) return;
+    if (@available(macOS 26.0, *)) {
+        NSMutableDictionary *p = basePso ? ([get_prov(basePso) mutableCopy] ?: [NSMutableDictionary dictionary])
+                                         : [NSMutableDictionary dictionary];
+        if ([desc isKindOfClass:NSClassFromString(@"MTL4TileRenderPipelineDescriptor")]) {
+            MTL4TileRenderPipelineDescriptor *td = (MTL4TileRenderPipelineDescriptor *)desc;
+            p[@"stage"] = @"tile";
+            NSDictionary *tp = mtl4_render_fn_prov(td.tileFunctionDescriptor, archPath, img);
+            if (tp) {
+                p[@"tile_function"] = tp;
+                for (NSString *k in @[@"kernel", @"library_kind", @"library_path", @"source",
+                                      @"compile_options", @"function_constants", @"caller_image", @"loader_image"])
+                    if (tp[k]) p[k] = tp[k];
+            }
+            NSMutableArray *colors = [NSMutableArray array];
+            uint8_t colorWriteMask = 0;
+            @try {
+                for (NSUInteger i = 0; i < 8; i++) {
+                    MTLTileRenderPipelineColorAttachmentDescriptor *ca = td.colorAttachments[i];
+                    if (!ca || ca.pixelFormat == MTLPixelFormatInvalid) continue;
+                    [colors addObject:@{@"index": @(i), @"pixel_format": @((NSUInteger)ca.pixelFormat)}];
+                    // Do not assume every declared tile color attachment is written.
+                }
+            } @catch (NSException *ex) {}
+            NSMutableDictionary *pipe = [NSMutableDictionary dictionary];
+            pipe[@"color_attachments"] = colors;
+            pipe[@"color_write_mask"] = @(colorWriteMask);
+            pipe[@"raster_sample_count"] = @(td.rasterSampleCount ?: 1);
+            pipe[@"threadgroup_size_matches_tile_size"] = @(td.threadgroupSizeMatchesTileSize);
+            if (td.maxTotalThreadsPerThreadgroup > 0)
+                pipe[@"max_total_threads_per_threadgroup"] = @(td.maxTotalThreadsPerThreadgroup);
+            p[@"color_write_mask"] = @(colorWriteMask);
+            p[@"pipeline"] = pipe;
+            if (archPath.length) p[@"binary_archives"] = @1;
+            set_prov(pso, p);
+            return;
+        }
+        if ([desc isKindOfClass:NSClassFromString(@"MTL4MeshRenderPipelineDescriptor")]) {
+            MTL4MeshRenderPipelineDescriptor *md = (MTL4MeshRenderPipelineDescriptor *)desc;
+            p[@"stage"] = @"render";
+            NSDictionary *op = mtl4_render_fn_prov(md.objectFunctionDescriptor, archPath, img);
+            NSDictionary *mp = mtl4_render_fn_prov(md.meshFunctionDescriptor, archPath, img);
+            NSDictionary *fp = mtl4_render_fn_prov(md.fragmentFunctionDescriptor, archPath, img);
+            if (op) p[@"object_function"] = op;
+            if (mp) p[@"mesh_function"] = mp;
+            if (fp) p[@"fragment_function"] = fp;
+            NSDictionary *primary = mp ?: (op ?: fp);
+            if (primary) {
+                for (NSString *k in @[@"kernel", @"library_kind", @"library_path", @"source",
+                                      @"compile_options", @"function_constants", @"caller_image", @"loader_image"])
+                    if (primary[k]) p[k] = primary[k];
+            }
+            NSMutableArray *colors = [NSMutableArray array];
+            uint8_t colorWriteMask = 0;
+            BOOL rasterEnabled = NO, hasFrag = NO;
+            @try {
+                rasterEnabled = md.isRasterizationEnabled;
+                hasFrag = (md.fragmentFunctionDescriptor != nil || p[@"fragment_function"] != nil);
+                for (NSUInteger i = 0; i < 8; i++) {
+                    MTL4RenderPipelineColorAttachmentDescriptor *ca = md.colorAttachments[i];
+                    if (!ca || ca.pixelFormat == MTLPixelFormatInvalid) continue;
+                    MTLColorWriteMask wm = ca.writeMask;
+                    [colors addObject:@{@"index": @(i), @"pixel_format": @((NSUInteger)ca.pixelFormat), @"write_mask": @((NSUInteger)wm)}];
+                    if (rasterEnabled && hasFrag && wm != MTLColorWriteMaskNone) colorWriteMask |= (uint8_t)(1u << i);
+                }
+            } @catch (NSException *ex) {}
+            if (!rasterEnabled || !hasFrag) colorWriteMask = 0;
+            NSMutableDictionary *pipe = [NSMutableDictionary dictionary];
+            pipe[@"color_attachments"] = colors;
+            pipe[@"color_write_mask"] = @(colorWriteMask);
+            pipe[@"depth_attachment_pixel_format"] = @0;
+            pipe[@"stencil_attachment_pixel_format"] = @0;
+            pipe[@"raster_sample_count"] = @(md.rasterSampleCount ?: 1);
+            pipe[@"rasterization_enabled"] = @(rasterEnabled);
+            pipe[@"payload_memory_length"] = @(md.payloadMemoryLength);
+            pipe[@"max_total_threads_per_object_threadgroup"] = @(md.maxTotalThreadsPerObjectThreadgroup);
+            pipe[@"max_total_threads_per_mesh_threadgroup"] = @(md.maxTotalThreadsPerMeshThreadgroup);
+            p[@"color_write_mask"] = @(colorWriteMask);
+            BOOL mappingIdentity = YES;
+            @try {
+                if ([md respondsToSelector:@selector(colorAttachmentMappingState)]) {
+                    mappingIdentity = (md.colorAttachmentMappingState != MTL4LogicalToPhysicalColorAttachmentMappingStateInherited);
+                }
+            } @catch (NSException *ex) {}
+            p[@"color_attachment_mapping_identity"] = @(mappingIdentity);
+            p[@"pipeline"] = pipe;
+            if (archPath.length) p[@"binary_archives"] = @1;
+            set_prov(pso, p);
+            return;
+        }
+        if ([desc isKindOfClass:NSClassFromString(@"MTL4RenderPipelineDescriptor")]) {
+            MTL4RenderPipelineDescriptor *rd = (MTL4RenderPipelineDescriptor *)desc;
+            p[@"stage"] = @"render";
+            NSDictionary *vp = mtl4_render_fn_prov(rd.vertexFunctionDescriptor, archPath, img);
+            NSDictionary *fp = mtl4_render_fn_prov(rd.fragmentFunctionDescriptor, archPath, img);
+            if (vp) p[@"vertex_function"] = vp;
+            if (fp) p[@"fragment_function"] = fp;
+            NSDictionary *primary = vp ?: fp;
+            if (primary) {
+                for (NSString *k in @[@"kernel", @"library_kind", @"library_path", @"source",
+                                      @"compile_options", @"function_constants", @"caller_image", @"loader_image"])
+                    if (primary[k]) p[k] = primary[k];
+            }
+            NSDictionary *vd = vertex_descriptor_dict(rd.vertexDescriptor);
+            if (vd) p[@"vertex_descriptor"] = vd;
+            NSMutableArray *colors = [NSMutableArray array];
+            uint8_t colorWriteMask = 0;
+            BOOL rasterEnabled = NO, hasFrag = NO;
+            @try {
+                rasterEnabled = rd.isRasterizationEnabled;
+                hasFrag = (rd.fragmentFunctionDescriptor != nil || p[@"fragment_function"] != nil);
+                for (NSUInteger i = 0; i < 8; i++) {
+                    MTL4RenderPipelineColorAttachmentDescriptor *ca = rd.colorAttachments[i];
+                    if (!ca || ca.pixelFormat == MTLPixelFormatInvalid) continue;
+                    MTLColorWriteMask wm = ca.writeMask;
+                    [colors addObject:@{@"index": @(i), @"pixel_format": @((NSUInteger)ca.pixelFormat), @"write_mask": @((NSUInteger)wm)}];
+                    if (rasterEnabled && hasFrag && wm != MTLColorWriteMaskNone) colorWriteMask |= (uint8_t)(1u << i);
+                }
+            } @catch (NSException *ex) {}
+            if (!rasterEnabled || !hasFrag) colorWriteMask = 0;
+            NSMutableDictionary *pipe = [NSMutableDictionary dictionary];
+            pipe[@"color_attachments"] = colors;
+            pipe[@"color_write_mask"] = @(colorWriteMask);
+            pipe[@"depth_attachment_pixel_format"] = @0;
+            pipe[@"stencil_attachment_pixel_format"] = @0;
+            pipe[@"raster_sample_count"] = @(rd.rasterSampleCount ?: 1);
+            pipe[@"rasterization_enabled"] = @(rasterEnabled);
+            pipe[@"input_primitive_topology"] = @((NSUInteger)rd.inputPrimitiveTopology);
+            p[@"color_write_mask"] = @(colorWriteMask);
+            BOOL mappingIdentity = YES;
+            @try {
+                if ([rd respondsToSelector:@selector(colorAttachmentMappingState)]) {
+                    mappingIdentity = (rd.colorAttachmentMappingState != MTL4LogicalToPhysicalColorAttachmentMappingStateInherited);
+                }
+            } @catch (NSException *ex) {}
+            p[@"color_attachment_mapping_identity"] = @(mappingIdentity);
+            p[@"pipeline"] = pipe;
+            if (archPath.length) p[@"binary_archives"] = @1;
+            set_prov(pso, p);
+        }
+    }
+}
+
 static void hook_mtl4_archive_class(Class c) {
     CLAIM_GUARD(@"mtl4_archive", c);
     HOOK(c, "newComputePipelineStateWithDescriptor:error:", ^void *(id self, id desc, void *err) {
@@ -1798,6 +2598,18 @@ static void hook_mtl4_archive_class(Class c) {
         ENTER(_n); CALLER;
         void *r = ((void *(*)(id, SEL, id, id, void *))_o)(self, _s, desc, dl, err);
         if (outer && r) mtl4_archive_pso_created((__bridge id)r, self, desc, dl != nil, _img);
+        LEAVE; return r;
+    });
+    HOOK(c, "newRenderPipelineStateWithDescriptor:error:", ^void *(id self, id desc, void *err) {
+        ENTER(_n); CALLER;
+        void *r = ((IMP_oe)_o)(self, _s, desc, err);
+        if (outer && r) mtl4_render_pso_created((__bridge id)r, desc, nil, objc_getAssociatedObject(self, kArchPath), _img);
+        LEAVE; return r;
+    });
+    HOOK(c, "newRenderPipelineStateWithDescriptor:dynamicLinkingDescriptor:error:", ^void *(id self, id desc, id dl, void *err) {
+        ENTER(_n); CALLER;
+        void *r = ((void *(*)(id, SEL, id, id, void *))_o)(self, _s, desc, dl, err);
+        if (outer && r) mtl4_render_pso_created((__bridge id)r, desc, nil, objc_getAssociatedObject(self, kArchPath), _img);
         LEAVE; return r;
     });
     HOOK(c, "newBinaryFunctionWithDescriptor:error:", ^void *(id self, id desc, void *err) {
@@ -1903,6 +2715,60 @@ static void hook_mtl4_compiler_class(Class c) {
             AS_PROGRAM(h(p, e));
         };
         void *r = ((void *(*)(id, SEL, id, id, id, id))_o)(self, _s, desc, dl, opt, outer ? w : h);
+        LEAVE; return r;
+    });
+    HOOK(c, "newRenderPipelineStateWithDescriptor:compilerTaskOptions:error:", ^void *(id self, id desc, id opt, void *err) {
+        ENTER(_n); CALLER;
+        void *r = ((void *(*)(id, SEL, id, id, void *))_o)(self, _s, desc, opt, err);
+        if (outer && r) mtl4_render_pso_created((__bridge id)r, desc, nil, nil, _img);
+        LEAVE; return r;
+    });
+    HOOK(c, "newRenderPipelineStateWithDescriptor:dynamicLinkingDescriptor:compilerTaskOptions:error:", ^void *(id self, id desc, id dl, id opt, void *err) {
+        ENTER(_n); CALLER;
+        void *r = ((void *(*)(id, SEL, id, id, id, void *))_o)(self, _s, desc, dl, opt, err);
+        if (outer && r) mtl4_render_pso_created((__bridge id)r, desc, nil, nil, _img);
+        LEAVE; return r;
+    });
+    HOOK(c, "newRenderPipelineStateBySpecializationWithDescriptor:pipeline:error:", ^void *(id self, id desc, id basePso, void *err) {
+        ENTER(_n); CALLER;
+        void *r = ((void *(*)(id, SEL, id, id, void *))_o)(self, _s, desc, basePso, err);
+        if (outer && r) mtl4_render_pso_created((__bridge id)r, desc, basePso, nil, _img);
+        LEAVE; return r;
+    });
+    HOOK(c, "newRenderPipelineStateWithDescriptor:compilerTaskOptions:completionHandler:", ^void *(id self, id desc, id opt, MTLNewRenderPipelineStateCompletionHandler h) {
+        ENTER(_n); CALLER;
+        id dc = outer ? [desc copy] : nil;
+        MTLNewRenderPipelineStateCompletionHandler w = ^(id<MTLRenderPipelineState> p, NSError *e) {
+            t_depth++;
+            if (p) mtl4_render_pso_created(p, dc, nil, nil, _img);
+            t_depth--;
+            if (h) AS_PROGRAM(h(p, e));
+        };
+        void *r = ((void *(*)(id, SEL, id, id, id))_o)(self, _s, desc, opt, outer ? w : h);
+        LEAVE; return r;
+    });
+    HOOK(c, "newRenderPipelineStateWithDescriptor:dynamicLinkingDescriptor:compilerTaskOptions:completionHandler:", ^void *(id self, id desc, id dl, id opt, MTLNewRenderPipelineStateCompletionHandler h) {
+        ENTER(_n); CALLER;
+        id dc = outer ? [desc copy] : nil;
+        MTLNewRenderPipelineStateCompletionHandler w = ^(id<MTLRenderPipelineState> p, NSError *e) {
+            t_depth++;
+            if (p) mtl4_render_pso_created(p, dc, nil, nil, _img);
+            t_depth--;
+            if (h) AS_PROGRAM(h(p, e));
+        };
+        void *r = ((void *(*)(id, SEL, id, id, id, id))_o)(self, _s, desc, dl, opt, outer ? w : h);
+        LEAVE; return r;
+    });
+    HOOK(c, "newRenderPipelineStateBySpecializationWithDescriptor:pipeline:completionHandler:", ^void *(id self, id desc, id basePso, MTLNewRenderPipelineStateCompletionHandler h) {
+        ENTER(_n); CALLER;
+        id dc = outer ? [desc copy] : nil;
+        MTLNewRenderPipelineStateCompletionHandler w = ^(id<MTLRenderPipelineState> p, NSError *e) {
+            t_depth++;
+            if (p) mtl4_render_pso_created(p, dc, basePso, nil, _img);
+            t_depth--;
+            if (h) AS_PROGRAM(h(p, e));
+        };
+        void *r = ((void *(*)(id, SEL, id, id, id))_o)(self, _s, desc, basePso, outer ? w : h);
         LEAVE; return r;
     });
 }

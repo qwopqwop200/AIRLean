@@ -541,8 +541,13 @@ def fmaSh (sa sb sc : Shd) (a b : Val) : Shd :=
     | .one x, .one y, .one z => .one ((mulSh x y (isZeroF a) (isZeroF b)).join z)
     | _, _, _ => .one ((mulSh (sa.get 0).summary (sb.get 0).summary (isZeroF a) (isZeroF b)).join (sc.get 0).summary)
 
-def moveSh (pa : Path) (regs : Array Shd) (moves : List (Nat × Opnd)) : Array Shd :=
-  (moves.map fun (d, s) => (d, writeSh pa (shOf regs s))).foldl (fun r (d, s) => r.setIfInBounds d s) regs
+def moveSh (pa : Path) (regs : Array Shd) : List (Nat × Opnd) → Array Shd
+  | [] => regs
+  | [(d, s)] => regs.setIfInBounds d (writeSh pa (shOf regs s))
+  | [(d, s), (d', s')] =>
+    let v := writeSh pa (shOf regs s); let v' := writeSh pa (shOf regs s')
+    (regs.setIfInBounds d v).setIfInBounds d' v'
+  | moves => (moves.map fun (d, s) => (d, writeSh pa (shOf regs s))).foldl (fun r (d, s) => r.setIfInBounds d s) regs
 
 def takenEdge (es : List Edge) (pc : Nat) : Option Edge := es.find? (·.pc == pc)
 
@@ -642,11 +647,11 @@ structure MRes (σ : Type) where
 private def gepMoved (idx : Array Opnd) (q q0 : Ptr) : Bool :=
   q.off != q0.off || idx.any (fun | .reg _ => true | _ => false)
 
-private def gepInboundsSh (m : σ) (line : Nat) (paHigh : Bool) (fl : Flags) (idx : Array Opnd)
+private def gepInboundsSh (m : σ) (line : Nat) (paHigh : Bool) (inb : Bool) (idx : Array Opnd)
     (res baseVal : Val) (s : Shd) : Shd :=
   match res, baseVal with
   | .ptr _ q, .ptr _ q0 =>
-    if fl.contains "inbounds" && gepMoved idx q q0 && s.summary.bad.isNone then
+    if inb && gepMoved idx q q0 && s.summary.bad.isNone then
       match inside env m q with
       | some true => s
       | some false => .one { lvl := s.summary.lvl, bad := some { kind := .gepOob, line, taint := !s.isExact || paHigh } }
@@ -668,7 +673,7 @@ def mfast (t : Thread) (m : σ) (ts : TSh) (ms : MemShs) (out : Array Finding) (
     let s : Shd := match ins.op with
       | .fbin .fmul .. => s0
       | .ibin .. | .fbin .. | .fcmp .. | .icmp .. | .fneg .. | .cast .. => sm
-      | .gep _ fl base idx _ => gepInboundsSh env m' ins.line false fl idx res (fetch regs base) sm
+      | .gep _ fl base idx _ => gepInboundsSh env m' ins.line false (ins.hasInbounds fl) idx res (fetch regs base) sm
       | .select c a b _ => match fetch regs c, shOf sh (match fetch regs c with | .int _ x => if x != 0 then a else b | _ => a) with
         | .int _ _, .one x => .one (x.join { lvl := l })
         | _, _ => selectSh (shOf sh c) (shOf sh a) (shOf sh b) (fetch regs c)
@@ -698,7 +703,7 @@ def scratchRegs (mf : MFn) (t : Thread) (m : σ) (chain : Array Nat) : Option (A
     | .next u' .. =>
       let ins := (p.fns.getD u.fn default).code.getD pc default
       if let .gep _ fl base idx _ := ins.op then
-        if fl.contains "inbounds" then
+        if ins.hasInbounds fl then
           if let (.ptr _ q, .ptr _ q0) := (u'.regs.getD ins.dst unset, fetch u.regs base) then
             if gepMoved idx q q0 && inside env m q != some true then return none
       u := u'
@@ -808,7 +813,7 @@ def scratchRegs (mf : MFn) (t : Thread) (m : σ) (chain : Array Nat) : Option (A
       ⟨o, setD ts (if op == .ptrtoint && hasAllocPtr (fetch regs a) then s.join (.one { lvl := .gen }) else s), ms, out⟩
     | .gep _ fl base idx _ =>
       let s := resSh line (#[shOf sh base] ++ idx.map (shOf sh)) (res t') approx
-      ⟨o, setD ts (gepInboundsSh env m' line pa.high fl idx (res t') (fetch regs base) s), ms, out⟩
+      ⟨o, setD ts (gepInboundsSh env m' line pa.high (ins.hasInbounds fl) idx (res t') (fetch regs base) s), ms, out⟩
     | .load ty a _ =>
       let (out, taint) := addrUse false line pa (shOf sh a).summary out
       let s : Shd := match ptrOf? (fetch regs a), ltree env.layout 64 ty 0 with

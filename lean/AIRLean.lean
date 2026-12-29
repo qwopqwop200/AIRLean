@@ -327,6 +327,7 @@ import AIRLean.Engine.MutateCore
 import AIRLean.Engine.Sampling
 import AIRLean.Engine.ShardMerge
 import AIRLean.Hazard.TraceExtract
+import AIRLean.Hazard.TraceParse
 import AIRLean.IR.CpuIrNorm
 import AIRLean.Rec.Info
 import AIRLean.Rec.Redact

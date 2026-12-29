@@ -182,7 +182,7 @@ def runDemoIO : IO (UInt32 × String) := do
       match ← runStageBOnCaseDir caseDir with
       | .ok j =>
         let synBufs : List (Nat × ByteArray) := [(0, ByteArray.mk (Array.replicate 64 0)), (1, ByteArray.mk (Array.replicate 64 0))]
-        let (synD, synRaw, synBytes) := buildSyntheticDispatchForAirCheck mod kname [16, 1, 1] [16, 1, 1] synBufs true
+        let (synD, synRaw, synBytes) := buildSyntheticDispatchForAirCheck mod kname [16, 1, 1] [16, 1, 1] synBufs false
         let (evFs, evSs, _) ← verifyStageBFindingsWithAirCheck mod synD synRaw synBytes j kname none ""
         let (gated, _) ← gateAndSealFindings false none "" evSs evFs
         logVerifiedSealsIO gated evSs
@@ -266,7 +266,7 @@ private def compileMetalToMetallib (metalPath libOutPath : String) (extraFlags :
       pure (.error (if !err.isEmpty then err else s!"xcrun metal exited with status {out.exitCode}"))
   catch e => pure (.error s!"failed to invoke xcrun metal: {e}")
 
-private def kernelInfoToJson (ki : AIRLean.IR.KernelInfo) : Json :=
+private def kernelInfoToJson (ki : AIRLean.IR.KernelInfo) (mod : AIRLean.IR.Module) : Json :=
   let argsJs : Array Json := ki.args.toArray.map fun ka =>
     let kStr := match ka.kind with
       | .buffer => "buffer" | .threadgroup => "threadgroup" | .texture => "texture"
@@ -274,7 +274,386 @@ private def kernelInfoToJson (ki : AIRLean.IR.KernelInfo) : Json :=
     Json.mkObj ([("kind", .str kStr), ("type_name", .str ka.typeName)] ++
       jOptField "location" (fun n => Json.num n) ka.location ++
       jOptField "address_space" (fun n => Json.num n) ka.addressSpace)
-  Json.mkObj [("args", .arr argsJs)]
+  let fcsJs : Array Json := mod.functionConstants.toArray.filterMap fun fc =>
+    fc.index.map fun idx =>
+      Json.mkObj ([("index", .num idx), ("type", .str (fc.type.getD "bool"))] ++
+        jOptField "name" Json.str fc.name)
+  Json.mkObj ([("args", .arr argsJs)] ++
+    (if fcsJs.isEmpty then [] else [("function_constants", .arr fcsJs)]))
+
+private def appPathAncestorsIO : IO (List System.FilePath) := do
+  match ← IO.appPath.toBaseIO with
+  | .error _ => pure []
+  | .ok ap =>
+    let mut dirs : List System.FilePath := []
+    let mut cur : Option System.FilePath := ap.parent
+    for _ in [0:7] do
+      let some d := cur | break
+      let s := d.toString
+      if !s.isEmpty && !dirs.contains d then
+        dirs := dirs ++ [d]
+      if d.parent == some d then break
+      cur := d.parent
+    pure dirs
+
+private def findMetalHostBinIO (explicit? : Option String := none) : IO (Option System.FilePath) := do
+  if let some p := explicit? then
+    let fp : System.FilePath := p
+    return (if ← fp.pathExists then some fp else none)
+  if let some envP ← IO.getEnv "AIRLEAN_METAL_HOST" then
+    if !envP.isEmpty then
+      let fp : System.FilePath := envP
+      if ← fp.pathExists then return some fp
+  let appAncs ← appPathAncestorsIO
+  for d in appAncs do
+    for cand in [d / "airlean-metal-host", d / "out" / "bin" / "airlean-metal-host", d / "bin" / "airlean-metal-host"] do
+      if ← cand.pathExists then return some cand
+  locateMetalHost none
+
+private def mdContainsGlobalName (rhs fnName : String) : Bool :=
+  let quoted := "@\"" ++ fnName ++ "\""
+  if (rhs.splitOn quoted).length > 1 then true
+  else
+    let needle := "@" ++ fnName
+    match rhs.splitOn needle with
+    | [] | [_] => false
+    | _ :: parts =>
+      parts.any fun after =>
+        match after.toList.head? with
+        | none => true
+        | some c => c == ',' || c == ' ' || c == ')' || c == '}' || c == '\t'
+
+private def extractMdNodeRefs (rhs : String) : List String :=
+  ((rhs.splitOn "!").drop 1).filterMap fun seg =>
+    let digits := String.ofList (seg.toList.takeWhile Char.isDigit)
+    if digits.isEmpty then none else some ("!" ++ digits)
+
+private def detectFunctionStage (mod : AIRLean.IR.Module) (fnName : String)
+    (mlibKind? : Option AIRLean.IR.Metallib.FnKind := none) : String :=
+  let fromMlib? : Option String := match mlibKind? with
+    | some .kernel => some "kernel"
+    | some .vertex => some "vertex"
+    | some .fragment => some "fragment"
+    | some .mesh => some "mesh"
+    | some .object => some "object"
+    | some .intersection => some "intersection"
+    | some .visible => some "visible"
+    | some .stitchable => some "stitchable"
+    | _ => none
+  match fromMlib? with
+  | some s => s
+  | none =>
+    let mdMap : Std.HashMap String String :=
+      mod.metadata.foldl (fun m (k, v) => m.insert k v) {}
+    let stageKeys : List (String × String) := [
+      ("!air.vertex", "vertex"),
+      ("!air.fragment", "fragment"),
+      ("!air.mesh", "mesh"),
+      ("!air.object", "object"),
+      ("!air.intersection", "intersection"),
+      ("!air.visible", "visible"),
+      ("!air.kernel", "kernel")
+    ]
+    let matched? := stageKeys.findSome? fun (mdKey, stageName) =>
+      match mdMap.get? mdKey with
+      | none => none
+      | some listRhs =>
+        let refs := extractMdNodeRefs listRhs
+        if refs.any fun ref => (mdMap.get? ref).any (mdContainsGlobalName · fnName) then
+          some stageName
+        else none
+    matched?.getD "kernel"
+
+private def alignUp16 (n : Nat) : Nat := ((n + 15) / 16) * 16
+
+private def synthesizeMissingTgMem (ki : AIRLean.IR.KernelInfo) (userTgMemJson : Json) :
+    Json × List Nat :=
+  let tgArgs := ki.args.filter fun ka => ka.kind == .threadgroup && !ka.unused
+  let missingArgs := tgArgs.filter fun ka =>
+    let idx := ka.location.getD 0
+    (jGet? userTgMemJson (toString idx)).isNone
+  if missingArgs.isEmpty then (userTgMemJson, [])
+  else
+    let nMissing := missingArgs.length
+    -- Keep total synthesized threadgroup memory under Metal's 32 KiB limit (28 KiB budget).
+    let rawCap := if nMissing ≤ 1 then 16384 else min 16384 (28672 / nMissing)
+    let slotCap := max 256 ((rawCap / 16) * 16)
+    let slotFloor := min 4096 slotCap
+    missingArgs.foldl (fun (accJ, idxs) ka =>
+      let idx := ka.location.getD 0
+      let key := toString idx
+      if (jGet? accJ key).isSome then (accJ, idxs)
+      else
+        let rawSz := max slotFloor (elemBytesForArg ka * 1024)
+        let sz := min slotCap (alignUp16 rawSz)
+        (withFields accJ [(key, Json.num sz)], idxs ++ [idx])) (userTgMemJson, [])
+
+private def defaultZeroFcEntry (rawType : String) : Option Json :=
+  let tok := AIRLean.Verdict.AutoHarness.normalizeTypeToken rawType
+  let scalar? : Option Json := match tok with
+    | "bool" | "i1" => some (Json.mkObj [("type", .str "bool"), ("value", .bool false)])
+    | "char" | "signed char" | "int8" | "int8_t" | "i8" => some (Json.mkObj [("type", .str "char"), ("value", .num 0)])
+    | "uchar" | "unsigned char" | "uint8" | "uint8_t" | "u8" => some (Json.mkObj [("type", .str "uchar"), ("value", .num 0)])
+    | "short" | "int16" | "int16_t" | "i16" => some (Json.mkObj [("type", .str "short"), ("value", .num 0)])
+    | "ushort" | "unsigned short" | "uint16" | "uint16_t" | "u16" => some (Json.mkObj [("type", .str "ushort"), ("value", .num 0)])
+    | "int" | "int32" | "int32_t" | "i32" => some (Json.mkObj [("type", .str "int"), ("value", .num 0)])
+    | "uint" | "unsigned int" | "uint32" | "uint32_t" | "u32" => some (Json.mkObj [("type", .str "uint"), ("value", .num 0)])
+    | "long" | "int64" | "int64_t" | "i64" => some (Json.mkObj [("type", .str "long"), ("value", .num 0)])
+    | "ulong" | "unsigned long" | "uint64" | "uint64_t" | "u64" => some (Json.mkObj [("type", .str "ulong"), ("value", .num 0)])
+    | "float" | "float32" | "f32" => some (Json.mkObj [("type", .str "float"), ("value", .num 0)])
+    | "half" | "float16" | "f16" => some (Json.mkObj [("type", .str "half"), ("value", .num 0)])
+    | "bfloat" | "bfloat16" | "bf16" => some (Json.mkObj [("type", .str "bfloat"), ("value", .num 0)])
+    | _ => none
+  match scalar? with
+  | some j => some j
+  | none =>
+    match tok.toList.reverse with
+    | last :: revBase =>
+      let lanes? := match last with | '2' => some 2 | '3' => some 3 | '4' => some 4 | _ => none
+      let base := String.ofList revBase.reverse
+      let elemBytes? := match base with
+        | "bool" | "char" | "uchar" => some 1
+        | "short" | "ushort" | "half" | "bfloat" => some 2
+        | "int" | "uint" | "float" => some 4
+        | "long" | "ulong" => some 8
+        | _ => none
+      match lanes?, elemBytes? with
+      | some lanes, some eb =>
+        let nBytes := eb * (if lanes == 3 then 4 else lanes)
+        let b64 := AIRLean.Verdict.AutoHarness.base64Encode (ByteArray.mk (Array.replicate nBytes 0))
+        let j := Json.mkObj [("type", .str tok), ("raw", .str b64)]
+        match AIRLean.Native.MetalHost.FunctionConstantSpec.fromJson j with
+        | .ok _ => some j
+        | .error _ => none
+      | _, _ => none
+    | [] => none
+
+private def synthesizeMissingFcs (mod : AIRLean.IR.Module) (userFcJson : Json) :
+    Json × List Nat :=
+  mod.functionConstants.foldl (fun (accJ, added) fc =>
+    match fc.index with
+    | none => (accJ, added)
+    | some idx =>
+      let key := toString idx
+      if (jGet? accJ key).isSome then (accJ, added)
+      else
+        let entry := (defaultZeroFcEntry (fc.type.getD "bool")).getD
+          (Json.mkObj [("type", .str "bool"), ("value", .bool false)])
+        (withFields accJ [(key, entry)], added ++ [idx])) (userFcJson, [])
+
+private def threadIdBuiltins : List String := [
+  "air.thread_position_in_grid",
+  "air.thread_position_in_threadgroup",
+  "air.threadgroup_position_in_grid",
+  "air.thread_index_in_threadgroup",
+  "air.thread_index_in_simdgroup",
+  "air.thread_index_in_quadgroup",
+  "air.simdgroup_index_in_threadgroup",
+  "air.quadgroup_index_in_threadgroup",
+  "air.vertex_id",
+  "air.instance_id",
+  "air.base_vertex",
+  "air.base_instance",
+  "air.amplification_id",
+  "air.position",
+  "air.primitive_id",
+  "air.sample_id"
+]
+
+private def kernelHasThreadIdBuiltin (ki : AIRLean.IR.KernelInfo) : Bool :=
+  ki.args.any fun ka =>
+    ka.kind == .builtin && !ka.unused && ka.builtin.any (threadIdBuiltins.contains ·)
+
+private def parseMaxTotalThreadsFromMd (mod : AIRLean.IR.Module) (ki : AIRLean.IR.KernelInfo) : Option Nat :=
+  match ki.maxWorkGroupSize with
+  | some n => if n > 0 then some n else none
+  | none =>
+    let mdMap : Std.HashMap String String :=
+      mod.metadata.foldl (fun m (k, v) => m.insert k v) {}
+    let refs := (mdMap.get? "!air.kernel").elim [] extractMdNodeRefs
+    refs.findSome? fun ref =>
+      match mdMap.get? ref with
+      | none => none
+      | some rhs =>
+        if !mdContainsGlobalName rhs ki.name then none
+        else
+          (extractMdNodeRefs rhs).findSome? fun subRef =>
+            match mdMap.get? subRef with
+            | none => none
+            | some subRhs =>
+              if (subRhs.splitOn "air.max_work_group_size").length > 1 then
+                match subRhs.splitOn "i32 " with
+                | _ :: rest@(_ :: _) =>
+                  match rest.mapM fun seg =>
+                    let trimmed := seg.trimAsciiStart.toString
+                    let digits := String.ofList (trimmed.toList.takeWhile Char.isDigit)
+                    let after := String.ofList (trimmed.toList.dropWhile Char.isDigit)
+                    let delimOk := match after.toList.head? with
+                      | none => true
+                      | some c => c == ',' || c == '}' || c == ')' || c == ' ' || c == '\t'
+                    if !delimOk then none
+                    else digits.toNat?.bind fun n => if n > 0 then some n else none with
+                  | some nums =>
+                    let prod := nums.foldl (· * ·) 1
+                    if prod > 0 then some prod else none
+                  | none => none
+                | _ => none
+              else if (subRhs.splitOn "air.max_total_threads_per_threadgroup").length > 1 then
+                match subRhs.splitOn "i32 " with
+                | _ :: rest :: _ =>
+                  let trimmed := rest.trimAsciiStart.toString
+                  let digits := String.ofList (trimmed.toList.takeWhile Char.isDigit)
+                  let after := String.ofList (trimmed.toList.dropWhile Char.isDigit)
+                  let delimOk := match after.toList.head? with
+                    | none => true
+                    | some c => c == ',' || c == '}' || c == ')' || c == ' ' || c == '\t'
+                  if !delimOk then none
+                  else digits.toNat?.bind fun n => if n > 0 then some n else none
+                | _ => none
+              else none
+
+private def isSyntheticNullAccess (f : PipelineFinding) : Bool :=
+  let alloc := (jStrD f.details "alloc").toLower
+  let addr := (jStrD f.details "address").toLower
+  let msg := f.message.toLower
+  f.rule == "null-access" ||
+  alloc == "null pointer" || addr == "null pointer" ||
+  (msg.splitOn "null pointer").length > 1
+
+private def isGuessedTgAlloc (f : PipelineFinding) (synthTgIdxs : List Nat) : Bool :=
+  if synthTgIdxs.isEmpty then false
+  else
+    let alloc := jStrD f.details "alloc"
+    let addr := jStrD f.details "address"
+    synthTgIdxs.any fun idx =>
+      let pfx := s!"threadgroup({idx})"
+      alloc.startsWith pfx || addr.startsWith pfx
+
+private def isBufferAlloc (f : PipelineFinding) : Bool :=
+  let alloc := jStrD f.details "alloc"
+  let addr := jStrD f.details "address"
+  alloc.startsWith "buffer(" || addr.startsWith "buffer(" ||
+  alloc.startsWith "unbound buffer(" || addr.startsWith "unbound buffer("
+
+private def isSynthTexOrResAlloc (f : PipelineFinding) : Bool :=
+  let alloc := jStrD f.details "alloc"
+  let addr := jStrD f.details "address"
+  alloc.startsWith "texture(" || addr.startsWith "texture(" ||
+  alloc.startsWith "resource " || addr.startsWith "resource " ||
+  alloc.startsWith "resource(" || addr.startsWith "resource("
+
+private def valuePtrAddrSpace? : AIRLean.IR.Value → Option Nat
+  | .local _ (.ptr _ as_) | .global _ (.ptr _ as_) | .null (.ptr _ as_)
+  | .undef (.ptr _ as_) | .poison (.ptr _ as_) | .zero (.ptr _ as_)
+  | .cexpr (.ptr _ as_) _ => some as_
+  | _ => none
+
+private def isSynthInputReadInstr (ins : AIRLean.IR.Instr) : Bool :=
+  match ins.op with
+  | .load _ ptr _ =>
+    match valuePtrAddrSpace? ptr with
+    | some 0 | some 3 => false
+    | _ => true
+  | .atomicrmw _ ptr _ _ | .cmpxchg ptr _ _ _ _ _ =>
+    match valuePtrAddrSpace? ptr with
+    | some 0 | some 3 => false
+    | _ => true
+  | .call callee _ _ _ =>
+    callee.startsWith "air.sample" || callee.startsWith "air.read" ||
+    callee.startsWith "air.gather" || callee.startsWith "air.atomic.global" ||
+    callee.startsWith "air.simdgroup_matrix" || callee.startsWith "llvm.memcpy" ||
+    callee.startsWith "llvm.memmove"
+  | _ => false
+
+private def kernelReadsSynthInput (mod : AIRLean.IR.Module) (targetKernel : String) : Bool := Id.run do
+  let mut fnMap : Std.HashMap String AIRLean.IR.Function := {}
+  for f in mod.functions do fnMap := fnMap.insert f.name f
+  let mut todo : Array String := #[targetKernel]
+  let mut seen : Std.HashSet String := {}
+  while h : todo.size > 0 do
+    let name := todo[todo.size - 1]; todo := todo.pop
+    if seen.contains name then continue
+    seen := seen.insert name
+    if let some f := fnMap[name]? then
+      for blk in f.blocks do
+        for ins in blk.instrs do
+          if isSynthInputReadInstr ins then return true
+          if let .call callee _ _ _ := ins.op then
+            if fnMap.contains callee && !seen.contains callee then
+              todo := todo.push callee
+  return false
+
+private def syntheticKernelCapReason? (f : PipelineFinding)
+    (guessedBufSizes : Bool) (synthTgIdxs : List Nat) (synthFcIdxs : List Nat)
+    (readsSynthInput : Bool := false) : Option String :=
+  if f.source == "lint" then none
+  else if f.tier == .suspect then none
+  else if f.source == "gpu-nondeterminism" then
+    some "Stage A GPU nondeterminism on synthetic zero-filled inputs in standalone `airlean kernel` (capped to SUSPECT)"
+  else if f.kind == "div-by-zero" then
+    some "synthetic zero-filled inputs in standalone `airlean kernel` (div-by-zero capped to SUSPECT)"
+  else if (f.kind == "oob-read" || f.kind == "oob-write" || f.kind == "tex-oob") && isSynthTexOrResAlloc f then
+    some "synthetic texture/resource dimensions were guessed in standalone `airlean kernel` (capped to SUSPECT)"
+  else if (f.kind == "oob-read" || f.kind == "oob-write") && isSyntheticNullAccess f then
+    some "synthetic zero-filled buffer contains null pointer in standalone `airlean kernel` (capped to SUSPECT)"
+  else if (f.kind == "oob-read" || f.kind == "oob-write") && isGuessedTgAlloc f synthTgIdxs then
+    some "synthetic threadgroup memory size was guessed (pass --tgmem to specify exact size; capped to SUSPECT)"
+  else if (f.kind == "oob-read" || f.kind == "oob-write") && isBufferAlloc f &&
+      (guessedBufSizes || !synthFcIdxs.isEmpty) then
+    some "synthetic buffer size or function constant was guessed (pass explicit --buffer-sizes/--fc; capped to SUSPECT)"
+  else if (f.kind == "shift-overflow" || f.kind == "misaligned" || f.kind == "int-overflow") &&
+      (readsSynthInput || guessedBufSizes || !synthFcIdxs.isEmpty) then
+    some s!"{f.kind} may depend on synthetic zero-filled inputs in standalone `airlean kernel` (capped to SUSPECT)"
+  else if f.kind == "race" && !synthFcIdxs.isEmpty then
+    some "data race may depend on guessed function constants in standalone `airlean kernel` (capped to SUSPECT)"
+  else if f.source == "gpu-validation" && (guessedBufSizes || !synthTgIdxs.isEmpty || !synthFcIdxs.isEmpty || readsSynthInput) then
+    some "Stage A shader validation hit on guessed synthetic inputs (capped to SUSPECT)"
+  else none
+
+private def applySyntheticKernelZeroFpCaps (fs : List PipelineFinding)
+    (guessedBufSizes : Bool) (synthTgIdxs : List Nat) (synthFcIdxs : List Nat)
+    (readsSynthInput : Bool := false) :
+    List PipelineFinding × List String × List String :=
+  fs.foldr (fun f (accFs, accNotes, accDemotedSrcs) =>
+    match syntheticKernelCapReason? f guessedBufSizes synthTgIdxs synthFcIdxs readsSynthInput with
+    | none => (f :: accFs, accNotes, accDemotedSrcs)
+    | some why =>
+      let baseDet := match f.details with | .obj kv => Json.obj kv | _ => Json.mkObj []
+      let f' : PipelineFinding := { f with tier := .suspect, details := baseDet.setObjVal! "demoted_reason" (.str why) }
+      let note := s!"{f.kernel} ({f.kind}): {why}"
+      (f' :: accFs, note :: accNotes, f.source :: accDemotedSrcs)) ([], [], [])
+
+private def parseBufSizesStrict (opts : Json) : Except String (List Nat) :=
+  match jGet? opts "buffer_sizes" <|> jGet? opts "buffer-sizes" with
+  | none | some .null => .ok []
+  | some (.str raw) => do
+    let trimmed := raw.trimAscii.toString
+    if trimmed.isEmpty then
+      throw "kernel: invalid --buffer-sizes '' (expected comma-separated positive byte counts)"
+    let mut out : Array Nat := #[]
+    for part in trimmed.splitOn "," do
+      let p := part.trimAscii.toString
+      match p.toNat? with
+      | some n =>
+        if n == 0 then
+          throw s!"kernel: invalid --buffer-sizes '{raw}' (byte counts must be positive)"
+        out := out.push n
+      | none =>
+        throw s!"kernel: invalid --buffer-sizes '{raw}' (expected comma-separated positive byte counts)"
+    pure out.toList
+  | some (.arr xs) => do
+    let mut out : Array Nat := #[]
+    for x in xs do
+      match asNat? x with
+      | some n =>
+        if n == 0 then
+          throw "kernel: invalid buffer_sizes entry 0 (byte counts must be positive)"
+        out := out.push n
+      | none =>
+        throw "kernel: invalid buffer_sizes array entry (expected positive integer)"
+    pure out.toList
+  | some _ =>
+    .error "kernel: invalid --buffer-sizes value (expected comma-separated positive byte counts or array)"
 
 def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
     (grid tg : List Nat) (opts : Json) : IO (UInt32 × Json) := do
@@ -289,7 +668,8 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
   let preview := jBool opts "preview"
   let targetProfile? := jStrNE? opts "target_profile"
   let strictComplete := jBool opts "strict_complete" (jBool opts "strict-complete")
-  let bufSizes := jNatList opts "buffer_sizes"
+  let bufSizes ← match parseBufSizesStrict opts with
+    | .ok xs => pure xs | .error e => return (2, errJson e)
   let maxTgs := if jBool opts "quick" then 4 else jNat opts "max_tgs" 16
   let maxSteps := jNat opts "max_steps" 100000; let seed := jNat opts "seed" 1
   if noGpu && diffexec then
@@ -359,15 +739,34 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
     let allKernels := mod.kernels.map (·.name)
     if listKernels then return (0, okJson [("path", .str metalOrLibPath), ("kernels", jStrArr allKernels)])
     let some targetKernel := kernel? <|> allKernels.head? | return (2, errJson "no kernels found in module")
-    let hostBin? := jStrNE? opts "host_bin"
+    let mlibKind? : Option AIRLean.IR.Metallib.FnKind ←
+      if metalOrLibPath.endsWith ".metallib" then
+        match ← (IO.FS.readBinFile metalOrLibPath).toBaseIO with
+        | .ok bs =>
+          match AIRLean.IR.Metallib.parse bs with
+          | .ok mlib => pure ((mlib.functions.find? (·.name == targetKernel)).map (·.kind))
+          | .error _ => pure none
+        | .error _ => pure none
+      else pure none
+    let fnStage := detectFunctionStage mod targetKernel mlibKind?
+    let isNonComputeStage := fnStage != "kernel"
+    let ki? := mod.kernels.find? (·.name == targetKernel)
+    let (tgMemJson, synthTgIdxs) := match ki? with
+      | some ki => synthesizeMissingTgMem ki tgMemJson
+      | none => (tgMemJson, [])
+    let (fcJson, synthFcIdxs) := synthesizeMissingFcs mod fcJson
+    let rawHostBin? := jStrNE? opts "host_bin"
+    let resolvedHostBin? ← findMetalHostBinIO rawHostBin?
+    let hostBin? := rawHostBin? <|> resolvedHostBin?.map (·.toString)
     let mut gpuInfo? : Option Json := none
     let noGpuSet ← isNoGpuEnvSet
-    if (!noGpu || diffexec) && !noGpuSet then
+    if (!noGpu || diffexec) && !noGpuSet && !isNonComputeStage then
       match ← runMetalHostInfo hostBin? with
       | .ok j => gpuInfo? := some j
       | .error _ => pure ()
     let (hostMacos, hostBuild) ← detectMacosBuildIO
     let (activeProfile?, macosVer) := resolveActiveProfile targetProfile? gpuInfo? hostMacos hostBuild
+    let rcp? ← loadCachedRcpTableIO (gpuInfo?.elim "" (jStrD · "name")) hostBuild
     let nax := activeProfile?.any (·.tensorNax)
     let naxCoopVerified := activeProfile?.any (·.naxCoopTensorLayoutVerified)
     let naxConvVerified := activeProfile?.any (·.naxConv2dLayoutVerified)
@@ -379,9 +778,54 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
       | [x] => (max 1 x, 1, 1) | [x, y] => (max 1 x, max 1 y, 1)
       | x :: y :: z :: _ => (max 1 x, max 1 y, max 1 z) | [] => fb
     let cdiv (a b : Nat) := if b == 0 then 1 else max 1 ((a + b - 1) / b)
-    let sweepTgs := if tgSweep then [[1, 1, 1], [32, 1, 1], [64, 1, 1], [128, 1, 1], [256, 1, 1]]
-      else [if tg.isEmpty then [16, 1, 1] else tg]
-    let runGrid := if grid.isEmpty then [16, 1, 1] else grid
+    let hasExplicitGrid := (jStrNE? opts "grid").isSome || (!grid.isEmpty && grid != [64, 1, 1])
+    let hasExplicitTg := (jStrNE? opts "threadgroup").isSome || (!tg.isEmpty && tg != [64, 1, 1])
+    let activeBufCount : Nat := match ki? with
+      | some ki => (ki.args.filter fun ka => ka.kind == .buffer && !ka.unused).length
+      | none => 0
+    let guessedBufSizes : Bool := match ki? with
+      | some _ => activeBufCount > 0 && bufSizes.length < activeBufCount
+      | none => bufSizes.isEmpty
+    let readsSynthInput : Bool := kernelReadsSynthInput mod targetKernel
+    let maxTotalThreads? := ki?.bind (parseMaxTotalThreadsFromMd mod)
+    let singleThreadKernel : Bool := match ki? with
+      | some ki => !kernelHasThreadIdBuiltin ki
+      | none => false
+    let (runGrid, defaultTg) : List Nat × List Nat :=
+      let baseGrid := if grid.isEmpty then [16, 1, 1] else grid
+      let baseTg := if tg.isEmpty then [16, 1, 1] else tg
+      if !hasExplicitGrid && !hasExplicitTg && (singleThreadKernel || maxTotalThreads? == some 1) then
+        ([1, 1, 1], [1, 1, 1])
+      else
+        let clampedTg :=
+          if !hasExplicitTg then
+            match maxTotalThreads? with
+            | some maxT =>
+              let (tx, ty, tz) := dim3 baseTg (16, 1, 1)
+              if tx * ty * tz > maxT then [max 1 maxT, 1, 1] else baseTg
+            | none => baseTg
+          else baseTg
+        let clampedGrid :=
+          if !hasExplicitGrid then
+            match maxTotalThreads? with
+            | some 1 => [1, 1, 1]
+            | some maxT =>
+              if maxT < 32 then
+                let (tptX, _, _) := dim3 clampedTg (1, 1, 1)
+                [min 64 (max 1 (2 * tptX)), 1, 1]
+              else baseGrid
+            | none => baseGrid
+          else baseGrid
+        (clampedGrid, clampedTg)
+    let sweepTgs :=
+      if tgSweep then
+        let allSweeps := [[1, 1, 1], [32, 1, 1], [64, 1, 1], [128, 1, 1], [256, 1, 1]]
+        match maxTotalThreads? with
+        | some maxT =>
+          let filt := allSweeps.filter fun d => let (x, y, z) := dim3 d (1, 1, 1); x * y * z ≤ maxT
+          if filt.isEmpty then [[1, 1, 1]] else filt
+        | none => allSweeps
+      else [defaultTg]
     let (gx, gy, gz) := dim3 runGrid (16, 1, 1)
     let (lintTx, lintTy, lintTz) : Nat × Nat × Nat := sweepTgs.foldl (fun (bx, by_, bz) curTg =>
       let tpt3 := dim3 curTg (min gx 16, 1, 1)
@@ -397,7 +841,7 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
       | some ki =>
         let autoRes ← AIRLean.Cmd.HazardExtCmd.handleRequest (Json.mkObj [
           ("op", .str "auto_harness"), ("file", .str metalOrLibPath), ("kernel", .str targetKernel),
-          ("dispatch_kind", .str dispatchKind), ("kernel_info", kernelInfoToJson ki)])
+          ("dispatch_kind", .str dispatchKind), ("kernel_info", kernelInfoToJson ki mod)])
         extras := extras ++ [("auto_harness", autoRes)]
     if let some schemaPath := abiSchema? then
       match ← readJsonFile schemaPath with
@@ -427,6 +871,15 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
       extras := extras ++ [("msl_matrix", .arr matrixRows)]
     let maxSynthThreads : Nat := 16 * 1024 * 1024
     let maxSynthBufBytes : Nat := 64 * 1024 * 1024
+    let isImageblockArg (ka : AIRLean.IR.KernelArg) : Bool :=
+      let hit (s : String) := s == "air.imageblock" || s == "air.imageblock_data" ||
+        s == "air.explicit_imageblock" || s == "air.implicit_imageblock"
+      ka.builtin.any hit || ka.raw.any hit
+    let hasTexSampOrRt : Bool :=
+      match mod.kernels.find? (·.name == targetKernel) with
+      | some ki => ki.args.any fun ka =>
+          ka.kind == .texture || ka.kind == .sampler || ka.kind == .raytracing || isImageblockArg ka
+      | none => false
     for curTg in sweepTgs do
       let (tx, ty, tz) := dim3 curTg (min gx 16, 1, 1)
       let sampleGrid := if dispatchKind == "threadgroups" then (gx * tx, gy * ty, gz * tz) else (gx, gy, gz)
@@ -448,11 +901,27 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
             if sz > maxSynthBufBytes || totBytes + sz > maxSynthBufBytes then
               return (2, errJson s!"kernel: synthetic buffer allocation exceeds 64 MiB cap (requested {totBytes + sz} bytes)")
             totBytes := totBytes + sz
+    let skipStageBNonCompute := isNonComputeStage && !hasExplicitGrid
+    let nonComputeStageBNote? : Option String :=
+      if skipStageBNonCompute && !noSem then
+        some s!"Stage B skipped: non-compute stage ({fnStage}) without explicit --grid"
+      else none
     let mut stageBRan := false; let mut stageBIncomplete := false
     let mut stageCRan := false; let mut stageCIncomplete := false
     let mut allCkNotes : Array String := #[]
+    let mut stageBStopReasons : Array String := #[]
+    let mut stageBNotes : Array String := #[]
     let mut caseDirs : Array (List Nat × Option System.FilePath) := #[]
     let mut sweepIdx := 0
+    let isImageblockArg (ka : AIRLean.IR.KernelArg) : Bool :=
+      let hit (s : String) := s == "air.imageblock" || s == "air.imageblock_data" ||
+        s == "air.explicit_imageblock" || s == "air.implicit_imageblock"
+      ka.builtin.any hit || ka.raw.any hit
+    let hasTexSampOrRt : Bool :=
+      match mod.kernels.find? (·.name == targetKernel) with
+      | some ki => ki.args.any fun ka =>
+          ka.kind == .texture || ka.kind == .sampler || ka.kind == .raytracing || isImageblockArg ka
+      | none => false
     for curTg in sweepTgs do
       let (tx, ty, tz) := dim3 curTg (min gx 16, 1, 1)
       let totTgs := if dispatchKind == "threadgroups" then max 1 (gx * gy * gz)
@@ -461,19 +930,27 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
       let subDir := s!"{workDir}/case-{sweepIdx}"
       let dispKey? : Option String := some s!"kernel:{targetKernel}:sweep-{sweepIdx}"
       sweepIdx := sweepIdx + 1
-      if !noSem || symbolic || diffexec then
-        if !noSem && totTgs > maxTgs then stageBIncomplete := true
-        match ← buildSyntheticCaseDir subDir llPath targetKernel runGrid curTg bufSizes maxTgs maxSteps seed fcJson tgMemJson dispatchKind nax naxCoopVerified naxConvVerified with
+      let runStageBHere := !noSem && !skipStageBNonCompute
+      if runStageBHere || symbolic || (diffexec && !isNonComputeStage) then
+        if runStageBHere && totTgs > maxTgs then stageBIncomplete := true
+        let synthExactBufs : Bool := !readsSynthInput && !guessedBufSizes &&
+          synthFcIdxs.isEmpty && synthTgIdxs.isEmpty && !hasTexSampOrRt
+        match ← buildSyntheticCaseDir subDir llPath targetKernel runGrid curTg bufSizes maxTgs maxSteps seed fcJson tgMemJson dispatchKind nax naxCoopVerified naxConvVerified synthExactBufs with
         | .error e =>
-          if !noSem then stageBIncomplete := true
+          if runStageBHere then stageBIncomplete := true
           if symbolic then stageCIncomplete := true
           toolFailures := toolFailures ++ [e]
           caseDirs := caseDirs.push (curTg, none)
         | .ok caseDir =>
           caseDirs := caseDirs.push (curTg, some caseDir)
-          if !noSem then
-            match ← runStageBOnCaseDir caseDir with
-            | .error e => stageBIncomplete := true; toolFailures := toolFailures ++ [e]
+          if runStageBHere then
+            match ← runStageBOnCaseDir caseDir rcp? with
+            | .error e =>
+              stageBIncomplete := true
+              toolFailures := toolFailures ++ [e]
+              if !stageBStopReasons.contains e then
+                stageBStopReasons := stageBStopReasons.push e
+                stageBNotes := stageBNotes.push s!"Stage B ({targetKernel}): {e}"
             | .ok evJson =>
               stageBRan := true
               let synBufData : List (Nat × ByteArray) := match mod.kernels.find? (·.name == targetKernel) with
@@ -490,17 +967,39 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
                       else mkBufs rest aid
                   mkBufs ki.args 0
               let (synD, synRaw, synBytes) := buildSyntheticDispatchForAirCheck mod targetKernel
-                runGrid curTg synBufData true fcJson tgMemJson dispatchKind
+                runGrid curTg synBufData false fcJson tgMemJson dispatchKind
               let (evFindings, evSeals, ckNotes) ←
                 verifyStageBFindingsWithAirCheck mod synD synRaw synBytes evJson targetKernel none ""
-                  runNonce? dispKey? none nax naxCoopVerified naxConvVerified
+                  runNonce? dispKey? none nax naxCoopVerified naxConvVerified rcp?
               findings := findings ++ evFindings
               emittedSeals := emittedSeals ++ evSeals
               allCkNotes := allCkNotes ++ ckNotes.toArray
-              let stoppedB := match jGet? evJson "stopped" with | some .null | none => false | some _ => true
-              if jStrD evJson "status" != "ok" || jBool evJson "timed_out" || stoppedB ||
+              let evStatus := jStrD evJson "status"
+              let evStoppedStr := match jGet? evJson "stopped" with
+                | some (.str s) => s.trimAscii.toString
+                | some (.arr a) =>
+                  if a.isEmpty then ""
+                  else String.intercalate "; " (a.toList.map fun x => match x with | .str s => s | o => o.compress)
+                | some .null | none => ""
+                | some other => other.compress
+              let stoppedB := !evStoppedStr.isEmpty
+              let evReason := jStrD evJson "reason"
+              let evFirstNote := (jStrList evJson "notes").head?.getD ""
+              if evStatus != "ok" || jBool evJson "timed_out" || stoppedB ||
                  jBool evJson "stopped_nonterminating" || jBool evJson "generated" then
                 stageBIncomplete := true
+                let why :=
+                  if !evReason.isEmpty then evReason
+                  else if !evStoppedStr.isEmpty then evStoppedStr
+                  else if jBool evJson "timed_out" then "timed out"
+                  else if jBool evJson "stopped_nonterminating" then "stopped (non-terminating)"
+                  else if jBool evJson "generated" then "incomplete inputs (generated/tainted)"
+                  else if !evFirstNote.isEmpty then evFirstNote
+                  else if !evStatus.isEmpty && evStatus != "ok" then s!"Stage B status: {evStatus}"
+                  else "Stage B incomplete"
+                if !stageBStopReasons.contains why then
+                  stageBStopReasons := stageBStopReasons.push why
+                  stageBNotes := stageBNotes.push s!"Stage B ({targetKernel}): {why}"
           if symbolic then
             match ← runStageCOnCaseDir caseDir (jStrNE? opts "cadical") with
             | .ok symJson =>
@@ -523,18 +1022,18 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
       else
         caseDirs := caseDirs.push (curTg, none)
     if !allCkNotes.isEmpty then extras := extras ++ [("aircheck_notes", jStrArr allCkNotes.toList)]
-    let hasTexSampOrRt : Bool :=
-      match mod.kernels.find? (·.name == targetKernel) with
-      | some ki => ki.args.any fun ka => ka.kind == .texture || ka.kind == .sampler || ka.kind == .raytracing
-      | none => false
     let mut gpuSkipNotes : List String := []
-    let mut stageATotal := if !noGpu || diffexec then sweepTgs.length else 0
+    let mut stageATotal := if (!noGpu || diffexec) && !isNonComputeStage then sweepTgs.length else 0
     let mut stageAReplayed := 0; let mut stageAErrors := 0; let mut stageAValHits := 0
-    let mut stageDTotal := if diffexec then sweepTgs.length else 0
+    let mut stageDTotal := if diffexec && !isNonComputeStage then sweepTgs.length else 0
     let mut stageDCompared := 0; let mut stageDErrors := 0
     let mut gpuDeviceName := ""; let mut gpuFamilyName := ""
-    if (!noGpu || diffexec) && !noGpuSet && hasTexSampOrRt then
-      let skipMsg := "Stage A/D GPU replay skipped: standalone `airlean kernel` does not synthesize GPU texture, sampler, or raytracing bindings"
+    if (!noGpu || diffexec) && isNonComputeStage then
+      let skipMsg := s!"Stage A skipped: non-compute stage ({fnStage})"
+      gpuSkipNotes := [skipMsg]
+      extras := extras ++ [("gpu_replay_note", .str skipMsg)]
+    else if (!noGpu || diffexec) && !noGpuSet && hasTexSampOrRt then
+      let skipMsg := "Stage A/D GPU replay skipped: standalone `airlean kernel` does not synthesize GPU texture, sampler, raytracing, or imageblock bindings"
       gpuSkipNotes := [skipMsg]
       extras := extras ++ [("gpu_replay_note", .str skipMsg)]
     else if (!noGpu || diffexec) && !noGpuSet then
@@ -569,7 +1068,9 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
             let atomics? := (AIRLean.Verdict.StageD.Code.ofModule mod targetKernel).atomics
             let (fcs, fcsOk) := AIRLean.Native.MetalHost.functionConstantsOfJsonMap fcJson
             let (tgMem, tgMemOk) := AIRLean.Native.MetalHost.tgMemOfJsonMap tgMemJson
-            let inputsExact := fcsOk && tgMemOk && !hasTexSampOrRt
+            -- Standalone `airlean kernel` zero-fills synthetic buffers; Stage A is exact only when all sizes/constants are explicit and the kernel never reads synthetic buffer bytes.
+            let inputsExact : Bool := fcsOk && tgMemOk && !hasTexSampOrRt && !guessedBufSizes &&
+              synthTgIdxs.isEmpty && synthFcIdxs.isEmpty && !readsSynthInput
             let mut rIdx := 0
             for (curTg, caseDir?) in caseDirs do
               let (tx, ty, tz) := dim3 curTg (min gx 16, 1, 1)
@@ -605,7 +1106,9 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
               if aOut.replayed then stageAReplayed := stageAReplayed + 1
               if !aOut.ok || aOut.error?.isSome then
                 stageAErrors := stageAErrors + 1
-                toolFailures := toolFailures ++ [aOut.error?.getD "Stage A GPU replay failed"]
+                -- Validation hits on non-exact guessed synthetic inputs are reported as SUSPECT, not tool failures.
+                if aOut.error?.isSome || aOut.validationHits == 0 || inputsExact then
+                  toolFailures := toolFailures ++ [aOut.error?.getD "Stage A GPU replay failed"]
               stageAValHits := stageAValHits + aOut.validationHits
               if !aOut.device.isEmpty then gpuDeviceName := aOut.device
               if !aOut.gpuFamily.isEmpty then gpuFamilyName := aOut.gpuFamily
@@ -630,9 +1133,18 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
                     stageDErrors := stageDErrors + 1
                     toolFailures := toolFailures ++ [s!"Stage D error: {de}"]
                     extras := extras ++ [("diffexec_error", .str de)]
-    let (gatedFindings, gateNotes) ← gateAndSealFindings preview activeProfile? macosVer emittedSeals findings
+    let (cappedFindings, synthCapNotes, demotedSources) :=
+      applySyntheticKernelZeroFpCaps findings guessedBufSizes synthTgIdxs synthFcIdxs readsSynthInput
+    if demotedSources.any (fun s => s == "sem" || s == "lint") then
+      stageBIncomplete := true
+    if demotedSources.any (· == "symb") then
+      stageCIncomplete := true
+    if demotedSources.any (fun s => s == "gpu" || s == "gpu-validation" || s == "gpu-nondeterminism") then
+      stageAErrors := stageAErrors + 1
+    let (gatedFindings, gateNotes) ← gateAndSealFindings preview activeProfile? macosVer emittedSeals cappedFindings
     logVerifiedSealsIO gatedFindings emittedSeals
-    if !gateNotes.isEmpty then extras := extras ++ [("verdict_notes", jStrArr gateNotes)]
+    let allVerdictNotes := synthCapNotes ++ gateNotes
+    if !allVerdictNotes.isEmpty then extras := extras ++ [("verdict_notes", jStrArr allVerdictNotes)]
     if !noGpu || diffexec then
       extras := extras ++ [("gpu_replay", Json.mkObj [
         ("device", .str gpuDeviceName), ("gpu_family", .str gpuFamilyName),
@@ -648,7 +1160,7 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
       stageB := decideEvalStageStatus (!noSem) (hasActiveFor (fun s => s == "sem" || s == "lint"))
         stageBRan stageBIncomplete
       stageC := decideEvalStageStatus symbolic (hasActiveFor (· == "symb"))
-        stageCRan (stageCIncomplete || stageBIncomplete)
+        stageCRan stageCIncomplete
       stageD := decideReplayStageStatus diffexec (hasActiveFor (· == "diffexec")) stageDCompared stageDTotal stageDErrors
       interDispatch := .notRequested }
     let untrusted := if strictComplete then (incompleteStageLabels checks).map (s!"strict-complete: {·}") else []
@@ -657,14 +1169,26 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
       (finalFindings.filter fun f => !f.suppressed && f.tier == t).length
     let fullLaunches := if stageBRan && !stageBIncomplete then sweepTgs.length else 0
     let sampledLaunches := if stageBRan && stageBIncomplete then sweepTgs.length else 0
+    let mut notAnalysedEntries : Array (String × String) := #[]
+    for why in stageBStopReasons do
+      notAnalysedEntries := notAnalysedEntries.push (targetKernel, why)
+    if !stageBRan && !noSem && notAnalysedEntries.isEmpty then
+      let why := nonComputeStageBNote?.getD "not analysed"
+      notAnalysedEntries := notAnalysedEntries.push (targetKernel, why)
     let notAnalysedArr : Array Json :=
-      if !stageBRan && !noSem then #[Json.mkObj [("kernel", .str targetKernel), ("reason", .str "not analysed")]]
-      else #[]
-    let notesList := allCkNotes.toList ++ gpuSkipNotes ++ gateNotes ++ untrusted
+      notAnalysedEntries.map fun (k, r) => Json.mkObj [("kernel", .str k), ("reason", .str r)]
+    let notAnalysedCountMap : List (String × Nat) :=
+      notAnalysedEntries.toList.foldl (fun acc (_, r) =>
+        match acc.lookup r with
+        | some n => acc.map fun (k, v) => if k == r then (k, n + 1) else (k, v)
+        | none => acc ++ [(r, 1)]) []
+    let notesList := allCkNotes.toList ++ stageBNotes.toList ++ nonComputeStageBNote?.toList ++
+      gpuSkipNotes ++ synthCapNotes ++ gateNotes ++ untrusted
     let covJson := Json.mkObj [
       ("launches", .num sweepTgs.length), ("full", .num fullLaunches),
       ("sampled", .num sampledLaunches), ("time_limited", .num 0),
-      ("represented", .num 0), ("not_analysed", Json.mkObj [])]
+      ("represented", .num 0),
+      ("not_analysed", Json.mkObj (notAnalysedCountMap.map fun (k, v) => (k, .num v)))]
     let statsJson := Json.mkObj [
       ("confirmed", .num (countTier .confirmed)), ("definite", .num (countTier .definite)),
       ("suspect", .num (countTier .suspect)),
@@ -674,7 +1198,7 @@ def runKernelIO (metalOrLibPath : String) (kernel? : Option String)
     pure (clampCheckExitCode exitNat, Json.mkObj ([
       ("ok", .bool (exitNat == 0)), ("schema", .str "airlean-findings"),
       ("schema_version", .num findingsV1SchemaVersion),
-      ("airlean_version", .str "2.1.0"),
+      ("airlean_version", .str "2.2.0"),
       ("path", .str metalOrLibPath), ("kernel", .str targetKernel), ("exit_code", .num exitNat),
       ("notes", jStrArr notesList), ("stats", statsJson), ("coverage", covJson),
       ("not_analysed", .arr notAnalysedArr),
@@ -1005,7 +1529,7 @@ private def newestHashedDylib (cacheDir : System.FilePath) : IO (Option String) 
     let mut best : Option (String × Int × Nat) := none
     for ent in entries do
       let n := ent.fileName
-      if n.startsWith "libmtlrec-" && n.endsWith ".dylib" then
+      if n.startsWith "libmtlrec" && n.endsWith ".dylib" then
         let full := cacheDir / n
         let md ← full.symlinkMetadata
         if md.type == .file then
@@ -1020,32 +1544,48 @@ private def newestHashedDylib (cacheDir : System.FilePath) : IO (Option String) 
     IO.eprintln s!"airlean: warning: cannot scan recorder cache '{cacheDir}': {e}"
     pure none
 
+private def resolveAbsPathBestEffort (p : String) : IO String := do
+  match ← (IO.FS.realPath p).toBaseIO with
+  | .ok rp => pure rp.toString
+  | .error _ => pure p
+
 private def locateRecorderDylib (explicit? : Option String := none) : IO String := do
   if let some p := explicit? then return p
   if let some p ← IO.getEnv "AIRLEAN_RECORDER_DYLIB" then if !p.isEmpty then return p
-  let mut appCacheDirs : List System.FilePath := []
-  try
-    if let some dir := (← IO.appPath).parent then
-      let cand := dir / "libmtlrec.dylib"
-      if ← isRegularFileNoSymlink cand then return cand.toString
-      if let some exeRoot := dir.parent then
-        appCacheDirs := [exeRoot / "cache" / "record"]
-        if let some repoRoot := exeRoot.parent.bind (·.parent) then
-          appCacheDirs := appCacheDirs ++ [repoRoot / "out" / "cache" / "record"]
-  catch _ => pure ()
+  let mut cacheDirs : List System.FilePath := []
+  let addDir (xs : List System.FilePath) (d : System.FilePath) : List System.FilePath :=
+    if xs.contains d then xs else xs ++ [d]
+  if let some envOut ← IO.getEnv "AIRLEAN_OUT" then
+    if !envOut.isEmpty then
+      cacheDirs := addDir cacheDirs (System.FilePath.mk envOut / "cache" / "record")
+  let appAncs ← appPathAncestorsIO
+  if let some exeDir := appAncs.head? then
+    if let some p ← newestHashedDylib exeDir then return ← resolveAbsPathBestEffort p
+  for anc in appAncs do
+    cacheDirs := addDir cacheDirs (anc / "out" / "cache" / "record")
+    cacheDirs := addDir cacheDirs (anc / "cache" / "record")
+  cacheDirs := addDir cacheDirs (System.FilePath.mk "out/cache/record")
+  cacheDirs := addDir cacheDirs (System.FilePath.mk "../out/cache/record")
+  cacheDirs := addDir cacheDirs (System.FilePath.mk "out/bin")
   let homeEnv ← IO.getEnv "HOME"
   let homeCacheDirs := match homeEnv with
     | some h => if !h.isEmpty then [System.FilePath.mk h / "Library" / "Caches" / "airlean" / "cache" / "record"] else []
     | none => []
-  for cacheDir in appCacheDirs ++ homeCacheDirs do
-    if let some p ← newestHashedDylib cacheDir then return p
+  for hc in homeCacheDirs do
+    cacheDirs := addDir cacheDirs hc
+  for cacheDir in cacheDirs do
+    if let some p ← newestHashedDylib cacheDir then
+      return ← resolveAbsPathBestEffort p
     let plain := cacheDir / "libmtlrec.dylib"
-    if ← isRegularFileNoSymlink plain then return plain.toString
-  pure ((homeCacheDirs.headD (appCacheDirs.headD (System.FilePath.mk "out/bin"))) / "libmtlrec.dylib").toString
+    if ← isRegularFileNoSymlink plain then
+      return ← resolveAbsPathBestEffort plain.toString
+  pure ((homeCacheDirs.headD (cacheDirs.headD (System.FilePath.mk "out/cache/record"))) / "libmtlrec.dylib").toString
 
 def runDoctorIO (argsJson : Json := Json.mkObj []) : IO (UInt32 × Json) := do
   let xcrunOk ← probeCmd "xcrun" #["-sdk", "macosx", "metal", "--version"]
-  let hostRes ← runMetalHostInfo (jStrNE? argsJson "host_bin")
+  let rawHostBin? := jStrNE? argsJson "host_bin"
+  let resolvedHostBin? ← findMetalHostBinIO rawHostBin?
+  let hostRes ← runMetalHostInfo (rawHostBin? <|> resolvedHostBin?.map (·.toString))
   let dylibPath ← locateRecorderDylib (jStrNE? argsJson "dylib")
   let dylibOk ← (System.FilePath.mk dylibPath).pathExists
   let appPathStr ← try (·.toString) <$> IO.appPath catch e => pure s!"error: {e}"
@@ -1159,27 +1699,128 @@ def resolveNonSipPythonIO (explicit? : Option String := none) : IO (Except Strin
   if let some exe ← checkCand "python3" then return .ok exe
   pure (.error "no non-SIP Python 3 interpreter found (set AIRLEAN_PYTHON or create .venv)")
 
+private def findRootWithRelPathIO (relPath : System.FilePath) : IO (Option System.FilePath) := do
+  let appAncs ← appPathAncestorsIO
+  for anc in appAncs do
+    if ← (anc / relPath).pathExists then return some anc
+  if ← relPath.pathExists then return some (System.FilePath.mk ".")
+  pure none
+
+private def tryBuildRecorderDylibIO (repoRoot? : Option System.FilePath) (force : Bool := false) : IO (Except String String) := do
+  let pyCode := s!"from airlean import recorder; print(recorder.ensure_built(force={if force then "True" else "False"}))"
+  let pyCands : List String :=
+    (match repoRoot? with | some r => [(r / ".venv" / "bin" / "python").toString] | none => []) ++
+    [".venv/bin/python"]
+  let mut pyErr? : Option String := none
+  for cand in pyCands do
+    if ← (System.FilePath.mk cand).pathExists then
+      match ← (IO.Process.output {
+        cmd := cand,
+        args := #["-c", pyCode],
+        cwd := repoRoot?
+      }).toBaseIO with
+      | .ok out =>
+        if out.exitCode == 0 then
+          let built := out.stdout.trimAscii.toString
+          if !built.isEmpty && (← (System.FilePath.mk built).pathExists) then
+            return .ok built
+        else
+          pyErr? := some out.stderr.trimAscii.toString
+      | .error e => pyErr? := some (toString e)
+  if let .ok py ← resolveNonSipPythonIO none then
+    match ← (IO.Process.output {
+      cmd := py,
+      args := #["-c", pyCode],
+      cwd := repoRoot?
+    }).toBaseIO with
+    | .ok out =>
+      if out.exitCode == 0 then
+        let built := out.stdout.trimAscii.toString
+        if !built.isEmpty && (← (System.FilePath.mk built).pathExists) then
+          return .ok built
+      else
+        pyErr? := pyErr? <|> some out.stderr.trimAscii.toString
+    | .error e => pyErr? := pyErr? <|> some (toString e)
+  -- Fallback: compile `airlean/interpose/*.m` directly via clang.
+  let interposeRoot? ← match repoRoot? with
+    | some r => if ← (r / "airlean" / "interpose").pathExists then pure (some r) else findRootWithRelPathIO "airlean/interpose"
+    | none => findRootWithRelPathIO "airlean/interpose"
+  match interposeRoot? with
+  | none =>
+    return .error (pyErr?.getD "cannot locate airlean/interpose sources to build libmtlrec.dylib")
+  | some root =>
+    let srcDir := root / "airlean" / "interpose"
+    let entries ← match ← srcDir.readDir.toBaseIO with
+      | .ok es => pure es
+      | .error e => return .error s!"cannot read '{srcDir}': {e}"
+    let mFiles := (entries.toList.map (·.fileName)).filter (·.endsWith ".m")
+    if mFiles.isEmpty then
+      return .error s!"no Objective-C sources found in '{srcDir}'"
+    let sortedM := mFiles.mergeSort (· ≤ ·)
+    let outBase ← match ← IO.getEnv "AIRLEAN_OUT" with
+      | some p => if !p.isEmpty then pure (System.FilePath.mk p) else pure (root / "out")
+      | none => pure (root / "out")
+    let dstDir := outBase / "cache" / "record"
+    if let .error e ← (IO.FS.createDirAll dstDir).toBaseIO then
+      return .error s!"cannot create '{dstDir}': {e}"
+    let dst := dstDir / "libmtlrec.dylib"
+    let args : Array String := #[
+      "clang", "-dynamiclib", "-fobjc-arc", "-fvisibility=hidden", "-O1", "-g",
+      "-Wall", "-Wno-unused-variable", "-framework", "Metal", "-framework", "Foundation",
+      "-lz", "-lcompression", s!"-I{srcDir}", "-Wl,-install_name,@rpath/libmtlrec.dylib",
+      "-o", dst.toString
+    ] ++ (sortedM.map fun (f : String) => (srcDir / f).toString).toArray
+    match ← (IO.Process.output { cmd := "xcrun", args }).toBaseIO with
+    | .error e => return .error s!"failed to run xcrun clang for recorder dylib: {e}"
+    | .ok out =>
+      if out.exitCode == 0 && (← dst.pathExists) then
+        return .ok (← resolveAbsPathBestEffort dst.toString)
+      else
+        let err := out.stderr.trimAscii.toString
+        return .error (if err.isEmpty then s!"xcrun clang exited with status {out.exitCode}" else err)
+
 def runSetupIO (argsJson : Json := Json.mkObj []) : IO (UInt32 × Json) := do
   let appPath ← IO.appPath
   let force := jBool argsJson "force"
   let hostBin? := jStrNE? argsJson "host_bin"
   let xcrunOk := (← probeCmd "xcrun" #["-sdk", "macosx", "metal", "--version"]).1
+  let repoRoot? ← findRootWithRelPathIO "lean/ffi/metal_host.m"
   let mut hostBuildErr? : Option String := none
-  let mut host? ← locateMetalHost hostBin?
-  if force || host?.isNone then
-    let src : System.FilePath := "lean/ffi/metal_host.m"
+  let mut host? ← findMetalHostBinIO hostBin?
+  if hostBin?.isNone && (force || host?.isNone) then
+    let src : System.FilePath := match repoRoot? with
+      | some r => r / "lean" / "ffi" / "metal_host.m"
+      | none => "lean/ffi/metal_host.m"
     if ← src.pathExists then
+      let outBinDir : System.FilePath := match repoRoot? with
+        | some r => r / "out" / "bin"
+        | none => "out/bin"
+      let outHost := outBinDir / "airlean-metal-host"
       try
-        IO.FS.createDirAll "out/bin"
+        IO.FS.createDirAll outBinDir
         let out ← IO.Process.output {
           cmd := "xcrun",
           args := #["clang", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0",
             "-fobjc-arc", "-O2", "-framework", "Metal", "-framework", "Foundation",
-            "-o", "out/bin/airlean-metal-host", src.toString] }
-        if out.exitCode == 0 then host? := some (System.FilePath.mk "out/bin/airlean-metal-host")
+            "-o", outHost.toString, src.toString] }
+        if out.exitCode == 0 then host? := some outHost
         else hostBuildErr? := some out.stderr.trimAscii.toString
       catch e => hostBuildErr? := some (toString e)
-  let dylibExists ← (System.FilePath.mk (← locateRecorderDylib (jStrNE? argsJson "dylib"))).pathExists
+  let explicitDylib? := jStrNE? argsJson "dylib"
+  let mut dylibPath ← locateRecorderDylib explicitDylib?
+  let mut dylibExists ← (System.FilePath.mk dylibPath).pathExists
+  let mut dylibBuildErr? : Option String := none
+  if explicitDylib?.isNone && (force || !dylibExists) then
+    match ← tryBuildRecorderDylibIO repoRoot? force with
+    | .ok builtPath =>
+      dylibPath := builtPath
+      dylibExists ← (System.FilePath.mk dylibPath).pathExists
+    | .error e =>
+      dylibPath ← locateRecorderDylib none
+      dylibExists ← (System.FilePath.mk dylibPath).pathExists
+      dylibBuildErr? := some e
+  if !dylibExists && dylibBuildErr?.isNone then
+    dylibBuildErr? := some s!"recorder dylib not found at '{dylibPath}'"
   let pyList := jStrList argsJson "python"
   let mut pyChecks : Array Json := #[]
   let mut pyOk := true
@@ -1190,13 +1831,15 @@ def runSetupIO (argsJson : Json := Json.mkObj []) : IO (UInt32 × Json) := do
       pyOk := false
       pyChecks := pyChecks.push (Json.mkObj [("python", .str py), ("ok", .bool false), ("error", .str e)])
   let leanOk := if jBool argsJson "lean" then host?.isSome else true
-  let allOk := xcrunOk && pyOk && hostBuildErr?.isNone && leanOk
+  let allOk := xcrunOk && pyOk && hostBuildErr?.isNone && leanOk && dylibExists && dylibBuildErr?.isNone
   let code : UInt32 := if allOk then 0 else 4
   pure (code, Json.mkObj ([
     ("ok", .bool allOk), ("binary", .str appPath.toString), ("metal_compiler", .bool xcrunOk),
     ("metal_host", jOptStr (host?.map (·.toString))), ("recorder_dylib", .bool dylibExists),
+    ("recorder_dylib_path", .str dylibPath),
     ("python_checks", .arr pyChecks), ("force", .bool force)
-  ] ++ jOptField "metal_host_error" Json.str hostBuildErr?))
+  ] ++ jOptField "metal_host_error" Json.str hostBuildErr?
+    ++ jOptField "recorder_dylib_error" Json.str dylibBuildErr?))
 
 def runNanOriginIO (argsJson : Json) : IO (UInt32 × Json) := do
   if (jGet? argsJson "launches").isSome || (jGet? argsJson "operands").isSome || (jGet? argsJson "worst").isSome then
@@ -1441,7 +2084,7 @@ def runStreamIO (argsJson : Json) (pipeOpts? : Option PipelineOpts := none) : IO
   pure (clampCheckExitCode worstExit, Json.mkObj [
     ("ok", .bool (worstExit == 0)),
     ("schema", .str "airlean-findings"), ("schema_version", .num findingsV1SchemaVersion),
-    ("airlean_version", .str "2.1.0"),
+    ("airlean_version", .str "2.2.0"),
     ("dir", .str dirPath), ("processed", .num plan.toProcess.length),
     ("segments_analysed", .num plan.toProcess.length),
     ("dropped", .num plan.toDrop.length),

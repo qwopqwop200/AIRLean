@@ -87,13 +87,87 @@ theorem gep1_eq (L : Layout) (src : Ty) (b : Val) (idx : Array Val) :
     gep1 L (i8Alloc L) src b idx = Concrete.gep1 L src b idx := by
   unfold gep1 Concrete.gep1; simp only [gepOffset_eq, wrap_eq]; rfl
 
+private def isVecVal : Val → Bool
+  | .vec _ | .poison (.vec _ _) => true
+  | _ => false
+
+private theorem vecLen_none_of_not_vec (xs : Array Val) (h : xs.any isVecVal = false) :
+    Int.V.vecLen xs = none := by
+  unfold Int.V.vecLen
+  have hall : ∀ v ∈ xs, isVecVal v = false := by
+    intro v hv
+    cases ht : isVecVal v with
+    | false => rfl
+    | true =>
+      have hany : xs.any isVecVal = true := Array.any_eq_true.2 (by
+        obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.1 hv
+        exact ⟨i, hi, ht⟩)
+      rw [h] at hany; cases hany
+  rw [Array.findSome?_eq_none_iff]
+  intro a ha
+  have hfa := hall a ha
+  cases a with
+  | vec _ => simp [isVecVal] at hfa
+  | poison ty =>
+    cases ty with
+    | vec _ _ => simp [isVecVal] at hfa
+    | _ => rfl
+  | _ => rfl
+
 def gep (L : Layout) (a8 : Nat) (src : Ty) (b : Val) (idx : Array Val) : R Val :=
-  Concrete.gepWith (gep1 L a8) src b idx
+  match b with
+  | .ptr as p =>
+    if h : idx.size = 1 then
+      match idx[0] with
+      | .int w x =>
+        if Concrete.okW w then do
+          let sz ← allocF L a8 layoutFuel src
+          pure (.ptr as ⟨p.alloc, p.off + wrap (sext w x * sz)⟩)
+        else Concrete.gepWith (gep1 L a8) src b idx
+      | _ => Concrete.gepWith (gep1 L a8) src b idx
+    else if !idx.any isVecVal then gep1 L a8 src b idx
+    else Concrete.gepWith (gep1 L a8) src b idx
+  | _ => Concrete.gepWith (gep1 L a8) src b idx
 
 theorem gep_eq (L : Layout) (src : Ty) (b : Val) (idx : Array Val) :
     gep L (i8Alloc L) src b idx = Concrete.gep L src b idx := by
+  have h1 : gep1 L (i8Alloc L) = Concrete.gep1 L :=
+    funext fun s => funext fun b0 => funext (gep1_eq L s b0)
   unfold gep Concrete.gep
-  rw [show gep1 L (i8Alloc L) = Concrete.gep1 L from funext fun s => funext fun b0 => funext (gep1_eq L s b0)]
+  cases b with
+  | ptr as p =>
+    dsimp only
+    split
+    · next hsz =>
+      cases h0 : idx[0] with
+      | int w x =>
+        dsimp only
+        split
+        · next hok =>
+          have hidx : idx = #[.int w x] := by
+            apply Array.ext (by simp [hsz])
+            intro i hi _
+            have hi0 : i = 0 := by omega
+            subst hi0; simpa using h0
+          subst hidx
+          have hvl : Int.V.vecLen (#[Val.ptr as p] ++ #[Val.int w x]) = none := by
+            apply vecLen_none_of_not_vec; simp [isVecVal]
+          unfold Concrete.gepWith; rw [hvl, ← h1]
+          unfold gep1 gepOffset gepRest
+          simp only [List.toList_toArray, List.mapM_cons, List.mapM_nil, hok, ↓reduceIte,
+            pure_bind, bind_assoc, Int.add_zero]
+        · rw [h1]
+      | _ => rw [h1]
+    · split
+      · next hnv =>
+        have hnv' : idx.any isVecVal = false := by simpa using hnv
+        have hvl : Int.V.vecLen (#[Val.ptr as p] ++ idx) = none := by
+          apply vecLen_none_of_not_vec
+          rw [Array.any_append]
+          simp [isVecVal, hnv']
+        unfold Concrete.gepWith; rw [hvl, h1]
+      · rw [h1]
+  | _ => rw [h1]
 
 def ops (L : Layout) (ftz : Bool) : Ops Concrete.Priv :=
   let a8 := i8Alloc L

@@ -705,7 +705,9 @@ def kindKeys : List (String × ArgKind) :=
   [("air.buffer", .buffer), ("air.indirect_buffer", .buffer), ("air.threadgroup", .threadgroup),
    ("air.texture", .texture), ("air.sampler", .sampler),
    ("air.primitive_acceleration_structure", .raytracing),
-   ("air.instance_acceleration_structure", .raytracing), ("air.intersection_function_table", .raytracing)]
+   ("air.instance_acceleration_structure", .raytracing),
+   ("air.intersection_function_table", .raytracing),
+   ("air.visible_function_table", .raytracing)]
 
 def builtins : List String :=
   ["air.thread_position_in_grid", "air.thread_position_in_threadgroup", "air.threadgroup_position_in_grid",
@@ -719,7 +721,11 @@ def builtins : List String :=
    "air.vertex_id", "air.instance_id", "air.base_vertex", "air.base_instance", "air.amplification_id",
    "air.vertex_input", "air.fragment_input", "air.position", "air.primitive_id", "air.front_facing",
    "air.point_coord", "air.barycentric_coord", "air.sample_id", "air.sample_mask",
-   "air.render_target_array_index", "air.viewport_array_index", "air.color", "air.payload", "air.mesh", "air.mesh_grid_properties"]
+   "air.render_target_array_index", "air.viewport_array_index", "air.color", "air.payload", "air.mesh",
+   "air.mesh_grid_properties",
+   "air.origin", "air.direction", "air.min_distance", "air.max_distance", "air.ray_flags",
+   "air.geometry_id", "air.user_instance_id", "air.object_to_world_transform", "air.world_to_object_transform",
+   "air.ray_data", "air.imageblock", "air.imageblock_data", "air.visible_function_table"]
 
 def mdNat (key : String) : Option MD → Except String Nat
   | some (.val (.int _ v)) => if v < 0 then .error s!"kernel metadata {key}: negative {v}" else .ok v.toNat
@@ -1009,7 +1015,12 @@ def assemble (t : Top) (fns : OMap Function) (kernelRefs : Array Nat) : Except E
     for x in node.extract 3 node.size do
       if let .tuple xs ← deref x then
         if let some (.str "air.max_work_group_size") := (xs[0]? : Option MD) then
-          mwg := some (← liftE (mdNat "air.max_work_group_size" xs[1]?))
+          let dims := xs.extract 1 xs.size
+          mwg := if dims.isEmpty then none else
+            dims.foldlM (init := (1 : Nat)) fun acc elem =>
+              match elem with
+              | .val (.int _ v) => if v > 0 then some (acc * v.toNat) else none
+              | _ => none
     if let some f := fns.get? kname then
       let byIdx : Std.HashMap Nat KernelArg := args.foldl (fun m a => m.insert a.index a) {}
       args := (List.range f.params.length).toArray.map fun i => (byIdx.get? i).getD { index := i, kind := .other }
@@ -1030,7 +1041,7 @@ def assemble (t : Top) (fns : OMap Function) (kernelRefs : Array Nat) : Except E
     functionConstants := fcs.toList, attrGroups := attrGroups.items.toList, metadata := metadata.items }
 
 def entryRefs (t : Top) : Array Nat :=
-  ["air.kernel", "air.vertex", "air.fragment", "air.mesh", "air.object"].foldl
+  ["air.kernel", "air.vertex", "air.fragment", "air.mesh", "air.object", "air.visible", "air.intersection"].foldl
     (fun acc k => acc ++ (t.namedMd.get? k).getD #[]) #[]
 
 def parseModule (b : ByteArray) : Except Err Module := do

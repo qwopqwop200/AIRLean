@@ -99,8 +99,8 @@ structure AliasPair where
   rel : Rel
   why : String
 
-def aliasPairs (t : Trace) (mw : Op → Nat → Bool) (x : Obs) (ranges : List BufRange)
-    (cap budget : Nat) : List AliasPair := Id.run do
+def aliasPairsChecked (t : Trace) (mw : Op → Nat → Bool) (x : Obs) (ranges : List BufRange)
+    (cap budget : Nat) : List AliasPair × Bool := Id.run do
   let mut byHeap : HashMap Nat (List BufRange) := {}
   for r in ranges do
     if r.heapUid != 0 && r.len > 0 then
@@ -111,7 +111,7 @@ def aliasPairs (t : Trace) (mw : Op → Nat → Bool) (x : Obs) (ranges : List B
     for i in [0:arr.size] do
       for j in [i + 1:arr.size] do
         if let some ov := aliasOverlap arr[i]! arr[j]! then overlaps := overlaps.push ov
-  if overlaps.isEmpty then return []
+  if overlaps.isEmpty then return ([], false)
   let ix := index t
   let mut opsByUid : HashMap Nat (Array Op) := {}
   for o in t.ops do
@@ -119,14 +119,15 @@ def aliasPairs (t : Trace) (mw : Op → Nat → Bool) (x : Obs) (ranges : List B
       for u in o.bufs do opsByUid := opsByUid.insert u ((opsByUid.getD u #[]).push o)
   let gt := graph t mw ix true; let gf := graph t mw ix false
   let ok := trackedOk t ix && keysUniqueB t
-  let mut out : Array AliasPair := #[]; let mut spent : Nat := 0
+  let mut out : Array AliasPair := #[]; let mut spent : Nat := 0; let mut truncated : Bool := false
   for ov in overlaps do
+    if out.size ≥ cap then truncated := true; break
     let os1 := opsByUid.getD ov.u1 #[]; let os2 := opsByUid.getD ov.u2 #[]
     if os1.isEmpty || os2.isEmpty then continue
     for o1 in os1 do
-      if out.size ≥ cap then break
+      if out.size ≥ cap then truncated := true; break
       for o2 in os2 do
-        if out.size ≥ cap then break
+        if out.size ≥ cap then truncated := true; break
         let (a, b, ua, ub, ovDir) :=
           if o1.n < o2.n then (o1, o2, ov.u1, ov.u2, ov)
           else if o2.n < o1.n then (o2, o1, ov.u2, ov.u1, ⟨ov.u2, ov.u1, ov.heapUid, ov.exact, ov.offB, ov.offA, ov.span⟩)
@@ -137,11 +138,17 @@ def aliasPairs (t : Trace) (mw : Op → Nat → Bool) (x : Obs) (ranges : List B
           else if spent ≥ budget then .error "not decided"
           else aliasVerdict t ix gt gf a b ua ub
         if ok && spent < budget then spent := spent + 1
+        else if ok && spent ≥ budget then truncated := true
         match v with
         | .ok .ordered => continue
         | _ =>
           let rel := aliasRelation t a b ua ub
           out := out.push ⟨a.n, b.n, ovDir, v, rel, pairWhy rel v⟩
-  return out.toList
+  if out.size ≥ cap || spent ≥ budget then truncated := true
+  return (out.toList, truncated)
+
+def aliasPairs (t : Trace) (mw : Op → Nat → Bool) (x : Obs) (ranges : List BufRange)
+    (cap budget : Nat) : List AliasPair :=
+  (aliasPairsChecked t mw x ranges cap budget).1
 
 end AIRLean.HeapAlias

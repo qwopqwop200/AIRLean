@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="530" viewBox="0 0 1120 530" role="img" aria-labelledby="title desc">
-  <title id="title">AIRLean v2.1.0 Architecture Pipeline</title>
+  <title id="title">AIRLean v2.2.0 Architecture Pipeline</title>
   <desc id="desc">AIRLean records unmodified Metal programs via DYLD interposition, replays launches on the real GPU via metal_host.m outside Lean's TCB, and runs AIR evaluation, symbolic SAT checking, differential fuzzing, hazard analysis, and verdict decisions in compiled Lean 4 (airlean-bin).</desc>
 
   <defs>

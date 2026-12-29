@@ -14,9 +14,9 @@ and are tested or measured. A TCB defect can invalidate a verdict while every th
 
 ## Build layout and proof separation
 
-`lean/` is a Lean 4.34.1 Lake project (`version = "2.1.0"`) with zero external dependencies (no
-Mathlib). It has `398` `.lean` files (`146,815` lines) total, with `358` files (`134,875` lines) under
-`lean/AIRLean/`, `33` files (`7,510` lines) under `lean/Cmd/`, and `2` files (`1,466` lines) under
+`lean/` is a Lean 4.34.1 Lake project (`version = "2.2.0"`) with zero external dependencies (no
+Mathlib). It has `399` `.lean` files (`152,595` lines) total, with `359` files (`139,786` lines) under
+`lean/AIRLean/`, `33` files (`8,103` lines) under `lean/Cmd/`, and `2` files (`1,741` lines) under
 `lean/CmdTest/`.
 
 ```bash
@@ -28,7 +28,7 @@ cd lean && lake exe airlean-test native-suite  # 16 compiled native Lean suites
 
 `lean/lakefile.toml` builds two multicall executables.
 
-- `airlean-bin` (`defaultTargets`, `243` reachable files / `85,049` lines, `20` subcommands in
+- `airlean-bin` (`defaultTargets`, `244` reachable files / `90,465` lines, `20` subcommands in
   `airlean.lean.PROD_SUBCMDS`) bundles verdict-sealing deciders (`verdictcheck`, `airlean-check`,
   `hazardcheck`, `apicheck`, `symbcheck`, `fuzzcheck`, `overflowcheck`, `leaneval`), evaluator and
   audit subcommands (`coveragecheck`, `nancheck`, `monitorcheck`, `metallibparse`), `6` Core Engine
@@ -53,11 +53,11 @@ Metal/OS FFI lives outside Lean's TCB in standalone Objective-C `lean/ffi/metal_
 - **`StatementsAudit.lean`** checks the **`60` headline soundness contracts** (locked in
   `docs/audit/statements.toml`), **`56` `Trust.citedTheorems`** (Phase 4 runs `checkStatement` on
   all `56`, which includes `AIRLean.Verdict.decideTier_unknown_source_suspect`, which replaced
-  `violation_unknown_source`), **`27,640` core theorems** (`TrustedClosure`), **`17,080` user
+  `violation_unknown_source`), **`27,786` core theorems** (`TrustedClosure`), **`17,108` user
   theorems** (non-vacuity/non-tautology, with the tightened struct-projection wrapper guard), and
-  **`1,120` `Cmd` constants**.
+  **`1,166` `Cmd` constants**.
 - **`AxiomAudit.lean`** checks **`1,427` axiom-audited theorems** (small helper and CLI-parser
-  lemmas in addition to headline soundness contracts) and **`73,910` library constants** against
+  lemmas in addition to headline soundness contracts) and **`75,089` library constants** against
   only `propext`, `Classical.choice`, and `Quot.sound`.
 
 CI (`Lean proofs` in `.github/workflows/ci.yml`) runs `scripts/audit.py --forbidden lean`,
@@ -116,7 +116,7 @@ search heuristics or CaDiCaL, whose wrong answers are rejected or exit `4`).
 
 | Layer | Proved in Lean | Trusted / tested |
 |---|---|---|
-| Kernel & runtime | `AxiomAudit.lean` (`1,427` theorems, `73,910` constants), `StatementsAudit.lean` (`60` headline contracts, `1,120` `Cmd` constants), `leanchecker` | Lean 4 kernel, 3 standard axioms (`propext`, `Classical.choice`, `Quot.sound`), Lean compiler & `libleanshared.dylib` (`0` `extern`/`unsafe`/`implemented_by`) |
+| Kernel & runtime | `AxiomAudit.lean` (`1,427` theorems, `75,089` constants), `StatementsAudit.lean` (`60` headline contracts, `1,166` `Cmd` constants), `leanchecker` | Lean 4 kernel, 3 standard axioms (`propext`, `Classical.choice`, `Quot.sound`), Lean compiler & `libleanshared.dylib` (`0` `extern`/`unsafe`/`implemented_by`) |
 | AIR extraction | `Rec/Metallib.lean` `MTLB` slice bounds + SHA-256 manifest & `bitcode_sha256` verification | Apple `metal` compiler and `metal-opt -S` disassembler (runtime MSL trusts `metal`) |
 | Capture & GPU host | `Rec/{ReaderProof,Sha256Proof,Blobs,DeciderCert,Cert}` (path confinement, `.blobs` headers/shuffles, overlay bounds, SHA-256, certs) | `airlean/interpose/`, standalone `lean/ffi/metal_host.m` (outside Lean TCB), macOS/Metal driver & silicon, filesystem/gzip/LZ4 I/O |
 | Parser & evaluator | `IR/ParseProof.lean` (lexer fuel/determinism, `CanonTy`, `parseModule` WF), `MonitorSound`, `FinderSound*`, `recheckParVerdict_definite_agreed` | Full LLVM 14 grammar parity, concrete `EvalDriver.runTg` parity against GPU (`native-suite`, `test_airlean.py`, `crosscheck`), inter-stage facts |
@@ -124,17 +124,17 @@ search heuristics or CaDiCaL, whose wrong answers are rejected or exit `4`).
 
 ## Theorem inventory
 
-Every constant in `AIRLean` (`1,427` listed theorems including helper lemmas, `73,910` constants)
+Every constant in `AIRLean` (`1,427` listed theorems including helper lemmas, `75,089` constants)
 uses only the 3 standard axioms. `StatementsAudit.lean` checks `60` headline `Prop` contracts, `56`
-`Trust.citedTheorems`, `27,640` core theorems (`TrustedClosure`), `17,080` user theorems, and
-`1,120` `Cmd` constants.
+`Trust.citedTheorems`, `27,786` core theorems (`TrustedClosure`), `17,108` user theorems, and
+`1,166` `Cmd` constants.
 
 | Family | Modules | Headline guarantees |
 |---|---|---|
 | Shared IR, lowering, parser & metallib | `IR/{Lower*,EvalDomain*,CoreExec*,ParseProof,WF,Kernel,Devirt,CFG,Metallib,Bitcode.lean}` | Canonical lowering & domain/BV lifting, lexer/WF (`parseModule_blocks_terminated`), total `MTLB` slice bounds (`parseMetallib_slices_in_bounds`). |
 | Concurrency, scheduling & replay | `Model/{Epoch*,Phases*,Atomics,BenignRaces,Barriers,Grid,Progress,Simd*}`, `Sem/{Group*,ReplayPrefix,AffineRun}`, `Check/{Replay,AccessList,GpuAddr,PoisonBranch,Texture,Race,Relaxed,SyncRace}` | Schedule independence (`final_unique`, `phased_seq_det`, `atomic_final_unique`, `flush_sound`, `grid_phased_det`, `phased_det_sg`), barrier/OBE progress, witness & sync-race replay (`judge_confirmed`, `judge_relaxed`, `judgeSync_sound`). |
 | Evaluator semantics, static lints & taint monitor | `Sem/{Layout,Mem,Paged,Sparse,FastGep,Int*,Eval,Concrete,FloatProof*,MathTab,SpecUlp,PackedFloat,Texture,Tensor*,QuadUniform,MeshCheck,Rules*,Monitor*,ShadowSound,MemShadow*,Finder*,RaceDet*}`, `Taint/TaintNI*` | Memory/GEP/BitVec/IEEE+FTZ/FP4/FP8/tensor parity, fragment quad-uniformity & mesh output soundness (`QuadUniform.findings_sound`, `MeshCheck.findings_sound`), CFG non-interference (`TaintNIFull.ni`), shadow/overlay/finder soundness (`mstep_o`, `AIRLean.Sem.FinderBridgeSound.mrun_findings_sound`, `runTg_defOK`, `recheckParVerdict_definite_agreed`). |
-| Verdicts, seals, profiles, recordings, hazards & API | `Verdict/{HwProfiles,ProfileMonotone,Guards,Corollaries,Diffexec,StageA,StageD,Seal,Assumptions,Trust,Observed,FuzzGate,Lint,BuildFail,KernelIdentity}`, `Rec/{DeciderCert,Cert,Sha256Proof,Blobs,ReaderProof}`, `Hazard/{CmdOrder*,Hazard*,RenderPassCheck,RaytraceCheck,HeapAlias,Ivs}`, `Api/ApiRules*`, `Coverage/*` | Profile/tier/seal gating (`profile_monotone`, `violation_apple`, `verifySeals_ok`, `confirmed_or_definite_has_authorized_seal`), SHA-256 & `.blobs` involutions, Metal 3/4 command-order completeness, render-pass & ray-tracing hazard soundness (`RenderPassCheck.checkRenderPasses_sound`, `RaytraceCheck.checkRaytrace_sound`), API lifecycle (`definite_sound`, `residency_complete`), coverage (`full_iff`, `accounted`). |
+| Verdicts, seals, profiles, recordings, hazards & API | `Verdict/{HwProfiles,ProfileMonotone,Guards,Corollaries,Diffexec,StageA,StageD,Seal,Assumptions,Trust,Observed,FuzzGate,Lint,BuildFail,KernelIdentity}`, `Rec/{DeciderCert,Cert,Sha256Proof,Blobs,ReaderProof}`, `Hazard/{CmdOrder*,Hazard*,RenderPassCheck,RaytraceCheck,HeapAlias,TraceParse,Ivs}`, `Api/ApiRules*`, `Coverage/*` | Profile/tier/seal gating (`profile_monotone`, `violation_apple`, `verifySeals_ok`, `confirmed_or_definite_has_authorized_seal`), SHA-256 & `.blobs` involutions, Metal 3/4 command-order completeness, render-pass & ray-tracing hazard soundness (`RenderPassCheck.checkRenderPasses_sound`, `RaytraceCheck.checkRaytrace_sound`), API lifecycle (`definite_sound`, `residency_complete`), coverage (`full_iff`, `accounted`). |
 | Numerics, fuzzing, NaN & 32-bit overflow | `Bounds/{ErrorBounds,FormatBounds,KernelBounds,FuzzSound,Chain}`, `Fuzz/{Num,Bounds,Flush,Check,Series,Special*}`, `Nan/{Ieee,Birth,ShadowRun,Origin,Precision}`, `Overflow/{Check,Run*,DemandedGuard,AccumBounds,Lower*,KnownBits}` | Order-independent sum/dot/SDPA bounds, FTZ/series fuzz confirmation (`dotU_sound`, `judge_num_sound`), NaN birth/origin/bit-loss, interval/DemandedBits/accum wrap soundness (`inv_sound`, `run_sound`, `shrunkFits_sound_mod`). |
 | Stage C symbolic BV validity | `Symb/{Encode,Simp,Poly,Solve,DivFact,DiffBound,WrappedInterval,Congruence,Narrow,SymEvalProof,TabSound}` | LRAT CNF & Stage C soundness (`holds_of_check_opt`, `concrete_sound_of_check_opt`, `tabQuery_implies_of_check_opt`). |
 | Core Engines | `Engine/`, `Rec/`, `Report/`, `Hazard/TraceExtract`, `IR/CpuIrNorm`, `Verdict/{AutoHarness,ClangAbiParse}` | SARIF/JUnit/HTML/Markdown/Xcode rendering, config/suppression parsing, sampling, recording validation (`58` JSON-RPC ops including `ping`, `52` non-ping, in `6` `airlean-bin` subcommands). |
@@ -190,20 +190,20 @@ python3 scripts/audit.py --forbidden lean
 cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean
 ```
 
-- `scripts/audit.py --forbidden lean` scans all `398` `.lean` files and `lean/lakefile.toml` for
+- `scripts/audit.py --forbidden lean` scans all `399` `.lean` files and `lean/lakefile.toml` for
   `sorry`, `sorryAx`, `mkSorry`, `byAsSorry`, `admit`, `admitGoal`, `native_decide`,
   `ofReduceBool`, `ofReduceNat`, `trustCompiler`, `skipKernelTC`, `axiom`/`axiomDecl`, `addDecl`,
   `addAndCompile`, `addDeclWithoutChecking`, `bv_decide`, `csimp`, `implemented_by`, `extern`,
   `unsafe`, and `debug.*`. Under `lean/AIRLean/`, `0` `sorry`, `0` `partial def` (`6` `partial def`s
   remain in `lean/Cmd/`), and `0` `register_simp_attr` are enforced.
-- `lean/AxiomAudit.lean` verifies `1,427` listed theorems (including helper lemmas) and `73,910`
+- `lean/AxiomAudit.lean` verifies `1,427` listed theorems (including helper lemmas) and `75,089`
   library constants in `AIRLean` against only `propext`, `Classical.choice`, and `Quot.sound`.
 - `lean/StatementsAudit.lean` audits `60` headline `Prop` contracts (`AIRLEAN_DUMP_STATEMENT_CONTRACTS=1`
-  dumps JSON), `1,120` `Cmd` constants (3 axioms only), all 6 Lean 4 codegen-hook
+  dumps JSON), `1,166` `Cmd` constants (3 axioms only), all 6 Lean 4 codegen-hook
   `PersistentEnvExtension`s (`exportAttr.ext`, `regularInitAttr.ext`, `builtinInitAttr.ext`,
   `Compiler.LCNF.passManagerExt`, `Compiler.LCNF.Simp.ConstantFold.folderExt`,
-  `Compiler.LCNF.postponedCompileDeclsExt`), `TrustedClosure` on `27,640` core theorems (no
-  dependency on `Cmd.*`, `AirleanBin`, or `IO`), `17,080` user theorems (non-vacuity/non-tautology,
+  `Compiler.LCNF.postponedCompileDeclsExt`), `TrustedClosure` on `27,786` core theorems (no
+  dependency on `Cmd.*`, `AirleanBin`, or `IO`), `17,108` user theorems (non-vacuity/non-tautology,
   with the tightened struct-projection wrapper guard), and all `56`
   `Verdict.Trust.citedTheorems` (Phase 4 runs `checkStatement` on all `56`, with
   `AIRLean.Verdict.decideTier_unknown_source_suspect` replacing `violation_unknown_source`).

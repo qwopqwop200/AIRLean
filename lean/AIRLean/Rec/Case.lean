@@ -134,6 +134,15 @@ structure View where
   wflag : Nat
   start : Nat
 
+structure BindlessTex where
+  holderAlloc : Nat
+  byteOffset : Nat
+  rid : Nat
+  name : String
+  tex : Json
+  back : Option (Nat × Nat × Nat) := none
+  deriving Inhabited
+
 structure Setup where
   stores : Array Store := #[]
   allocs : Array Alloc := #[]
@@ -148,6 +157,7 @@ structure Setup where
   dense : Nat := 0
   notes : Array String := #[]
   texs : Array (Nat × String × Option Json × Option (Nat × Nat × Nat)) := #[]
+  bindlessTexs : Array BindlessTex := #[]
 
 def bytesOf : Option Rec.Src → Except String (Option ByteArray)
   | none => pure none
@@ -217,6 +227,52 @@ def earlyNotes (mod : IR.Module) (L : Layout) (ki : KernelInfo) (fcs tm : Json) 
     if (jGet? tm (toString idx)).isNone then notes := notes.push s!"threadgroup({idx}) length not set: size 0"
   return notes
 
+private def isToleratedOtherArg (ka : KernelArg) : Bool :=
+  ka.unused || ka.raw.any fun r =>
+    r == "air.imageblock" || r == "air.imageblock_data" ||
+    r == "air.sample_mask" || r == "air.visible_function_table"
+
+private def readLe64? (bs : ByteArray) (off : Int) : Option Nat :=
+  if off < 0 || off.toNat + 8 > bs.size then none
+  else some ((List.range 8).foldl (fun acc i => acc + bs[off.toNat + i]!.toNat <<< (8 * i)) 0)
+
+/-- Reorder `s.allocs` to match the exact order `EvalDriver.setupArgs` + `setupResources` creates
+allocations (by first `ki.args` buffer occurrence, then `resource` allocs), remapping all IDs. -/
+def reorderAllocs (ki : KernelInfo) (s : Setup) : Setup := Id.run do
+  let n := s.allocs.size
+  if n ≤ 1 then return s
+  let sortedViews := s.views.qsort (·.idx < ·.idx)
+  let firstBindAlloc (idx : Nat) : Option Nat :=
+    match sortedViews.find? (·.idx == idx) with
+    | some v => some v.alloc
+    | none =>
+      ((s.allocs.zipIdx.find? fun (a, _) =>
+        (a.kind == "bytes" || a.kind == "absent") && a.index == Int.ofNat idx).map (·.2))
+  let mut perm : Array Nat := #[]
+  for ka in ki.args do
+    if ka.kind != .buffer then continue
+    let idx := ka.location.getD 0
+    if let some k := firstBindAlloc idx then
+      if k < n && !perm.contains k then perm := perm.push k
+  for k in [0:n] do
+    if s.allocs[k]!.resource && !perm.contains k then perm := perm.push k
+  for k in [0:n] do
+    if !perm.contains k then perm := perm.push k
+  if perm == Array.range n then return s
+  let mut inv : Array Nat := Array.replicate n 0
+  for (oldK, newK) in perm.zipIdx do inv := inv.set! oldK newK
+  let remap (k : Nat) : Nat := inv.getD k k
+  return { s with
+    allocs := perm.map fun oldK => s.allocs[oldK]!
+    views := s.views.map fun v => { v with alloc := remap v.alloc }
+    slots := s.slots.map fun (h, p, t, toff, host) => (remap h, p, remap t, toff, host)
+    ga := s.ga.map fun (lo, hi, k, st) => (lo, hi, remap k, st)
+    texs := s.texs.map fun (arg, nm, e?, bk) =>
+      (arg, nm, e?, bk.map fun (k, o, bpr) => (remap k, o, bpr))
+    bindlessTexs := s.bindlessTexs.map fun bt =>
+      { bt with holderAlloc := remap bt.holderAlloc,
+                back := bt.back.map fun (k, o, bpr) => (remap k, o, bpr) } }
+
 /-- The memory of launch `d` of kernel `kname` of `mod` right after setup with `seed`. -/
 def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed : Int)
     (maxBufferBytes : Nat) (sparse : Bool := false) (fill : String := "")
@@ -236,7 +292,7 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
     match ka.kind with
     | .buffer => bufParams := bufParams.push (ka, p, L.resolve p.ty)
     | .threadgroup | .builtin | .texture | .sampler | .raytracing => pure ()
-    | .other => if !ka.unused then throw s!"kernel argument kind ({ka.name}) unsupported"
+    | .other => if !isToleratedOtherArg ka then throw s!"kernel argument kind ({ka.name}) unsupported"
   let dlen (b : Rec.Binding) : Except String Nat := do pure (((← bytesOf b.data).map (·.size)).getD 0)
   let put (need : Array (String × Nat)) (k : String) (v : Nat) :=
     match need.findIdx? (·.1 == k) with | some i => need.set! i (k, v) | none => need.push (k, v)
@@ -265,9 +321,15 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
   s := { s with dense }
   let mut holders : Array (Int × String) := #[]
   let mut bytesAllocs : Array (Int × Nat) := #[]
+  let mut absentSlots : Array Nat := #[]
   let mut prefilled : Array String := #[]
   let mut exact : Array (Nat × Nat × Nat × ByteArray) := #[]
   let mut wholeAllocs : Array (String × Nat × Nat) := #[]
+  let hasActiveAt (idx : Nat) : Bool :=
+    bufParams.any fun (ka', _, _) =>
+      ka'.location.getD 0 == idx &&
+      Check.Replay.fcGuard mod fcs ka' != some (some true) &&
+      ((d.buffer? (Int.ofNat idx)).isSome || (d.bytesArgs.find? (·.1 == Int.ofNat idx)).isSome)
   for (ka, p, pty) in bufParams do
     let idx := ka.location.getD 0
     holders := holders.push (Int.ofNat idx, holderType L ka.typeName pty)
@@ -276,6 +338,7 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
     let b? := if off then none else d.buffer? (Int.ofNat idx)
     let some b := b? | do
       if let some bs := if off then none else (d.bytesArgs.find? (·.1 == Int.ofNat idx)).map (·.2) then
+        if bytesAllocs.any (·.1 == Int.ofNat idx) || s.views.any (·.idx == idx) then continue
         let (s', st) := s.newStore bs (Sparse.bytesOf bs.size 1)
         let (s', k) := s'.mkAlloc {
           name := s!"setBytes({idx}) '{ka.name}'", kind := "bytes", space := 2,
@@ -284,6 +347,8 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
         s := s'; bytesAllocs := bytesAllocs.push (Int.ofNat idx, k); continue
       if ka.unused then continue
       if ka.raw.contains "air.function_constant" then
+        if (off && hasActiveAt idx) || absentSlots.contains idx || s.views.any (·.idx == idx) ||
+            bytesAllocs.any (·.1 == Int.ofNat idx) then continue
         let size := [Check.Replay.derefSize p.attrs, ka.bufferSize].findSome? (·.filter (· != 0)) |>.getD 4096
         let (s', data) := s.fill ka.typeName (ka.typeSize.getD 4) size
         let (s', st) := s'.newStore data (Sparse.bytesOf size 2)
@@ -291,11 +356,13 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
           name := s!"absent buffer({idx}) '{ka.name}'", kind := "absent",
           space, size, store := st, index := Int.ofNat idx
         }
+        absentSlots := absentSlots.push idx
         s := { s' with notes := s'.notes.push s!"buffer({idx}) '{ka.name}' (function-constant argument) not bound: contents unknown" }
         continue
       let note := if d.nilBuffers.contains (Int.ofNat idx) then s!"buffer({idx}) '{ka.name}' is bound to nil"
         else s!"buffer({idx}) '{ka.name}' is not bound"
       s := { s with notes := s.notes.push note }; continue
+    if s.views.any (·.idx == idx) then continue
     let data? ← bytesOf b.data
     let phys := max b.length ((data?.map (·.size)).getD 0)
     let bound ← match b.logicalLength with
@@ -383,7 +450,10 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
   let holderOf (i : Int) : String := ((holders.reverse.find? (·.1 == i)).map (·.2)).getD ""
   let rawFixups := (jArr o "pointer_fixups").toArray
   let texs := (jArr o "textures").toArray
-  let texBids : Array String := texs.filterMap (jStrNE? · "buffer")
+  let texBids : Array String := texs.filterMap (jStrNE? · "buffer") ++
+    d.texFixups.toArray.filterMap (fun tf => jStrNE? tf.tex "buffer")
+  let texHolderBids : Array String := d.texFixups.toArray.filterMap fun tf =>
+    if tf.inResource && tf.buffer != "" then some tf.buffer else none
   let howOf (f : Json) : Option String :=
     if Rec.get? f "in" == some (.str "resource") then some "taint"
     else pointerHolder (((Rec.get? f "index").bind intOf?).elim "" holderOf)
@@ -391,7 +461,8 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
   for r in d.resources do
     let bid := r.bufferId
     let isTexBack := r.resident == some "texture" && texBids.contains bid
-    if bid == "" || targets.any (·.1 == bid) || !(wanted.contains (.str bid) || isTexBack) then continue
+    let isTexHolder := texHolderBids.contains bid
+    if bid == "" || targets.any (·.1 == bid) || !(wanted.contains (.str bid) || isTexBack || isTexHolder) then continue
     if r.resident == some "none" && r.gpuAddress.any (· != 0) then
       let size := max (r.allocLength.getD 0) (r.offset + r.length)
       let lo : Int := (r.gpuAddress.getD 0 : Int) - r.offset
@@ -462,19 +533,14 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
     match written.find? fun (h, p, _, _) => h == st && p == pos + s.allocs[ha]!.sbase with
     | some (_, _, ta', toff') => (ha, pos, ta', toff', host)
     | none => (ha, pos, ta, toff, host) }
-  for ka in ki.args do
-    if ka.kind != .texture then continue
-    let idx := ka.location.getD 0
-    let tname := s!"texture({idx}) '{ka.name}'"
-    let e? := texs.find? fun t => (Rec.get? t "index").bind intOf? == some (Int.ofNat idx)
-    s := { s with texs := s.texs.push (ka.index, tname, e?, none) }
-    let some e := e? | continue
-    let some bid := jStrNE? e "buffer" | continue
-    let nat (k : String) (dflt : Nat) : Nat := match Rec.get? e k with | some j => (j.getNat?.toOption).getD 0 | none => dflt
-    let bpp := ((Check.Texture.format? (nat "pixel_format" 0)).map (·.bpp)).getD 0
-    let (w, h, bpr) := (nat "width" 0, nat "height" 0, nat "bytes_per_row" 0)
-    let toff := (Rec.get? e "buffer_offset").bind intOf?
-    let back : Option (Nat × Nat × Nat) :=
+  let resolveTexBack (s : Setup) (e : Json) : Option (Nat × Nat × Nat) :=
+    match jStrNE? e "buffer" with
+    | none => none
+    | some bid =>
+      let nat (k : String) (dflt : Nat) : Nat := match Rec.get? e k with | some j => (j.getNat?.toOption).getD 0 | none => dflt
+      let bpp := ((Check.Texture.format? (nat "pixel_format" 0)).map (·.bpp)).getD 0
+      let (w, h, bpr) := (nat "width" 0, nat "height" 0, nat "bytes_per_row" 0)
+      let toff := (Rec.get? e "buffer_offset").bind intOf?
       if nat "type" 0 == 2 && nat "mipmap_levels" 1 == 1 && bpp > 0 && bpr > 0 && h > 0 && toff.isSome &&
          (Rec.get? e "swizzle").isNone && nat "base_level" 0 == 0 && nat "base_slice" 0 == 0 then
         let span := (h - 1) * bpr + w * bpp
@@ -489,6 +555,15 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
           if tbid != bid || start != 0 || !a.resource || a.space != 1 || s.stores[a.store]!.sp.isSome then none
           else fits k (toff.getD 0)
       else none
+  for ka in ki.args do
+    if ka.kind != .texture then continue
+    let idx := ka.location.getD 0
+    let tname := s!"texture({idx}) '{ka.name}'"
+    let e? := texs.find? fun t => (Rec.get? t "index").bind intOf? == some (Int.ofNat idx)
+    s := { s with texs := s.texs.push (ka.index, tname, e?, none) }
+    let some e := e? | continue
+    let some bid := jStrNE? e "buffer" | continue
+    let back := resolveTexBack s e
     let writable := ka.access == some "write" || ka.access == some "read_write"
     if let some (bk, _, _) := back then
       s := { s with texs := s.texs.modify (s.texs.size - 1) fun (i, n, e, _) => (i, n, e, back) }
@@ -501,7 +576,56 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
         s := { s with wflags := s.wflags.set! a.store true }
         s := s.modifyStore a.store fun x => { x with state := taintRange x.state a.sbase a.size (fun c => c == 0 || c == 1 || c == 4) }
     s := { s with notes := s.notes.push s!"{tname} writes buffer {bid}, which the interpreter cannot place: that buffer is tainted" }
-  return s
+  let recBytesAt? (b : Rec.Binding) (off : Nat) : Option ByteArray :=
+    let data? := (bytesOf b.data).toOption.join
+    let before? := (bytesOf b.before).toOption.join
+    if off ≥ b.offset then
+      let rel := off - b.offset
+      data?.bind fun dd => if rel + 8 ≤ dd.size then some (dd.extract rel (rel + 8)) else none
+    else
+      match before? with
+      | some bf =>
+        if off + 8 ≤ bf.size then some (bf.extract off (off + 8))
+        else if bf.size == b.offset then
+          data?.bind fun dd =>
+            let need := off + 8 - bf.size
+            if need ≤ dd.size then some (bf.extract off bf.size ++ dd.extract 0 need) else none
+        else none
+      | none => none
+  for (tf, ti) in d.texFixups.zipIdx do
+    if tf.rid == 0 || tf.offset < 0 then continue
+    let resolved : Option (Nat × Int × (Unit → Option ByteArray)) :=
+      if tf.inResource then
+        (targets.find? (·.1 == tf.buffer)).map fun (_, ha, _) =>
+          let a := s.allocs[ha]!
+          (ha, tf.offset - ((a.abase : Int) - a.sbase), fun () =>
+            ((d.resources.filter (·.bufferId == tf.buffer)).findSome? (recBytesAt? · tf.offset.toNat)) <|>
+            ((d.buffers.filter (·.bufferId == tf.buffer)).findSome? (recBytesAt? · tf.offset.toNat)))
+      else if tf.inBytes then
+        ((bytesAllocs.find? (·.1 == tf.index)).map (·.2)).map fun ha =>
+          (ha, tf.offset, fun () =>
+            (d.bytesArgs.find? (·.1 == tf.index)).bind fun (_, bs) =>
+              if tf.offset.toNat + 8 ≤ bs.size then some (bs.extract tf.offset.toNat (tf.offset.toNat + 8)) else none)
+      else
+        (s.views.find? (·.idx == tf.index)).map fun v =>
+          (v.alloc, (v.start : Int) + tf.offset, fun () =>
+            (d.buffers.find? (·.index == tf.index)).bind fun b =>
+              (rawBytes? b).bind fun bs =>
+                if tf.offset.toNat + 8 ≤ bs.size then some (bs.extract tf.offset.toNat (tf.offset.toNat + 8)) else none)
+    let some (ha, pos, getRec8) := resolved | continue
+    let a := s.allocs[ha]!
+    let st := s.stores[a.store]!
+    if st.sp.isSome || pos < 0 || pos.toNat < a.sbase || pos.toNat + 8 > st.data.size then continue
+    -- ZFP-2: verify 8B snapshot bytes in both recorded buffer and store match rid before patching.
+    let some recVal := (getRec8 ()).bind (readLe64? · 0) | continue
+    let some storeVal := readLe64? st.data pos | continue
+    if recVal != tf.rid || storeVal != tf.rid then continue
+    let back := resolveTexBack s tf.tex
+    let bname := (jStrNE? tf.tex "name").getD s!"bindless_texture({ti})"
+    s := { s with bindlessTexs := s.bindlessTexs.push {
+      holderAlloc := ha, byteOffset := pos.toNat - a.sbase, rid := tf.rid,
+      name := bname, tex := tf.tex, back } }
+  return reorderAllocs ki s
 
 /-! ## The case -/
 
@@ -540,8 +664,34 @@ def bindingsJson (d : Rec.Dispatch) (s : Setup) : Json := Id.run do
     if a.kind == "bytes" || a.kind == "absent" then
       binds := binds.push (a.index, Json.mkObj [("index", toJson a.index), ("kind", toJson a.kind), ("alloc", toJson k)])
   for i in d.nilBuffers do
-    if !s.views.any (Int.ofNat ·.idx == i) then binds := binds.push (i, Json.mkObj [("index", toJson i), ("kind", "nil")])
+    if !s.views.any (Int.ofNat ·.idx == i) &&
+       !s.allocs.any (fun a => (a.kind == "bytes" || a.kind == "absent") && a.index == i) then
+      binds := binds.push (i, Json.mkObj [("index", toJson i), ("kind", "nil")])
   return .arr (binds.zipIdx.qsort (fun ((i, _), m) ((j, _), n) => i < j || (i == j && m < n)) |>.map (·.1.2))
+
+private def renderHeaderFields (d : Rec.Dispatch) (o : Json) : List (String × Json) :=
+  let renderObj? := Rec.get? o "render"
+  if !(d.dispatchKind == "render" || d.dispatchKind == "tile" || renderObj?.isSome) then []
+  else
+    let ro := renderObj?.getD (.obj {})
+    let optField (k : String) : Option Json := (Rec.get? ro k).orElse fun () => Rec.get? o k
+    let drawKind? := d.drawKind.orElse fun () => jStrNE? ro "draw_kind"
+    let ib? := optField "index_buffer"
+    let ibHasBytes (ib : Json) : Bool :=
+      (jStr? ib "data").isSome || (jStr? ib "file").isSome
+    let ibValid : Bool := match ib? with
+      | some ib => jBool ib "data_valid" && ibHasBytes ib
+      | none => false
+    let vertexIdTainted : Bool := drawKind? == some "indexed" && !ibValid
+    (drawKind?.elim [] fun dk => [("draw_kind", toJson dk)]) ++
+    ((optField "vertex_start").elim [] fun v => [("vertex_start", v)]) ++
+    ((optField "base_vertex").elim [] fun v => [("base_vertex", v)]) ++
+    ((optField "base_instance").elim [] fun v => [("base_instance", v)]) ++
+    ((optField "index_type").elim [] fun v => [("index_type", v)]) ++
+    (ib?.elim [] fun v => [("index_buffer", v)]) ++
+    (if vertexIdTainted then [("vertex_id_tainted", toJson true)] else []) ++
+    ((optField "imageblock_width").elim [] fun v => [("imageblock_width", v)]) ++
+    ((optField "imageblock_height").elim [] fun v => [("imageblock_height", v)])
 
 def header (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (run : Json) : List (String × Json) :=
   let get (k : String) : Json := jGet run k
@@ -553,7 +703,8 @@ def header (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (run
    ("seed", get "seed"), ("max_steps_per_thread", get "max_steps_per_thread"),
    ("options", opts.setObjVal! "ftz" (toJson ftz)),
    ("function_constants", (Rec.get? o "function_constants").getD (Json.mkObj [])),
-   ("threadgroup_memory", (Rec.get? o "threadgroup_memory").getD (Json.mkObj []))]
+   ("threadgroup_memory", (Rec.get? o "threadgroup_memory").getD (Json.mkObj []))] ++
+  renderHeaderFields d o
 
 def caseEnvelope (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (s : Setup) (run : Json)
     (mid : List (String × Json)) (allocs : Array Json) : Json :=
@@ -585,7 +736,8 @@ def caseOf (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (s :
       [("slots", Json.arr (s.slots.map fun (h, p, t, toff, host) =>
           Json.arr (#[toJson h, toJson p, toJson t, toJson toff] ++ (host.map toJson).toArray))),
        ("pointer_fixups", fx)]) ++
-    (nonEmptyArr "textures").elim [] fun t => [("textures", t)]
+    (nonEmptyArr "textures").elim [] (fun t => [("textures", t)]) ++
+    (nonEmptyArr "texture_fixups").elim [] fun tf => [("texture_fixups", tf)]
   return (caseEnvelope mod kname d o s run mid allocs, files)
 
 /-- Pure path-confinement predicate for relative paths in launch.json. -/

@@ -1,7 +1,7 @@
 # Developer workflow, testing, and releasing
 
 AIRLean's pipeline lives in compiled Lean 4 (`lean/`). Python (`airlean/`, `11` `.py` files,
-`3,600` lines, stdlib-only) is restricted to the CLI/SDK launcher, `pytest --airlean`,
+`3,601` lines, stdlib-only) is restricted to the CLI/SDK launcher, `pytest --airlean`,
 `airlean/interpose/` launcher, and `pyhook/`. See [usage.md](usage.md) for CLI usage,
 [architecture.md](architecture.md) for pipeline internals, and
 [.github/CONTRIBUTING.md](../.github/CONTRIBUTING.md) / [AGENTS.md](../AGENTS.md) for contributor
@@ -9,10 +9,10 @@ invariants.
 
 ## Lean binaries and subcommands
 
-`lean/lakefile.toml` (`version = "2.1.0"`) builds three libraries (`AIRLean`, `Cmd`, and `CmdTest`
+`lean/lakefile.toml` (`version = "2.2.0"`) builds three libraries (`AIRLean`, `Cmd`, and `CmdTest`
 with `-O0` for fast C compilation) and two multicall binaries.
 
-- `airlean-bin` (`lean/AirleanBin.lean`, `defaultTargets`, `243` reachable files / `85,049` lines)
+- `airlean-bin` (`lean/AirleanBin.lean`, `defaultTargets`, `244` reachable files / `90,465` lines)
   dispatches `20` subcommands (`airlean.lean.PROD_SUBCMDS`): `cli`, `nativecli`, `verdictcheck`,
   `coveragecheck`, `hazardcheck`, `nancheck`, `apicheck`, `symbcheck`, `fuzzcheck`,
   `overflowcheck`, `airlean-check`, `monitorcheck`, `leaneval`, `metallibparse`, `reportcmd`,
@@ -26,15 +26,15 @@ with `-O0` for fast C compilation) and two multicall binaries.
 cd lean && lake build                              # AIRLean proofs + airlean-bin
 cd lean && lake build airlean-test                 # airlean-test (including native-suite)
 cd lean && lake exe airlean-test native-suite      # 16 compiled native Lean suites
-cd lean && lake env lean AxiomAudit.lean           # 1,427 theorems, 73,910 constants
-cd lean && lake env lean StatementsAudit.lean      # 60 headlines, 56 cited, 27,640 core, 17,080 user, 1,120 Cmd
-python3 scripts/audit.py --forbidden lean          # scans all 398 .lean files + lakefile.toml
+cd lean && lake env lean AxiomAudit.lean           # 1,427 theorems, 75,089 constants
+cd lean && lake env lean StatementsAudit.lean      # 60 headlines, 56 cited, 27,786 core, 17,108 user, 1,166 Cmd
+python3 scripts/audit.py --forbidden lean          # scans all 399 .lean files + lakefile.toml
 ```
 
 Set `AIRLEAN_DUMP_STATEMENT_CONTRACTS=1` with `StatementsAudit.lean` to emit
 `STATEMENT_CONTRACT_JSON` and `STATEMENT_POLICY_JSON`. `airlean/lean.py` manages POSIX shims under
 `lean/.lake/build/bin/` and validates `.airlean` SHA-256 stamps (Lean sources, binary,
-`libleanshared.dylib`). Build the standalone Metal host (`lean/ffi/metal_host.m`, `2,747` lines,
+`libleanshared.dylib`). Build the standalone Metal host (`lean/ffi/metal_host.m`, `5,746` lines,
 outside Lean's TCB) with:
 
 ```bash
@@ -50,7 +50,7 @@ Five scripts under `scripts/` (plus `scripts/tsan_stress.m`).
 | Script | Purpose |
 |---|---|
 | `scripts/preflight.sh` | Pre-merge gate (`--only checks,tests,recorder`, `--py`, `--paths`). `recorder` runs ASan/UBSan, TSan (`scripts/tsan_stress.m`), and `clang --analyze` on `airlean/interpose/*.m`, plus ASan/UBSan, release build, and `clang --analyze` on `lean/ffi/metal_host.m` |
-| `scripts/audit.py` | Hygiene audit (`--git-ref`, `--fail-on-leads`, `dist`), Lean lint (`MAX_PARTIAL_DEFS = 0` in `lean/AIRLean/`, `6` `partial def`s in `lean/Cmd/`, closed classifiers, fail-closed `Verdict/Seal.lean`, ratchets), `--statements-toml`, and `--forbidden lean` in all `398` `.lean` files |
+| `scripts/audit.py` | Hygiene audit (`--git-ref`, `--fail-on-leads`, `dist`), Lean lint (`MAX_PARTIAL_DEFS = 0` in `lean/AIRLean/`, `6` `partial def`s in `lean/Cmd/`, closed classifiers, fail-closed `Verdict/Seal.lean`, ratchets), `--statements-toml`, and `--forbidden lean` in all `399` `.lean` files |
 | `scripts/lean_verify.py` | `crosscheck` (`27` JSON-RPC golden cases in `9` deciders plus `symbcheck`, `airlean-check`, and `verify_seals` vs `lake env lean --run`) and `mutants` (`67` decider mutants, with an `11`-mutant `--proof-only` CI subset) |
 | `scripts/release.py` | `wheel` builds reproducible `macosx_15_0_arm64` wheel (stripped `airlean-bin`, `libleanshared.dylib`, Lean sources, `cadical`, `airlean-metal-host`). `homebrew` renders `Formula/airlean.rb` from a built wheel (`python3 scripts/release.py homebrew --wheel dist/airlean-<ver>-py3-none-macosx_15_0_arm64.whl -o Formula/airlean.rb`). `sbom` emits CycloneDX 1.5 SBOM + `SHA256SUMS.txt` |
 | `scripts/sync_hw_profiles.py` | Regenerates or `--check`s `lean/AIRLean/Verdict/HwProfiles.lean` and [compat.md](compat.md#tested-hardware-profiles) from `lean/profiles/*.json` |

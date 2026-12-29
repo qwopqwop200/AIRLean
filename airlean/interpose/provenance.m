@@ -990,6 +990,8 @@ MTLREC_INTERNAL void register_resource_obj(id obj) {
         register_rid_kind(obj, RID_VFT);
     } else if ([obj conformsToProtocol:@protocol(MTLIntersectionFunctionTable)]) {
         register_rid_kind(obj, RID_IFT);
+    } else if ([obj conformsToProtocol:@protocol(MTLRenderPipelineState)]) {
+        register_rid_kind(obj, RID_RENDER_PSO);
     } else if (![obj conformsToProtocol:@protocol(MTLBuffer)] &&
                [obj respondsToSelector:@selector(gpuResourceID)]) {
         register_rid_kind(obj, RID_OTHER);
@@ -1026,7 +1028,7 @@ static NSDictionary *render_fn_prov(id fn, NSString *img) {
     return p;
 }
 
-static NSDictionary *vertex_descriptor_dict(MTLVertexDescriptor *vd) {
+MTLREC_INTERNAL NSDictionary *vertex_descriptor_dict(MTLVertexDescriptor *vd) {
     if (!vd) return nil;
     NSMutableArray *attrs = [NSMutableArray array];
     NSMutableArray *lays = [NSMutableArray array];
@@ -1059,6 +1061,7 @@ static NSDictionary *vertex_descriptor_dict(MTLVertexDescriptor *vd) {
 MTLREC_INTERNAL void render_pso_created(id pso, MTLRenderPipelineDescriptor *desc, NSString *img) {
     if (!pso) return;
     hook_pso_ift_class(object_getClass(pso));
+    register_rid_kind(pso, RID_RENDER_PSO);
     if (!desc) return;
     NSMutableDictionary *p = [NSMutableDictionary dictionary];
     p[@"stage"] = @"render";
@@ -1112,6 +1115,7 @@ MTLREC_INTERNAL void render_pso_created(id pso, MTLRenderPipelineDescriptor *des
 MTLREC_INTERNAL void mesh_pso_created(id pso, id descObj, NSString *img) {
     if (!pso) return;
     hook_pso_ift_class(object_getClass(pso));
+    register_rid_kind(pso, RID_RENDER_PSO);
     if (!descObj) return;
     if (@available(macOS 13.0, *)) {
         MTLMeshRenderPipelineDescriptor *desc = (MTLMeshRenderPipelineDescriptor *)descObj;
@@ -1165,6 +1169,53 @@ MTLREC_INTERNAL void mesh_pso_created(id pso, id descObj, NSString *img) {
         p[@"pipeline"] = pipe;
         set_prov(pso, p);
     }
+}
+
+MTLREC_INTERNAL void tile_pso_created(id pso, id descObj, NSString *img) {
+    if (!pso) return;
+    hook_pso_ift_class(object_getClass(pso));
+    register_rid_kind(pso, RID_RENDER_PSO);
+    if (!descObj) return;
+    MTLTileRenderPipelineDescriptor *desc = (MTLTileRenderPipelineDescriptor *)descObj;
+    NSMutableDictionary *p = [NSMutableDictionary dictionary];
+    p[@"stage"] = @"tile";
+    NSDictionary *tp = render_fn_prov(desc.tileFunction, img);
+    if (tp) {
+        p[@"tile_function"] = tp;
+        for (NSString *k in @[@"kernel", @"library_kind", @"library_path", @"source",
+                              @"compile_options", @"function_constants", @"caller_image", @"loader_image"])
+            if (tp[k]) p[k] = tp[k];
+    }
+    NSMutableArray *colors = [NSMutableArray array];
+    uint8_t colorWriteMask = 0;
+    NSUInteger rasterSampleCount = 1;
+    BOOL tgMatchesTile = NO;
+    NSUInteger maxThreads = 0;
+    @try {
+        rasterSampleCount = desc.rasterSampleCount ?: 1;
+        tgMatchesTile = desc.threadgroupSizeMatchesTileSize;
+        if ([desc respondsToSelector:@selector(maxTotalThreadsPerThreadgroup)])
+            maxThreads = desc.maxTotalThreadsPerThreadgroup;
+        for (NSUInteger i = 0; i < 8; i++) {
+            MTLTileRenderPipelineColorAttachmentDescriptor *ca = desc.colorAttachments[i];
+            if (!ca || ca.pixelFormat == MTLPixelFormatInvalid) continue;
+            [colors addObject:@{
+                @"index": @(i),
+                @"pixel_format": @((NSUInteger)ca.pixelFormat),
+            }];
+            // Do not assume every declared tile color attachment is written (read-only tile shaders
+            // must declare matching attachment pixel formats without writing them).
+        }
+    } @catch (NSException *ex) {}
+    NSMutableDictionary *pipe = [NSMutableDictionary dictionary];
+    pipe[@"color_attachments"] = colors;
+    pipe[@"color_write_mask"] = @(colorWriteMask);
+    pipe[@"raster_sample_count"] = @(rasterSampleCount);
+    pipe[@"threadgroup_size_matches_tile_size"] = @(tgMatchesTile);
+    if (maxThreads > 0) pipe[@"max_total_threads_per_threadgroup"] = @(maxThreads);
+    p[@"color_write_mask"] = @(colorWriteMask);
+    p[@"pipeline"] = pipe;
+    set_prov(pso, p);
 }
 // --------------------------------------------------------------------------- function tables
 // Visible function tables: a table made from a pipeline
@@ -1233,6 +1284,7 @@ MTLREC_INTERNAL void vft_bind(RecEnc *e, id table, NSUInteger idx) {
     e->nilset[idx] = NO;
     [e->rtSlots removeIndex:idx];
     [e->rtIftSlots removeIndex:idx];
+    [e->rtIftObjs removeObjectForKey:@(idx)];
     e->rtIft = (e->rtIftSlots.count > 0);
     [e->rtAccels removeObjectForKey:@(idx)];
     LOCK;

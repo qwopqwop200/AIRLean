@@ -219,7 +219,7 @@ MTLREC_INTERNAL void hook_device_class(Class c) {
             if (r) {
                 id p = (__bridge id)r;
                 pso_created(p, fn, _img);
-                if (refl) {
+                if (refl && (opt & (MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo))) {
                     id rf = *(__unsafe_unretained id *)refl;
                     if ([rf isKindOfClass:[MTLComputePipelineReflection class]])
                         pso_capture_res_slots(p, fn, nil, (MTLComputePipelineReflection *)rf);
@@ -239,7 +239,7 @@ MTLREC_INTERNAL void hook_device_class(Class c) {
             if (r) {
                 id p = (__bridge id)r;
                 pso_desc_created(p, desc, _img);
-                if (refl) {
+                if (refl && (opt & (MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo))) {
                     id rf = *(__unsafe_unretained id *)refl;
                     if ([rf isKindOfClass:[MTLComputePipelineReflection class]])
                         pso_capture_res_slots(p, desc.computeFunction, desc, (MTLComputePipelineReflection *)rf);
@@ -268,7 +268,9 @@ MTLREC_INTERNAL void hook_device_class(Class c) {
             t_depth++;
             if (p) {
                 pso_created(p, fn, _img);
-                if (rf) pso_capture_res_slots(p, fn, nil, rf);
+                if ((opt & (MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo)) &&
+                    [rf isKindOfClass:[MTLComputePipelineReflection class]])
+                    pso_capture_res_slots(p, fn, nil, rf);
             }
             else pso_failed(@"newComputePipelineStateWithFunction:options:completionHandler:", fn, _img, e);
             t_depth--;
@@ -284,7 +286,9 @@ MTLREC_INTERNAL void hook_device_class(Class c) {
             t_depth++;
             if (p) {
                 pso_desc_created(p, dc, _img);
-                if (rf) pso_capture_res_slots(p, dc.computeFunction, dc, rf);
+                if ((opt & (MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo)) &&
+                    [rf isKindOfClass:[MTLComputePipelineReflection class]])
+                    pso_capture_res_slots(p, dc.computeFunction, dc, rf);
             }
             else pso_failed(@"newComputePipelineStateWithDescriptor:options:completionHandler:", dc.computeFunction, _img, e);
             t_depth--;
@@ -294,17 +298,30 @@ MTLREC_INTERNAL void hook_device_class(Class c) {
         LEAVE;
     });
 
-    // ---- render & mesh pipelines
+    // ---- render, mesh & tile pipelines
     HOOK(c, "newRenderPipelineStateWithDescriptor:error:", ^void *(id self, MTLRenderPipelineDescriptor *desc, void *err) {
         ENTER(_n); CALLER;
         void *r = ((IMP_oe)_o)(self, _s, desc, err);
-        if (outer && r) render_pso_created((__bridge id)r, desc, _img);
+        if (outer && r) {
+            id p = (__bridge id)r;
+            render_pso_created(p, desc, _img);
+            render_pso_capture_res_slots_desc(p, desc, 0, nil);
+        }
         LEAVE; return r;
     });
     HOOK(c, "newRenderPipelineStateWithDescriptor:options:reflection:error:", ^void *(id self, MTLRenderPipelineDescriptor *desc, NSUInteger opt, void *refl, void *err) {
         ENTER(_n); CALLER;
         void *r = ((void *(*)(id, SEL, id, NSUInteger, void *, void *))_o)(self, _s, desc, opt, refl, err);
-        if (outer && r) render_pso_created((__bridge id)r, desc, _img);
+        if (outer && r) {
+            id p = (__bridge id)r;
+            render_pso_created(p, desc, _img);
+            id validRf = nil;
+            if (refl && (opt & (MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo))) {
+                id rf = *(__unsafe_unretained id *)refl;
+                if ([rf isKindOfClass:[MTLRenderPipelineReflection class]]) validRf = rf;
+            }
+            render_pso_capture_res_slots_desc(p, desc, 0, validRf);
+        }
         LEAVE; return r;
     });
     HOOK(c, "newRenderPipelineStateWithDescriptor:completionHandler:", ^void(id self, MTLRenderPipelineDescriptor *desc, MTLNewRenderPipelineStateCompletionHandler h) {
@@ -312,7 +329,10 @@ MTLREC_INTERNAL void hook_device_class(Class c) {
         MTLRenderPipelineDescriptor *dc = outer ? [desc copy] : nil;
         MTLNewRenderPipelineStateCompletionHandler w = ^(id<MTLRenderPipelineState> p, NSError *e) {
             t_depth++;
-            if (p) render_pso_created(p, dc, _img);
+            if (p) {
+                render_pso_created(p, dc, _img);
+                render_pso_capture_res_slots_desc(p, dc, 0, nil);
+            }
             t_depth--;
             AS_PROGRAM(h(p, e));
         };
@@ -324,7 +344,12 @@ MTLREC_INTERNAL void hook_device_class(Class c) {
         MTLRenderPipelineDescriptor *dc = outer ? [desc copy] : nil;
         MTLNewRenderPipelineStateWithReflectionCompletionHandler w = ^(id<MTLRenderPipelineState> p, MTLRenderPipelineReflection *rf, NSError *e) {
             t_depth++;
-            if (p) render_pso_created(p, dc, _img);
+            if (p) {
+                render_pso_created(p, dc, _img);
+                id validRf = ((opt & (MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo)) &&
+                              [rf isKindOfClass:[MTLRenderPipelineReflection class]]) ? rf : nil;
+                render_pso_capture_res_slots_desc(p, dc, 0, validRf);
+            }
             t_depth--;
             AS_PROGRAM(h(p, rf, e));
         };
@@ -334,7 +359,16 @@ MTLREC_INTERNAL void hook_device_class(Class c) {
     HOOK(c, "newRenderPipelineStateWithMeshDescriptor:options:reflection:error:", ^void *(id self, id desc, NSUInteger opt, void *refl, void *err) {
         ENTER(_n); CALLER;
         void *r = ((void *(*)(id, SEL, id, NSUInteger, void *, void *))_o)(self, _s, desc, opt, refl, err);
-        if (outer && r) mesh_pso_created((__bridge id)r, desc, _img);
+        if (outer && r) {
+            id p = (__bridge id)r;
+            mesh_pso_created(p, desc, _img);
+            id validRf = nil;
+            if (refl && (opt & (MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo))) {
+                id rf = *(__unsafe_unretained id *)refl;
+                if ([rf isKindOfClass:[MTLRenderPipelineReflection class]]) validRf = rf;
+            }
+            render_pso_capture_res_slots_desc(p, desc, 1, validRf);
+        }
         LEAVE; return r;
     });
     HOOK(c, "newRenderPipelineStateWithMeshDescriptor:options:completionHandler:", ^void(id self, id desc, NSUInteger opt, MTLNewRenderPipelineStateWithReflectionCompletionHandler h) {
@@ -342,7 +376,44 @@ MTLREC_INTERNAL void hook_device_class(Class c) {
         id dc = outer ? [desc copy] : nil;
         MTLNewRenderPipelineStateWithReflectionCompletionHandler w = ^(id<MTLRenderPipelineState> p, MTLRenderPipelineReflection *rf, NSError *e) {
             t_depth++;
-            if (p) mesh_pso_created(p, dc, _img);
+            if (p) {
+                mesh_pso_created(p, dc, _img);
+                id validRf = ((opt & (MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo)) &&
+                              [rf isKindOfClass:[MTLRenderPipelineReflection class]]) ? rf : nil;
+                render_pso_capture_res_slots_desc(p, dc, 1, validRf);
+            }
+            t_depth--;
+            AS_PROGRAM(h(p, rf, e));
+        };
+        ((void (*)(id, SEL, id, NSUInteger, id))_o)(self, _s, desc, opt, outer ? w : h);
+        LEAVE;
+    });
+    HOOK(c, "newRenderPipelineStateWithTileDescriptor:options:reflection:error:", ^void *(id self, id desc, NSUInteger opt, void *refl, void *err) {
+        ENTER(_n); CALLER;
+        void *r = ((void *(*)(id, SEL, id, NSUInteger, void *, void *))_o)(self, _s, desc, opt, refl, err);
+        if (outer && r) {
+            id p = (__bridge id)r;
+            tile_pso_created(p, desc, _img);
+            id validRf = nil;
+            if (refl && (opt & (MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo))) {
+                id rf = *(__unsafe_unretained id *)refl;
+                if ([rf isKindOfClass:[MTLRenderPipelineReflection class]]) validRf = rf;
+            }
+            render_pso_capture_res_slots_desc(p, desc, 2, validRf);
+        }
+        LEAVE; return r;
+    });
+    HOOK(c, "newRenderPipelineStateWithTileDescriptor:options:completionHandler:", ^void(id self, id desc, NSUInteger opt, MTLNewRenderPipelineStateWithReflectionCompletionHandler h) {
+        ENTER(_n); CALLER;
+        id dc = outer ? [desc copy] : nil;
+        MTLNewRenderPipelineStateWithReflectionCompletionHandler w = ^(id<MTLRenderPipelineState> p, MTLRenderPipelineReflection *rf, NSError *e) {
+            t_depth++;
+            if (p) {
+                tile_pso_created(p, dc, _img);
+                id validRf = ((opt & (MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo)) &&
+                              [rf isKindOfClass:[MTLRenderPipelineReflection class]]) ? rf : nil;
+                render_pso_capture_res_slots_desc(p, dc, 2, validRf);
+            }
             t_depth--;
             AS_PROGRAM(h(p, rf, e));
         };

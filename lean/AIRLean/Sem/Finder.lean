@@ -407,7 +407,8 @@ def nullFnd? (ctx : ThreadCtx) (kind : String) (line : Nat) (pa : Path) (a : Sh)
   if q.alloc == 0 && ((0 ≤ q.off && q.off < 2 ^ 39 && a.isExact) || wildPtr) &&
       a.bad.all (·.kind == .gepOob) then
     some { kind, line, tg := ctx.tg, lid := ctx.lid, rule := "null-access", alloc := some 0,
-           offset := q.off - 2 ^ 39, bytes := n, definite := (Finding.access kind line pa a).tier == .definite,
+           offset := if wildPtr then q.off - wild else q.off, bytes := n,
+           definite := (Finding.access kind line pa a).tier == .definite,
            gepLine := match a.bad with | some b => if b.kind == .gepOob then b.line else 0 | none => 0 }
   else none
 
@@ -424,7 +425,7 @@ def unboundFnd (c : Cfg) (fn : Nat) (o : Option Opnd) (x : Fnd) : Fnd :=
   if !mayBeUnbound c fn rs then x else
   let one := match rs with | some #[.param i] => if fn == c.kfn then c.unbound.get? i else none | _ => none
   match one with
-  | some id => { x with rule := "out-of-bounds", alloc := some id, offset := x.offset + 2 ^ 39, definite := false }
+  | some id => { x with rule := "out-of-bounds", alloc := some id, offset := if x.offset < 0 then x.offset + 2 ^ 39 else x.offset, definite := false }
   | none => { x with definite := false }
 
 theorem unboundFnd_definite {c : Cfg} {fn : Nat} {o : Option Opnd} {x : Fnd}
@@ -1503,7 +1504,7 @@ def fnextMatLoad (nextF : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (t
     let z ← match c.zero ety with | .ok z => pure z | .error _ => throw "zero value"
     let (rest, got) := match l0, l1 with
       | some a, some b => ([a, b], #[]) | some a, none => ([a], #[]) | none, some b => ([b], #[z]) | none, none => ([], #[z, z])
-    pure (nextF { ft with g := { ft.g with stage := .mload ety n line rest got } } ms fs)
+    pure (nextF { ft with g := { ft.g with stage := .matSync line (.mload ety n line rest got) } } ms fs)
   match r with | .ok res => res | .error why => fail why ms fs
 
 def fnextMatStore (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (args : Array Val) (line : Nat) (ms : MemShs) (fs : Acc) : Res :=
@@ -1513,7 +1514,7 @@ def fnextMatStore (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (arg
     let some ety := es[0]? >>= Group.leafTy | throw s!"simdgroup_matrix store value at line {line}"
     let (a, p0, p1) ← matAddrs ft (c.cd.size ety) opnds args 1
     let sv := shOf ft.sh.regs (opnds.getD 0 (.const unset))
-    let ft := { ft with rtaint := ft.sh.path.high || (addrUse true line ft.sh.path a #[]).2 }
+    let ft := { ft with g := { ft.g with matSync := true }, rtaint := ft.sh.path.high || (addrUse true line ft.sh.path a #[]).2 }
     let aop := opnds.getD 1 (.const unset)
     let (ms, fs, w0) ← elemStore c ft a aop ety (es.getD 0 default) (sv.get 0) p0 line ms fs
     let (ms, fs, w1) ← elemStore c ft a aop ety (es.getD 1 default) (sv.get 1) p1 line ms fs
@@ -1528,7 +1529,7 @@ def fnextCall (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (e
     if isOutside name then ⟨.fault (.unsupported (stopMark ++ s!"{outsideCall name} (line {line})")) line ft, ms, fs, ft⟩
     else if name.startsWith "air.simdgroup_matrix_8x8_load" then fnextMatLoad c nextF ft ins ty args line ms fs
     else if name.startsWith "air.simdgroup_matrix_8x8_store" then fnextMatStore c go ft ins args line ms fs
-    else if args.any (Texture.isHandle c.tex) then fnextTexCall c go ft ins name ty args line ms fs
+    else if args.any (Texture.isHandle c.tex) || Texture.isTexCallName name then fnextTexCall c go ft ins name ty args line ms fs
     else if Render.isDiscardFragment name then
       if ty == .void then ⟨.done ft, ms, fs, ft⟩ else fail s!"{name}: non-void render intrinsic" ms fs
     else if Render.isMeshIntrinsic name then
@@ -1676,10 +1677,10 @@ def fnextGoUlp (ft : FT) (ins : PI) (high : Bool) (o : Eval.Out Concrete.Priv Un
   | .next t' pm a =>
     let ivs0 := ft.ivs
     let ivs1 :=
-      if ins.op matches .call .. || ins.op matches .ret .. || isIndirectCall ins.op then ({} : Std.HashMap Nat SpecUlp.Interval)
+      if ivs0.isEmpty || ins.op matches .call .. || ins.op matches .ret .. || isIndirectCall ins.op then ({} : Std.HashMap Nat SpecUlp.Interval)
       else
         let m1 := if ins.dst != 0 then ivs0.erase ins.dst else ivs0
-        let kill (e : Edge) (m : Std.HashMap Nat SpecUlp.Interval) := e.moves.foldl (fun m (d, _) => m.erase d) m
+        let kill (e : Edge) (m : Std.HashMap Nat SpecUlp.Interval) := if m.isEmpty then m else e.moves.foldl (fun m (d, _) => m.erase d) m
         match ins.op with
         | .br e => kill e m1 | .condbr _ et ef => kill ef (kill et m1)
         | .switch _ ed cs => cs.foldl (fun m (_, e) => kill e m) (kill ed m1) | _ => m1
@@ -1717,7 +1718,7 @@ def fnextGoUlp (ft : FT) (ins : PI) (high : Bool) (o : Eval.Out Concrete.Priv Un
       if hasIv x || hasIv y then setExact (do let b ← SpecUlp.fcmpIv pred (← ivOf x) (← ivOf y); pure (Val.int 1 (if b then 1 else 0))) else (o, sh', ivs1)
     | .cast op _ (.float _) (.int w) x _ => if op == .fptosi || op == .fptoui then evalFptoi (op == .fptosi) w x else (o, sh', ivs1)
     | _ => (o, sh', ivs1)
-  | .stop .. => (o, sh', if ins.dst != 0 then ft.ivs.erase ins.dst else ft.ivs)
+  | .stop .. => (o, sh', if ins.dst != 0 && !ft.ivs.isEmpty then ft.ivs.erase ins.dst else ft.ivs)
 
 def fnextGoTailMain (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI)
     (o : Eval.Out Concrete.Priv Unit) (sh' : TSh) (acc divs : Array Monitor.Finding) (ms : MemShs) (fs : Acc) : Res :=
@@ -2593,7 +2594,10 @@ def barrierCheck (st : GSt) (r : Run) : Except String Run := do
 def simdBarCheckOne (ths : Array (Group.Yield FT Mem)) (r : Run) (g : Nat) : Except String Run :=
   let lanes := Group.sgLanes ths.size g
   let syncs := lanes.filter fun j => match ths[j]! with
-    | .coll _ _ c _ s _ => (match c.kind with | .sync => true | _ => false) && !s.tens | _ => false
+    | .coll _ _ c args s _ =>
+      (match c.kind with | .sync => true | _ => false) && !Group.isMatSyncColl c args &&
+        !s.tens && !s.g.matSync && !(s.g.stage matches .matSync ..)
+    | _ => false
   if syncs.isEmpty then pure r
   else
     let tainted := lanes.any fun j => let s := ths[j]!.state; s.barTaint || s.sh.path.high
@@ -2660,7 +2664,11 @@ def collMasks (st : GSt) : Array UInt32 := Id.run do
     let mut m : UInt32 := 0
     for i in [0:SIMD] do
       let k := g * SIMD + i
-      if k < n && st.ths[k]!.isColl then m := m ||| (1 <<< i.toUInt32)
+      if k < n then
+        match st.ths[k]! with
+        | .coll _ _ c args _ _ =>
+          if !Group.isMatSyncColl c args then m := m ||| (1 <<< i.toUInt32)
+        | _ => pure ()
     out := out.push m
   return out
 

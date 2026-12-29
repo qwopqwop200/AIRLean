@@ -76,11 +76,12 @@ def dylib_path() -> Path:
     return RECORDER_DIR / f"libmtlrec-{h.hexdigest()[:12]}.dylib"
 
 
-def ensure_built() -> Path:
-    if (dylib := dylib_path()).is_file():
+def ensure_built(force: bool = False) -> Path:
+    dylib = dylib_path()
+    if not force and dylib.is_file():
         return dylib
     with _BUILD_LOCK:
-        if dylib.is_file():
+        if not force and dylib.is_file():
             return dylib
         RECORDER_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(prefix=f"{dylib.stem}.", suffix=".tmp", dir=RECORDER_DIR)

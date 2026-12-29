@@ -5,6 +5,19 @@ AIRLean classifies platforms into three tiers. `tested` means the test suite pas
 `SUSPECT`. `unsupported` means it does not run or AIRLean refuses. Only `main` and the latest `2.x`
 release are supported ([Support windows](#support-windows)).
 
+## Additions in v2.2.0
+
+`2.2.0` adds major end-to-end performance optimizations and closes the five remaining Metal 4, bindless, render/mesh, tile/VFT/IFT, and inter-dispatch coverage gaps while preserving 100% backward compatibility with `2.x` CLI flags, JSON schemas, recordings, Python exports, and C exports.
+
+| Area | v2.2.0 additions |
+|---|---|
+| Pipeline speedups (3.6x-11.7x on Apple M4 Pro, macOS 26, 0 FP) | Persistent `airlean-metal-host --serve` supervisor/worker with completion-handler stderr fencing, LRU library/PSO caches, batched `nondet_repeats`, and zero-copy `pread` `blob_path`. Parallel work-stealing AIR extraction and dispatch worker pool (default `--workers 8`), locally-scoped `EvalCache` (in-memory parsed AIR + prepared program LRU), auto-sparse 64 KiB paged buffers for exact buffers `> 512 KiB`, and content-addressed `.represented` deduplication (disabled under `--strict-complete` / `--require-coverage`). Measured M4 Pro end-to-end speedups (`v2.1.0` -> `v2.2.0`): `mlx_ops` FULL (93 dispatches) `104.9 s -> 8.95 s` (11.7x, `mlx#4772` caught), `torch_mps` FULL (114 dispatches) `18.0 s -> 2.29 s` (7.9x), `llama_ops` FULL (126 dispatches) `189.9 s -> 37.9 s` (5.0x), `llama_gemm_fa2 --diffexec` (12 dispatches) `24.2 s -> 6.18 s` (3.9x), and `mlx_corpus_sdpa --quick` (2,249 dispatches) `64.4 s -> 17.8 s` (3.6x). |
+| Metal 4 coverage | `MTL4RenderCommandEncoder`, `MTL4Compiler`/`MTL4Archive` render/mesh/tile PSOs, `MTL4CommandAllocator`, `setColorAttachmentMap:` (with `MTL4LogicalToPhysicalColorAttachmentMappingState`), plus Metal 4 ray-tracing `accel_op` and `q_barrier` Render-to-Compute and RT stage-specific synchronization. |
+| Bindless argument buffers & CPU render ICB | `useResource(s):stages:`, `useHeap(s):stages:`, reflection-verified `texture_fixups` (applied strictly in Stage B/D replay with zero static heap-dump false positives), and `MTLIndirectRenderCommand` with CPU render ICB expansion. |
+| Render & mesh Stage B + Stage A | Vertex, fragment, object, and mesh Stage B evaluation (including `vertex_start`, `base_vertex`, `base_instance`, blob-backed `index_buffer`, primitive-restart `0xFFFF`/`0xFFFFFFFF`, and `mesh_threads` grid parity) plus offscreen Stage A render replay with multi-stage attribution. |
+| Tile shaders, `imageblock`, VFT & IFT | `dispatchThreadsPerTile:`, `imageblock` + `mem_threadgroup_imageblock` (barrier bit 8 separated from `mem_threadgroup`), `[[visible]]` VFT merging via `Devirt.mergeLinkedAirChecked` (with `!N`/`#N`/`%type`/`internal` alpha-renaming), and `[[intersection]]` IFT bodies across all 10 ray-tracing builtins. |
+| Automatic `dispatch-race` & standalone `kernel` hardening | Automatic multi-op `dispatch-race` and heap-alias checking inside `airlean check` and `airlean analyze` (tracking both `device` and `constant` bindings, fail-closed on truncation or untracked spaces). Standalone `airlean kernel` marks synthetic zero-filled buffers `generated` (tainted) so data-dependent OOB, div-by-zero, and barrier divergence stay `SUSPECT` while explicit buffer sizes, stack `alloca` OOB, and unconditional `threadgroup` races remain `DEFINITE`. |
+
 ## Additions in v2.1.0
 
 `2.1.0` adds spec-based render pass and render-to-compute hazard checks (`hazard-render`), fragment
@@ -147,12 +160,12 @@ AIRLean follows `MAJOR.MINOR.PATCH` versioning. In `2.x`, these contracts are pi
 
 | Contract | Version | Specification | Pinned by |
 |---|---|---|---|
-| CLI commands, flags, pytest plugin (`--airlean*`), exit codes `0`-`4` | package version (`2.1.0`) | [usage.md](usage.md), [usage.md#exit-codes](usage.md#exit-codes) | `tests/api-v1.json`, `tests/test_airlean.py` |
+| CLI commands, flags, pytest plugin (`--airlean*`), exit codes `0`-`4` | package version (`2.2.0`) | [usage.md](usage.md), [usage.md#exit-codes](usage.md#exit-codes) | `tests/api-v1.json`, `tests/test_airlean.py` |
 | Findings JSON (`--json`) | `schema_version` 1 | [schema/findings-v1.json](schema/findings-v1.json), [analyses.md](analyses.md) | `docs/schema/findings-v1.json`, `tests/test_airlean.py` |
-| Active auxiliary JSON (`doctor`, `explain`, `diff`, `stream`, `diagnostics`) | `schema_version` 1 (v2.1.0 CLI shapes) | `docs/schema/*-v1.json` | `docs/schema/*-v1.json`, `tests/test_airlean.py` |
+| Active auxiliary JSON (`doctor`, `explain`, `diff`, `stream`, `diagnostics`) | `schema_version` 1 (v2.2.0 CLI shapes) | `docs/schema/*-v1.json` | `docs/schema/*-v1.json`, `tests/test_airlean.py` |
 | Hardware profiles (`lean/profiles/*.json`) | `schema_version` 1 | [schema/hw-profile-v1.json](schema/hw-profile-v1.json) | `scripts/sync_hw_profiles.py --check` |
 | Recording format | `format_version` 2.5 (reads `0`, `1.x`, `2.x`) | [architecture.md](architecture.md) | [schema/recording-v2.json](schema/recording-v2.json), `native-suite` |
-| Python API (`airlean.__all__`) & C exports (`mtlrec_*`) | package version (`2.1.0`) | [usage.md](usage.md) | `tests/api-v1.json`, `tests/test_airlean.py` |
+| Python API (`airlean.__all__`) & C exports (`mtlrec_*`) | package version (`2.2.0`) | [usage.md](usage.md) | `tests/api-v1.json`, `tests/test_airlean.py` |
 
 Outputs without a schema (`airlean perf`, witness certificates, `rec pack` manifests) are
 provisional in `2.x`. Historical v1.x schema files (`osv-v1.json`, `prove-v1.json`,

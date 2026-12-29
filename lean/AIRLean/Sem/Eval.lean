@@ -66,12 +66,35 @@ def noteUndef : UInt8 := 1
 def noteApprox : UInt8 := 2
 def noteFastMath : UInt8 := 16
 
+def flagNsw : UInt16 := 1
+def flagNuw : UInt16 := 2
+def flagExact : UInt16 := 4
+def flagInbounds : UInt16 := 8
+def flagFast : UInt16 := 16
+def flagPacked : UInt16 := 0x8000
+
+def packFlags (fl : Flags) : UInt16 :=
+  fl.foldl (fun acc s =>
+    acc |||
+      (if s == "nsw" then flagNsw
+       else if s == "nuw" then flagNuw
+       else if s == "exact" then flagExact
+       else if s == "inbounds" then flagInbounds
+       else if s == "fast" then flagFast
+       else 0)) flagPacked
+
 structure PI where
   op : POp
   dst : Nat := 0
   line : Nat
   note : UInt8 := 0
+  flagMask : UInt16 := 0
+  prio : Nat := 0
   deriving Repr
+
+@[inline] def PI.hasInbounds (ins : PI) (fl : Flags) : Bool :=
+  if ins.flagMask &&& flagPacked != 0 then ins.flagMask &&& flagInbounds != 0
+  else fl.contains "inbounds"
 
 instance : Inhabited PI := ⟨{ op := .fault (.unsupported "pc out of range"), line := 0 }⟩
 
@@ -90,6 +113,10 @@ structure Prog where
   sharedAlloc : Nat → Bool := fun _ => false
 
 def Prog.find? (p : Prog) (name : String) : Option Nat := p.names.get? name
+def Prog.prioAt (p : Prog) (fn pc line : Nat) : Nat :=
+  match p.fns[fn]?.bind (fun f => f.code[pc - 1]?) with
+  | some ins => if ins.line == line && ins.prio ≥ line then ins.prio else line
+  | none => line
 def fnPtrBase : Nat := 1 <<< 28
 def unlinkedFnAlloc : Nat := fnPtrBase - 1
 def fnPtrVal (fi : Nat) : Val := .ptr 0 ⟨fnPtrBase + fi, 0⟩
@@ -728,6 +755,8 @@ def prepFn (fns : Std.HashMap String (Nat × Nat)) (f : Function) : PFn := Id.ru
     | .store v ptr al => pure (.store (mod.resolve (valTy v)) (← opnd v) (← opnd ptr) al)
     | .alloca ty cnt al => pure (.alloca (mod.resolve ty) (← cnt.mapM opnd) al)
     | .call callee _ args _ => do
+      if callee.startsWith "llvm.experimental.noalias" then pure (.ext callee .void #[])
+      else
       let as := (← args.mapM opnd).toArray
       match fns.get? callee with
       | some (g, np) =>
@@ -758,6 +787,7 @@ def prepFn (fns : Std.HashMap String (Nat × Nat)) (f : Function) : PFn := Id.ru
     | .fence ord => pure (.fence ord)
   let mut code : Array PI := #[]
   for b in f.blocks do
+    let blkRpo := rpo.getD (labels.getD b.label 0) 0
     for ins in b.instrs.extract (nphis b) b.instrs.size do
       let op := match prepOp b.label ins with | .ok o => o | .error e => .fault e
       let isFastLlvm : Bool := match ins.op with
@@ -765,10 +795,12 @@ def prepFn (fns : Std.HashMap String (Nat × Nat)) (f : Function) : PFn := Id.ru
         | _ => false
       let approxNote : UInt8 := if ops.approx ins then noteApprox else 0
       let fmNote : UInt8 := if approxNote != 0 && isFastLlvm then noteFastMath else 0
-      code := code.push { op, dst := regOf ins.res, line := ins.line, note := approxNote ||| fmNote }
+      code := code.push { op, dst := regOf ins.res, line := ins.line, note := approxNote ||| fmNote,
+                          flagMask := packFlags ins.flags, prio := prioOf blkRpo ins.line }
     if !(b.instrs.back?.any (isTerm ·.op)) then
+      let ln := (b.instrs.back?.map (·.line)).getD f.line
       code := code.push { op := .fault (.unsupported s!"block %{b.label} without a terminator"),
-                          line := (b.instrs.back?.map (·.line)).getD f.line }
+                          line := ln, prio := prioOf blkRpo ln }
   return { name := f.name, nparams := f.params.length, nregs := nr, code }
 
 def prepare : Prog :=
@@ -789,7 +821,8 @@ end prepare
 def start (p : Prog) (ctx : ThreadCtx) (fn : Nat) (args : Array Val) : R Thread := do
   let some f := p.fns[fn]? | throw (.unsupported s!"function index {fn}")
   unless f.nparams == args.size do throw (.unsupported s!"{f.name}: {args.size} arguments")
-  let regs := (List.range args.size).foldl (fun r i => r.setIfInBounds (i + 1) args[i]!) (Array.replicate f.nregs unset)
+  let mut regs := Array.replicate f.nregs unset
+  for h : i in [0:args.size] do regs := regs.setIfInBounds (i + 1) args[i]
   pure ⟨ctx, fn, 0, regs, [], 0, [], 0, 0, 0, 0⟩
 
 def resume (t : Thread) (v : Option Val) : Thread :=

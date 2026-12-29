@@ -222,10 +222,11 @@ theorem VCLe.join_left (a b : VC) : VCLe a (vcJoin a b) := fun _ _ _ _ h => vcCo
 theorem VCLe.join_right (a b : VC) : VCLe b (vcJoin a b) := fun _ _ _ _ h => vcCovers_join_right a h
 
 def HBLe (h1 h2 : HB) : Prop :=
-  VCLe h1.vc0 h2.vc0 ∧ VCLe h1.vc1 h2.vc1 ∧ VCLe h1.tg3 h2.tg3 ∧ VCLe h1.tg1 h2.tg1 ∧ VCLe h1.tgW h2.tgW
-theorem HBLe.refl (h : HB) : HBLe h h := ⟨.refl _, .refl _, .refl _, .refl _, .refl _⟩
+  VCLe h1.vc0 h2.vc0 ∧ VCLe h1.vc1 h2.vc1 ∧ VCLe h1.tg3 h2.tg3 ∧ VCLe h1.tg1 h2.tg1 ∧ VCLe h1.tg8 h2.tg8 ∧ VCLe h1.tgW h2.tgW
+theorem HBLe.refl (h : HB) : HBLe h h := ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩
 theorem HBLe.trans {a b c : HB} (h1 : HBLe a b) (h2 : HBLe b c) : HBLe a c :=
-  ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h1.2.2.1.trans h2.2.2.1, h1.2.2.2.1.trans h2.2.2.2.1, h1.2.2.2.2.trans h2.2.2.2.2⟩
+  ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h1.2.2.1.trans h2.2.2.1, h1.2.2.2.1.trans h2.2.2.2.1,
+   h1.2.2.2.2.1.trans h2.2.2.2.2.1, h1.2.2.2.2.2.trans h2.2.2.2.2.2⟩
 
 private theorem ite_some01_mono {a0 a1 b0 b1 : Bool} (h0 : a0 = true → b0 = true) (h1 : a1 = true → b1 = true) :
     ((if a0 then some 0 else if a1 then some 1 else none) = some 0 →
@@ -246,17 +247,20 @@ theorem hbLevel_mono {S1 S2 : St} (htg : S2.tg = S1.tg) (space : Nat) (r : Rec) 
     (S1.hbLevel space r th = some 0 → S2.hbLevel space r th = some 0) ∧
     ((S1.hbLevel space r th).isSome = true → (S2.hbLevel space r th).isSome = true) := by
   unfold St.hbLevel; rw [htg]
-  obtain ⟨hv0, hv1, ht3, ht1, htW⟩ := hle
-  generalize S1.hb.getD th {} = h1 at hv0 hv1 ht3 ht1 htW ⊢
-  generalize S2.hb.getD th {} = h2 at hv0 hv1 ht3 ht1 htW ⊢
+  obtain ⟨hv0, hv1, ht3, ht1, ht8, htW⟩ := hle
+  generalize S1.hb.getD th {} = h1 at hv0 hv1 ht3 ht1 ht8 htW ⊢
+  generalize S2.hb.getD th {} = h2 at hv0 hv1 ht3 ht1 ht8 htW ⊢
   by_cases hsame : r.tg == S1.tg
   · simp only [hsame, ↓reduceIte]
-    by_cases hs3 : space == 3
-    · simp only [hs3, ↓reduceIte]; exact ite_some01_mono (ht3 _ _ _ _) (htW.or_covers hv1)
-    · simp only [hs3, Bool.false_eq_true, ↓reduceIte]
-      by_cases hs1 : space == 1
-      · simp only [hs1, ↓reduceIte]; exact ite_some01_mono (hv0.or_covers ht1) (hv1.or_covers htW)
-      · simp [hs1]
+    by_cases hib : r.isIb
+    · simp only [hib, ↓reduceIte]; exact ite_some01_mono (ht8 _ _ _ _) (htW.or_covers hv1)
+    · simp only [hib, Bool.false_eq_true, ↓reduceIte]
+      by_cases hs3 : space == 3
+      · simp only [hs3, ↓reduceIte]; exact ite_some01_mono (ht3 _ _ _ _) (htW.or_covers hv1)
+      · simp only [hs3, Bool.false_eq_true, ↓reduceIte]
+        by_cases hs1 : space == 1
+        · simp only [hs1, ↓reduceIte]; exact ite_some01_mono (hv0.or_covers ht1) (hv1.or_covers htW)
+        · simp [hs1]
   · simp only [hsame, Bool.false_eq_true, ↓reduceIte]; exact ite_some01_mono (hv0 _ _ _ _) (hv1 _ _ _ _)
 
 private theorem array_getD_setIfInBounds {α : Type} [Inhabited α] (a : Array α) (i j : Nat) (v d : α) :
@@ -285,25 +289,26 @@ private theorem hble_ite {c : Bool} {h h1 h2 : HB} (h1' : HBLe h h1) (h2' : HBLe
 private theorem hble_of_eq {h1 h2 : HB}
     (h0 : h1.vc0 = h2.vc0 := by rfl) (h1' : h1.vc1 = h2.vc1 := by rfl)
     (h3 : h1.tg3 = h2.tg3 := by rfl) (h1t : h1.tg1 = h2.tg1 := by rfl)
-    (hw : h1.tgW = h2.tgW := by rfl) : HBLe h1 h2 :=
-  ⟨h0 ▸ .refl _, h1' ▸ .refl _, h3 ▸ .refl _, h1t ▸ .refl _, hw ▸ .refl _⟩
+    (h8 : h1.tg8 = h2.tg8 := by rfl) (hw : h1.tgW = h2.tgW := by rfl) : HBLe h1 h2 :=
+  ⟨h0 ▸ .refl _, h1' ▸ .refl _, h3 ▸ .refl _, h1t ▸ .refl _, h8 ▸ .refl _, hw ▸ .refl _⟩
 
 local macro "hble_step_close" : tactic => `(tactic| (
   try dsimp only
   first
   | exact HBLe.refl _ | exact hble_of_eq
-  | exact ⟨.join_left _ _, .refl _, .refl _, .refl _, .refl _⟩
-  | exact ⟨.refl _, .join_left _ _, .refl _, .refl _, .refl _⟩
-  | exact ⟨.refl _, .refl _, .join_left _ _, .refl _, .refl _⟩
-  | exact ⟨.refl _, .refl _, .refl _, .join_left _ _, .refl _⟩
-  | exact ⟨.refl _, .refl _, .refl _, .refl _, .join_left _ _⟩))
+  | exact ⟨.join_left _ _, .refl _, .refl _, .refl _, .refl _, .refl _⟩
+  | exact ⟨.refl _, .join_left _ _, .refl _, .refl _, .refl _, .refl _⟩
+  | exact ⟨.refl _, .refl _, .join_left _ _, .refl _, .refl _, .refl _⟩
+  | exact ⟨.refl _, .refl _, .refl _, .join_left _ _, .refl _, .refl _⟩
+  | exact ⟨.refl _, .refl _, .refl _, .refl _, .join_left _ _, .refl _⟩
+  | exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .join_left _ _⟩))
 
 /-- `St.syncFence` monotonically grows every thread's vector clocks (and preserves `S.tg`). -/
 theorem syncFence_hb_mono (S : St) (th : Nat) (sem : RaceDet.Sem) (j : Nat) :
     (S.syncFence th sem).tg = S.tg ∧ HBLe (S.hb.getD j {}) ((S.syncFence th sem).hb.getD j {}) := by
   rcases sem with ⟨order, scope, flags, llvm⟩; refine ⟨rfl, ?_⟩
   unfold St.syncFence; dsimp (config := { zeta := false }) only
-  extract_lets strong tgScope tgStrong3 tgStrong1 acq rel h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11
+  extract_lets strong tgScope tgStrong3 tgStrong1 tgStrong8 acq rel h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13
   rw [array_getD_setIfInBounds]
   by_cases hc : th = j ∧ th < S.hb.size
   · rcases hc with ⟨rfl, hlt⟩; simp only [hlt, and_self, ↓reduceIte]
@@ -316,14 +321,17 @@ theorem syncFence_hb_mono (S : St) (th : Nat) (sem : RaceDet.Sem) (j : Nat) :
     have s46 : HBLe h4 h6 := by
       dsimp only [h6]
       exact hble_ite ((show HBLe h4 h5 from by dsimp only [h5]; exact hble_ite (by hble_step_close) (.refl _)).trans (hble_ite hble_of_eq (.refl _))) (.refl _)
-    have s610 : HBLe h6 h10 := by
-      dsimp only [h10]
+    have s68 : HBLe h6 h8 := by
+      dsimp only [h8]
+      exact hble_ite ((show HBLe h6 h7 from by dsimp only [h7]; exact hble_ite (by hble_step_close) (.refl _)).trans (hble_ite hble_of_eq (.refl _))) (.refl _)
+    have s812 : HBLe h8 h12 := by
+      dsimp only [h12]
       exact hble_ite (.refl _)
-        (((show HBLe h6 h8 from by dsimp only [h8]; exact hble_ite ((show HBLe h6 h7 from by dsimp only [h7]; exact hble_ite (by hble_step_close) (.refl _)).trans (hble_ite hble_of_eq (.refl _))) (.refl _)).trans
-          (show HBLe h8 h9 from by dsimp only [h9]; exact hble_ite (by hble_step_close) (.refl _))).trans (hble_ite hble_of_eq (.refl _)))
-    have s1011 : HBLe h10 h11 := by
-      dsimp only [h11]; exact hble_ite hble_of_eq (.refl _)
-    exact (s02.trans s24).trans (s46.trans (s610.trans s1011))
+        (((show HBLe h8 h10 from by dsimp only [h10]; exact hble_ite ((show HBLe h8 h9 from by dsimp only [h9]; exact hble_ite (by hble_step_close) (.refl _)).trans (hble_ite hble_of_eq (.refl _))) (.refl _)).trans
+          (show HBLe h10 h11 from by dsimp only [h11]; exact hble_ite (by hble_step_close) (.refl _))).trans (hble_ite hble_of_eq (.refl _)))
+    have s1213 : HBLe h12 h13 := by
+      dsimp only [h13]; exact hble_ite hble_of_eq (.refl _)
+    exact (s02.trans s24).trans ((s46.trans s68).trans (s812.trans s1213))
   · simp only [hc, ↓reduceIte]; exact .refl _
 
 /-- Thread-scope (`scope = 0`) and threadgroup-scope (`scope = 1`) non-LLVM fences never alter
@@ -334,7 +342,7 @@ theorem syncFence_local_no_cross_tg (S : St) (th : Nat) (order scope flags : Nat
   have hvc : ((S.syncFence th (order, scope, flags, false)).hb.getD j {}).vc0 = (S.hb.getD j {}).vc0 ∧
       ((S.syncFence th (order, scope, flags, false)).hb.getD j {}).vc1 = (S.hb.getD j {}).vc1 := by
     unfold St.syncFence; dsimp (config := { zeta := false }) only
-    extract_lets strong tgScope tgStrong3 tgStrong1 acq rel h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11
+    extract_lets strong tgScope tgStrong3 tgStrong1 tgStrong8 acq rel h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13
     rw [array_getD_setIfInBounds]
     by_cases hc : th = j ∧ th < S.hb.size
     · rcases hc with ⟨rfl, hlt⟩; simp only [hlt, and_self, ↓reduceIte]
@@ -344,23 +352,25 @@ theorem syncFence_local_no_cross_tg (S : St) (th : Nat) (order scope flags : Nat
       have s2 : h2.vc0 = h0.vc0 ∧ h2.vc1 = h0.vc1 := hite (hite (hite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩) (hite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩)) ⟨rfl, rfl⟩
       have s4 : h4.vc0 = h2.vc0 ∧ h4.vc1 = h2.vc1 := hite (hite (hite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩) (hite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩)) ⟨rfl, rfl⟩
       have s6 : h6.vc0 = h4.vc0 ∧ h6.vc1 = h4.vc1 := hite (hite (hite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩) (hite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩)) ⟨rfl, rfl⟩
-      have s10 : h10 = h6 := by dsimp only [h10]; rw [show (!(scope == 2 || scope == 3 || false)) = true by rcases hlocal with rfl | rfl <;> rfl]; rfl
-      have s11 : h11.vc0 = h10.vc0 ∧ h11.vc1 = h10.vc1 := hite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
-      exact ⟨s11.1.trans ((congrArg HB.vc0 s10).trans (s6.1.trans (s4.1.trans s2.1))),
-             s11.2.trans ((congrArg HB.vc1 s10).trans (s6.2.trans (s4.2.trans s2.2)))⟩
+      have s8 : h8.vc0 = h6.vc0 ∧ h8.vc1 = h6.vc1 := hite (hite (hite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩) (hite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩)) ⟨rfl, rfl⟩
+      have s12 : h12 = h8 := by dsimp only [h12]; rw [show (!(scope == 2 || scope == 3 || false)) = true by rcases hlocal with rfl | rfl <;> rfl]; rfl
+      have s13 : h13.vc0 = h12.vc0 ∧ h13.vc1 = h12.vc1 := hite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
+      exact ⟨s13.1.trans ((congrArg HB.vc0 s12).trans (s8.1.trans (s6.1.trans (s4.1.trans s2.1)))),
+             s13.2.trans ((congrArg HB.vc1 s12).trans (s8.2.trans (s6.2.trans (s4.2.trans s2.2))))⟩
     · simp [hc]
   unfold St.hbLevel
   rw [show (S.syncFence th (order, scope, flags, false)).tg = S.tg from rfl, beq_false_of_ne hne]
   simp only [Bool.false_eq_true, ↓reduceIte, hvc.1, hvc.2]
 
 private def syncAtomicAcqStep (order scope flags : Nat) (llvm : Bool) (ak : AKind)
-    (ent? : Option (VC × VC × Option Nat)) (tgEnt? : Option (VC × VC × VC)) (h0 : HB) : HB :=
+    (ent? : Option (VC × VC × Option Nat)) (tgEnt? : Option (VC × VC × VC)) (tg8Ent? : Option VC) (h0 : HB) : HB :=
   let devScope := (scope == 2 || scope == 3) && !llvm
   let strong := devScope && flags &&& 1 != 0
   let tgScope := scope == 1 || scope == 2 || scope == 3
   let tgAir := tgScope && !llvm
   let tgStrong3 := tgAir && flags &&& 2 != 0
   let tgStrong1 := tgAir && flags &&& 1 != 0
+  let tgStrong8 := tgAir && flags &&& 8 != 0
   let acq := isAcq order
   Id.run do
     let mut h := h0
@@ -382,11 +392,15 @@ private def syncAtomicAcqStep (order scope flags : Nat) (llvm : Bool) (ak : AKin
         if !ltw.isEmpty then
           if acq && (tgScope || llvm) then h := { h with tgW := vcJoin h.tgW ltw }
           else if tgScope || llvm then h := { h with tgPW := vcJoin h.tgPW ltw }
+      if let some lt8 := tg8Ent? then
+        if !lt8.isEmpty then
+          if acq && tgStrong8 then h := { h with tg8 := vcJoin h.tg8 lt8 }
+          else if tgAir then h := { h with tgP8 := vcJoin h.tgP8 lt8 }
     return h
 
 private theorem syncAtomicAcqStep_mono (order scope flags : Nat) (llvm : Bool) (ak : AKind)
-    (ent? : Option (VC × VC × Option Nat)) (tgEnt? : Option (VC × VC × VC)) (h0 : HB) :
-    HBLe h0 (syncAtomicAcqStep order scope flags llvm ak ent? tgEnt? h0) := by
+    (ent? : Option (VC × VC × Option Nat)) (tgEnt? : Option (VC × VC × VC)) (tg8Ent? : Option VC) (h0 : HB) :
+    HBLe h0 (syncAtomicAcqStep order scope flags llvm ak ent? tgEnt? tg8Ent? h0) := by
   unfold syncAtomicAcqStep
   have h3 : ∀ {c1 c2 c3 : Bool} {x a b : HB} {k : HB → HB},
       HBLe x a → HBLe x b → (∀ y, HBLe y (k y)) →
@@ -397,14 +411,24 @@ private theorem syncAtomicAcqStep_mono (order scope flags : Nat) (llvm : Bool) (
       HBLe x (if c1 then if c2 then k a else k b else k x) :=
     fun ha hb hk => hble_ite (hble_ite (ha.trans (hk _)) (hb.trans (hk _))) (hk _)
   cases (ak != .store); · exact .refl _
-  simp only [↓reduceIte]; cases ent? <;> cases tgEnt? <;> try exact .refl _
+  simp only [↓reduceIte]; cases ent? <;> cases tgEnt? <;> cases tg8Ent? <;> try exact .refl _
   all_goals dsimp only [Id.run, pure, bind]
+  · exact h3 (k := id) (by hble_step_close) hble_of_eq (fun _ => .refl _)
   · apply h3 (by hble_step_close) hble_of_eq; intro _; apply h3 (by hble_step_close) hble_of_eq; intro _
+    exact h3 (k := id) (by hble_step_close) hble_of_eq (fun _ => .refl _)
+  · apply h3 (by hble_step_close) hble_of_eq; intro _; apply h3 (by hble_step_close) hble_of_eq; intro _
+    apply h3 (by hble_step_close) hble_of_eq; intro _
     exact h3 (k := id) (by hble_step_close) hble_of_eq (fun _ => .refl _)
   · apply h3 (by hble_step_close) hble_of_eq; intro _
     exact h2 (k := id) (by hble_step_close) hble_of_eq (fun _ => .refl _)
   · apply h3 (by hble_step_close) hble_of_eq; intro _; apply h2 (by hble_step_close) hble_of_eq; intro _
+    exact h3 (k := id) (by hble_step_close) hble_of_eq (fun _ => .refl _)
+  · apply h3 (by hble_step_close) hble_of_eq; intro _; apply h2 (by hble_step_close) hble_of_eq; intro _
     apply h3 (by hble_step_close) hble_of_eq; intro _; apply h3 (by hble_step_close) hble_of_eq; intro _
+    exact h3 (k := id) (by hble_step_close) hble_of_eq (fun _ => .refl _)
+  · apply h3 (by hble_step_close) hble_of_eq; intro _; apply h2 (by hble_step_close) hble_of_eq; intro _
+    apply h3 (by hble_step_close) hble_of_eq; intro _; apply h3 (by hble_step_close) hble_of_eq; intro _
+    apply h3 (by hble_step_close) hble_of_eq; intro _
     exact h3 (k := id) (by hble_step_close) hble_of_eq (fun _ => .refl _)
 
 /-- `St.syncAtomic` monotonically grows every thread's vector clocks (and preserves `S.tg`). -/
@@ -421,7 +445,8 @@ theorem syncAtomic_hb_mono (S : St) (th : Nat) (k : Nat × Nat × Nat) (ak : AKi
       let ent? := S.sync.get? k
       let tgKey := (S.tg, k.2.1, k.2.2)
       let tgEnt? := S.syncTg.get? tgKey
-      let h := syncAtomicAcqStep order scope flags llvm ak ent? tgEnt? (S1.hb.getD th {})
+      let tg8Ent? := S.syncTg8.get? tgKey
+      let h := syncAtomicAcqStep order scope flags llvm ak ent? tgEnt? tg8Ent? (S1.hb.getD th {})
       if ak == .load then { S1 with hb := S1.hb.setIfInBounds th h }
       else
         let devScope := (scope == 2 || scope == 3) && !llvm
@@ -430,14 +455,17 @@ theorem syncAtomic_hb_mono (S : St) (th : Nat) (k : Nat × Nat × Nat) (ak : AKi
         let tgAir := tgScope && !llvm
         let tgStrong3 := tgAir && flags &&& 2 != 0
         let tgStrong1 := tgAir && flags &&& 1 != 0
+        let tgStrong8 := tgAir && flags &&& 8 != 0
         let (e0, e1, _) := ent?.getD ({}, {}, none)
         let (et3, et1, etw) := tgEnt?.getD ({}, {}, {})
+        let et8 := tg8Ent?.getD {}
         let rel := isRel order
         let S' := { S1 with hb := S1.hb.setIfInBounds th h }
         let r0 := if rel && strong then vcJoin h.vc0 (S'.own th 0) else if devScope then h.fvc0 else {}
         let r1 := if rel then vcJoin h.vc1 (S'.own th 1) else h.fvc1
         let rt3 := if rel && tgStrong3 then vcJoin h.tg3 (S'.own th 3) else if tgAir then h.tgF3 else {}
         let rt1 := if rel && tgStrong1 then vcJoin h.tg1 (S'.own th 0) else if tgAir then h.tgF1 else {}
+        let rt8 := if rel && tgStrong8 then vcJoin h.tg8 (S'.own th 8) else if tgAir then h.tgF8 else {}
         let rtw := if rel && (tgScope || llvm) then vcJoin h.tgW (S'.own th 1) else if tgScope || llvm then h.tgFW else {}
         let (e0, e1) := if ak == .store then (r0, r1)
           else (if r0.isEmpty then e0 else vcJoin e0 r0, if r1.isEmpty then e1 else vcJoin e1 r1)
@@ -445,12 +473,15 @@ theorem syncAtomic_hb_mono (S : St) (th : Nat) (k : Nat × Nat × Nat) (ak : AKi
           else (if rt3.isEmpty then et3 else vcJoin et3 rt3,
                 if rt1.isEmpty then et1 else vcJoin et1 rt1,
                 if rtw.isEmpty then etw else vcJoin etw rtw)
+        let et8 := if ak == .store then rt8 else if rt8.isEmpty then et8 else vcJoin et8 rt8
         let h := if rel then { h with clk := h.clk + 1 } else h
         { S1 with sync := S1.sync.insert k (e0, e1, some S1.tg),
                   syncTg := S1.syncTg.insert tgKey (et3, et1, etw),
+                  syncTg8 := S1.syncTg8.insert tgKey et8,
                   hb := S1.hb.setIfInBounds th h } := rfl
   rw [hst]; dsimp only
-  have hle := syncAtomicAcqStep_mono order scope flags llvm ak (S.sync.get? k) (S.syncTg.get? (S.tg, k.2.1, k.2.2)) (S1.hb.getD th {})
+  have hle := syncAtomicAcqStep_mono order scope flags llvm ak (S.sync.get? k)
+    (S.syncTg.get? (S.tg, k.2.1, k.2.2)) (S.syncTg8.get? (S.tg, k.2.1, k.2.2)) (S1.hb.getD th {})
   rw [hS1_hb] at hle
   have hset : ∀ h' : HB, HBLe (S.hb.getD th {}) h' →
       HBLe (S.hb.getD j {}) ((S.hb.setIfInBounds th h').getD j {}) := fun h' hh' => by
@@ -485,13 +516,14 @@ private theorem vc_fold_covers (get : Nat → VC) :
 private theorem hb_modify_foldl (ths : List Nat) (lv : Nat) (J : VC) (hb : Array HB) (j : Nat) :
     let hb' := ths.foldl (fun hb i => hb.modify i fun h => if lv == 0 then { h with vc0 := J } else { h with vc1 := J }) hb
     hb'.size = hb.size ∧
-    ((hb'.getD j {}).tg3 = (hb.getD j {}).tg3 ∧ (hb'.getD j {}).tg1 = (hb.getD j {}).tg1 ∧ (hb'.getD j {}).tgW = (hb.getD j {}).tgW) ∧
+    ((hb'.getD j {}).tg3 = (hb.getD j {}).tg3 ∧ (hb'.getD j {}).tg1 = (hb.getD j {}).tg1 ∧
+     (hb'.getD j {}).tg8 = (hb.getD j {}).tg8 ∧ (hb'.getD j {}).tgW = (hb.getD j {}).tgW) ∧
     (j ∈ ths ∧ j < hb.size →
       (if lv == 0 then (hb'.getD j {}).vc0 = J ∧ (hb'.getD j {}).vc1 = (hb.getD j {}).vc1
        else (hb'.getD j {}).vc1 = J ∧ (hb'.getD j {}).vc0 = (hb.getD j {}).vc0)) ∧
     (j ∉ ths → hb'.getD j {} = hb.getD j {}) := by
   induction ths generalizing hb with
-  | nil => exact ⟨rfl, ⟨rfl, rfl, rfl⟩, by simp, fun _ => rfl⟩
+  | nil => exact ⟨rfl, ⟨rfl, rfl, rfl, rfl⟩, by simp, fun _ => rfl⟩
   | cons a rest ih =>
     simp only [List.foldl_cons]
     let f : HB → HB := fun h => if lv == 0 then { h with vc0 := J } else { h with vc1 := J }
@@ -501,9 +533,12 @@ private theorem hb_modify_foldl (ths : List Nat) (lv : Nat) (J : VC) (hb : Array
     have hrec := ih (hb.modify a f)
     refine ⟨hrec.1.trans hmod_sz, ?_, ?_, ?_⟩
     · have htg_m : ((hb.modify a f).getD j {}).tg3 = (hb.getD j {}).tg3 ∧
-          ((hb.modify a f).getD j {}).tg1 = (hb.getD j {}).tg1 ∧ ((hb.modify a f).getD j {}).tgW = (hb.getD j {}).tgW := by
-        rw [hmod_get j]; split <;> (try dsimp only [f]; try cases (lv == 0)) <;> exact ⟨rfl, rfl, rfl⟩
-      exact ⟨hrec.2.1.1.trans htg_m.1, hrec.2.1.2.1.trans htg_m.2.1, hrec.2.1.2.2.trans htg_m.2.2⟩
+          ((hb.modify a f).getD j {}).tg1 = (hb.getD j {}).tg1 ∧
+          ((hb.modify a f).getD j {}).tg8 = (hb.getD j {}).tg8 ∧
+          ((hb.modify a f).getD j {}).tgW = (hb.getD j {}).tgW := by
+        rw [hmod_get j]; split <;> (try dsimp only [f]; try cases (lv == 0)) <;> exact ⟨rfl, rfl, rfl, rfl⟩
+      exact ⟨hrec.2.1.1.trans htg_m.1, hrec.2.1.2.1.trans htg_m.2.1,
+             hrec.2.1.2.2.1.trans htg_m.2.2.1, hrec.2.1.2.2.2.trans htg_m.2.2.2⟩
     · intro ⟨hmem, hj⟩
       by_cases hrest : j ∈ rest
       · have hr := hrec.2.2.1 ⟨hrest, hmod_sz.symm ▸ hj⟩
@@ -527,7 +562,7 @@ private theorem barrierLvStep_spec (S0 Sa : St) (ths : List Nat) (lv j : Nat)
     (hagree : ∀ k, (lv == 0 → (Sa.hb.getD k {}).vc0 = (S0.hb.getD k {}).vc0) ∧
                    (lv != 0 → (Sa.hb.getD k {}).vc1 = (S0.hb.getD k {}).vc1)) :
     let Sb := barrierLvStep S0 ths Sa lv
-    Sb.tg = Sa.tg ∧ Sb.epoch = Sa.epoch ∧ Sb.mep1 = Sa.mep1 ∧ Sb.mep3 = Sa.mep3 ∧
+    Sb.tg = Sa.tg ∧ Sb.epoch = Sa.epoch ∧ Sb.mep1 = Sa.mep1 ∧ Sb.mep3 = Sa.mep3 ∧ Sb.mep8 = Sa.mep8 ∧
     (lv == 0 → ∀ k, (Sb.hb.getD k {}).vc1 = (Sa.hb.getD k {}).vc1) ∧
     HBLe (Sa.hb.getD j {}) (Sb.hb.getD j {}) := by
   unfold barrierLvStep; dsimp only
@@ -540,7 +575,7 @@ private theorem barrierLvStep_spec (S0 Sa : St) (ths : List Nat) (lv j : Nat)
     have hget_oob : ∀ (k : Nat) (hge : ¬ k < Sa.hb.size),
         (ths.foldl (fun hb i => hb.modify i fun h => if lv == 0 then { h with vc0 := J } else { h with vc1 := J }) Sa.hb).getD k {} = Sa.hb.getD k {} :=
       fun k hge => by simp only [Array.getD, (hb_modify_foldl ths lv J Sa.hb k).1, hge, ↓reduceDIte]
-    refine ⟨trivial, trivial, trivial, trivial, ?_, ?_⟩
+    refine ⟨trivial, trivial, trivial, trivial, trivial, ?_, ?_⟩
     · intro hlv0 k; have hf := hb_modify_foldl ths lv J Sa.hb k; dsimp only at hf
       by_cases hk : k ∈ ths ∧ k < Sa.hb.size
       · have hu := hf.2.2.1 hk; simp only [hlv0, ↓reduceIte] at hu ⊢; exact hu.2
@@ -551,15 +586,17 @@ private theorem barrierLvStep_spec (S0 Sa : St) (ths : List Nat) (lv j : Nat)
         cases hlv0 : (lv == 0)
         · simp only [hlv0, Bool.false_eq_true, ↓reduceIte] at hupd hcov hf ⊢
           exact ⟨by rw [hupd.2]; exact .refl _, by rw [hupd.1, (hagree j).2 (by simp [bne, hlv0])]; exact hcov,
-            by rw [hf.2.1.1]; exact .refl _, by rw [hf.2.1.2.1]; exact .refl _, by rw [hf.2.1.2.2]; exact .refl _⟩
+            by rw [hf.2.1.1]; exact .refl _, by rw [hf.2.1.2.1]; exact .refl _,
+            by rw [hf.2.1.2.2.1]; exact .refl _, by rw [hf.2.1.2.2.2]; exact .refl _⟩
         · simp only [hlv0, ↓reduceIte] at hupd hcov hf ⊢
           exact ⟨by rw [hupd.1, (hagree j).1 hlv0]; exact hcov, by rw [hupd.2]; exact .refl _,
-            by rw [hf.2.1.1]; exact .refl _, by rw [hf.2.1.2.1]; exact .refl _, by rw [hf.2.1.2.2]; exact .refl _⟩
+            by rw [hf.2.1.1]; exact .refl _, by rw [hf.2.1.2.1]; exact .refl _,
+            by rw [hf.2.1.2.2.1]; exact .refl _, by rw [hf.2.1.2.2.2]; exact .refl _⟩
       · by_cases hlt : j < Sa.hb.size; · rw [hf.2.2.2 fun hm => hj ⟨hm, hlt⟩]; exact .refl _
         · rw [hget_oob j hlt]; exact .refl _
-  · simp only [↓reduceIte]; exact ⟨trivial, trivial, trivial, trivial, fun _ _ => trivial, .refl _⟩
+  · simp only [↓reduceIte]; exact ⟨trivial, trivial, trivial, trivial, trivial, fun _ _ => trivial, .refl _⟩
 
-/-- `St.barrier` advances `epoch` by 1, advances `mep1` / `mep3` iff the corresponding `mem_flags`
+/-- `St.barrier` advances `epoch` by 1, advances `mep1` / `mep3` / `mep8` iff the corresponding `mem_flags`
 bit is set, preserves `tg`, and monotonically grows every thread's vector clocks. -/
 theorem barrier_hb_mono (S : St) (flags : Nat) (hasSync : Bool) (ths : List Nat) (all : Nat)
     (strict : Bool) (j : Nat) :
@@ -567,22 +604,26 @@ theorem barrier_hb_mono (S : St) (flags : Nat) (hasSync : Bool) (ths : List Nat)
     S'.tg = S.tg ∧ S'.epoch = S.epoch + 1 ∧
     S'.mep1 = S.mep1 + (if all &&& 1 != 0 then 1 else 0) ∧
     S'.mep3 = S.mep3 + (if all &&& 2 != 0 then 1 else 0) ∧
+    S'.mep8 = S.mep8 + (if all &&& 8 != 0 then 1 else 0) ∧
     HBLe (S.hb.getD j {}) (S'.hb.getD j {}) := by
   unfold St.barrier; dsimp only; cases hasSync
-  · exact ⟨rfl, rfl, rfl, rfl, .refl _⟩
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, .refl _⟩
   · let S0 : St := { S with
-      epoch := S.epoch + 1, syncTaintTg := false, tgm := if strict || all &&& 2 == 0 then S.tgm else {},
+      epoch := S.epoch + 1, syncTaintTg := false, tgm := if strict || all &&& 2 == 0 || (S.hasIb && all &&& 8 == 0) then S.tgm else {},
       fired := S.fired.map fun _ => #[],
-      mep1 := S.mep1 + (if all &&& 1 != 0 then 1 else 0), mep3 := S.mep3 + (if all &&& 2 != 0 then 1 else 0) }
+      mep1 := S.mep1 + (if all &&& 1 != 0 then 1 else 0), mep3 := S.mep3 + (if all &&& 2 != 0 then 1 else 0),
+      mep8 := S.mep8 + (if all &&& 8 != 0 then 1 else 0) }
     change let S' := (if all &&& 1 != 0 then [0, 1] else [1]).foldl (barrierLvStep S0 ths) S0
-      S'.tg = S0.tg ∧ S'.epoch = S0.epoch ∧ S'.mep1 = S0.mep1 ∧ S'.mep3 = S0.mep3 ∧ HBLe (S0.hb.getD j {}) (S'.hb.getD j {})
+      S'.tg = S0.tg ∧ S'.epoch = S0.epoch ∧ S'.mep1 = S0.mep1 ∧ S'.mep3 = S0.mep3 ∧ S'.mep8 = S0.mep8 ∧
+      HBLe (S0.hb.getD j {}) (S'.hb.getD j {})
     cases (all &&& 1 != 0)
     · have h1 := barrierLvStep_spec S0 S0 ths 1 j fun _ => ⟨fun _ => rfl, fun _ => rfl⟩
-      exact ⟨h1.1, h1.2.1, h1.2.2.1, h1.2.2.2.1, h1.2.2.2.2.2⟩
+      exact ⟨h1.1, h1.2.1, h1.2.2.1, h1.2.2.2.1, h1.2.2.2.2.1, h1.2.2.2.2.2.2⟩
     · have h0 := barrierLvStep_spec S0 S0 ths 0 j fun _ => ⟨fun _ => rfl, fun _ => rfl⟩
       have h1 := barrierLvStep_spec S0 (barrierLvStep S0 ths S0 0) ths 1 j
-        fun k => ⟨fun h => (by cases h), fun _ => h0.2.2.2.2.1 rfl k⟩
-      exact ⟨h1.1.trans h0.1, h1.2.1.trans h0.2.1, h1.2.2.1.trans h0.2.2.1, h1.2.2.2.1.trans h0.2.2.2.1, h0.2.2.2.2.2.trans h1.2.2.2.2.2⟩
+        fun k => ⟨fun h => (by cases h), fun _ => h0.2.2.2.2.2.1 rfl k⟩
+      exact ⟨h1.1.trans h0.1, h1.2.1.trans h0.2.1, h1.2.2.1.trans h0.2.2.1, h1.2.2.2.1.trans h0.2.2.2.1,
+             h1.2.2.2.2.1.trans h0.2.2.2.2.1, h0.2.2.2.2.2.2.trans h1.2.2.2.2.2.2⟩
 
 /-! ## Benign-race rules and bridge to `AIRLean.BenignRaces` -/
 
